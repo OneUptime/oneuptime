@@ -1011,6 +1011,7 @@ const InstallationHealthSummary: FunctionComponent<
             return unchecked.check;
           },
         ),
+        isWithoutValkey: state.answer.isWithoutValkey,
         check: attempt,
       });
     } else if (state.kind === "failed") {

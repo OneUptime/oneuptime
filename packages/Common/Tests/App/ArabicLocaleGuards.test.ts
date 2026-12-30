@@ -24,7 +24,7 @@ const LOCALE_DIRS: Record<string, string> = {
   Accounts: "App/FeatureSet/Accounts/src/Locales",
   AdminDashboard: "App/FeatureSet/AdminDashboard/src/Locales",
   PublicDashboard: "App/FeatureSet/PublicDashboard/src/Locales",
-  Server: "Common/Server/Locales",
+  Server: "../rust/locales",
 };
 
 type LocaleTree = { [key: string]: string | LocaleTree };
@@ -266,6 +266,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     // Settings > Help and Support's example link (#10864).
     "https://help.yourcompany.com",
     "internal-probe",
+    // A license's other contacts, the field's example addresses (#13779).
+    "it@acme.com, ops@acme.com",
     "member@company.com",
     "mm",
     "pg {{version}}",
@@ -290,7 +292,7 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     /*
      * Names every language writes as English (AdminOwnPagesStringsLocales'
      * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
-     * and where outage notifications go (Settings > Email).
+     * and where outage notifications go (OneUptime Health's page of them).
      */
     "Matrix",
     "Mattermost",

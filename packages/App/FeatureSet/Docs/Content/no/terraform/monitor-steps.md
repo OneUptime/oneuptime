@@ -162,6 +162,7 @@ Hvert element i `monitor_steps` er én ting som skal sjekkes:
 | `monitor_destination` | string | Nettsted, API, Ping, IP, Port, SSL-sertifikat, NTP | URL-en, vertsnavnet eller IP-adressen som skal sjekkes. Krever `monitor_destination_type`. |
 | `monitor_destination_type` | string | de samme | `URL`, `Hostname` eller `IP`, etter hva monitortypen tar: en URL for nettsted-, API- og SSL-sertifikatmonitorer; et vertsnavn eller en IP-adresse for Ping-, IP-, Port- og NTP-monitorer. |
 | `port` | number | Port, NTP | TCP-porten som skal sjekkes, som `443`. For NTP UDP-porten tidsserveren svarer på: `123` når den ikke er angitt. |
+| `require_ldap_answer` | bool | Port | Krev et [LDAP-svar](/docs/monitor/port-monitor#katalogtjenere) når porten har godtatt tilkoblingen. |
 | `request_type` | string | Nettsted, API | HTTP-metoden: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` eller `PATCH`. Serveren bruker `GET` når den ikke er angitt. |
 | `request_headers` | map(string) | Nettsted, API | Headere som skal sendes: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Forespørselens body, som tekst. |

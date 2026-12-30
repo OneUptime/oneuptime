@@ -1,30 +1,27 @@
 import {
   CLOSED_LOOP_AUTONOMY_LANES_TEST_ID,
   CLOSED_LOOP_COPY,
-  CLOSED_LOOP_ENGINE_LABELS_COPY,
   CLOSED_LOOP_FUNNEL_TEST_ID,
   CLOSED_LOOP_LANE_LABELS_COPY,
   CLOSED_LOOP_LEVEL_LABELS,
   CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
-  CLOSED_LOOP_PENDING_APPROVALS_TEST_ID,
-  CLOSED_LOOP_RISK_LABELS_COPY,
   RELATED_PAGES_PLACE,
   SAFETY_GUARDS_PLACE,
 } from "./ClosedLoopOverviewCopy";
+import PendingApprovalsCard from "./PendingApprovalsCard";
 import AppLink from "../../AppLink/AppLink";
 import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
+  CLOSED_LOOP_TOP_AUTONOMY_LEVEL,
   ClosedLoopAutonomyLaneSummary,
+  ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
   ClosedLoopSandboxMode,
 } from "Common/Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 import Route from "Common/Types/API/Route";
-import {
-  UnifiedApprovalDecisionAction,
-  UnifiedApprovalRiskLevel,
-} from "Common/Types/Approval/UnifiedApproval";
+import { UnifiedApprovalDecisionAction } from "Common/Types/Approval/UnifiedApproval";
 import IconProp from "Common/Types/Icon/IconProp";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
@@ -46,7 +43,6 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import Toggle from "Common/UI/Components/Toggle/Toggle";
 import {
   Translator,
   translatableTerm,
@@ -92,7 +88,7 @@ export interface ComponentProps {
   onDismissActionError?: (() => void) | undefined;
   onAdjustAutonomy: (
     lane: ClosedLoopAutonomyLaneSummary,
-    targetLevel: AutonomyTrustLevel,
+    targetLevel: ClosedLoopAutonomyLevel,
   ) => void;
   onDecideApproval: (
     item: ClosedLoopPendingApprovalItem,
@@ -100,29 +96,15 @@ export interface ComponentProps {
   ) => void;
 }
 
-function getRiskTone(riskLevel: UnifiedApprovalRiskLevel): PillTone {
-  switch (riskLevel) {
-    case UnifiedApprovalRiskLevel.Critical:
-    case UnifiedApprovalRiskLevel.High:
-      return PillTone.Danger;
-    case UnifiedApprovalRiskLevel.Medium:
-      return PillTone.Warning;
-    default:
-      return PillTone.Info;
+// Paused while people hold it back: a level it did not earn yet is no pause.
+function getLaneTone(lane: ClosedLoopAutonomyLaneSummary): PillTone {
+  if (lane.heldLevel !== null) {
+    return PillTone.Paused;
   }
-}
 
-function getTrustLevelTone(level: AutonomyTrustLevel): PillTone {
-  switch (level) {
-    case AutonomyTrustLevel.AutoMergeCanary:
-      return PillTone.Success;
-    case AutonomyTrustLevel.AutoPullRequestWithCiRepair:
-      return PillTone.Info;
-    case AutonomyTrustLevel.AutoPullRequest:
-      return PillTone.Neutral;
-    default:
-      return PillTone.Paused;
-  }
+  return lane.activeLevel === CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+    ? PillTone.Info
+    : PillTone.Neutral;
 }
 
 /*
@@ -198,12 +180,7 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
         CLOSED_LOOP_COPY.sloFrozenCount,
         data.advancedSettings.frozenSloCount,
       )
-    : data.advancedSettings.projectAutoMergeOptIn
-      ? translator.translatePlural(
-          CLOSED_LOOP_COPY.autoMergeOptInOnCount,
-          data.advancedSettings.optedInTaskTypes.length,
-        )
-      : undefined;
+    : undefined;
 
   const moreSettingsItems: Array<FoldedSectionItem> = [
     foldedSectionItem(CLOSED_LOOP_COPY.safetyGuardsTitle, {
@@ -383,155 +360,12 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
 
       {/* 1. Pending Unified Approvals Strip — shown ONLY when action is needed. */}
       {hasPendingApprovals ? (
-        <div data-testid={CLOSED_LOOP_PENDING_APPROVALS_TEST_ID}>
-          <Card
-            title={CLOSED_LOOP_COPY.pendingApprovalsTitle}
-            description={CLOSED_LOOP_COPY.pendingApprovalsDescription}
-            rightElement={
-              <Pill
-                tone={PillTone.Warning}
-                isDotHidden={true}
-                isUserContent={true}
-                text={translator.translatePlural(
-                  CLOSED_LOOP_COPY.pendingApprovalsCount,
-                  data.pendingApprovalsTotalCount,
-                )}
-                dataTestId="closed-loop-pending-approvals-count"
-              />
-            }
-          >
-            <div className="divide-y divide-gray-200">
-              {data.pendingApprovals.map(
-                (item: ClosedLoopPendingApprovalItem): ReactElement => {
-                  const isDecidingThis: boolean =
-                    props.decidingApprovalId === item.id;
-                  const isAnyDeciding: boolean = Boolean(
-                    props.decidingApprovalId,
-                  );
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                      data-testid={`closed-loop-approval-item-${item.id}`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Pill
-                            size={PillSize.Small}
-                            tone={getRiskTone(item.riskLevel)}
-                            text={CLOSED_LOOP_RISK_LABELS_COPY[item.riskLevel]}
-                          />
-                          <Pill
-                            size={PillSize.Small}
-                            tone={PillTone.Neutral}
-                            isDotHidden={true}
-                            text={CLOSED_LOOP_ENGINE_LABELS_COPY[item.engine]}
-                          />
-                          {item.requiredApprovals > 1 ? (
-                            <Pill
-                              size={PillSize.Small}
-                              tone={PillTone.Info}
-                              isDotHidden={true}
-                              isUserContent={true}
-                              text={translator.translateTemplate(
-                                CLOSED_LOOP_COPY.approvalsProgressTemplate,
-                                {
-                                  received: translator.formatNumber(
-                                    item.receivedApprovals,
-                                  ),
-                                  required: translator.formatNumber(
-                                    item.requiredApprovals,
-                                  ),
-                                },
-                              )}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                        </div>
-                        <p className="text-sm font-medium text-gray-900">
-                          {item.title}
-                        </p>
-                        {item.summary && item.summary !== item.title ? (
-                          <p className="text-xs text-gray-600">
-                            {item.summary}
-                          </p>
-                        ) : (
-                          <></>
-                        )}
-                        {!item.canCurrentUserApprove &&
-                        item.cannotApproveReason ? (
-                          <p className="text-xs text-gray-500">
-                            {item.cannotApproveReason}
-                          </p>
-                        ) : (
-                          <></>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-                        {item.canCurrentUserApprove ? (
-                          <>
-                            <Button
-                              title={CLOSED_LOOP_COPY.approveButton}
-                              buttonStyle={ButtonStyleType.SUCCESS_OUTLINE}
-                              buttonSize={ButtonSize.Small}
-                              isLoading={isDecidingThis}
-                              disabled={isAnyDeciding}
-                              onClick={() => {
-                                props.onDecideApproval(
-                                  item,
-                                  UnifiedApprovalDecisionAction.Approve,
-                                );
-                              }}
-                              dataTestId={`closed-loop-approve-${item.id}`}
-                            />
-                            {!item.requiresDismissReason ? (
-                              <Button
-                                title={CLOSED_LOOP_COPY.dismissButton}
-                                buttonStyle={ButtonStyleType.OUTLINE}
-                                buttonSize={ButtonSize.Small}
-                                disabled={isAnyDeciding}
-                                onClick={() => {
-                                  props.onDecideApproval(
-                                    item,
-                                    UnifiedApprovalDecisionAction.Dismiss,
-                                  );
-                                }}
-                                dataTestId={`closed-loop-dismiss-${item.id}`}
-                              />
-                            ) : (
-                              <></>
-                            )}
-                          </>
-                        ) : (
-                          <></>
-                        )}
-                        {item.deepLinkPath ? (
-                          <AppLink
-                            to={new Route(item.deepLinkPath)}
-                            className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-700"
-                            dataTestId={`closed-loop-approval-open-${item.id}`}
-                          >
-                            <span>
-                              {translator.translateText(
-                                CLOSED_LOOP_COPY.openLink,
-                              )}
-                            </span>
-                            <DirectionArrow isDecorative={true} />
-                          </AppLink>
-                        ) : (
-                          <></>
-                        )}
-                      </div>
-                    </div>
-                  );
-                },
-              )}
-            </div>
-          </Card>
-        </div>
+        <PendingApprovalsCard
+          items={data.pendingApprovals}
+          totalCount={data.pendingApprovalsTotalCount}
+          decidingApprovalId={props.decidingApprovalId}
+          onDecide={props.onDecideApproval}
+        />
       ) : (
         <></>
       )}
@@ -637,9 +471,18 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           ),
                         )
                       : 0;
-                  const canShowAutoMergeToggle: boolean =
-                    lane.earnedLevel === AutonomyTrustLevel.AutoMergeCanary &&
-                    lane.isAllowlisted;
+
+                  const levelLabel: string =
+                    CLOSED_LOOP_LEVEL_LABELS[
+                      lane.heldLevel ?? lane.activeLevel
+                    ];
+                  const levelWords: string =
+                    lane.heldLevel !== null
+                      ? translator.translateTemplate(
+                          CLOSED_LOOP_COPY.heldBadgeTemplate,
+                          { level: translatableTerm(levelLabel) },
+                        )
+                      : translator.translateText(levelLabel) || levelLabel;
 
                   const tightenTooltip: string | undefined =
                     !data.canManageAutonomy
@@ -651,18 +494,11 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                   const loosenTooltip: string | undefined =
                     !data.canManageAutonomy
                       ? CLOSED_LOOP_COPY.cannotManageTooltip
-                      : lane.isDemoted
-                        ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
-                        : !lane.canLoosen
-                          ? CLOSED_LOOP_COPY.cannotLoosenNotEarnedTooltip
-                          : undefined;
-
-                  const autoMergeTooltip: string | undefined =
-                    !data.canManageAutonomy
-                      ? CLOSED_LOOP_COPY.cannotManageTooltip
-                      : lane.isDemoted
-                        ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
-                        : undefined;
+                      : lane.canLoosen
+                        ? undefined
+                        : lane.isDemoted
+                          ? CLOSED_LOOP_COPY.cannotLoosenDemotedTooltip
+                          : CLOSED_LOOP_COPY.cannotLoosenNotEarnedTooltip;
 
                   return (
                     <div
@@ -677,8 +513,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           </h3>
                           <Pill
                             size={PillSize.Small}
-                            tone={getTrustLevelTone(lane.activeLevel)}
-                            text={CLOSED_LOOP_LEVEL_LABELS[lane.activeLevel]}
+                            tone={getLaneTone(lane)}
+                            text={levelWords}
+                            isUserContent={true}
                             dataTestId={`closed-loop-lane-level-${lane.taskType}`}
                           />
                           {lane.isDemoted ? (
@@ -687,17 +524,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                               tone={PillTone.Danger}
                               text={CLOSED_LOOP_COPY.demotedBadge}
                               dataTestId={`closed-loop-lane-demoted-pill-${lane.taskType}`}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                          {!lane.isDemoted &&
-                          lane.activeLevel < lane.earnedLevel ? (
-                            <Pill
-                              size={PillSize.Small}
-                              tone={PillTone.Paused}
-                              isDotHidden={true}
-                              text={CLOSED_LOOP_COPY.cappedBadge}
                             />
                           ) : (
                             <></>
@@ -794,64 +620,38 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-3 self-end lg:shrink-0 lg:self-auto">
-                        {canShowAutoMergeToggle ? (
-                          <Toggle
-                            title={CLOSED_LOOP_COPY.autoMergeToggleTitle}
-                            value={lane.isOptedIn}
-                            disabled={
-                              !data.canManageAutonomy ||
-                              lane.isDemoted ||
-                              isAnyUpdating
-                            }
-                            tooltip={autoMergeTooltip}
-                            onChange={(checked: boolean): void => {
-                              props.onAdjustAutonomy(
-                                lane,
-                                checked
-                                  ? AutonomyTrustLevel.AutoMergeCanary
-                                  : AutonomyTrustLevel.AutoPullRequestWithCiRepair,
-                              );
-                            }}
-                            dataTestId={`closed-loop-auto-merge-toggle-${lane.taskType}`}
-                          />
-                        ) : (
-                          <></>
-                        )}
-
-                        <div className="flex items-center gap-2">
-                          <Button
-                            title={CLOSED_LOOP_COPY.tightenButton}
-                            buttonStyle={ButtonStyleType.OUTLINE}
-                            buttonSize={ButtonSize.Small}
-                            disabled={!lane.canTighten || isAnyUpdating}
-                            isLoading={isUpdating}
-                            tooltip={tightenTooltip}
-                            onClick={() => {
-                              const nextLevel: AutonomyTrustLevel = Math.max(
-                                AutonomyTrustLevel.Manual,
-                                lane.activeLevel - 1,
-                              ) as AutonomyTrustLevel;
-                              props.onAdjustAutonomy(lane, nextLevel);
-                            }}
-                            dataTestId={`closed-loop-tighten-${lane.taskType}`}
-                          />
-                          <Button
-                            title={CLOSED_LOOP_COPY.loosenButton}
-                            buttonStyle={ButtonStyleType.OUTLINE}
-                            buttonSize={ButtonSize.Small}
-                            disabled={!lane.canLoosen || isAnyUpdating}
-                            tooltip={loosenTooltip}
-                            onClick={() => {
-                              const nextLevel: AutonomyTrustLevel = Math.min(
-                                lane.earnedLevel,
-                                lane.activeLevel + 1,
-                              ) as AutonomyTrustLevel;
-                              props.onAdjustAutonomy(lane, nextLevel);
-                            }}
-                            dataTestId={`closed-loop-loosen-${lane.taskType}`}
-                          />
-                        </div>
+                      <div className="flex items-center gap-2 self-end lg:shrink-0 lg:self-auto">
+                        <Button
+                          title={CLOSED_LOOP_COPY.tightenButton}
+                          buttonStyle={ButtonStyleType.OUTLINE}
+                          buttonSize={ButtonSize.Small}
+                          disabled={!lane.canTighten || isAnyUpdating}
+                          isLoading={isUpdating}
+                          tooltip={tightenTooltip}
+                          onClick={() => {
+                            const nextLevel: ClosedLoopAutonomyLevel = Math.max(
+                              AutonomyTrustLevel.Manual,
+                              lane.activeLevel - 1,
+                            ) as ClosedLoopAutonomyLevel;
+                            props.onAdjustAutonomy(lane, nextLevel);
+                          }}
+                          dataTestId={`closed-loop-tighten-${lane.taskType}`}
+                        />
+                        <Button
+                          title={CLOSED_LOOP_COPY.loosenButton}
+                          buttonStyle={ButtonStyleType.OUTLINE}
+                          buttonSize={ButtonSize.Small}
+                          disabled={!lane.canLoosen || isAnyUpdating}
+                          tooltip={loosenTooltip}
+                          onClick={() => {
+                            const nextLevel: ClosedLoopAutonomyLevel = Math.min(
+                              CLOSED_LOOP_TOP_AUTONOMY_LEVEL,
+                              (lane.heldLevel ?? lane.activeLevel) + 1,
+                            ) as ClosedLoopAutonomyLevel;
+                            props.onAdjustAutonomy(lane, nextLevel);
+                          }}
+                          dataTestId={`closed-loop-loosen-${lane.taskType}`}
+                        />
                       </div>
                     </div>
                   );
@@ -884,33 +684,6 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                   tone={projectAiPill.tone}
                   text={projectAiPill.label}
                   dataTestId="closed-loop-project-ai-pill"
-                />
-              </dd>
-            </div>
-
-            <div className="space-y-1">
-              <dt className="text-xs font-medium text-gray-500">
-                {translator.translateText(CLOSED_LOOP_COPY.autoMergeOptInLabel)}
-              </dt>
-              <dd>
-                <Pill
-                  size={PillSize.Small}
-                  tone={
-                    data.advancedSettings.projectAutoMergeOptIn
-                      ? PillTone.Success
-                      : PillTone.Paused
-                  }
-                  isUserContent={true}
-                  text={
-                    data.advancedSettings.projectAutoMergeOptIn
-                      ? translator.translatePlural(
-                          CLOSED_LOOP_COPY.autoMergeOptInOnCount,
-                          data.advancedSettings.optedInTaskTypes.length,
-                        )
-                      : translator.translateText(
-                          CLOSED_LOOP_COPY.autoMergeOptInOffValue,
-                        ) || CLOSED_LOOP_COPY.autoMergeOptInOffValue
-                  }
                 />
               </dd>
             </div>

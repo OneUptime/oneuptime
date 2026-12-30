@@ -223,18 +223,20 @@ Voeg één filter toe per veld dat u wilt controleren; elk filter kan een eigen 
 
 | Naam | Wat het is |
 | --- | --- |
-| `axios` | Een HTTP-client op basis van promises: roep `axios(...)` aan, of `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` en `create`. De grootte van verzoeken en antwoorden is beperkt (elk 10 MB), omleidingen worden niet gevolgd en de proxy van een sonde wordt niet gebruikt. |
-| `crypto` | `createHash` en `createHmac` (roep `update()` één keer aan, dan `digest()`), `randomBytes`, `randomInt` en `randomUUID`. Het is niet de `crypto`-module van Node.js: er zijn geen cijfers en geen handtekeningen. |
+| `axios` | Een HTTP-client op basis van promises: roep `axios(...)` aan, of `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` en `create`. Alle verzoeken van één uitvoering samen zijn beperkt tot 10 MB, en alle antwoorden ook, omleidingen worden niet gevolgd en de proxy van een sonde wordt niet gebruikt. |
+| `crypto` | `createHash` en `createHmac` (roep `update()` aan voor elk deel, dan `digest()`), `randomBytes`, `randomInt` en `randomUUID`. Het is niet de `crypto`-module van Node.js: er zijn geen cijfers en geen handtekeningen. |
 | `http`, `https` | Alleen hun klasse `Agent`, om aan `axios` mee te geven, bijvoorbeeld `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Er is geen `request` en geen `get`. |
 | `console.log` | Logt gegevens voor debugging. Alleen `console.log` bestaat; `console.error` en de andere niet. |
 | `oneuptime.captureMetric` | Legt een aangepaste metriek vast. Zie [Aangepaste metrieken](#aangepaste-metrieken). |
 | `oneuptime.getTotpCode` | Maakt de huidige code van een geheim voor eenmalige codes: `await oneuptime.getTotpCode("NAME")`. Zie [Monitorgeheimen gebruiken](#monitorgeheimen-gebruiken). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Wachten binnen het script. Een vertraging loopt nooit voorbij de time-out van het script. |
 
+De taal zelf is volledig: alles wat het huidige JavaScript heeft, en `Intl` met alle talen en tijdzones. Met opzet weggelaten zijn `Temporal`, `WebAssembly`, `Atomics` en modules (`import`). `Intl.Segmenter` verdeelt Chinese, Japanse, Thaise, Laotiaanse, Khmer- en Birmaanse teksten in woorden met een eigen woordenboek, dus een zeldzaam woord kan op een andere plaats worden gesplitst dan in een browser.
+
 ## Om rekening mee te houden
 
 - **Time-out.** Een script dat langer dan 60 seconden loopt, wordt gestopt en de controle mislukt met "Script execution timed out". Op een zelfgehoste sonde verandert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` de limiet.
-- **Geheugen.** Elke uitvoering krijgt een eigen sandbox met een geheugenlimiet van 128 MB.
+- **Geheugen.** Elke uitvoering krijgt een eigen sandbox met een geheugenlimiet van 128 MB. Een uitvoering die meer dan 2 MB nodig heeft, neemt de rest uit wat de sonde voor alle scripts heeft, 512 MB. Als andere uitvoeringen dat in gebruik hebben, wacht ze tot die klaar zijn, en het wachten telt niet mee voor de time-out.
 - **Omleidingen.** `axios` volgt ze niet, dus een URL die omleidt, laat het verzoek mislukken. Gebruik de uiteindelijke URL.
 
 ## Probleemoplossing

@@ -30,7 +30,7 @@ flowchart TB
 ## Før du begynner
 
 - **En tilkoblet AWS-konto.** Koble den til først under **Sky → Koble til**: se [Koble til en skykonto](/docs/telemetry/cloud-accounts).
-- **En Prosjekteier eller Prosjektadministrator.** Bare de kan lage en strømnøkkel og stoppe strømmingen.
+- **En Prosjekteier, Prosjektadministrator eller Skyadministrator.** Bare de kan lage en strømnøkkel og stoppe strømmingen.
 - **AWS CloudShell i den kontoen**, logget inn som en som har lov til å opprette CloudFormation-stakker og IAM-roller.
 - **En HTTPS-adresse, på en selvdriftet OneUptime.** Firehose leverer bare til `https://`-adresser på port 443, med et sertifikat AWS stoler på, og adressen må kunne nås fra AWS.
 
@@ -163,11 +163,11 @@ OneUptime svarer på hver levering slik Firehose forventer:
 | Svar | Når | Hva Firehose gjør |
 | --- | --- | --- |
 | `200` | Leveringen ble tatt imot, eller den var tatt imot før | Går videre |
-| `400` | Det er ikke en Firehose-levering OneUptime kan lese, for eksempel en med mer enn 10 000 poster | Sender den på nytt i opptil en time |
+| `400` | Det er ikke en Firehose-levering OneUptime kan lese, for eksempel en der innholdet ikke er JSON fra Firehose | Sender den på nytt i opptil en time |
 | `401` | Nøkkelen er ikke en av tilkoblingens nøkler | Sender den på nytt i opptil en time |
 | `402` | Prosjektet kan ikke faktureres for telemetri | Sender den på nytt i opptil en time |
 | `403` | Tilkoblingen er slått av, eller prosjektet kan ikke ta imot telemetri | Sender den på nytt i opptil en time |
-| `413` | Forespørselen er større enn 4 MiB, eller blir større enn 32 MiB pakket ut | Tar vare på den i bøtten |
+| `413` | Forespørselen er større enn 4 MiB, den blir større enn 32 MiB pakket ut, eller postene tar mer enn 256 MiB minne | Tar vare på den i bøtten |
 | `429` | Tilkoblingens strømmer sendte mer enn 600 leveringer på et minutt, eller OneUptime lagrer fortsatt telemetri som ble sendt tidligere | Sender den på nytt senere |
 
 ## Feilsøking

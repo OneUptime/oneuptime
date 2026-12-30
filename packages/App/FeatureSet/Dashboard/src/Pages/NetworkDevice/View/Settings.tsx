@@ -38,6 +38,7 @@ import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
 import DeviceHealthOidsFormField from "../../../Components/NetworkDevice/DeviceHealthOidsFormField";
+import DeviceSnmpPort from "../../../Components/NetworkDevice/DeviceSnmpPort";
 import SnmpTableEditor from "../../../Components/NetworkDevice/SnmpTableEditor";
 import { RoleNameWithIcon } from "../../../Components/NetworkDevice/RoleIcon";
 import { SnmpTableDefinition } from "Common/Types/Monitor/SnmpMonitor/SnmpTable";
@@ -512,6 +513,9 @@ const NetworkDeviceSettings: FunctionComponent<
           modelType: NetworkDevice,
           id: "network-device-settings",
           modelId: modelId,
+          selectMoreFields: {
+            snmpCredentialProfileId: true,
+          },
           fields: [
             {
               field: {
@@ -535,6 +539,7 @@ const NetworkDeviceSettings: FunctionComponent<
               field: {
                 site: {
                   name: true,
+                  snmpCredentialProfileId: true,
                 },
               },
               title: "Site",
@@ -625,6 +630,24 @@ const NetworkDeviceSettings: FunctionComponent<
                   );
                 }
                 return <span>{item.snmpCredentialProfile.name}</span>;
+              },
+            },
+            {
+              field: {
+                snmpPort: true,
+              },
+              title: "SNMP Port",
+              fieldType: FieldType.Element,
+              getElement: (item: NetworkDevice): ReactElement => {
+                return (
+                  <DeviceSnmpPort
+                    port={item.snmpPort}
+                    credentialProfileId={
+                      item.snmpCredentialProfileId ||
+                      item.site?.snmpCredentialProfileId
+                    }
+                  />
+                );
               },
             },
             {

@@ -21,7 +21,7 @@ flowchart TB
 - **Nøkkelen brukes én gang.** Den lagres kryptert mens OneUptime leser kontoen din, og slettes så snart lesingen er ferdig, enten den lyktes eller ikke. Den vises aldri igjen og skrives aldri til en logg.
 - **OneUptime bare leser.** Det kaller bare incident.ios eget API, `api.incident.io`. Når incident.io ber det senke tempoet, venter det og prøver igjen.
 - **Ingenting opprettes før du starter importen.** Forhåndsvisningen viser for hvert element om det er nytt, allerede finnes i OneUptime (og brukes som det er), ble overført av en tidligere import, eller hvorfor det ikke kan overføres.
-- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter incident.io-ID-en. Kjør den på nytt etter at du har lagt til personer eller vaktplaner i incident.io, så opprettes bare de nye.
+- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter incident.io-ID-en. Kjør den på nytt etter at du har lagt til personer eller vaktplaner i incident.io, så opprettes bare de nye. Det en tidligere import ikke kunne fullføre, tilbys på nytt, og importen legger til det som mangler.
 
 ## Før du begynner
 
@@ -63,7 +63,7 @@ Rapporten teller hva som ble opprettet, invitert og ikke overført, og viser hve
 | Hendelsesroller | Hendelsesroller | Den ledende rollen tilsvarer OneUptimes hendelsesleder, og de andre rollene opprettes. OneUptime registrerer hvem som meldte hver hendelse, så rapportørrollen trengs ikke. |
 | Egendefinerte felt | Egendefinerte hendelsesfelt | Felt med ett valg blir nedtrekkslister, felt med flere valg nedtrekkslister med flervalg, tekst- og lenkefelt tekst og numeriske felt tall, med alternativene sine. |
 
-En rotasjon med flere personer på vakt samtidig blir én OneUptime-vaktplan per person på vakt, fordi en OneUptime-vaktplan har én person på vakt om gangen. Hver vaktpolicy som varslet vaktplanen, varsler alle.
+En rotasjon med flere personer på vakt samtidig blir én OneUptime-vaktplan per person på vakt, fordi en OneUptime-vaktplan har én person på vakt om gangen. Hver vaktpolicy som varslet vaktplanen, varsler alle. Et trinn som bare varsler én rotasjon i en vaktplan, varsler bare de OneUptime-vaktplanene den rotasjonen ble til, og forhåndsvisningen sier når det også er andre rotasjoner i samme vaktplan.
 
 ## Hva som ikke overføres
 

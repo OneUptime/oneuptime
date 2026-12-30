@@ -44,6 +44,9 @@ export const getDataSecurityIssueFeedKind: GetDataSecurityIssueFeedKindFunction 
         return { icon: IconProp.User, tone: FeedTone.People };
       case DataSecurityIssueFeedEventType.RecheckRequested:
         return { icon: IconProp.Refresh, tone: FeedTone.Info };
+      // What its check needs could not be read: the issue stays as it is.
+      case DataSecurityIssueFeedEventType.CouldNotBeChecked:
+        return { icon: IconProp.QuestionMarkCircle, tone: FeedTone.Warning };
       // A security case opened for it.
       case DataSecurityIssueFeedEventType.SecurityCaseOpened:
         return { icon: IconProp.ShieldExclamation, tone: FeedTone.Warning };
@@ -74,7 +77,8 @@ export const getDataSecurityIssueFeedKind: GetDataSecurityIssueFeedKindFunction 
         return { icon: IconProp.ShieldCheck, tone: FeedTone.Record };
       /*
        * What OneUptime AI proposed for the issue, and what became of it
-       * (#10364) - and for its group: proposed, dismissed or expired (#10741).
+       * (#10364) - and for its group: proposed, dismissed or expired
+       * (#10741). And the notes it read for its work.
        */
       case DataSecurityIssueFeedEventType.AiProposed:
       case DataSecurityIssueFeedEventType.AiProposalApproved:
@@ -83,6 +87,7 @@ export const getDataSecurityIssueFeedKind: GetDataSecurityIssueFeedKindFunction 
       case DataSecurityIssueFeedEventType.AiChangeUndone:
       case DataSecurityIssueFeedEventType.AiChangeFailed:
       case DataSecurityIssueFeedEventType.AiProposalExpired:
+      case DataSecurityIssueFeedEventType.AiContext:
         return getAiFeedKind(eventType);
       /*
        * Contained at ingest is no fix (#10368): hidden, in a warning's

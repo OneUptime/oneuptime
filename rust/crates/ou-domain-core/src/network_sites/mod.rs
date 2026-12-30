@@ -1,0 +1,255 @@
+//! Exact Node parity helpers for Network Sites (`#14160`), Network Inventory derived
+//! fields (`#14156`), and Network Naming preview redaction (`#13942`).
+
+pub(super) use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine};
+pub(super) use crate::network_import::names::DeviceNameSource;
+pub(super) use crate::network_manufacturer::{
+    refresh_manufacturer, ManufacturerInputs, MANUFACTURER_INPUTS,
+};
+pub(super) use crate::network_site_assignment::assign_site;
+pub(super) use crate::network_site_rollup::is_monitor_backed;
+pub(super) use crate::DomainError;
+pub(super) use async_trait::async_trait;
+pub(super) use chrono::{DateTime, Duration, SecondsFormat, Utc};
+pub(super) use ou_config::EnvSource;
+pub(super) use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+pub(super) use ou_db_pg::{
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
+};
+pub(super) use ou_model_hooks::network_device_status::{
+    forget_polls_nobody_renews, request_site_rollups, restamp_monitor_backed_devices,
+    roll_up_sites, MonitorBacked,
+};
+pub(super) use serde_json::{json, Map, Value};
+pub(super) use sqlx::{PgPool, Row as _};
+pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::net::IpAddr;
+pub(super) use std::sync::Arc;
+pub(super) use uuid::Uuid;
+
+mod alert_policy_checks;
+mod deleted_devices;
+mod device_values;
+mod discovery_scan_hooks;
+mod hooks;
+mod site_hooks;
+mod site_probe;
+mod site_tree_turn;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use discovery_scan_hooks::HOSTED_PROBE_RUNS_NO_SCAN;
+pub use discovery_scan_hooks::{
+    parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
+    NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,
+};
+pub use hooks::*;
+pub use site_hooks::NetworkSiteHooks;
+pub(crate) use site_tree_turn::SiteTreeTurn;
+
+/// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
+pub const MAX_NETWORK_SITE_DEPTH: i32 = 12;
+
+/// Maximum sites deletable in a single `delete-empty-sites` request (`#14160`).
+pub const DELETE_EMPTY_SITES_MAX: usize = 10_000;
+
+/// Permissions allowed to delete `NetworkSite` records (`#14160`).
+pub const NETWORK_SITE_DELETE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "SettingsAdmin",
+    "SettingsMember",
+    "DeleteNetworkSite",
+    "NetworkAdmin",
+    "NetworkMember",
+];
+
+/// Exact Node refusal when a caller lacks permission to delete empty sites (`#14160`).
+pub const DELETE_EMPTY_SITES_REFUSED_MESSAGE: &str = "You may not delete sites in this project. Ask a Project Owner or Project Admin to delete the empty sites.";
+
+/// The number that is saved of `value`, which may be sent as its text.
+fn number(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(number) => number.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Builds a `ClickHouseClient` from environment variables when ClickHouse is configured.
+pub fn clickhouse_client_from_env(env: &EnvSource) -> Option<ClickHouseClient> {
+    env.get_non_empty("CLICKHOUSE_HOST")?;
+    let ds = ou_config::DatastoreConfig::from_env(env);
+    let mut cfg = ClickHouseConfig::new(ds.clickhouse.url);
+    cfg.database = ds.clickhouse.database;
+    cfg.username = ds.clickhouse.username;
+    cfg.password = ds.clickhouse.password;
+    if let Some(tls) = ds.clickhouse.tls {
+        cfg.tls_ca_pem = Some(tls.ca_pem);
+        cfg.tls_client_pem = tls.client_pem;
+    }
+    ClickHouseClient::new(cfg).ok()
+}
+
+/// Validates `{ siteIds: UUID[] }` for `POST /network-site/delete-empty-sites` (`#14160`).
+pub fn parse_delete_empty_site_ids(
+    payload: &Map<String, Value>,
+) -> Result<Vec<String>, DomainError> {
+    let Some(arr) = payload.get("siteIds").and_then(Value::as_array) else {
+        return Err(DomainError::BadData(
+            "Pick the empty sites to delete.".to_string(),
+        ));
+    };
+    if arr.is_empty() {
+        return Err(DomainError::BadData(
+            "Pick the empty sites to delete.".to_string(),
+        ));
+    }
+    if arr.len() > DELETE_EMPTY_SITES_MAX {
+        return Err(DomainError::BadData(format!(
+            "Delete at most {DELETE_EMPTY_SITES_MAX} sites at a time."
+        )));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen = HashSet::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            return Err(DomainError::BadData(
+                "Pick the empty sites to delete.".to_string(),
+            ));
+        };
+        let Ok(u) = Uuid::parse_str(raw.trim()) else {
+            return Err(DomainError::BadData(
+                "Pick the empty sites to delete.".to_string(),
+            ));
+        };
+        let norm = u.to_string();
+        if seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    Ok(out)
+}
+
+/// Formats an epoch millisecond timestamp as RFC-3339 with millisecond precision.
+pub fn iso_from_ms(ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
+}
+
+// ============================================================================
+// #14429 — Shared Network Normalization & Pattern Matching
+// ============================================================================
+
+/// Returns `true` if `ip_str` falls within `cidr_or_ip` (supports both exact IP
+/// and IPv4/IPv6 CIDR notation such as `10.0.0.0/24` or `2001:db8::/32`),
+/// delegated to [`ou_network_events::address_range::ip_matches_cidr`].
+pub fn ip_matches_cidr(ip_str: &str, cidr_or_ip: &str) -> bool {
+    ou_network_events::address_range::ip_matches_cidr(ip_str, cidr_or_ip)
+}
+
+// ============================================================================
+// #14429 — Network Alert Policy Scope & Reconciliation Engine
+// ============================================================================
+
+/// Canonicalized `NetworkAlertPolicy.scope` matching `NetworkAlertPolicyScopeUtil`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NormalizedAlertPolicyScope {
+    pub site_ids: Vec<Uuid>,
+    pub role_ids: Vec<Uuid>,
+    pub label_ids: Vec<Uuid>,
+}
+
+impl NormalizedAlertPolicyScope {
+    /// Parses raw JSONB scope (`siteIds`, `networkDeviceRoleIds`, `labelIds`).
+    pub fn from_json(raw: Option<&Value>) -> Self {
+        let Some(obj) = raw.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        Self {
+            site_ids: parse_uuid_list(obj.get("siteIds")),
+            role_ids: parse_uuid_list(
+                obj.get("networkDeviceRoleIds")
+                    .or_else(|| obj.get("roleIds")),
+            ),
+            label_ids: parse_uuid_list(obj.get("labelIds")),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_unscoped(&self) -> bool {
+        self.site_ids.is_empty() && self.role_ids.is_empty() && self.label_ids.is_empty()
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "siteIds": self.site_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "networkDeviceRoleIds": self.role_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "labelIds": self.label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn parse_uuid_list(val: Option<&Value>) -> Vec<Uuid> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let push_str = |s: &str, out: &mut Vec<Uuid>, seen: &mut HashSet<Uuid>| {
+        if let Ok(u) = Uuid::parse_str(s.trim()) {
+            if seen.insert(u) {
+                out.push(u);
+            }
+        }
+    };
+    match val {
+        Some(Value::String(s)) => push_str(s, &mut out, &mut seen),
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item
+                    .as_str()
+                    .or_else(|| item.get("value").and_then(Value::as_str))
+                    .or_else(|| item.get("_id").and_then(Value::as_str))
+                {
+                    push_str(s, &mut out, &mut seen);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+// ============================================================================
+// #14429 — Network Site Hierarchy, Rollup & Unhealthy Site Alert Engine
+// ============================================================================
+
+/// Formats a canonical `NetworkSite.materializedPath`: `/{root}/.../{id}/`.
+pub fn format_site_materialized_path(parent_path: Option<&str>, site_id: Uuid) -> String {
+    let id_str = site_id.to_string().to_ascii_lowercase();
+    match parent_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => {
+            let base = p.trim_end_matches('/');
+            if base.starts_with('/') {
+                format!("{base}/{id_str}/")
+            } else {
+                format!("/{base}/{id_str}/")
+            }
+        }
+        None => format!("/{id_str}/"),
+    }
+}
+
+/// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's
+/// rollup job (Node's `requestRollupsForSitesAndAncestors`, `crate::network_site_rollup`): they
+/// are made due now, and `NetworkSite:RecomputeDueRollups` is queued. Never fails: the
+/// stale-rollup sweep is the backstop.
+pub async fn request_network_site_rollups(pool: &PgPool, project_id: Uuid, site_ids: &[Uuid]) {
+    request_site_rollups(pool, project_id, site_ids).await;
+}
+
+/// [`request_network_site_rollups`] of one site.
+pub async fn request_network_site_rollup(pool: &PgPool, project_id: Uuid, site_id: Uuid) {
+    request_network_site_rollups(pool, project_id, &[site_id]).await;
+}

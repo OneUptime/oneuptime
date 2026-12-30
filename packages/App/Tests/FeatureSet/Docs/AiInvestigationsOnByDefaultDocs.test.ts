@@ -1,4 +1,4 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { drawnActionLabel } from "./DocsDashboardLabels";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -504,7 +504,9 @@ describe.each<[string, string, string, string, string, string]>([
         environment: Array<string>;
       } = services.services[service]!;
 
-      expect(Object.keys(services.services)).toHaveLength(2);
+      expect(Object.keys(services.services).sort()).toEqual(
+        Object.keys(repoCompose.services).sort(),
+      );
       expect(documented.image).toBe(
         "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
       );

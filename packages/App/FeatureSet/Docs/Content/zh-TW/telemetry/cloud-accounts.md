@@ -37,7 +37,7 @@ flowchart TB
 
 ## 開始之前
 
-- **專案擁有者或專案管理員。** 只有他們可以連線、測試和編輯雲端帳戶。
+- **專案擁有者、專案管理員或雲端管理員。** 只有他們可以連線、測試和編輯雲端帳戶。
 - **你的雲端的終端機**（AWS CloudShell、Azure Cloud Shell 或 Google Cloud Shell），並以可以建立 IAM 角色或使用者、應用程式註冊或服務帳戶的身分登入。
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-除非你在 **訂用帳戶** 中列出一些訂用帳戶，否則 OneUptime 會讀取該應用程式可以讀取的每個訂用帳戶，最多 50 個。應用程式的機密會在到期日停止運作：從到期前 30 天起，每次讀取都會對此發出提醒。再次執行該指令並貼上它的輸出，即可為它換一個新的機密。
+除非你在 **訂用帳戶** 中列出一些訂用帳戶，否則 OneUptime 會讀取該應用程式可以讀取的每個訂用帳戶，最多 50 個。應用程式的機密會在到期日停止運作：從到期前 30 天起，每次讀取都會對此發出提醒。再次執行該指令並貼上它的輸出，即可為它換一個新的機密。已儲存的憑證只會傳送到輸入時指定的位址：變更租用戶或其所屬的雲端時會要求再次輸入。
 
 OneUptime 會列出每個訂用帳戶中它讀取指標的每種類型的資源，並附上它們的標籤、區域和資源群組，還會列出每個虛擬網路的子網路以及每個網路安全性群組及其規則。它還會記錄它們之間的連接：每個虛擬機器、網路介面和擴展集所在的子網路和虛擬網路，以及在其介面和子網路上保護它的網路安全性群組、每個負載平衡器和應用程式閘道把流量送往何處，以及每個 AKS 叢集的網路和節點擴展集。**Monitoring Reader** 可以讀取所有這些內容，因此無需再授與其他權限。
 
@@ -322,7 +322,7 @@ aws iam create-access-key --user-name OneUptimeReadOnly
 | 讀取間隔 | 10 分鐘 | 5 分鐘 | 5 分鐘 |
 | 已刪除的資源 | 完整清單中不再有它時封存 | 完整清單中不再有它時封存 | 完整清單中不再有它時封存 |
 
-每次讀取都會從上一次停止的地方繼續，因此每個資料點和每項變更只會寫入一次。在安全事件中開啟 **雲端稽核日誌** 後，同樣的讀取也會把帳戶的稽核日誌保存為 [安全事件](/docs/telemetry/security-events#讀取雲端帳戶的稽核日誌)。新連線的第一次讀取會在一分鐘內開始，指標回溯一小時，變更回溯 2 小時；暫停之後，一次讀取最多回溯 6 小時。只回報指標、且不在任何清單中的資源，會在 7 天沒有指標後封存。成本每天讀取兩次，減少支出的方法和承諾每天讀取一次。
+每次讀取都會從上一次停止的地方繼續，因此每個資料點和每項變更只會寫入一次。在安全事件中開啟 **雲端稽核日誌** 後，同樣的讀取也會把帳戶的稽核日誌保存為 [安全事件](/docs/telemetry/security-events#讀取雲端帳戶的稽核日誌)。新連線的第一次讀取會在一分鐘內開始，指標回溯一小時，變更回溯 2 小時；暫停之後，一次讀取對大多數指標最多回溯 6 小時，對變更最多回溯 24 小時。只回報指標、且不在任何清單中的資源，會在 7 天沒有指標後封存。 When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. 成本每天讀取兩次，減少支出的方法和承諾每天讀取一次。
 
 OneUptime 發出的呼叫會依你的雲端的價格計入你的雲端帳戶。列出資源、讀取變更和健康事件、讀取減少支出的方法以及讀取 Azure 的成本都不收費；讀取指標會收費，讀取 AWS 和 Google Cloud 的成本也會收費。測試會估算它找到的內容的費用，降低讀取頻率可以減少費用：在 **更多欄位** 中修改 **指標讀取間隔**。
 

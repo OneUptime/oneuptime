@@ -1,0 +1,2173 @@
+{
+  "className": "AIAgentTaskPullRequest",
+  "sourceFile": "packages/Common/Models/DatabaseModels/AIAgentTaskPullRequest.ts",
+  "tableName": "AIAgentTaskPullRequest",
+  "singularName": "AI Agent Task Pull Request",
+  "pluralName": "AI Agent Task Pull Requests",
+  "crudApiPath": "/ai-agent-task-pull-request",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": false,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "CreateProjectAIAgentTask",
+      "CodeAdmin",
+      "CodeMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "ReadProjectAIAgentTask",
+      "CodeAdmin",
+      "CodeMember",
+      "CodeViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "EditProjectAIAgentTask",
+      "CodeAdmin",
+      "CodeMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "DeleteProjectAIAgentTask",
+      "CodeAdmin",
+      "CodeMember"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "aiAgentId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the AI Agent that created this pull request. Null when it was proposed from an AI chat conversation.",
+      "title": "AI Agent ID"
+    },
+    {
+      "name": "aiRunId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the AIRun (runType CodeFix) this pull request was opened by.",
+      "title": "AI Run ID"
+    },
+    {
+      "name": "baseRefName",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The target branch for the pull request.",
+      "title": "Base Branch"
+    },
+    {
+      "name": "carriedAlertIds",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "IDs of the alerts this pull request carries: the subject of the AI chat it was opened from.",
+      "title": "Carried Alert IDs"
+    },
+    {
+      "name": "carriedIncidentIds",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "IDs of the incidents this pull request carries: the subject of the AI chat it was opened from.",
+      "title": "Carried Incident IDs"
+    },
+    {
+      "name": "ciStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Rolled-up conclusion of the repository's own CI check runs on this pull request (Pending, Green, Red, ExpectedFailureObserved for should-fail regression-test PRs, NoCiConfigured). Null until the sync job first polls check runs. Written by AIAgent:SyncPullRequestStates — never by users.",
+      "title": "CI Status",
+      "volatile": true,
+      "allowedValues": [
+        "Pending",
+        "Green",
+        "Red",
+        "ExpectedFailureObserved",
+        "NoCiConfigured"
+      ]
+    },
+    {
+      "name": "ciStatusAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the CI status last changed.",
+      "title": "CI Status At",
+      "volatile": true
+    },
+    {
+      "name": "codeRepositoryId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Code Repository this pull request was created in.",
+      "title": "Code Repository ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CodeAdmin"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "deployedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the first recorded deploy that contains the fix ran. Written by the server.",
+      "title": "Deployed At"
+    },
+    {
+      "name": "deployedCommitSha",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The commit that deploy ran: the fix's merge commit or a later one. Written by the server.",
+      "title": "Deployed Commit SHA"
+    },
+    {
+      "name": "deployedVersion",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The version that deploy reported, when it reported one. Written by the server.",
+      "title": "Deployed Version"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "EditProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description/body of the pull request.",
+      "title": "Description"
+    },
+    {
+      "name": "headRefName",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The branch name of the pull request (source branch).",
+      "title": "Head Branch"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "mergeCommitSha",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The commit GitHub merged the pull request as. The fix is in production once a recorded deploy contains this commit. Written by the server when the pull request merges.",
+      "title": "Merge Commit SHA"
+    },
+    {
+      "name": "mergedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When GitHub merged the pull request. Written by the server.",
+      "title": "Merged At"
+    },
+    {
+      "name": "nextSyncAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When OneUptime next reads this open pull request's state and CI from its host. Empty: on the next sync. Written by OneUptime, never by users.",
+      "title": "Next Sync At",
+      "volatile": true
+    },
+    {
+      "name": "productionBaseline",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: what the production check measured in the time before the merge - the p99 of the operation a performance fix names, how often the monitor raised incidents or alerts, or what a telemetry improvement adds that was not there yet. Written by the server on the fix's first check.",
+      "title": "Production Baseline"
+    },
+    {
+      "name": "productionCheck",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What production is watched for once the fix merges: Exception (the exception stops), Performance (the operation it names gets faster), Recurrence (the monitor stops raising incidents or alerts) or Telemetry (the spans and log fields it adds arrive). Empty on a watched fix of an exception from before the column existed. Written by the server when the pull request merges.",
+      "title": "Production Check",
+      "volatile": true,
+      "allowedValues": [
+        "Exception",
+        "Performance",
+        "Recurrence",
+        "Telemetry",
+        "TelemetryLeak",
+        "StoreConfiguration",
+        "Profile",
+        "LogPattern",
+        "MetricHealth",
+        "RumUx",
+        "CostOptimization",
+        "LlmQuality"
+      ]
+    },
+    {
+      "name": "productionStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether the merged fix worked in production: AwaitingDeploy, Watching, Verified, Regressed or Unverifiable. Written by the server, which watches what the fix was for (Production Check) once a recorded deploy contains the fix.",
+      "title": "Production Status",
+      "volatile": true,
+      "allowedValues": [
+        "AwaitingDeploy",
+        "Watching",
+        "Verified",
+        "Regressed",
+        "Unverifiable"
+      ]
+    },
+    {
+      "name": "productionStatusAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the production status last changed. Written by the server.",
+      "title": "Production Status At",
+      "volatile": true
+    },
+    {
+      "name": "productionSummary",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What the production check found, in a sentence: the deploy that shipped the fix and what it measured before and since. Written by the server.",
+      "title": "Production Summary",
+      "volatile": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the project this pull request belongs to.",
+      "title": "Project ID"
+    },
+    {
+      "name": "pullRequestId",
+      "sqlType": "bigint",
+      "columnType": "Big Positive Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The unique ID of the pull request from the hosting platform.",
+      "title": "Pull Request ID"
+    },
+    {
+      "name": "pullRequestNumber",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The pull request number (e.g., #123).",
+      "title": "Pull Request Number"
+    },
+    {
+      "name": "pullRequestState",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "open",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "EditProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Current state of the pull request (open, closed, merged).",
+      "title": "State",
+      "allowedValues": [
+        "open",
+        "closed",
+        "merged"
+      ]
+    },
+    {
+      "name": "pullRequestUrl",
+      "sqlType": "text",
+      "columnType": "URL",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "EditProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "URL to the pull request on the hosting platform.",
+      "title": "Pull Request URL"
+    },
+    {
+      "name": "repoName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Name of the repository.",
+      "title": "Repository Name"
+    },
+    {
+      "name": "repoOrganizationName",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Organization or username that owns the repository.",
+      "title": "Repository Organization"
+    },
+    {
+      "name": "runnerVerificationStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Outcome of the Runner-side build/test verification that ran against the fix BEFORE this pull request opened (Passed, Failed, Skipped when the repository has no verification commands configured). Distinct from CI Status, which mirrors the repository's own CI checks after the PR exists. Written by the Runner at record time — never by users.",
+      "title": "Runner Verification Status",
+      "volatile": true,
+      "allowedValues": [
+        "Passed",
+        "Failed",
+        "Skipped"
+      ]
+    },
+    {
+      "name": "runnerVerificationSummary",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Human-readable summary of the Runner-side verification (which commands ran, what failed, how many repair attempts were used). Written by the Runner at record time.",
+      "title": "Runner Verification Summary",
+      "volatile": true
+    },
+    {
+      "name": "securityCaseId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the security case this pull request fixes, when Fix With AI opened it from the case.",
+      "title": "Security Case ID"
+    },
+    {
+      "name": "title",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "EditProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Title of the pull request.",
+      "title": "Title"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "aiAgent",
+      "relationType": "many-to-one",
+      "targetTable": "AIAgent",
+      "joinColumn": "aiAgentId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "AI Agent that created this pull request. Null when it was proposed from an AI chat conversation.",
+      "title": "AI Agent",
+      "manyToOneRelationColumn": "aiAgentId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "codeRepository",
+      "relationType": "many-to-one",
+      "targetTable": "CodeRepository",
+      "joinColumn": "codeRepositoryId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Code Repository this pull request was created in.",
+      "title": "Code Repository",
+      "manyToOneRelationColumn": "codeRepositoryId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CodeAdmin"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": false,
+      "onDelete": "CASCADE",
+      "description": "Project this pull request belongs to.",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "CreateProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProjectAIAgentTask",
+          "CodeAdmin",
+          "CodeMember",
+          "CodeViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "aiAgentId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "aiRunId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "codeRepositoryId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "pullRequestId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "pullRequestNumber"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "pullRequestState"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "securityCaseId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Pull requests created by AI agents during task execution.",
+  "recordsInSentence": "AI agent task pull requests",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "aiRunId",
+    "carriedIncidentIds",
+    "carriedAlertIds",
+    "securityCaseId",
+    "aiAgent",
+    "aiAgentId",
+    "codeRepository",
+    "codeRepositoryId",
+    "title",
+    "description",
+    "pullRequestUrl",
+    "pullRequestId",
+    "pullRequestNumber",
+    "pullRequestState",
+    "ciStatus",
+    "ciStatusAt",
+    "nextSyncAt",
+    "runnerVerificationStatus",
+    "runnerVerificationSummary",
+    "mergeCommitSha",
+    "mergedAt",
+    "productionStatus",
+    "productionStatusAt",
+    "deployedAt",
+    "deployedVersion",
+    "deployedCommitSha",
+    "productionSummary",
+    "productionCheck",
+    "productionBaseline",
+    "headRefName",
+    "baseRefName",
+    "repoOrganizationName",
+    "repoName",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

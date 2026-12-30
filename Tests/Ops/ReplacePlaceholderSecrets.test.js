@@ -195,16 +195,22 @@ describe("the secrets it may set", () => {
   });
 
   test("uses the same rule as the server for what counts as shipped", () => {
-    const environmentConfig = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/EnvironmentConfig.ts"),
+    const setupConfig = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/setup.rs"),
       "utf8",
     );
 
-    expect(environmentConfig).toContain(
-      `export const ShippedSecretFallback: string = "${SHIPPED_FALLBACK}";`,
+    const normalized = setupConfig.replace(/\s+/g, " ");
+
+    expect(setupConfig).toContain("pub fn is_shipped_secret_value(");
+    expect(normalized).toContain(
+      `pub const SHIPPED_SECRET_FALLBACK: &str = "${SHIPPED_FALLBACK}";`,
     );
-    expect(environmentConfig).toContain(
-      `export const ShippedSecretPlaceholderMark: string = "${PLACEHOLDER_MARK}";`,
+    expect(normalized).toContain(
+      `pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "${PLACEHOLDER_MARK}";`,
+    );
+    expect(normalized).toContain(
+      "value.is_empty() || value == SHIPPED_SECRET_FALLBACK || value.contains(SHIPPED_SECRET_PLACEHOLDER_MARK)",
     );
   });
 
@@ -366,7 +372,7 @@ describe("replacePlaceholderSecrets", () => {
     const result = replacePlaceholderSecrets(TEMPLATE);
 
     expect(valueOf(TEMPLATE, "CLICKHOUSE_HOST")).toBe("clickhouse");
-    expect(valueOf(TEMPLATE, "VALKEY_HOST")).toBe("valkey");
+    expect(valueOf(TEMPLATE, "VALKEY_HOST")).toBe("");
 
     const clickhouse = valueOf(result.contents, "CLICKHOUSE_PASSWORD");
     const valkey = valueOf(result.contents, "VALKEY_PASSWORD");
@@ -1144,7 +1150,7 @@ describe("where it runs", () => {
     const exported = readSettings(run.contents);
     const rendered = renderCompose(
       ["docker-compose.yml"],
-      Object.fromEntries(exported),
+      Object.assign({ COMPOSE_PROFILES: "ha" }, Object.fromEntries(exported)),
     );
     const clickhousePassword = exported.get("CLICKHOUSE_PASSWORD");
     const valkeyPassword = exported.get("VALKEY_PASSWORD");

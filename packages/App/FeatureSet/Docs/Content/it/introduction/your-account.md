@@ -77,9 +77,11 @@ Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene quattro 
 3. Fai clic su **Aggiorna password**.
 :::
 
-Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi link di reimpostazione o di accesso già inviato smette di funzionare.
+Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi link di reimpostazione o di accesso già inviato smette di funzionare. Annulla anche una modifica del tuo indirizzo il cui link non è ancora stato aperto: se la modifica era tua, falla di nuovo.
 
 Ogni pagina che imposta una password chiede lo stesso: la registrazione, il link di reimpostazione di **Password dimenticata?**, questa pagina e **Imposta password** di un amministratore del server. Una password impostata prima di questa regola continua a funzionare finché non la cambi.
+
+Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova.
 
 ### Aggiungere una passkey
 
@@ -159,7 +161,7 @@ Alcune modifiche ti chiedono prima di confermare che sei tu, anche se hai già e
 - disattivi l'autenticazione a due fattori;
 - elimini il tuo account.
 
-La finestra **Conferma che sei tu** chiede la tua password e, finché l'autenticazione a due fattori è attiva, il tuo secondo passaggio: un codice dalla tua app di autenticazione, la tua chiave di sicurezza o uno dei tuoi codici di backup. Con una passkey, fai invece clic su **Usa una passkey**. Se accedi solo con il single sign-on, Google o Microsoft, fai clic su **Accedi di nuovo**: OneUptime fa sì che il tuo provider di identità ti chieda di accedere di nuovo, poi ti riporta alla pagina. A quel punto la modifica viene applicata. Se accedi solo con Vercel, che non può confermare che sei tu, scegli invece **Accedi in un altro modo** e accedi con un link che ti inviamo via email.
+La finestra **Conferma che sei tu** chiede la tua password e, finché l'autenticazione a due fattori è attiva, il tuo secondo passaggio: un codice dalla tua app di autenticazione, la tua chiave di sicurezza o uno dei tuoi codici di backup. Ogni codice di un'app di autenticazione funziona una sola volta: se hai appena effettuato l'accesso con uno, aspetta il prossimo. Con una passkey, fai invece clic su **Usa una passkey**. Se accedi solo con il single sign-on, Google o Microsoft, fai clic su **Accedi di nuovo**: OneUptime fa sì che il tuo provider di identità ti chieda di accedere di nuovo, poi ti riporta alla pagina. A quel punto la modifica viene applicata. Se accedi solo con Vercel, che non può confermare che sei tu, scegli invece **Accedi in un altro modo** e accedi con un link che ti inviamo via email.
 
 Dopo la conferma, non ti viene chiesto di nuovo per 10 minuti in quel browser. Cinque tentativi sbagliati disconnettono quel browser, ma non bloccano mai il tuo account: accedi di nuovo e riprova. OneUptime ti invia un'email quando succede, e ogni volta che un codice di backup conferma che sei tu.
 
@@ -229,8 +231,12 @@ Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuo
 OneUptime invia un'e-mail all'indirizzo che aveva il tuo account ogni volta che l'indirizzo cambia: quando apri il link inviato a un nuovo indirizzo, quando un amministratore del server lo cambia o quando lo cambia il provider di identità della tua organizzazione. Se la modifica l'hai fatta tu, non devi fare nulla. Altrimenti, qualcuno che poteva accedere al tuo account lo ha spostato su un proprio indirizzo: dal tuo vecchio indirizzo, contatta l'amministratore del tuo server o, su OneUptime Cloud, support@oneuptime.com, che possono ripristinarlo. L'e-mail mostra solo una parte del nuovo indirizzo e non contiene alcun link per annullare la modifica: un link del genere funzionerebbe per chiunque legga la tua vecchia casella di posta.
 :::
 
+:::details Ho ricevuto un'e-mail su un nuovo accesso
+Quando qualcuno accede con la sola password, da un dispositivo o da un paese da cui il tuo account non è stato usato di recente, OneUptime ti scrive quando, da dove e su quale dispositivo. Se sei stato tu, con un nuovo telefono o in viaggio, non devi fare nulla. Altrimenti, qualcun altro conosce la tua password: reimpostala con il pulsante nell'e-mail, che disconnette il tuo account da tutti i dispositivi. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi un secondo passaggio, così la sola password non apre più il tuo account. Un accesso che ha richiesto più della password, come un secondo passaggio, una passkey, un link ricevuto via e-mail o il single sign-on, non invia questa e-mail.
+:::
+
 :::details Ho perso la mia app di autenticazione
-Al secondo passaggio dell'accesso, scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci uno dei tuoi codici di backup. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi la nuova app. Senza codici di backup, chiedi a un amministratore della tua installazione di OneUptime di reimpostare l'autenticazione a due fattori del tuo account.
+Al secondo passaggio dell'accesso, scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci uno dei tuoi codici di backup. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi la nuova app. Senza codici di backup, chiedi a un amministratore della tua installazione di OneUptime di reimpostare l'autenticazione a due fattori del tuo account. Se sei l'unico, vedi [Far rientrare un amministratore principale](/docs/self-hosted/hardening#far-rientrare-un-amministratore-principale).
 :::
 
 :::details L'accesso mi chiede di aspettare prima di provare un altro codice

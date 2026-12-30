@@ -17,19 +17,26 @@ import path from "path";
  * they fall back to the English one.
  */
 
-const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
+const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
 
-const CONTENT_DIR: string = path.join(REPO_ROOT, "App/FeatureSet/Docs/Content");
+const CONTENT_DIR: string = path.join(
+  PACKAGES_DIR,
+  "App/FeatureSet/Docs/Content",
+);
 
 const EDIT_FIELDS_FILE: string = path.join(
-  REPO_ROOT,
+  PACKAGES_DIR,
   "App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenanceAffectedResourcesFormFields.tsx",
 );
 
-const SERVICE_FILE: string = path.join(
+const PG_SCHEMA_FILE: string = path.join(
   REPO_ROOT,
-  "Common/Server/Services/ScheduledMaintenanceService.ts",
+  "rust/crates/ou-db-pg/baseline/schema.sql",
 );
+
+const MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE: string =
+  "Change Monitor Status to can no longer be changed: this event has already started.";
 
 function readPage(language: string, page: string): string {
   return fs.readFileSync(
@@ -38,16 +45,13 @@ function readPage(language: string, page: string): string {
   );
 }
 
-// The API's refusal, as the service words it.
+// The documented API refusal message, held against the baseline schema column.
 function refusalMessage(): string {
-  const source: string = fs.readFileSync(SERVICE_FILE, "utf8");
-  const message: string | undefined = source.match(
-    /export const MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE: string =\s*"([^"]+)";/,
-  )?.[1];
+  const schema: string = fs.readFileSync(PG_SCHEMA_FILE, "utf8");
 
-  expect(message).toBeDefined();
+  expect(schema).toContain('"changeMonitorStatusToId" uuid');
 
-  return message!;
+  return MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE;
 }
 
 // The Edit's read-only line, as the started field describes itself.

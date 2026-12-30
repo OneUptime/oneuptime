@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse non risponde
 
-ClickHouse contiene log, metriche, trace e risultati dei monitor. Finché non risponde, nessuno di questi viene salvato. Le cause abituali: il suo container o pod si è fermato, il suo disco è pieno, oppure ha esaurito la memoria.
+ClickHouse contiene log, metriche, trace e risultati dei monitor. Finché non risponde, nessuno di questi viene salvato. I monitor di log, metriche e trace lo aspettano. Tutti gli altri monitor, gli incidenti e gli avvisi di reperibilità continuano. OneUptime si avvia anche senza, e lo usa non appena risponde. Le cause abituali: il suo container o pod si è fermato, il suo disco è pieno, oppure ha esaurito la memoria.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey non risponde
 
-Valkey contiene le code dei job in background e gli aggiornamenti in tempo reale. Finché non risponde, i job in background e gli aggiornamenti in tempo reale si fermano. Quando le code girano su un Valkey tutto loro (`VALKEY_QUEUE_HOST`, o `valkey.queue.enabled` nei valori Helm), il risultato dice **Valkey delle code**, e si fermano anche l'acquisizione della telemetria e gli aggiornamenti delle sonde. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
+Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano e nessuno può accedere, perché i tentativi non si possono contare. I monitor, gli avvisi di reperibilità e gli altri job in background continuano. OneUptime si avvia anche senza, e lo usa non appena risponde. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-L'ultimo comando risponde `PONG` quando Valkey funziona. Esegui `npm start` per riavviarlo. Con un tuo Valkey, controlla che `VALKEY_HOST` e `VALKEY_QUEUE_HOST` in `config.env` lo indichino, e che il server riesca a raggiungerlo.
+L'ultimo comando risponde `PONG` quando Valkey funziona. Esegui `npm start` per riavviarlo. Con un tuo Valkey, controlla che `VALKEY_HOST` in `config.env` lo indichi e che il server possa raggiungerlo.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Il pod `my-oneuptime-valkey-queue-0` esiste solo con `valkey.queue.enabled`. `OOMKilled` in `kubectl describe pod`: aumenta `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` per il Valkey delle code), poi esegui `helm upgrade`.
+`OOMKilled` in `kubectl describe pod`: aumenta `valkey.master.resources.limits.memory`, poi esegui `helm upgrade`.
 :::
 
 ## Stato di PostgreSQL
@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Aumenta la dimensione nei tuoi valori Helm ed esegui `helm upgrade`: il volume cresce sul posto quando la sua StorageClass consente l'espansione dei volumi. Ingrandisci il disco del tuo PostgreSQL dove gira, poi imposta `externalPostgres.volumeSize` sulla sua nuova dimensione.
+
+Uno storage come `local-path`, che usa k3s, `hostPath` o NFS non limita un volume alla sua dimensione: il `df` qui sopra mostra allora il disco che c'è sotto, con più spazio di quanto ne conti il risultato. Indica a OneUptime la dimensione di quel disco con `extraEnv` nei tuoi valori Helm, esegui `helm upgrade`, e impostala di nuovo quando ingrandisci il disco:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+Quando anche ClickHouse conserva i suoi dati su quel disco, il risultato **Disco ClickHouse** sorveglia il disco intero.
 :::
 
 ### Slot di replica PostgreSQL
@@ -406,7 +416,7 @@ Avvia la replica, o correggi il suo indirizzo, poi esegui `helm upgrade`. Per sm
 
 ### Impostazioni di sessione PostgreSQL
 
-OneUptime chiede a PostgreSQL `lock_timeout` e `jit=off` quando si connette. Un pooler di connessioni davanti a PostgreSQL, come un tuo PgBouncer, li ha scartati, quindi una query può attendere un lock all'infinito.
+Con `DATABASE_LOCK_TIMEOUT_MS` e `DATABASE_DISABLE_JIT` impostati, OneUptime chiede a PostgreSQL `lock_timeout` e `jit=off` quando si connette. Un pooler di connessioni davanti a PostgreSQL, come un tuo PgBouncer, li ha scartati, quindi una query può attendere un lock all'infinito.
 
 :::tabs
 @tab Docker Compose
@@ -442,7 +452,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Imposta `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, metti in `DATABASE_SSL_CA` la CA che ha firmato il certificato di PostgreSQL, a meno che non l'abbia firmato una CA pubblica, ed esegui `npm start`. Quando il certificato non supera la verifica, OneUptime non si connette, e il log dell'app dice perché:
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 Guarda cosa riceve l'app dai tuoi valori:
@@ -454,7 +464,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 Imposta `externalPostgres.ssl.verify: true`, con la CA che ha firmato il certificato di PostgreSQL in `externalPostgres.ssl.ca`, a meno che non l'abbia firmato una CA pubblica, ed esegui `helm upgrade`. Quando il certificato non supera la verifica, OneUptime non si connette, e l'app e il Job migrate scrivono nel log perché:
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 
@@ -462,7 +472,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Criterio di rimozione Valkey
 
-Valkey scarta chiavi per fare spazio quando il suo `maxmemory-policy` non è `noeviction`. Le code dei job in background e i loro lock risiedono in Valkey, quindi può scartare un job o un lock senza dire nulla.
+Valkey scarta chiavi per fare spazio quando il suo `maxmemory-policy` non è `noeviction`. I lock e i contatori di OneUptime risiedono in Valkey, quindi può scartare un lock o un contatore senza dire nulla.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +491,7 @@ Il Valkey del chart si avvia con `noeviction`: mantienilo se imposti `valkey.com
 
 ### Memoria Valkey
 
-Valkey è vicino al suo `maxmemory`, oppure non ne ha. Quando è pieno rifiuta le scritture: i job in background non possono essere messi in coda, e la telemetria viene rifiutata.
+Valkey è vicino al suo `maxmemory`, oppure non ne ha. Quando è pieno rifiuta le scritture: nessuno può accedere, e la telemetria viene rifiutata.
 
 Integrità di OneUptime giudica la sua memoria con un'unica regola nelle sue rilevazioni, in **Integrità > Capacità** e nelle sue email, e nelle notifiche di interruzione. Dal 70% di `maxmemory` merita un'occhiata: Capacità dice che è vicina al suo limite e invia un'email agli amministratori principali. Dall'85% è qualcosa da correggere: lì OneUptime rifiuta la telemetria (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: quando lo imposti più basso, è qualcosa da correggere già da quel valore), l'email di Capacità è contrassegnata come critica, e parte una notifica di interruzione. La notifica dice che è finita quando Valkey torna sotto il 70%. Anche un Valkey senza `maxmemory` merita un'occhiata: cresce finché il suo server esaurisce la memoria, e viene allora ucciso.
 
@@ -491,18 +501,18 @@ Integrità di OneUptime giudica la sua memoria con un'unica regola nelle sue ril
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Aumenta `VALKEY_MAX_MEMORY` in `config.env` (`2gb` se vuoto), poi esegui `npm start`. Se le code continuano a crescere, i worker sono in ritardo: vedi [Quando nessun server elabora le code](/docs/self-hosted/architecture#quando-nessun-server-elabora-le-code).
+Aumenta `VALKEY_MAX_MEMORY` in `config.env` (`2gb` se vuoto), poi esegui `npm start`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Aumenta `valkey.master.resources.limits.memory` (il `maxmemory` di Valkey ne è una quota), o imposta `valkey.maxmemory`. Per tenere le code separate dalla cache, imposta `valkey.queue.enabled: true`. Poi esegui `helm upgrade`.
+Aumenta `valkey.master.resources.limits.memory` (il `maxmemory` di Valkey ne è una quota), o imposta `valkey.maxmemory`. Poi esegui `helm upgrade`.
 :::
 
 ### Rimozioni di chiavi Valkey
 
-Valkey ha scartato chiavi per fare spazio, e con esse job in background, contatori dei limiti di frequenza o lock. Succede quando il criterio di rimozione non è `noeviction` e la memoria è piena. Sistema entrambi, come in [Criterio di rimozione Valkey](#criterio-di-rimozione-valkey) e [Memoria Valkey](#memoria-valkey).
+Valkey ha scartato chiavi per fare spazio, e con esse contatori dei limiti di frequenza, lock o dati in cache. Succede quando il criterio di rimozione non è `noeviction` e la memoria è piena. Sistema entrambi, come in [Criterio di rimozione Valkey](#criterio-di-rimozione-valkey) e [Memoria Valkey](#memoria-valkey).
 
 Valkey conta le chiavi che ha rimosso dal momento in cui si è avviato. Integrità di OneUptime ti dice quante ne ha rimosse negli ultimi 30 minuti, con il conteggio dall'avvio: ogni pochi minuti salva in Valkey una lettura dei contatori di Valkey, e le confronta. Mezz'ora dopo l'ultima rimozione la rilevazione scompare, e con lei la notifica di interruzione, senza riavviare Valkey. Senza una lettura precedente, un conteggio su un Valkey avviato da meno di un'ora conta come recente; uno su un Valkey in esecuzione da più tempo non viene riportato, perché OneUptime non può sapere quando è successo.
 
@@ -519,7 +529,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Connessioni rifiutate da Valkey
 
-Valkey ha rifiutato connessioni perché ha raggiunto `maxclients`. Conta ogni connessione dell'app, dei worker e delle sonde.
+Valkey ha rifiutato connessioni perché ha raggiunto `maxclients`. Conta ogni connessione dell'app e dei worker.
 
 Come per le chiavi rimosse, Integrità di OneUptime ti dice quante ne ha rifiutate negli ultimi 30 minuti, e la rilevazione scompare mezz'ora dopo l'ultima. Da 100 in quel periodo è qualcosa da correggere.
 
@@ -564,13 +574,9 @@ Volume pieno: aumenta `valkey.master.persistence.size`, poi esegui `helm upgrade
 
 ### Valkey riavviato
 
-Il Valkey che contiene le code di OneUptime si è riavviato nell'ultimo giorno: il suo container o pod è stato riavviato, ucciso per la sua memoria o spostato su un altro nodo, oppure il suo server si è riavviato. Per impostazione predefinita Valkey non conserva nulla su disco, quindi torna vuoto, e ogni job che vi attendeva va perso: le notifiche non ancora inviate, come le email, gli SMS e le chiamate per un incidente appena aperto, le esecuzioni dei flussi di lavoro, i tentativi in attesa del loro turno, e i risultati dei monitor e la telemetria non ancora elaborati. I job pianificati non vanno persi: ogni server OneUptime li aggiunge di nuovo quando Valkey torna.
+Valkey si è riavviato nell'ultimo giorno: il suo container o pod è stato riavviato, terminato per la memoria o spostato su un altro nodo, oppure il suo server è stato riavviato. Per impostazione predefinita Valkey non conserva nulla su disco, quindi torna vuoto. Nessun job in coda va perso, perché le code di OneUptime sono in PostgreSQL. Le cache, i contatori dei limiti di frequenza e i lock che Valkey conteneva, OneUptime li ricrea man mano: resta da capire perché si è riavviato.
 
-La rilevazione dice quando Valkey si è riavviato, per un giorno dopo. Quando Valkey conserva un file append-only, dice che i job in coda sono stati conservati. Quando Valkey perde ciò che conteneva mentre OneUptime è in esecuzione, OneUptime registra anche quali code contenevano job e quanti, e li nominano la rilevazione della telemetria persa e la scheda Interruzioni e telemetria persa.
-
-Con le code su un Valkey tutto loro (`VALKEY_QUEUE_HOST`, oppure `valkey.queue.enabled` su Kubernetes), ogni Valkey viene controllato con una propria rilevazione: `valkey-restarted` per il Valkey principale e `valkey-restarted-queue` per il Valkey delle code. Il Valkey principale allora non contiene job in coda, quindi quando torna vuoto la sua rilevazione dice invece cosa è andato perso: le notifiche push di cui OneUptime non aveva ancora verificato la consegna, i lock che impediscono a due server di fare lo stesso lavoro nello stesso momento, contatori come quello dei codici a due fattori errati, e le cache. OneUptime li ricrea man mano, quindi la correzione è scoprire perché si è riavviato. Il Valkey delle code conserva i suoi job solo con un proprio file append-only, come sotto.
-
-Conservare i job ha un costo: Valkey scrive ogni modifica su disco, in un file append-only sincronizzato ogni secondo, che occupa spazio su disco e aggiunge un po' di latenza su un disco lento. Su Kubernetes anche il suo limite di memoria viene impostato più basso, per lasciare spazio alla riscrittura del file.
+Valkey può conservare ciò che contiene dopo un riavvio, ma ha un costo: scrive ogni modifica su disco, in un file append-only sincronizzato ogni secondo, che occupa spazio su disco e aggiunge un po' di latenza su un disco lento. Su Kubernetes anche il suo limite di memoria è impostato più basso, per lasciare spazio alla riscrittura del file.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +586,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Per conservare i job in coda attraverso un riavvio, imposta `VALKEY_APPEND_ONLY=yes` in `config.env`, poi esegui `npm start`. Valkey si riavvia una volta per attivarlo, e quel riavvio non conserva ciò che conteneva.
-
-Per un Valkey delle code tuo (`VALKEY_QUEUE_HOST`), imposta invece `appendonly yes` nella sua configurazione: `VALKEY_APPEND_ONLY` vale solo per il Valkey eseguito da Docker Compose.
+Per conservare ciò che Valkey contiene dopo un riavvio, imposta `VALKEY_APPEND_ONLY=yes` in `config.env`, poi esegui `npm start`. Valkey si riavvia una volta per attivarlo, e quel riavvio non conserva ciò che conteneva.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Per conservare i job in coda attraverso un riavvio, esegui le code su un Valkey dedicato conservato su disco (`valkey.queue.enabled: true`), oppure imposta `valkey.master.persistence.enabled: true`, su un disco veloce, poi esegui `helm upgrade`. Kubernetes non permette a un aggiornamento di aggiungere un volume allo StatefulSet di Valkey, quindi prima elimina lo StatefulSet lasciando in esecuzione il suo pod: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Il Valkey delle code (`valkey.queue.enabled`) mantiene un file append-only a meno che `valkey.queue.master.persistence.enabled` sia `false`: impostalo a `true` ed esegui `helm upgrade`, dopo aver eliminato il suo StatefulSet allo stesso modo (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Per un Valkey delle code tuo (`externalValkey.queue`), imposta `appendonly yes` nella sua configurazione.
+Per conservare ciò che Valkey contiene dopo un riavvio, imposta `valkey.master.persistence.enabled: true`, su un disco veloce, poi esegui `helm upgrade`. Kubernetes non permette a un aggiornamento di aggiungere un volume allo StatefulSet di Valkey, quindi prima elimina lo StatefulSet lasciando in esecuzione il suo pod: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Stato di ClickHouse
@@ -743,7 +743,7 @@ helm test my-oneuptime --logs
 
 ### Telemetria rifiutata
 
-OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché il suo Valkey delle code usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria, e un tipo di telemetria di un progetto finché ne attendono più di `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batch. I monitor continuano a controllare in ogni caso.
+OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché Valkey usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria. Il buffer in cui la telemetria attende ClickHouse ha limiti propri: vedi [Buffer della telemetria quasi pieno](#buffer-della-telemetria-quasi-pieno). I monitor continuano a controllare in ogni caso.
 
 :::tabs
 @tab Docker Compose
@@ -752,14 +752,35 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-Per ogni progetto: dai più memoria a Valkey con `VALKEY_MAX_MEMORY` in `config.env`, poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` in `config.env`. Poi esegui `npm start`.
+Per ogni progetto: dai più memoria a Valkey con `VALKEY_MAX_MEMORY` in `config.env`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Poi esegui `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Per ogni progetto: aumenta `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` per un Valkey delle code separato), poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `telemetry.projectQueueLimit`. Poi esegui `helm upgrade`.
+Per ogni progetto: aumenta `valkey.master.resources.limits.memory`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Poi esegui `helm upgrade`.
+:::
+
+### Buffer della telemetria quasi pieno
+
+Ogni processo di OneUptime che riceve telemetria la tiene in un buffer sul proprio disco finché ClickHouse non la archivia. Quando ClickHouse archivia la telemetria più lentamente di quanto arrivi, il buffer si riempie: dall'85% il processo rifiuta la telemetria di ogni progetto finché il buffer non scende di nuovo sotto il 68%, e da metà pieno rifiuta la telemetria di un progetto che occupa metà del buffer o più. Ai mittenti viene detto di riprovare più tardi. I monitor continuano a controllare in ogni caso.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Risolvi prima ciò che rallenta ClickHouse: [Contropressione inserimenti ClickHouse](#contropressione-inserimenti-clickhouse) e [Disco ClickHouse](#disco-clickhouse) spiegano come. Per un progetto che occupa la maggior parte del buffer: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Per consentire al buffer di contenere di più mentre ClickHouse recupera, aumenta `TELEMETRY_FANIN_MAX_PENDING_BYTES` in `config.env`: il buffer può crescere fino a quattro volte tanto sul disco. Poi esegui `npm start`.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Risolvi prima ciò che rallenta ClickHouse: [Contropressione inserimenti ClickHouse](#contropressione-inserimenti-clickhouse) e [Disco ClickHouse](#disco-clickhouse) spiegano come. Per un progetto che occupa la maggior parte del buffer: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Ogni pod dell'app ha il proprio buffer: per consentirgli di contenere di più mentre ClickHouse recupera, aumenta `app.telemetryFanInMaxPendingBytes`; il buffer può crescere fino a quattro volte tanto sul disco del pod. Poi esegui `helm upgrade`.
 :::
 
 ### Orologi non allineati
@@ -780,7 +801,7 @@ I pod usano l'orologio del loro nodo. Confronta quello dell'app e di ogni archiv
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -806,40 +827,44 @@ Aumenta `probes.<name>.monitorFetchLimit` (ad esempio a `50`) e abbassa `probes.
 
 La sonda non può inviare ping ICMP nativi, quindi i monitor ping ripiegano su un'alternativa o falliscono. Una sonda ha bisogno della capability `NET_RAW`, o di un `net.ipv4.ping_group_range` che includa il suo utente.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-Le sonde di OneUptime `probe-1` e `probe-2` ricevono `NET_RAW`. Una sonda che esegui tu: aggiungi `--cap-add NET_RAW` al suo `docker run`, o `cap_add: [NET_RAW]` al suo servizio Compose.
+Le sonde di OneUptime `probe-1` e `probe-2` ricevono `NET_RAW`. Se il rilievo nomina `no-new-privileges`, i tuoi file Compose sono più vecchi dell'immagine della sonda: esegui `npm run update`, che porta entrambi alla stessa release. Una sonda che esegui tu: aggiungi `--cap-add NET_RAW` al suo `docker run`, o `cap_add: [NET_RAW]` al suo servizio Compose.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Il chart dà `NET_RAW` alle sue sonde. Un livello o una policy di Pod Security admission che lo rimuove impedisce ai ping di funzionare: consentilo per i pod della sonda, o imposta il sysctl `net.ipv4.ping_group_range` su `0 2147483647` nel security context dei loro pod.
+Il chart dà `NET_RAW` alle sue sonde e imposta il sysctl `net.ipv4.ping_group_range` su `0 2147483647` per i loro pod, così fanno ping anche dove una policy toglie la capability. Se una sonda ancora non riesce a fare ping, aggiungi quel sysctl a `probes.<name>.podSecurityContext.sysctls` nei tuoi valori Helm: una lista impostata lì sostituisce quella del chart.
 :::
 
 ### Browser sintetico della sonda
 
-La sonda non riesce a eseguire in modo affidabile i controlli sintetici nel browser: Chromium manca, o `/dev/shm` è troppo piccolo per lui.
+La sonda non può eseguire controlli sintetici nel browser, perché nessun `browser-runner` le risponde. I browser girano in un secondo container accanto alla sonda. Il risultato dice cosa ha trovato la sonda, e un monitor sintetico che nessun'altra sonda controlla non viene controllato finché non risponde.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-L'immagine della sonda di OneUptime include Chromium. Dai alla sonda almeno 512 MiB di memoria condivisa: `GLOBAL_PROBE_1_SHM_SIZE` (o `GLOBAL_PROBE_2_SHM_SIZE`) in `config.env`, `512m` se vuoto. Poi esegui `npm start`.
+`npm start` avvia `browser-runner` accanto a `probe-1`: eseguilo quando l'elenco non ne ha. Quando il suo log dice che la porta 4100 è in uso, imposta `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` su una porta libera, poi esegui `npm start`. Una sonda che esegui tu, o `probe-2`, ne richiede uno proprio: vedi [Eseguire i monitor sintetici](/docs/probe/custom-probe#eseguire-i-monitor-sintetici).
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-Il chart monta un `/dev/shm` in memoria della dimensione di `probes.<name>.syntheticMonitorSharedMemorySizeLimit`, `512Mi` se vuoto: aumentalo se i controlli esauriscono la memoria condivisa, poi esegui `helm upgrade`. Usa l'immagine della sonda fornita da OneUptime, che include Chromium.
+Il chart esegue `browser-runner` nel pod di ogni sonda. Quando il pod non ha quel container, `probes.<name>.browserRunner.enabled` è `false` nei tuoi valori Helm: impostalo su `true`, poi esegui `helm upgrade`. Una sonda che esegui tu ne richiede uno proprio: vedi [Eseguire i monitor sintetici](/docs/probe/custom-probe#eseguire-i-monitor-sintetici).
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### Stato repliche della sonda
 
@@ -870,7 +895,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Imposta questi valori nei tuoi valori Helm, poi esegui `helm upgrade`:
 
-- Controlli sintetici in attesa: aumenta `probes.<name>.syntheticMonitorMaxConcurrency`, e di conseguenza `probes.<name>.resources.limits.memory`, circa 1,5 GiB per ciascuno. La sonda ne esegue contemporaneamente quanti ne entrano nel suo limite di memoria, fino a 4: finché il limite la costringe a meno, aumenta il limite.
+- Controlli sintetici in attesa: aumenta `probes.<name>.syntheticMonitorMaxConcurrency`, e di conseguenza `probes.<name>.browserRunner.resources.limits.memory`, circa 1,5 GiB per ciascuno. La sonda ne esegue contemporaneamente quanti ne entrano nel suo limite di memoria, fino a 4: finché il limite la costringe a meno, aumenta il limite.
 - Interrogazioni dei dispositivi in attesa: aumenta `probes.<name>.networkDevicePollConcurrency`.
 - CPU insufficiente: aumenta `probes.<name>.resources.requests.cpu`, e con esso il suo limite di CPU se ne ha uno.
 :::
@@ -895,7 +920,7 @@ I pod di una sonda usano l'orologio del loro nodo. Confronta quello della sonda 
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Attiva la sincronizzazione dell'ora sul nodo il cui orologio è sfasato.
@@ -1016,7 +1041,7 @@ Il gateway di OneUptime inoltra i WebSocket. Dietro un tuo ingress controller, a
 - **HTTPS.** Un proxy che termina TLS deve inviare `X-Forwarded-Proto: https`, altrimenti OneUptime scrive link `http://` e non mantiene i cookie di accesso su HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
 - **WebSocket.** Gli aggiornamenti in tempo reale aprono un WebSocket su `/realtime/`. Senza, le pagine ripiegano sul long polling, che è più lento e richiede che le richieste di ogni pagina raggiungano lo stesso server App. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` e `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, in **Network**.
 - **Richieste da 50 MB.** OneUptime accetta richieste fino a 50 MB: allegati, screenshot delle sonde, lotti di telemetria. Nginx rifiuta più di 1 MB se non indicato diversamente: `client_max_body_size 50M;`. ingress-nginx: l'annotazione `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP su gRPC.** Nulla da cambiare a meno che degli exporter non inviino OTLP su gRPC a questo indirizzo. Allora il proxy deve parlare HTTP/2 e passare `/opentelemetry.proto.collector.` alla porta 4317, come mostra [Attraverso il tuo proxy](/docs/installation/docker-compose#attraverso-il-tuo-proxy).
+- **OTLP su gRPC.** Nulla da cambiare a meno che degli exporter non inviino OTLP su gRPC a questo indirizzo. Allora il proxy deve parlare HTTP/2 ed essere configurato come spiega [Attraverso il tuo proxy](/docs/installation/docker-compose#attraverso-il-tuo-proxy).
 
 OneUptime riconosce il proxy dalle sue risposte: le sue intestazioni `Server` e `Via`, e le sue pagine di errore. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare e i load balancer di AWS e di Google Cloud ricevono ciascuno la propria riga; qualsiasi altro riceve le righe di quelli più comuni. Il controllo invia circa 55 MB attraverso il proxy, di cui OneUptime non conserva nulla. Un `HOST` del server stesso, come `localhost`, non viene controllato.
 
@@ -1055,6 +1080,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 Punta il record DNS del dominio al load balancer del cluster, e lascia che Let's Encrypt raggiunga le porte 80 e 443. Con cert-manager, `kubectl describe certificate` dice perché non si è rinnovato.
 :::
+
+### Certificati dei domini personalizzati
+
+OneUptime non riesce a rinnovare i certificati dei domini personalizzati di alcuni progetti, per una causa su questo server: la porta 80 è chiusa a internet, il server non raggiunge Let's Encrypt, o il suo account Let's Encrypt ha raggiunto un limite. Il riscontro compare quando i rinnovi falliscono da un giorno e a un certificato restano meno di tre settimane, così c'è tempo prima che i browser rifiutino il dominio. Un dominio che fallisce per una causa propria, come il suo record DNS, non viene contato: ricevono invece un'email i proprietari del suo progetto.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Apri la porta 80 verso internet, nel firewall del server e presso il tuo provider cloud, e fai in modo che arrivi a OneUptime: un proxy davanti deve lasciar passare `/.well-known/acme-challenge/`. Lascia che il server raggiunga `acme-v02.api.letsencrypt.org` in HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Lascia che Let's Encrypt raggiunga la porta 80 del load balancer del cluster, e fai in modo che un proxy davanti a OneUptime lasci passare `/.well-known/acme-challenge/`. Lascia che i pod di OneUptime raggiungano `acme-v02.api.letsencrypt.org` in HTTPS.
+:::
+
+Non c'è nulla da riavviare: OneUptime riprova da sé, al massimo sei ore dopo l'ultimo tentativo. **Rete e domini** conta i domini personalizzati che ancora non si rinnovano, per motivo.
 
 ### Verifica certificati TLS
 
@@ -1191,11 +1237,11 @@ Per vedere se OneUptime raggiunge il servizio, interrogalo dal server di OneUpti
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 
@@ -1232,7 +1278,7 @@ Poi esegui `helm upgrade`.
 
 ### Le notifiche di interruzione non raggiungono nessuno
 
-Quando l'email di questo server smette di funzionare, OneUptime non può avvisare gli amministratori principali via email. Li avvisa con una notifica push, su ogni dispositivo con cui hanno effettuato l'accesso all'app OneUptime, o via SMS, al numero indicato nella scheda **Notifiche di interruzione** in **Impostazioni > Notifiche > E-mail** nell'Admin Dashboard. Il risultato dice che nessuna delle due raggiungerebbe qualcuno: nessun amministratore principale ha un dispositivo raggiunto dalle notifiche push, e non c'è alcun numero a cui inviare SMS. Accedi all'app OneUptime come amministratore principale, o indica in quella scheda un numero a cui inviare SMS, che passano per le impostazioni SMS del server stesso. Poi seleziona **Invia prova** lì: dice cosa ha fatto ciascuna via. Vedi [Essere avvisati quando l'email o le sonde si fermano](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano).
+Quando l'email di questo server smette di funzionare, OneUptime non può avvisare gli amministratori principali via email. Li avvisa con una notifica push, su ogni dispositivo con cui hanno effettuato l'accesso all'app OneUptime, o via SMS, al numero indicato nella scheda **Notifiche di interruzione** in **Integrità di OneUptime** nell'Admin Dashboard. Il risultato dice che nessuna delle due raggiungerebbe qualcuno: nessun amministratore principale ha un dispositivo raggiunto dalle notifiche push, e non c'è alcun numero a cui inviare SMS. Accedi all'app OneUptime come amministratore principale, o indica in quella scheda un numero a cui inviare SMS, che passano per le impostazioni SMS del server stesso. Poi seleziona **Invia prova** lì: dice cosa ha fatto ciascuna via. Vedi [Essere avvisati quando l'email o le sonde si fermano](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano).
 
 :::tabs
 @tab Docker Compose

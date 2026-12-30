@@ -69,8 +69,8 @@ const SecurityPlaybooksPage: FunctionComponent<
   const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
 
   /*
-   * Enable and Disable in Bulk Actions: a disabled playbook stops running on
-   * its own, and can still be run by hand from a case.
+   * Enable and Disable in Bulk Actions: a disabled playbook runs neither by
+   * itself nor by hand.
    */
   const {
     bulkActions: switchBulkActions,

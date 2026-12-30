@@ -25,7 +25,7 @@ flowchart TB
     ack["Sie bestätigen"] -.->|"stoppt den Rest"| third
 ```
 
-Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
+Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Alarmierung und Anrufe → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
 
 ### Was ein Anruf sagt
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sagt der Anruf „That key does nothing.“ und fragt erneut nach einer Taste. Das geschieht höchstens zweimal, so oft, wie er die Tasten nennt, wenn Sie keine drücken; danach beendet eine falsche Taste den Anruf, und der Alarm bleibt unbestätigt. Die Tasten 1 und 2 funktionieren wie bisher.
+Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sagt der Anruf „That key does nothing.“ und fragt erneut nach einer Taste. Das geschieht höchstens zweimal, so oft, wie er die Tasten nennt, wenn Sie keine drücken; danach beendet eine falsche Taste den Anruf, und der Alarm bleibt unbestätigt. Die Tasten 1 und 2 funktionieren wie bisher. Ein Anruf über Ihr eigenes [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) bietet auch die 3 an, die das behebt, worum es in der Alarmierung geht.
 
 Der Anruf nennt Ihr Projekt. Ein Anruf, der zu keinem Projekt gehört, etwa ein Verifizierungscode, nennt OneUptime oder den Namen, unter dem Ihre selbst gehostete Installation läuft. Ein Titel mit mehr als etwa 100 Zeichen wird nach einem ganzen Wort gekürzt, und OneUptime bewahrt den vollständigen Titel. Die Buchstaben einer Nummer wie `INC-42` werden einzeln gesprochen, damit die Stimme sie nie als Wort liest.
 
@@ -72,7 +72,7 @@ Klicken Sie auf den Zeitpunkt eines Schritts, etwa **Sofort**, und wählen Sie e
 Klicken Sie auf **Änderungen speichern**, das erscheint, sobald sich etwas geändert hat. Das schreibt dieselben Regeln in jede Karte jedes Tabs: die Regeln, die Sie jeder Karte von Hand hinzufügen würden.
 :::
 
-**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie.
+**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie. Unter **Schweregrad** wählen Sie, welche davon Sie testen: die für Vorfälle, Vorfallsepisoden, Warnungen oder Warnungsepisoden eines Schweregrads.
 
 Kann Ihr Server gerade keine E-Mails, SMS oder Telefonanrufe senden, ist ein Schritt dieser Art mit **Wird gerade nicht gesendet** markiert, und die Seite sagt einmal, wer es einrichten kann.
 
@@ -97,7 +97,7 @@ Ein Schweregrad, den Ihr Projekt archiviert hat, steht nach den anderen, markier
 
 ## Die Regeln, mit denen Sie starten
 
-Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS. Hat Ihr Projekt einen Standardablauf, folgt eine Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
+Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS. Ein Schweregrad, den Sie bewusst ausgeschaltet haben, bleibt aus. Hat Ihr Projekt einen Standardablauf, folgt eine Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
 
 Das ist ein sicherer Start und meist zu viel. Kürzen Sie es auf das, was jeder Schweregrad verdient:
 
@@ -167,7 +167,7 @@ Ein Schweregrad, den Ihr Projekt später hinzufügt, erhält innerhalb weniger M
 Ein Alarm, der trotzdem keine Regel findet, geht dennoch an Ihre verifizierten Methoden, und Sie erhalten darüber eine E-Mail; siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
 
 :::details Einen Schweregrad bewusst ausschalten
-Die API kann eine Opt-out-Regel speichern, mit gesetztem `isOptOut` und ohne Methode: Sie werden dann für diese Art von Alarm und diesen Schweregrad gar nicht alarmiert, und nichts springt ein. Die Zeile zeigt **Stummgeschaltet – Benachrichtigungen für diese Regel sind aus**, und sie zu löschen schaltet die Alarme wieder ein. Auch ein später hinzugefügter Schweregrad bleibt stumm, wenn jede Regel, die Sie auf diesem Tab haben, eine Opt-out-Regel ist.
+Die API kann eine Opt-out-Regel speichern, mit gesetztem `isOptOut` und ohne Methode: Sie werden dann für diese Art von Alarm und diesen Schweregrad gar nicht alarmiert, und nichts springt ein. Die Zeile zeigt **Stummgeschaltet – Benachrichtigungen für diese Regel sind aus**, und sie zu löschen schaltet die Alarme wieder ein. Solange sie besteht, erhält eine Methode, die Sie später verifizieren, dort keine Regel. Auch ein später hinzugefügter Schweregrad bleibt stumm, wenn jede Regel, die Sie auf diesem Tab haben, eine Opt-out-Regel ist.
 :::
 
 :::details Den Rückfall für ein ganzes Projekt ausschalten

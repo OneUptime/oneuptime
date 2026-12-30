@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69679,
-    "untranslated": 7307
+    "keys": 70193,
+    "untranslated": 7317
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -583,7 +583,6 @@
     "p99 (ms)",
     "passkey",
     "payments, search, platform-*",
-    "per GB",
     "persistent volume claim",
     "pod",
     "pool",

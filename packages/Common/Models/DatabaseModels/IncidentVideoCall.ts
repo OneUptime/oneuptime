@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -32,7 +30,6 @@ import {
   VideoCallTranscriptSource,
   VideoCallTranscriptUnavailableReason,
 } from "../../Types/VideoCall/VideoCallTranscript";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -99,9 +96,6 @@ const deletePermissions: Array<Permission> = [
 })
 @CrudApiEndpoint(new Route("/incident-video-call"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentVideoCall",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -116,7 +110,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "Video calls for an incident: a Zoom, Google Meet or Microsoft Teams meeting, a Slack huddle, or a meeting link.",
 })
-@Index(["incidentId", "createdAt"])
 /*
  * The calls whose transcript was read through an account's sign-in, found
  * when that account removes OneUptime (Zoom's app_deauthorized), and the
@@ -124,12 +117,6 @@ const deletePermissions: Array<Permission> = [
  * Workers job reads every minute. Partial: each holds only the calls that
  * have the value, a few of all of them.
  */
-@Index(["transcriptSignInAccountId"], {
-  where: '"transcriptSignInAccountId" IS NOT NULL',
-})
-@Index(["transcriptSignInRemovedAt"], {
-  where: '"transcriptSignInRemovedAt" IS NOT NULL',
-})
 export default class IncidentVideoCall extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -143,18 +130,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -162,7 +137,6 @@ export default class IncidentVideoCall extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -170,11 +144,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -190,18 +159,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Incident",
     description: "Relation to the incident this call is for.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -215,11 +172,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Incident ID",
     description: "ID of the incident this call is for.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -238,11 +190,6 @@ export default class IncidentVideoCall extends BaseModel {
       "Where the call is held: Zoom, GoogleMeet, MicrosoftTeams, SlackHuddle, or CustomLink for a link a person provided. Taken from the connection when one is given.",
     example: "Zoom",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: VideoCallProvider = undefined;
 
   @ColumnAccessControl({
@@ -258,18 +205,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The connection that started this call, when it was started with one.",
   })
-  @ManyToOne(
-    () => {
-      return VideoCallConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "videoCallConnectionId" })
   public videoCallConnection?: VideoCallConnection = undefined;
 
   @ColumnAccessControl({
@@ -277,7 +212,6 @@ export default class IncidentVideoCall extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -285,11 +219,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "ID of the Zoom, Google Meet, Microsoft Teams or meeting link connection to start the call with. Leave it out to add a link of your own, or to start the huddle of the incident's Slack channel.",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public videoCallConnectionId?: ObjectID = undefined;
 
@@ -306,11 +235,6 @@ export default class IncidentVideoCall extends BaseModel {
       "What the call is called. A meeting a provider creates is named for the incident.",
     example: "INC-42: Checkout API is down",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl({
@@ -325,10 +249,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The link responders open to join the call. Set by OneUptime for a call started with a connection or a Slack huddle; required, as an https link, when you add a link of your own.",
     example: "https://us02web.zoom.us/j/85746065432?pwd=abc",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public joinUrl?: string = undefined;
 
@@ -346,11 +266,6 @@ export default class IncidentVideoCall extends BaseModel {
       "The provider's own id for the meeting: a Zoom meeting id, a Google Meet space name, a Microsoft Teams online meeting id or a Slack channel id.",
     example: "85746065432",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public externalMeetingId?: string = undefined;
 
   @ColumnAccessControl({
@@ -366,11 +281,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The calendar event the meeting belongs to: a Microsoft Teams meeting OneUptime put on its organizer's calendar, as it does while Record and transcribe incident calls is on, so that it can read the meeting's transcript. Empty for every other call.",
     example: "AAMkAGI2THVSAAA=",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public externalCalendarEventId?: string = undefined;
 
@@ -388,18 +298,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The Slack or Microsoft Teams notification rule that started this call, when a rule started it.",
   })
-  @ManyToOne(
-    () => {
-      return WorkspaceNotificationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workspaceNotificationRuleId" })
   public workspaceNotificationRule?: WorkspaceNotificationRule = undefined;
 
   @ColumnAccessControl({
@@ -415,11 +313,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "ID of the Slack or Microsoft Teams notification rule that started this call.",
     example: "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public workspaceNotificationRuleId?: ObjectID = undefined;
 
@@ -438,10 +331,6 @@ export default class IncidentVideoCall extends BaseModel {
     example:
       "00:12:03\tPriya Shah\tThe pool maxes at 50 and we just went to 100 workers.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public transcript?: string = undefined;
 
   @ColumnAccessControl({
@@ -458,11 +347,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "Where the transcript came from: Provider when OneUptime read it from Zoom or Google Meet, Upload when a person added it.",
     example: "Provider",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public transcriptSource?: VideoCallTranscriptSource = undefined;
 
@@ -485,10 +369,6 @@ export default class IncidentVideoCall extends BaseModel {
       durationInSeconds: 3120,
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public transcriptInfo?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -502,10 +382,6 @@ export default class IncidentVideoCall extends BaseModel {
     computed: true,
     title: "Transcript Added At",
     description: "When the transcript was added to the call.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public transcriptAddedAt?: Date = undefined;
 
@@ -523,17 +399,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The person who added the transcript, or had OneUptime read it from the provider. Empty when an API key added it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "transcriptAddedByUserId" })
   public transcriptAddedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -549,11 +414,6 @@ export default class IncidentVideoCall extends BaseModel {
     description: "ID of the person who added the transcript.",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public transcriptAddedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -568,10 +428,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Call Summary",
     description:
       "What OneUptime AI read in the transcript: the root cause the call points at (a suggestion, or that the call did not discuss it enough), what was found, tried, decided and left to do, and open questions - each with the transcript lines it rests on.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public callSummary?: JSONObject = undefined;
 
@@ -590,11 +446,6 @@ export default class IncidentVideoCall extends BaseModel {
       "Where OneUptime AI's reading of the transcript stands: Pending while it reads, Ready, Failed (Call Summary Status Message says why), or Skipped when AI is off for the project.",
     example: "Ready",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public callSummaryStatus?: CallSummaryStatus = undefined;
 
   @ColumnAccessControl({
@@ -610,11 +461,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "Why OneUptime AI did not read the transcript, or could not finish reading it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public callSummaryStatusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -629,10 +475,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Call Summary Updated At",
     description:
       "When the Call Summary Status last changed: when OneUptime AI started reading the transcript, or finished.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public callSummaryUpdatedAt?: Date = undefined;
 
@@ -651,11 +493,6 @@ export default class IncidentVideoCall extends BaseModel {
       "What a person did with the root cause OneUptime AI suggested from the call: Suggested while it waits, Accepted once used as the incident's root cause, Dismissed. Empty when nothing was suggested.",
     example: "Suggested",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public rootCauseSuggestionStatus?: RootCauseSuggestionStatus = undefined;
 
   @ColumnAccessControl({
@@ -670,10 +507,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Root Cause Suggestion Reviewed At",
     description:
       "When a person accepted or dismissed the root cause suggested from the call.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public rootCauseSuggestionReviewedAt?: Date = undefined;
 
@@ -691,17 +524,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The person who accepted or dismissed the root cause suggested from the call.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "rootCauseSuggestionReviewedByUserId" })
   public rootCauseSuggestionReviewedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -717,11 +539,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "ID of the person who accepted or dismissed the root cause suggested from the call.",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rootCauseSuggestionReviewedByUserId?: ObjectID = undefined;
 
@@ -740,11 +557,6 @@ export default class IncidentVideoCall extends BaseModel {
       "Whether OneUptime gets the call's transcript from Zoom, Google Meet or Microsoft Teams by itself, as it does for the calls it starts while Record and transcribe incident calls is on: Waiting while it asks the provider (again at Transcript Fetch Next Attempt At), Stopped once it no longer asks, or when the provider could not be set up to record the call (Transcript Fetch Reason says why). Empty for a call it does not ask about, and once it has the transcript.",
     example: "Waiting",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public transcriptFetchStatus?: CallTranscriptFetchStatus = undefined;
 
   @ColumnAccessControl({
@@ -761,11 +573,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "Why the provider had no transcript to give when OneUptime last asked: NotReady (still preparing it), NotTranscribed (nothing recorded or transcribed yet), NoMeeting, Expired, PermissionMissing, ConnectionProblem or NotSupported. Empty when the provider did not answer.",
     example: "NotReady",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public transcriptFetchReason?: VideoCallTranscriptUnavailableReason =
     undefined;
@@ -784,10 +591,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "When OneUptime last asked the provider for the call's transcript.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public transcriptFetchCheckedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -796,7 +599,6 @@ export default class IncidentVideoCall extends BaseModel {
     update: [],
   })
   // The Workers job finds the calls it is due to ask about by it.
-  @Index()
   @TableColumn({
     volatile: true,
     required: false,
@@ -805,10 +607,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Transcript Fetch Next Attempt At",
     description:
       "When OneUptime next asks the provider for the call's transcript, while the Transcript Fetch Status is Waiting.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public transcriptFetchNextAttemptAt?: Date = undefined;
 
@@ -830,10 +628,6 @@ export default class IncidentVideoCall extends BaseModel {
     title: "Call Summary Posts",
     description:
       "Where OneUptime posted what OneUptime AI read in the call's transcripts: each reading's item in the incident's feed, and its messages in the incident's Slack, Microsoft Teams and Mattermost channels. Removing the transcript deletes them too. Written and read only by OneUptime.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public callSummaryPosts?: JSONObject = undefined;
 
@@ -860,11 +654,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "The provider's id of the account (a Zoom user ID) whose sign-in OneUptime read the call's transcript through, when it read one from Zoom, Google Meet or Microsoft Teams with a connection made by signing in. When that account removes OneUptime, what was read through it is deleted. Written and read only by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public transcriptSignInAccountId?: string = undefined;
 
   /*
@@ -887,10 +676,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "When the account whose sign-in OneUptime read the call's transcript through removed OneUptime at the provider. OneUptime then deletes what it read through that sign-in - the transcript, and what OneUptime AI read in it - within minutes, and clears this. Written and read only by OneUptime.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public transcriptSignInRemovedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -906,17 +691,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -930,11 +704,6 @@ export default class IncidentVideoCall extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

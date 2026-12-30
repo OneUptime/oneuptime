@@ -27,7 +27,7 @@
 | `with the same name already exists` | 改用同类其他记录都没有的名称，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
 | 域名或主机名的 `already exists` | 改用其他记录都没有的值，或导入占用该值的记录：参阅[其他记录已在使用的域名和标识符](#其他记录已在使用的域名和标识符) |
 | `Cannot import non-existent remote object` | 检查 ID 和密钥的权限：参阅[导入资源](/docs/terraform/importing-resources#故障排除) |
-| `Provider produced inconsistent result after apply` | 升级提供程序：参阅[apply 之后结果不一致](#apply-之后结果不一致) |
+| `Provider produced inconsistent result after apply` | 升级提供程序，或按 OneUptime 保存的写法填写该值：参阅[apply 之后结果不一致](#apply-之后结果不一致) |
 | 计划创建了一个你没有添加的资源 | 密钥已无法读取它，OneUptime 回答了 `404`：先恢复密钥的读取权限，再用 `terraform import` 导入该资源：参阅[资源离开 state，下一次 apply 又创建了它](#资源离开-state下一次-apply-又创建了它) |
 | apply 之后 `priority` 或 `order` 发生变化 | 为每一项分配一个其他项都没有的编号：参阅[会移动的优先级或顺序](#会移动的优先级或顺序) |
 | `Invalid Configuration for Read-Only Attribute` | 从配置中删除该属性：参阅[只读属性](#只读属性) |
@@ -134,10 +134,27 @@ Terraform 会并行执行同一次 apply 中的更改，因此如果创建或重
 
 `Provider produced inconsistent result after apply` 表示提供程序返回的值与它计划的不同。旧版提供程序会在服务器计算出的值上出现这种情况：服务器在 `monitor_steps` 中添加的默认值、服务器以另一种格式写入的时间戳、像 `probe_version` 这样被包装的值，以及服务器持续更新的属性，例如传入请求监视器最后一次收到心跳的时间。它们还会在 API 以文本形式发送小数时把它读成 null，所以状态页条形颜色规则的每次 apply 都会在 `uptime_percent_greater_than_or_equal_to` 上失败。当前的提供程序能处理所有这些情况：时间戳按时间点比较，标签列表是集合，数字按你写的样子读回，你没有设置的属性会保留计划值，直到下一次刷新读取服务器的值。
 
+OneUptime 还会以自己的写法保存某些值，例如在链接的主机名后加上 `/`。旧版提供程序也把它当成另一个值。当前的提供程序会在 state 中按你的配置所写的样子保留这样的值，只有当 OneUptime 中的值变成另一个时才计划更改。
+
 :::steps
 1. 升级提供程序：在提供程序要求中保留 `version = "{{TERRAFORM_PROVIDER_VERSION}}"`，然后运行 `terraform init -upgrade`。
 2. 再次应用。失败的 apply 标记为 tainted 的资源会被替换一次，之后的计划就是空的。如果想保留资源原样，请先按地址取消标记：`terraform untaint oneuptime_status_page_history_chart_bar_color.operational`。
 :::
+
+如果暂时无法升级，请按 OneUptime 保存的写法填写该值。错误会在 `but now` 之后显示它：
+
+| 资源 | 属性 | 原来的写法 | 改写为 |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+其他所有链接和电子邮件地址也以同样的方式保存。
 
 如果当前的提供程序仍然这样失败，请在 [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues) 报告，并附上提供程序版本、资源类型、会失败的最小 `resource` 块，以及完整的错误。错误中会指出值发生变化的属性，这是最有用的信息。
 

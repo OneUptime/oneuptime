@@ -201,7 +201,7 @@ flowchart TB
 | 웹사이트, API, Ping, IP, 포트, SSL 인증서, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API만 | `requestHeaders`, `requestType`, `requestBody` |
 | 웹사이트와 API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`(클라이언트 인증서, 키, 암호를 함께) |
-| 포트, NTP | `monitorDestinationPort` |
+| 포트, NTP | `monitorDestinationPort` (포트 모니터의 포트와 그 LDAP 검사를 함께) |
 | 합성 모니터, 사용자 지정 JavaScript 코드 | `customCode` |
 | 합성 모니터 | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`(DNS 서버와 포트를 함께), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | 로그, 보안 이벤트, 트레이스, AI / LLM, 메트릭, 예외, 프로필 | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor`(모니터의 전체 구성) |
 | 프로브 상태 | `probeStatusMonitor.probeIds` |
 
-인프라 모니터(Kubernetes, Docker 컨테이너, 호스트, Podman 컨테이너, Proxmox, Docker Swarm, Ceph, 스토리지 어레이, IoT 디바이스)는 리소스 선택기, 필터(호스트 제외), 메트릭 쿼리, 쿼리 시간 범위를 보호할 수 있습니다. 그 이름은 해당 유형의 템플릿에 있는 **템플릿 동기화 설정**에 나열됩니다.
+인프라 모니터(Kubernetes, Docker 컨테이너, 호스트, Podman 컨테이너, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, 스토리지 어레이, IoT 디바이스)는 리소스 선택기, 필터(호스트 제외), 메트릭 쿼리, 쿼리 시간 범위를 보호할 수 있습니다. 그 이름은 해당 유형의 템플릿에 있는 **템플릿 동기화 설정**에 나열됩니다.
 :::
 
 ## 문제 해결

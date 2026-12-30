@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 آن‌ها را در `config.env` تنظیم کنید، سپس `npm start` را اجرا کنید. هر سرویس سوئیچ خودش را دارد، و هر کدام در `config.example.env` روی `true` است، پس یک سرویس تا وقتی سوئیچش `false` نشود چیزی نمی‌فرستد.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` و `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`، که رانبوک‌ها و اصلاح‌های کد را اجرا می‌کند |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`، همان nginx جلوی OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`، که فقط محیط‌های توسعه آن را اجرا می‌کنند |
 
 OneUptime خودش `/v1/traces`، `/v1/metrics` و `/v1/logs` را به نقطه پایانی اضافه می‌کند. بدون سرآیند چیزی نمی‌فرستد: هر سرآیند را به شکل `name=value` بنویسید، و چند سرآیند را با `;` از هم جدا کنید. برای کالکتوری که سرآیندی نمی‌خواهد، مانند یک OpenTelemetry Collector، Datadog Agent یا Prometheus، سرآیندها را روی `none` بگذارید. OneUptime هنگام راه‌اندازی، وقتی چیزی نمی‌فرستد، هشداری در لاگ می‌نویسد و دلیلش را می‌گوید.
 
@@ -106,7 +104,7 @@ OneUptime خودش `/v1/traces`، `/v1/metrics` و `/v1/logs` را به نقطه
 
 آن را به پروژه‌ای روی OneUptime Cloud، با `https://oneuptime.com/otlp` به‌عنوان نقطه پایانی، یا روی نصب دومی از خودتان بفرستید. در آن پروژه یک [کلید دریافت داده](/docs/telemetry/ingestion-keys) از نوع سرور بسازید، و آن را به شکل `x-oneuptime-token=YOUR_INGESTION_KEY` بفرستید. برای پروژه‌ای روی همین OneUptime، سوئیچ داشبورد مدیریت پروژه و کلید آن را برایتان می‌سازد: [فرستادن آن به همین OneUptime](#فرستادن-آن-به-همین-oneuptime) را ببینید.
 
-زمان‌مندی متریک‌ها را روی `delta` بگذارید: نمودارهای پروژه نقطه‌های هر گام را با هم جمع می‌زنند، پس شمارش‌ها و صدک‌های یک بازهٔ زمانی را فقط از دلتاها دقیق می‌خوانند. سرویس‌ها زیر **تله‌متری** ظاهر می‌شوند، هر کدام با نام خودش. هر متریکی را در [کاوشگر متریک](/docs/telemetry/metrics-explorer) رسم کنید، یا با [PromQL](/docs/telemetry/promql) پرس‌وجو کنید، که در آن نام‌های [هشدارهای زیر](#هشدارهایی-برای-شروع) همان‌طور که هستند کار می‌کنند. برای اینکه باخبر شوید، یک [مانیتور متریک‌ها](/docs/monitor/metrics-monitor) بسازید که یک عبارت PromQL را زیر نظر دارد.
+زمان‌مندی متریک‌ها را روی `delta` بگذارید: نمودارهای پروژه نقطه‌های یک شمارنده را در هر گام با هم جمع می‌زنند، پس آنچه را در یک بازهٔ زمانی رخ داده فقط از دلتاها می‌شمارند. سرویس‌ها زیر **تله‌متری** ظاهر می‌شوند، هر کدام با نام خودش. هر متریکی را در [کاوشگر متریک](/docs/telemetry/metrics-explorer) رسم کنید، یا با [PromQL](/docs/telemetry/promql) پرس‌وجو کنید، که در آن نام‌های [هشدارهای زیر](#هشدارهایی-برای-شروع) همان‌طور که هستند کار می‌کنند. برای اینکه باخبر شوید، یک [مانیتور متریک‌ها](/docs/monitor/metrics-monitor) بسازید که یک عبارت PromQL را زیر نظر دارد.
 
 ### یک OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus متریک‌های OneUptime را به یکی از دو روش می�
 - **آن‌ها را اسکرپ می‌کند.** هر سرویس OneUptime متریک‌هایش را در قالب Prometheus در `/metrics` ارائه می‌دهد، روی پورتی که `OPENTELEMETRY_PROMETHEUS_PORT` نام می‌برد (`metrics.prometheus` در چارت Helm). چارت می‌تواند یک ServiceMonitor، هشدارهای زیر و یک داشبورد Grafana اضافه کند. این روش به هیچ نقطه پایانی OTLP نیاز ندارد.
 - **OneUptime آن‌ها را می‌فرستد.** Prometheus 3 را با `--web.enable-otlp-receiver` اجرا کنید، و نقطه پایانی OneUptime را روی `http://prometheus:9090/api/v1/otlp`، سرآیندهایش را روی `none` و زمان‌مندی متریک‌ها را خالی بگذارید. آن‌گاه Prometheus واحد هر متریک را به نامش اضافه می‌کند، `http_server_request_duration_milliseconds_bucket` برای `http.server.request.duration`، و نام گِیجی با واحد `1` به `_ratio` ختم می‌شود. برچسب `job` هر متریک نام سرویس است. هشدارها و داشبورد زیر نام‌های اسکرپ‌شده را می‌خوانند: برای خواندن آن‌ها به این روش، واحد را به هر نام اضافه کنید.
 
-نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد.
+نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 این پورت هرگز عمومی نیست. چارت Helm آن را از راه یک Service از نوع ClusterIP مخصوص هر بار کاری، `<release>-<workload>-metrics`، ارائه می‌دهد که هیچ ingress، مسیر Gateway یا LoadBalancer آن را ارائه نمی‌دهد. Docker Compose هیچ پورتی برای آن منتشر نمی‌کند.
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 هفت هشداری که بیشتر نصب‌ها می‌خواهند، با آستانه‌هایی که PrometheusRule چارت Helm به کار می‌برد. هر پرس‌وجو نام‌های اسکرپ‌شده را می‌خواند. چارت `namespace="oneuptime", job=~"oneuptime-.+-metrics"` را در هر انتخابگر می‌گذارد، برای یک release به نام `oneuptime` در فضای نام `oneuptime`، تا فقط پادهای همان release را بخوانند. با Prometheus خودتان، انتخابگر jobهای اسکرپ OneUptime خودتان را به‌جای آن بگذارید، مانند `job=~"oneuptime-.+"`.
 
 در یک پروژهٔ OneUptime، یک [مانیتور متریک‌ها](/docs/monitor/metrics-monitor) بسازید که این عبارت را بدون انتخابگر زیر نظر دارد، و مقایسهٔ آن را به **چه وقت هشدار داده شود** منتقل کنید.
+
+یک پروژهٔ OneUptime برچسبی به نام `pod` ندارد. هر جا عبارتی بر پایهٔ آن گروه‌بندی می‌کند، به‌جایش `resource_k8s_pod_name` بنویسید، یا بیرون از Kubernetes `resource_host_name`، تا هر فرایند هشدار خودش را بگیرد.
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
+این نسخه همهٔ آن‌ها را ثبت می‌کند، به‌جز آن‌هایی که یادداشت بالای یک جدول کنار می‌گذارد.
+
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### کارهای پس‌زمینه و صف‌ها
 
-کارهایی که OneUptime در Valkey در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار.
+کارهایی که OneUptime در PostgreSQL در صف می‌گذارد و در پس‌زمینه اجرا می‌کند: دریافت تله‌متری، اعلان‌ها، فراخوانی آنکال، نتایج مانیتورها و بقیه. `messaging.destination.name` صف است، و `messaging.operation.name` کار.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | هیستوگرام | `ms` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | هر کار پیش از آنکه کارگری آن را شروع کند چقدر در صفش منتظر ماند |
 | `worker.job.retry.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | کارهایی که پس از تلاشی ناموفق دوباره شروع شدند |
 | `worker.job.stalled.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | کارهایی که کارگرشان پیش از پایان آن‌ها تمدید قفلشان را متوقف کرد |
-| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به Valkey |
-| `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که وقتی Valkey صف‌ها در دسترس نیست رد می‌شود |
+| `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به PostgreSQL |
+| `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که PostgreSQL آن را نپذیرفت |
 | `queue.size` | گِیج | `1` | `messaging.system`، `messaging.destination.name`، `state` | کارهایی که اکنون در هر صف هستند، بر اساس `state`: `waiting`، `active`، `delayed`، `failed` و بقیه |
 
 ### کارهای زمان‌بندی‌شده
@@ -397,9 +399,11 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 ### Valkey، کش‌ها و قفل‌ها
 
+`oneuptime.cache.rule_set.generation.count` خالی می‌ماند: یک سرور Rust قواعد هیچ پروژه‌ای را میان حادثه‌ها و هشدارهایی که می‌سازد نگه نمی‌دارد و هر بار آن‌ها را می‌خواند، پس هیچ نسلی از آن‌ها آغاز نمی‌شود.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | شمارنده | `1` | `redis.client` | اتصال‌های دوباره به Valkey، بر اساس `redis.client`: `primary`، `bullmq` برای صف‌ها، `bullmq-fail-fast` برای کارهایی که بیرون از یک کار صف افزوده می‌شوند و تا وقتی Valkey صف در دسترس نیست رد می‌شوند، یا `job-data` برای داده‌هایی که کارهای صف‌شده از یک Valkey صف جداگانه می‌خوانند |
+| `oneuptime.redis.reconnect.count` | شمارنده | `1` | `redis.client` | اتصال‌های دوباره به Valkey. `redis.client` همیشه `primary` است |
 | `oneuptime.redis.connected` | گِیج | `1` | `redis.client` | `1` تا وقتی کلاینت به Valkey وصل است، `0` تا وقتی وصل نیست |
 | `oneuptime.cache.request.count` | شمارنده | `1` | `cache.tier`، `outcome` | جستجوهای کش، بر اساس `cache.tier` و `outcome`: `hit`، `miss` یا `error` |
 | `oneuptime.cache.eviction.count` | شمارنده | `1` | `cache.tier`، `reason` | ورودی‌هایی که یک کش درون‌حافظه‌ای کنار گذاشت یا نپذیرفت، بر اساس `reason` |
@@ -408,24 +412,18 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `oneuptime.semaphore.acquire.duration` | هیستوگرام | `ms` | `semaphore.kind`، `semaphore.namespace`، `outcome` | هر تلاش چقدر طول کشید |
 | `oneuptime.semaphore.lock_lost.count` | شمارنده | `1` | `semaphore.kind`، `semaphore.namespace` | قفل‌ها و مجوزهایی که پیش از آزاد شدن از دست رفتند |
 
-### فرایندهای Node.js
+### فرایندها
 
 هر فرایند OneUptime این‌ها را ثبت می‌کند. در قالب Prometheus، `process.runtime.nodejs.eventloop.lag` به‌جای ویژگی خودش یک برچسب `quantile` دارد: `mean`، `p99` یا `max`.
 
+نام‌ها همان نام‌های نسخه‌های Node.js است، پس داشبوردها و هشدارهایی که با آن‌ها ساخته شده‌اند همچنان کار می‌کنند. آنچه فقط Node.js دارد دیگر ثبت نمی‌شود: `process.runtime.nodejs.memory.heap.used`، `process.runtime.nodejs.memory.heap.total`، `process.runtime.nodejs.memory.heap.limit`، `process.runtime.nodejs.memory.heap.utilization`، `process.runtime.nodejs.memory.external`، `process.runtime.nodejs.memory.array_buffers`، `process.runtime.nodejs.gc.duration` و `process.runtime.nodejs.active_resources`. به‌جای آن‌ها `process.runtime.nodejs.memory.rss` را در برابر محدودیت حافظهٔ کانتینر زیر نظر بگیرید.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | گِیج | `ms` | `quantile` | حلقه رویداد کارهایی را که موعدشان رسیده بود چقدر دیر اجرا کرد، از آخرین خوانش تاکنون: نخستین عددی که وقتی OneUptime کند است باید خواند |
-| `process.runtime.nodejs.eventloop.utilization` | گِیج | `1` | — | سهمی از زمان که حلقه رویداد از آخرین خوانش تاکنون مشغول بود، از ۰ تا ۱ |
-| `process.runtime.nodejs.cpu.utilization` | گِیج | `1` | — | سهمی از یک هسته CPU که فرایند از آخرین خوانش تاکنون مصرف کرد؛ روی چند هسته بیش از ۱ |
-| `process.runtime.nodejs.memory.heap.used` | گِیج | `By` | — | هیپ JavaScript که در حال استفاده است |
-| `process.runtime.nodejs.memory.heap.total` | گِیج | `By` | — | هیپ JavaScript که تخصیص یافته است |
-| `process.runtime.nodejs.memory.heap.limit` | گِیج | `By` | — | بیشترین هیپی که فرایند می‌تواند مصرف کند |
-| `process.runtime.nodejs.memory.heap.utilization` | گِیج | `1` | — | هیپ در حال استفاده، به‌صورت سهمی از آن سقف، از ۰ تا ۱ |
+| `process.runtime.nodejs.eventloop.lag` | گِیج | `ms` | `quantile` | حلقه رویداد کارهایی را که موعدشان رسیده بود در یک دقیقهٔ گذشته چقدر دیر اجرا کرد: نخستین عددی که وقتی OneUptime کند است باید خواند |
+| `process.runtime.nodejs.eventloop.utilization` | گِیج | `1` | — | سهمی از یک دقیقهٔ گذشته که حلقه رویداد مشغول بود، از ۰ تا ۱ |
+| `process.runtime.nodejs.cpu.utilization` | گِیج | `1` | — | سهمی از یک هسته CPU که فرایند در یک دقیقهٔ گذشته مصرف کرد؛ روی چند هسته بیش از ۱ |
 | `process.runtime.nodejs.memory.rss` | گِیج | `By` | — | همهٔ حافظه‌ای که فرایند در اختیار دارد |
-| `process.runtime.nodejs.memory.external` | گِیج | `By` | — | حافظهٔ اشیایی بیرون از هیپ که اشیای JavaScript نگهشان می‌دارند |
-| `process.runtime.nodejs.memory.array_buffers` | گِیج | `By` | — | حافظهٔ بافرها، از جمله بافرهای خود Node.js |
-| `process.runtime.nodejs.gc.duration` | هیستوگرام | `ms` | `gc.type` | هر جمع‌آوری زباله فرایند را چه مدت متوقف کرد، بر اساس `gc.type` |
-| `process.runtime.nodejs.active_resources` | گِیج | `1` | — | هندل‌ها و درخواست‌هایی که فرایند را در حال اجرا نگه می‌دارند: سوکت‌ها، تایمرها، فایل‌ها |
 | `process.runtime.nodejs.uptime` | گِیج | `s` | — | فرایند چه مدت اجرا شده است |
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها
@@ -439,21 +437,20 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `status.live.failed` | شمارنده | `1` | — | پاسخ‌هایی به `/status/live` که گفتند زنده نیست |
 | `status.dependency.check.count` | شمارنده | `1` | `dependency`، `outcome` | پاسخ‌ها به `/status/database`، `/status/analytics-database` و `/status/global-cache`، بر اساس `dependency` و `outcome` |
 | `oneuptime.log.count` | شمارنده | `1` | `severity` | خط‌هایی که OneUptime در لاگ نوشت، بر اساس `severity` |
+| `oneuptime.log.dropped.count` | شمارنده | `1` | — | خط‌هایی که OneUptime چاپ نکرد، چون خروجی‌اش کندتر از سرعت نوشتن لاگ خوانده می‌شد |
 | `oneuptime.fault.count` | شمارنده | `1` | `error.class`، `error.type` | خطاهایی که OneUptime با آن‌ها روبه‌رو شد، بر اساس `error.class` و `error.type`، از جمله آن‌هایی که از فهرست مسائل آن کنار گذاشته می‌شوند |
-| `oneuptime.process.uncaught_exception.count` | شمارنده | `1` | `outcome` | خطاهایی که هیچ چیز آن‌ها را نگرفت، بر اساس `outcome`: `exit` وقتی فرایند پایان می‌یابد تا دوباره راه‌اندازی شود، `kept_running` وقتی `EXIT_ON_UNCAUGHT_EXCEPTION=false` است یا خطا مربوط به یک سوکت است، `shutting_down` وقتی فرایند از قبل در حال توقف بود |
-| `oneuptime.process.unhandled_rejection.count` | شمارنده | `1` | — | Promiseهای ردشده‌ای که هیچ چیز به آن‌ها رسیدگی نکرد؛ فرایند به اجرا ادامه می‌دهد مگر اینکه `EXIT_ON_UNHANDLED_REJECTION=true` باشد |
 | `otel.sdk.processor.log.processed` | شمارنده | `1` | `error.type` | خط‌های لاگ فرستاده‌شده از راه OTLP؛ `error.type` برای آن‌هایی که از دست رفتند `queue_full` یا `export_failed` را می‌گوید |
 | `otel.sdk.processor.log.queue.size` | گِیج | `1` | — | خط‌های لاگی که منتظر فرستاده شدن‌اند |
 | `otel.sdk.processor.log.queue.capacity` | گِیج | `1` | — | بیشترین تعداد خطی که آن صف پیش از دور انداختن خط‌های تازه نگه می‌دارد |
 
 ### دریافت تله‌متری
 
-لاگ‌ها، متریک‌ها، ترِیس‌ها و بقیهٔ داده‌هایی که OneUptime برای پروژه‌هایش دریافت می‌کند. `telemetry.signal` نوع آن است، مانند `logs` یا `traces`، و `telemetry.surface` راهی که از آن رسید: OTLP، یک نقطه پایانی سازگار، یک بارگذاری.
+لاگ‌ها، متریک‌ها، ترِیس‌ها و بقیهٔ داده‌هایی که OneUptime برای پروژه‌هایش دریافت می‌کند. `telemetry.signal` نوع آن است، مانند `logs` یا `traces`، و `telemetry.surface` راهی که از آن رسید: OTLP، یک نقطه پایانی سازگار، یک بارگذاری. اندازه‌های رمزگشایی‌شده مربوط به محموله‌های خود OTLP هستند، از طریق HTTP و gRPC. از میان آنچه رد می‌شود، این‌ها شمرده می‌شوند: درخواست‌ها و دسته‌هایی که به‌خاطر کلیدشان، یک بودجه یا صف تله‌متری رد شدند، آن‌هایی که از اندازهٔ مجاز OTLP بزرگ‌ترند، پیام‌هایی که MQTT دور می‌اندازد، درخواست‌هایی که هنگام خاموش بودن دریافت پاسخ می‌گیرند، و دسته‌هایی که ClickHouse پس از پذیرفته شدنشان رد می‌کند. ردیف‌هایی که منتظر نوشته شدن‌اند آن‌هایی هستند که هنوز در حافظه‌اند: وقتی در write-ahead log روی دیسک باشند، تا زمانی که ClickHouse آن‌ها را داشته باشد در بایت‌های منتظر شمرده می‌شوند. `oneuptime.telemetry.body_store.operation.count`، `oneuptime.telemetry.body_store.operation.duration` و `oneuptime.telemetry.body_store.bytes` خالی می‌مانند: یک سرور Rust هر محموله را هنگام پاسخ دادن به درخواستش می‌خواند و هیچ‌کدام را در صف منتظر نگه نمی‌دارد. `oneuptime.telemetry.fanin.capacity_waiters` هم خالی می‌ماند: وقتی بافرش پر است، به‌جای نگه داشتن یک نوشتن آن را رد می‌کند.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | شمارنده | `1` | `telemetry.signal`، `telemetry.surface`، `outcome`، `drop.reason` | درخواست‌های دریافت داده، بر اساس `outcome`: `accepted`، `rejected` یا `error` |
-| `telemetry.ingest.request.duration` | هیستوگرام | `ms` | `telemetry.signal`، `telemetry.surface`، `outcome` | پاسخ دادن به هر درخواست چقدر طول کشید |
+| `telemetry.ingest.request.count` | شمارنده | `1` | `telemetry.signal`، `telemetry.surface`، `outcome`، `reason`، `reason.detail`، `drop.reason` | درخواست‌های دریافت داده، بر اساس `outcome`: `accepted`، `rejected` یا `error`. قطعه‌ای از بازپخش نشست می‌تواند `refused` هم باشد، وقتی نباید ضبط شود، یا `dropped`، پس از آنکه پذیرفته شد. `reason`، `reason.detail` و `drop.reason` می‌گویند چرا |
+| `telemetry.ingest.request.duration` | هیستوگرام | `ms` | `telemetry.signal`، `telemetry.surface`، `outcome`، `reason`، `reason.detail` | پاسخ دادن به هر درخواست چقدر طول کشید |
 | `telemetry.ingest.request.payload.size` | هیستوگرام | `By` | `telemetry.signal`، `telemetry.surface` | اندازهٔ بدنهٔ هر درخواست همان‌طور که رسید، پیش از آنکه از حالت فشرده خارج شود |
 | `telemetry.ingest.bytes` | شمارنده | `By` | `telemetry.signal`، `telemetry.surface` | بایت‌های دریافت‌شده، پیش از آنکه از حالت فشرده خارج شوند |
 | `telemetry.ingest.decoded.bytes` | شمارنده | `By` | `telemetry.signal` | بایت‌های خوانده‌شده، پس از خارج شدن از حالت فشرده و رمزگشایی |
@@ -484,9 +481,9 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `oneuptime.telemetry.body_store.operation.count` | شمارنده | `1` | `operation`، `outcome` | محموله‌هایی که در مدت انتظارشان در صف ذخیره، خوانده و حذف شدند، بر اساس `operation` و `outcome` |
 | `oneuptime.telemetry.body_store.operation.duration` | هیستوگرام | `ms` | `operation` | هر کدام چقدر طول کشید |
 | `oneuptime.telemetry.body_store.bytes` | شمارنده | `By` | `operation` | بایت‌های ذخیره‌شده و خوانده‌شده، بر اساس `operation` |
-| `oneuptime.telemetry.decode_budget.wait.duration` | هیستوگرام | `ms` | — | یک کار چقدر منتظر حافظه ماند تا محموله‌اش را رمزگشایی کند |
+| `oneuptime.telemetry.decode_budget.wait.duration` | هیستوگرام | `ms` | — | یک درخواست چقدر منتظر حافظه ماند تا محموله‌اش را رمزگشایی کند |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | گِیج | `By` | — | حافظه‌ای که محموله‌های در حال رمزگشایی اکنون در اختیار دارند |
-| `oneuptime.telemetry.decode_budget.waiting` | گِیج | `1` | — | کارهایی که اکنون منتظر آن حافظه‌اند |
+| `oneuptime.telemetry.decode_budget.waiting` | گِیج | `1` | — | درخواست‌هایی که اکنون منتظر آن حافظه‌اند |
 | `oneuptime.security.address_vault.write.count` | شمارنده | `1` | `oneuptime.telemetry.signal`، `oneuptime.security.address_vault.outcome` | نشانی‌هایی که یک قاعده پالایش پنهان کرد و برای رویدادهای امنیتی نگه داشته شدند، بر اساس نتیجه |
 | `oneuptime.security.user_vault.write.count` | شمارنده | `1` | `oneuptime.telemetry.signal`، `oneuptime.security.user_vault.outcome` | کاربرانی که یک قاعده پالایش پنهان کرد و برای رویدادهای امنیتی نگه داشته شدند، بر اساس نتیجه |
 
@@ -537,6 +534,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 اینکه هر متریک `notification.*` چه چیزی را می‌شمارد، و مقادیر ویژگی‌هایش، در [متریک‌های تحویل اعلان](/docs/self-hosted/notification-delivery-metrics) آمده است.
 
+این نسخه همهٔ متریک‌های این جدول را ثبت می‌کند به‌جز `oneuptime.create_chain.unfinished_at_shutdown.count` که خالی می‌ماند: پیش از آنکه یک سرور Rust به ایجاد یک رکورد پاسخ دهد، قوانین آن رکورد را اجرا کرده، اجراهای سیاست‌های آنکال آن را نوشته و کاری را که کانال‌هایش را باز می‌کند در صف گذاشته است. این کار حتی اگر آن سرور متوقف شود اجرا می‌شود، پس هیچ‌چیز از آنچه یک ایجاد به راه می‌اندازد با توقف یک سرور از دست نمی‌رود.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | شمارنده | `1` | `notification.trigger.type`، `notification.trigger.source`، `monitor.type` | حوادث، هشدارها و اپیزودهای ایجادشده‌ای که به افراد اعلان می‌دهند |
@@ -546,7 +545,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `notification.send.lag` | هیستوگرام | `ms` | `notification.channel`، `notification.schedule`، `notification.trigger.type`، `notification.custom_channel.id`، `notification.custom_channel.name` | اعلانی که بعداً فرستاده می‌شود چقدر پس از موعدش به ارائه‌دهنده‌اش رسید |
 | `notification.delivery.count` | شمارنده | `1` | `notification.channel`، `notification.provider`، `notification.provider.config`، `notification.on_call_page`، `outcome` | اعلان‌هایی که ارائه‌دهندگان پذیرفتند چگونه به پایان رسیدند، همان‌طور که خودشان گزارش می‌دهند |
 | `notification.delivery.duration` | هیستوگرام | `ms` | `notification.channel`، `notification.provider`، `notification.provider.config`، `notification.on_call_page`، `outcome` | هر کدام چقدر پس از پذیرفته شدن توسط ارائه‌دهنده‌اش به پایان رسید |
-| `oneuptime.on_call.policy_start.failure.count` | شمارنده | `1` | `on_call.page.role` | سیاست‌های آنکالی که یک حادثه، هشدار یا اپیزود تازه قرار بود فرابخواند و نتوانستند آغاز شوند، پس هیچ‌کس فراخوانده نشد |
+| `oneuptime.on_call.policy_start.failure.count` | شمارنده | `1` | `on_call.page.role`, `notification.trigger.type` | سیاست‌های آنکالی که یک حادثه، هشدار یا اپیزود تازه قرار بود فرابخواند و نتوانستند آغاز شوند، پس هیچ‌کس فراخوانده نشد |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | شمارنده | `1` | `notification.trigger.type` | حوادث، هشدارها و اپیزودهایی که قواعد، فراخوان‌ها و کانال‌هایشان هنوز در حال اجرا بودند که یک سرور متوقف شد |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | شمارنده | `1` | `scheduled_maintenance.state_change` | رویدادهای تعمیر و نگهداری که نتوانستند سر وقت آغاز شوند یا پایان یابند؛ هر کدام دوباره امتحان می‌شود |
 | `oncall_shift_reminders` | شمارنده | `1` | `oneuptime.oncall_shift_reminder.outcome` | یادآوری‌های شیفت آنکال و اطلاعیه‌های تغییر، بر اساس نتیجه |
@@ -556,6 +555,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 ### به‌روزرسانی‌های زنده
 
 صفحه‌هایی که افراد باز کرده‌اند، رکوردهایی را که نشان می‌دهند از راه به‌روزرسانی‌های زنده دنبال می‌کنند.
+
+این نسخه این‌ها را ثبت می‌کند: صفحه‌های متصل و آنچه دنبال می‌کنند، درخواست‌های دنبال کردن رکوردها، اتصال‌ها بر اساس نوع انتقال، تغییرهایی که در صف گذاشته، خبر داده و کنار گذاشته شده‌اند، و اینکه یک نوشتن چقدر منتظر ماند تا بداند پیش از آن چه کسانی می‌توانستند رکوردهایش را بخوانند. `oneuptime.realtime.cluster.rpc.duration` و `oneuptime.realtime.cluster.rpc.timeout.count` خالی می‌مانند: یک سرور Rust دنبال صفحه‌هایی که روی سرورهای دیگر گوش می‌دهند نمی‌گردد. هر تغییر را به همهٔ آن‌ها می‌فرستد و هر کدام آن را به صفحه‌های خودش خبر می‌دهد. پیش از نوشتنی که ممکن است رکوردی را از کسی بگیرد، از همهٔ آن‌ها می‌پرسد که در میان صفحه‌های خودشان چه کسی می‌توانست آن را بخواند.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

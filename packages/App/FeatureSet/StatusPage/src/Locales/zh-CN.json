@@ -608,6 +608,7 @@
     "filterClosed": "已关闭 ({{count}})",
     "noRequests": "还没有请求。",
     "noMatchingRequests": "没有与此筛选条件匹配的请求。",
+    "onlyNewest": "此处仅列出并统计最新的请求。较早的请求可通过其电子邮件中的链接打开。",
     "noFormsTitle": "暂无可用表单",
     "noFormsDescription": "此状态页当前未关联任何已启用的表单。",
     "lastActivity": "最近活动：{{when}}",

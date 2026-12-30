@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-剩下的連線就是[仍會向外連線的項目](#仍會向外連線的項目)中列出的那些。它們的設定也在 `config.env` 中：MCP 登入使用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，你自己的 ClamAV 常駐程式使用 `CLAMAV_HOST`。
+剩下的連線就是[仍會向外連線的項目](#仍會向外連線的項目)中列出的那些。它們的設定也在 `config.env` 中：MCP 登入使用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，ClamAV 使用 `CLAMAV_PRIVATE_MIRROR`、`CLAMAV_DISABLE_FRESHCLAM=true` 或 `CLAMAV_HOST`。
 
 ### 從離線套件更新
 

@@ -25,7 +25,7 @@ Het gebruik van een account is wat er in rekening is gebracht, dag voor dag. Het
 
 ## Voordat je begint
 
-- De rol Projecteigenaar of Projectbeheerder. Alleen zij kunnen een account koppelen, wijzigen of verwijderen; iedereen die de telemetrie van het project leest, ziet de verbindingen en het gebruik.
+- De rol Projecteigenaar, Projectbeheerder of AI-/LLM-beheerder. Alleen zij kunnen een account koppelen, wijzigen of verwijderen; iedereen die de telemetrie van het project leest, ziet de verbindingen en het gebruik.
 - Inloggegevens voor het account, van iemand die het beheert. De sectie van elke provider hieronder zegt welke en waar je ze maakt.
 - Niets te installeren: OneUptime roept de API van de provider aan vanaf zijn eigen servers.
 
@@ -38,7 +38,7 @@ Open **Producten → AI / LLM → Koppelen**. Klik onder **Je accounts bij AI-pr
 
 ### Plak de inloggegevens
 
-Vul bij **Inloggegevens** in wat de provider vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond, niet in het Dashboard en niet via de API. **Naam** en de instellingen die de meeste mensen laten staan, vind je onder **Meer velden**.
+Vul bij **Inloggegevens** in wat de provider vraagt. Geheimen worden versleuteld opgeslagen en nooit meer getoond, niet in het Dashboard en niet via de API. **Naam** en de instellingen die de meeste mensen laten staan, vind je onder **Meer velden**. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de tenant of de cloud ervan wordt er opnieuw om gevraagd.
 
 ### Test ze
 

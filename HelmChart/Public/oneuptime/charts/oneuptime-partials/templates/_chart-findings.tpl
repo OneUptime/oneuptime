@@ -61,7 +61,7 @@ and cluster, so a GitOps tool sees no change.
   "severity" "fix"
   "setting" "extraEnv"
   "words" (printf "extraEnv sets %s, which no longer reach the cache: the app reads VALKEY_* first, and the chart sets those to its own cache, so your override is in the pod spec and ignored." (join ", " $legacyCacheEnv))
-  "fix" "Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB, VALKEY_USERNAME, VALKEY_IP_FAMILY, VALKEY_TLS_CA/CERT/KEY), or move the settings to externalValkey:, the supported way to point at a cache this chart does not run, and run helm upgrade."
+  "fix" "Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB, VALKEY_USERNAME, VALKEY_TLS_CA/CERT/KEY), or move the settings to externalValkey:, the supported way to point at a cache this chart does not run, and run helm upgrade."
 ) -}}
 {{- end -}}
 {{- /* WARNING -- extraEnv names a setting OneUptime does not read (_setting-names.tpl). */ -}}
@@ -73,6 +73,17 @@ and cluster, so a GitOps tool sees no change.
   "setting" "extraEnv"
   "words" (printf "extraEnv names a setting OneUptime does not read: %s. Each is in the pod spec and does nothing." (join ", " $unknownEnv))
   "fix" "Check each name against the settings reference, https://oneuptime.com/docs/self-hosted/settings-reference (npm run config -- check --kubernetes names the setting each probably means), correct or delete it, and run helm upgrade."
+) -}}
+{{- end -}}
+{{- /* WARNING -- the values set what OneUptime no longer reads (_setting-names.tpl, #14400). */ -}}
+{{- $notRead := include "oneuptime.settingsNotRead" . | fromJson -}}
+{{- if $notRead.lines -}}
+{{- $findings = append $findings (dict
+  "id" "setting-no-longer-read"
+  "severity" "warn"
+  "setting" (first $notRead.names)
+  "words" (printf "The values set what OneUptime no longer reads, so each does nothing: %s" (join " " $notRead.lines))
+  "fix" "Delete each from the values (extraEnv included), and run helm upgrade. The settings reference lists what OneUptime no longer reads, and why: https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads"
 ) -}}
 {{- end -}}
 {{- /* ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel for some pods (_log-level.tpl). */ -}}
@@ -203,24 +214,14 @@ and cluster, so a GitOps tool sees no change.
   "fix" "Set the requests listed (a limit works too: Kubernetes copies it to the request) and run helm upgrade. If your cluster gives pods default requests itself, such as a LimitRange or GKE Autopilot, autoscaling already works and you can ignore this."
 ) -}}
 {{- end -}}
-{{- /* WARNING: some Node.js services run without a memory limit. */ -}}
-{{- with include "oneuptime.unlimitedNodeServiceWarnings" . -}}
+{{- /* WARNING: some services run without a memory limit. */ -}}
+{{- with include "oneuptime.unlimitedMemoryServiceWarnings" . -}}
 {{- $findings = append $findings (dict
   "id" "node-memory-unlimited"
   "severity" "warn"
   "setting" "resources.limits.memory"
-  "words" (printf "Some Node.js services run without a memory limit, so each sizes its heap to 8096 MB and can grow until its node runs short of memory, when the kubelet evicts pods to make room: %s." (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" "; ")))
+  "words" (printf "Some services run without a memory limit, so each can grow until its node runs short of memory, when the kubelet evicts pods to make room: %s." (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" "; ")))
   "fix" "Set the limits listed, at least twice what each service uses, and run helm upgrade."
-) -}}
-{{- end -}}
-{{- /* WARNING: some services autoscale on a CPU target their pods cannot reach. */ -}}
-{{- with include "oneuptime.singleProcessCpuWarnings" . -}}
-{{- $findings = append $findings (dict
-  "id" "cpu-target-unreachable"
-  "severity" "warn"
-  "setting" "autoscaling.targetCPUUtilizationPercentage"
-  "words" (printf "Some services autoscale on a CPU target their pods cannot reach: each pod runs one Node.js process, which uses at most one CPU, so the autoscaler does not scale the service while its pods are saturated. %s" (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" " ")))
-  "fix" "Lower the target to the value shown, or request less CPU per pod and run more pods, then run helm upgrade."
 ) -}}
 {{- end -}}
 {{- /* WARNING: migrate.runtimeWaitTimeoutSeconds is not below the startup probe window. */ -}}
@@ -326,7 +327,7 @@ and cluster, so a GitOps tool sees no change.
   "id" "deprecated-cache-values"
   "severity" "warn"
   "setting" (join ", " $legacyCacheKeys)
-  "words" (printf "Your values still use %s: the cache and queue tier runs Valkey, and its values moved to valkey: and externalValkey:. They still work, and where you set the same setting under both, the old name wins." (join " and " $legacyCacheKeys))
+  "words" (printf "Your values still use %s: the cache runs on Valkey, and its values moved to valkey: and externalValkey:. They still work, and where you set the same setting under both, the old name wins." (join " and " $legacyCacheKeys))
   "fix" "Rename redis: to valkey: and externalRedis: to externalValkey: when convenient, and run helm upgrade. Nothing breaks until you do."
 ) -}}
 {{- end -}}

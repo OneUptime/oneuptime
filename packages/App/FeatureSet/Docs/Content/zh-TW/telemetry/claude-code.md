@@ -161,7 +161,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 標準屬性包括 `session.id`、`app.version`、`app.entrypoint`、`organization.id`、`user.account_uuid`、`user.account_id`、`user.id`、`user.email` 和 `terminal.type`，以及你的 `OTEL_RESOURCE_ATTRIBUTES`。其中一些可以關閉：請參閱 [降低指標量](#降低指標量)。
 
-- 快取 token 類型使用駝峰式命名：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它們，因此 OneUptime 也會把它們計為輸入 token。
+- 快取 token 類型使用駝峰式命名（camelCase）：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它們，因此 OneUptime 也會把它們計為輸入 token。
 - 在成本和 token 指標上，除非設定了 `OTEL_LOG_TOOL_DETAILS=1`（Claude Code 2.1.273 或更新版本），否則你自己的代理程式和 MCP 伺服器，以及第三方外掛程式和技能的名稱會顯示為 `custom` 或 `third-party`。
 
 ## 事件
@@ -210,7 +210,9 @@ export OTEL_METRICS_INCLUDE_SESSION_ID=false
 | `OTEL_LOG_TOOL_CONTENT` | 關閉 | 工具的輸入和輸出，僅限追蹤 span |
 | `OTEL_LOG_RAW_API_BODIES` | 關閉 | 完整的 API 要求和回應本文（`file:<dir>` 會改為寫入磁碟） |
 
-我們建議保持關閉：指標和遮蔽後的事件已經能回答誰在哪個模型上花了多少錢、接受率是多少。擷取內容會把提示、原始碼和工具輸出移到一個存取控制與你的存放庫不同的遙測存放區。如果為了調查而開啟，`CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`（預設 `61440`）會限制每筆記錄傳輸的內容量，而 **追蹤 → 設定** 下追蹤的 **清理規則** 和 **捨棄過濾器** 會在儲存前加以遮罩或捨棄。
+我們建議保持關閉：指標和遮蔽後的事件已經能回答誰在哪個模型上花了多少錢、接受率是多少。擷取內容會把提示、原始碼和工具輸出移到一個存取控制與你的存放庫不同的遙測存放區。如果為了調查而開啟，`CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`（預設 `61440`）會限制每筆記錄傳輸的內容量。
+
+要在儲存前遮罩或捨棄這些內容，請使用它們到達之處的規則。事件就是日誌：適用於它們的是日誌的 **清理規則** 和 **捨棄過濾器**，兩者都在 **日誌 → 設定** 下。span 有自己的規則，在 **追蹤 → 設定** 下：`OTEL_LOG_TOOL_CONTENT` 只把文字放在 span 上；一旦你傳送追蹤，提示和工具詳細資料就既在事件中，也在 span 上。一邊的規則不會影響另一邊：請參閱 [清理敏感資料](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感資料)。
 
 ## 指標以差異值形式抵達
 

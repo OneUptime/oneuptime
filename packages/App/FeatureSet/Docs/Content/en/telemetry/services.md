@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **The name is the service's identity.** It is compared without regard to case, so `Checkout-API` and `checkout-api` are one service. A new `service.name` starts a new service.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Containers name themselves.** Telemetry from the Docker and Podman agents names a service after its container when it has no `service.name`.
 - **An ingestion key can name the service.** OpenTelemetry data sent with a key that has a **Pinned Service Name** is filed under that name, whatever its `service.name` says. See [Ingestion Keys](/docs/telemetry/ingestion-keys#lock-down-a-browser-key).
 - **Browsers and phones are not services.** Telemetry from a browser or a mobile app, and everything sent with a Browser or Mobile key, belongs to a [RUM application](/docs/rum/applications) instead.
@@ -105,7 +106,7 @@ Rules give new services their labels and owners as they are created, discovered 
 Archive a service you no longer watch but whose history you want to keep. An archived service is hidden from **All Services**, but it keeps collecting telemetry. Archive it from its **Settings** page, or select several in the list. To bring one back, open **Services → Advanced → Archived**.
 
 > [!WARNING]
-> Deleting a service also deletes its source maps, and the metric pipeline rules and LLM cost budgets set for it. If OneUptime still receives its telemetry, the service is added back, without the labels, owners and settings you gave it. To take it off the list and keep everything, archive it instead.
+> Deleting a service also deletes its source maps, and the metric pipeline rules and LLM cost budgets set for it. If OneUptime still receives its telemetry, the service is added back, without the labels, owners and settings you gave it. The [scrub rules](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data) for it stay, and scrub that telemetry as before. To take it off the list and keep everything, archive it instead.
 
 ## Troubleshooting
 

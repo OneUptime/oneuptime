@@ -184,7 +184,9 @@ import LogSavedView from "../../../Models/DatabaseModels/LogSavedView";
 import LogSeverity from "../../../Types/Log/LogSeverity";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import Search from "../../../Types/BaseDatabase/Search";
+import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
@@ -470,6 +472,41 @@ async function openAt(search: string): Promise<RenderResult> {
   return mount(explorer());
 }
 
+/*
+ * Enter makes a chip of the last filter and submits what stands before it;
+ * Ctrl+Enter submits all of it as text.
+ */
+async function searchFor(
+  typed: string,
+  options: { isText?: boolean } = {},
+): Promise<void> {
+  const input: HTMLElement = screen.getByPlaceholderText(/Search logs/);
+  fireEvent.change(input, { target: { value: typed } });
+  fireEvent.keyDown(input, {
+    key: "Enter",
+    ctrlKey: options.isText || false,
+  });
+  await settle();
+}
+
+// What the search bar holds.
+function searchText(): string {
+  return (screen.getByPlaceholderText(/Search logs/) as HTMLInputElement).value;
+}
+
+async function pickView(name: string): Promise<void> {
+  fireEvent.click(
+    within(toolbar()).getByRole("button", { name: /^Saved Views/ }),
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Saved views" })).getByRole(
+      "button",
+      { name: name },
+    ),
+  );
+  await settle();
+}
+
 async function pickRange(label: string): Promise<void> {
   fireEvent.click(screen.getByTestId("log-time-range-picker-button"));
   fireEvent.click(screen.getByText(label));
@@ -739,10 +776,7 @@ describe("a real change reads the list once", () => {
   test("a typed search: one request", async () => {
     await openAt("");
 
-    const input: HTMLElement = screen.getByPlaceholderText(/Search logs/);
-    fireEvent.change(input, { target: { value: "connection refused" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await settle();
+    await searchFor("connection refused");
 
     expect(listCalls()).toHaveLength(2);
   });
@@ -777,6 +811,142 @@ describe("a real change reads the list once", () => {
     expect(listCalls()).toHaveLength(2);
     expect(lastListCall().limit).toBe(250);
     expect(lastListCall().skip).toBe(0);
+  });
+});
+
+describe("every filter on one attribute applies, to all the page shows (#18819)", () => {
+  const AT_LEAST_500: Record<string, unknown> = {
+    _type: "GreaterThanOrEqual",
+    value: 500,
+  };
+  const AT_MOST_599: Record<string, unknown> = {
+    _type: "LessThanOrEqual",
+    value: 599,
+  };
+  const RANGE: Record<string, unknown> = {
+    "http.status_code": [AT_LEAST_500, AT_MOST_599],
+  };
+
+  /*
+   * The attributes the list, the chart and the counts last asked for, as they
+   * were sent. The order of the conditions on one attribute means nothing.
+   */
+  function askedAttributes(): Array<unknown> {
+    return [
+      lastListCall().query,
+      histogramRequests().pop()!,
+      facetReads().pop()!,
+    ].map((asked: Record<string, unknown>): unknown => {
+      const attributes: Record<string, unknown> = JSON.parse(
+        JSON.stringify(asked["attributes"] || {}),
+      );
+
+      for (const conditions of Object.values(attributes)) {
+        if (Array.isArray(conditions)) {
+          conditions.sort((one: unknown, other: unknown): number => {
+            return JSON.stringify(one).localeCompare(JSON.stringify(other));
+          });
+        }
+      }
+
+      return attributes;
+    });
+  }
+
+  test("a typed range: the list, the chart and the counts hold both halves", async () => {
+    await openAt("");
+    const listsBefore: number = listCalls().length;
+
+    await searchFor("@http.status_code:>=500 @http.status_code:<=599");
+
+    expect(askedAttributes()).toEqual([RANGE, RANGE, RANGE]);
+    // Enter made a chip of the second half; the first stays in the bar. One search, one list.
+    expect(screen.getByPlaceholderText(/Search logs/)).toHaveValue(
+      "@http.status_code:>=500 ",
+    );
+    expect(listCalls()).toHaveLength(listsBefore + 1);
+  });
+
+  test("the range submitted as text: the same logs", async () => {
+    await openAt("");
+
+    await searchFor("@http.status_code:>=500 @http.status_code:<=599", {
+      isText: true,
+    });
+
+    expect(askedAttributes()).toEqual([RANGE, RANGE, RANGE]);
+  });
+
+  test("half of it a chip, and half typed: the same logs", async () => {
+    await openAt(
+      `?range=Past%201%20Hour&filters=${encodeURIComponent(
+        JSON.stringify([["attributes.http.status_code", [">=500"]]]),
+      )}`,
+    );
+
+    await searchFor("@http.status_code:<=599", { isText: true });
+
+    expect(askedAttributes()).toEqual([RANGE, RANGE, RANGE]);
+  });
+
+  test("a chip stays beside a search typed after it, and taking it off asks all three again", async () => {
+    // What the list, the chart and the counts last asked for.
+    function askedSeverities(): Array<unknown> {
+      return [
+        lastListCall().query["severityText"],
+        histogramRequests().pop()!["severityTexts"],
+        facetReads().pop()!["severityTexts"],
+      ];
+    }
+    const typed: Record<string, unknown> = {
+      "http.status_code": AT_LEAST_500,
+    };
+
+    await openAt("");
+    fireEvent.click(await screen.findByTitle("Filter to Error"));
+    await settle();
+    await searchFor("@http.status_code:>=500", { isText: true });
+
+    expect(askedAttributes()).toEqual([typed, typed, typed]);
+    expect(askedSeverities()).toEqual(["Error", ["Error"], ["Error"]]);
+
+    fireEvent.click(screen.getByTitle("Remove Severity: Error"));
+    await settle();
+
+    expect(askedAttributes()).toEqual([typed, typed, typed]);
+    expect(askedSeverities()).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("a new search takes the place of the one before it", async () => {
+    await openAt("");
+
+    await searchFor("@http.status_code:>=500 severity:error", { isText: true });
+    await searchFor("@http.status_code:<=599", { isText: true });
+
+    const upTo599: Record<string, unknown> = {
+      "http.status_code": AT_MOST_599,
+    };
+    expect(askedAttributes()).toEqual([upTo599, upTo599, upTo599]);
+    expect(lastListCall().query["severityText"]).toBeUndefined();
+
+    await searchFor("");
+    expect(askedAttributes()).toEqual([{}, {}, {}]);
+  });
+
+  test("a filter only the list can apply is named under the chart", async () => {
+    await openAt("");
+
+    await searchFor("severity:err* -trace:abc @http.status_code:>=500");
+
+    expect(
+      screen.getByText(
+        "The chart and facet counts above are not narrowed by: severity, excluded traces. The list is.",
+      ),
+    ).toBeInTheDocument();
+
+    await searchFor("@http.status_code:>=500 @http.status_code:<=599");
+
+    expect(screen.queryByText(/are not narrowed by/)).not.toBeInTheDocument();
   });
 });
 
@@ -1282,22 +1452,115 @@ describe("a saved view that applies on load is waited for", () => {
     await openAt("?range=Past%201%20Hour&page=2");
     expect(listCalls()).toHaveLength(1);
 
-    fireEvent.click(
-      within(toolbar()).getByRole("button", { name: /^Saved Views/ }),
-    );
-    fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Saved views" })).getByRole(
-        "button",
-        { name: "Checkout errors" },
-      ),
-    );
-    await settle();
+    await pickView("Checkout errors");
 
     expect(listCalls()).toHaveLength(2);
     expect(lastListCall().skip).toBe(0);
     expect(lastListCall().query["severityText"]).toEqual(
       new Includes([LogSeverity.Error]),
     );
+  });
+});
+
+/*
+ * The bar says what the list is filtered by. A view used to be applied under
+ * the text of the search before it: the list showed the view alone, the bar
+ * and the address the old search, and the next chip added brought it back.
+ */
+describe("a saved view and the text of the search bar", () => {
+  test("a view takes the place of the search before it, for good", async () => {
+    savedViews = [errorsView()];
+    await openAt("?range=Past%201%20Hour");
+    await searchFor("@http.route:/pay", { isText: true });
+    expect(searchText()).toBe("@http.route:/pay");
+
+    await pickView("Checkout errors");
+
+    expect(searchText()).toBe("");
+    expect(urlParams().get("search")).toBeNull();
+    expect(lastListCall().query["attributes"]).toBeUndefined();
+
+    // Another change of the chips leaves the old search where it is: gone.
+    fireEvent.click(screen.getByTitle("Remove Severity: Error"));
+    await settle();
+
+    expect(lastListCall().query["severityText"]).toBeUndefined();
+    expect(lastListCall().query["body"]).toEqual(new Search("checkout"));
+    expect(lastListCall().query["attributes"]).toBeUndefined();
+  });
+
+  test("what a view asks that no chip shows is in the bar, and stays when a chip goes", async () => {
+    savedViews = [
+      makeSavedView({
+        id: SAVED_VIEW_ID,
+        name: "Error levels",
+        query: {
+          severityText: new Wildcard(["err*"]),
+          body: new Search("checkout"),
+        },
+        range: TimeRange.PAST_ONE_DAY,
+      }),
+    ];
+    await openAt("?range=Past%201%20Hour");
+
+    await pickView("Error levels");
+
+    expect(searchText()).toBe("severity:err*");
+    expect(urlParams().get("search")).toBe("severity:err*");
+    expect(lastListCall().query["severityText"]).toEqual(
+      new Wildcard(["err*"]),
+    );
+
+    fireEvent.click(screen.getByTitle(/^Remove .*checkout/));
+    await settle();
+
+    expect(lastListCall().query["body"]).toBeUndefined();
+    expect(lastListCall().query["severityText"]).toEqual(
+      new Wildcard(["err*"]),
+    );
+
+    // Taken out of the bar, it is out of the list.
+    await searchFor("", { isText: true });
+    expect(lastListCall().query["severityText"]).toBeUndefined();
+  });
+
+  test("a link that names a view and a search applies the search over the view", async () => {
+    savedViews = [errorsView()];
+
+    await openAt(
+      `?savedView=${SAVED_VIEW_ID}&range=Past%201%20Day&search=${encodeURIComponent(
+        "@http.route:/pay",
+      )}`,
+    );
+
+    expect(listCalls()).toHaveLength(1);
+    expect(lastListCall().query["attributes"]).toEqual({
+      "http.route": "/pay",
+    });
+    expect(lastListCall().query["severityText"]).toBe(LogSeverity.Error);
+    expect(lastListCall().query["body"]).toEqual(new Search("checkout"));
+    expect(searchText()).toBe("@http.route:/pay");
+    expect(urlParams().get("search")).toBe("@http.route:/pay");
+  });
+
+  test("what is being typed when the page's own view arrives stays in the bar", async () => {
+    savedViews = [errorsView({ isDefault: true })];
+    const gate: Deferred<void> = defer<void>();
+    savedViewsGate = gate.promise;
+    await openAt("");
+
+    fireEvent.change(screen.getByPlaceholderText(/Search logs/), {
+      target: { value: "timeo" },
+    });
+    await act(async () => {
+      gate.resolve();
+    });
+    await settle();
+
+    expect(searchText()).toBe("timeo");
+    // It is not submitted: the list shows the view.
+    expect(lastListCall().query["body"]).toEqual(new Search("checkout"));
+    expect(urlParams().get("search")).toBeNull();
   });
 });
 
@@ -1400,6 +1663,36 @@ describe("saved views belong to the page they were saved on", () => {
     expect(
       within(toolbar()).getByText("Payments namespace"),
     ).toBeInTheDocument();
+  });
+
+  test("a view's further filter on the tab's own cluster comes back, in the list and as a chip", async () => {
+    const further: LogSavedView = clusterDefaultView();
+    further.query = {
+      attributes: {
+        [CLUSTER_ATTRIBUTE]: [
+          new EqualTo("prod-eks-01"),
+          new Wildcard(["*-eks-*"]),
+        ],
+      },
+    } as any;
+    savedViews = [further];
+
+    await mount(clusterLogs());
+
+    expect(lastListCall().query["attributes"]).toEqual({
+      [CLUSTER_ATTRIBUTE]: [
+        new EqualTo("prod-eks-01"),
+        new Wildcard(["*-eks-*"]),
+      ],
+    });
+
+    // The reader can take it off; the cluster stays the page's.
+    fireEvent.click(screen.getByTitle(/^Remove .*\*-eks-\*/));
+    await settle();
+
+    expect(lastListCall().query["attributes"]).toEqual({
+      [CLUSTER_ATTRIBUTE]: "prod-eks-01",
+    });
   });
 
   test("a cluster's Logs tab with no default of its own opens as it always did", async () => {

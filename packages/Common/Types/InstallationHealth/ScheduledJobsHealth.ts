@@ -5,7 +5,7 @@ import { translationKey } from "../Translator";
  *
  * OneUptime runs some 280 scheduled jobs: on-call escalations, heartbeat
  * checks, retention, certificate renewal, backups. Each run of one is
- * recorded in Valkey (Server/Utils/InstanceHealth/ScheduledJobRuns), with
+ * recorded in PostgreSQL (rust/crates/ou-workers/src/run_history.rs), with
  * or without an OpenTelemetry exporter: when it started and finished, how
  * it ended - it succeeded, failed, ran past its time limit, or was skipped
  * because its previous run was still going - and how many runs in a row
@@ -22,8 +22,8 @@ import { translationKey } from "../Translator";
  *     said of a job a dispatcher runs only when it has work (dispatchedBy):
  *     its dispatcher, a scheduled job too, is judged instead. A job with no
  *     run recorded is judged from when runs were first recorded
- *     (recordsSince), so on a new install, or a Valkey a restart emptied,
- *     nothing is said of it for three of its intervals.
+ *     (recordsSince), so on a new install nothing is said of it for three
+ *     of its intervals.
  *
  * The Scheduled Jobs page of OneUptime Health lists every job with what
  * these rules make of it. InstallationHealth turns the jobs that do not
@@ -140,7 +140,7 @@ export interface ScheduledJobsAnswerJob extends ScheduledJob {
 export enum ScheduledJobsNotCheckedReason {
   // The server that answered does not run the background jobs' code (ENABLED_FEATURES leaves the workers out).
   NoJobsHere = "no-jobs-here",
-  // Valkey, which holds the records, could not be read.
+  // PostgreSQL, which holds the records, could not be read.
   RecordsUnreadable = "records-unreadable",
 }
 

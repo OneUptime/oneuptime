@@ -95,7 +95,7 @@ flowchart TB
 - 响铃但无人接听的电话：它已到达手机；
 - 其规则中仍有内容要发送的人，例如 5 分钟后的电话，或在确认之前一直重复的通知。
 
-失败后重新发送的呼叫，要到最后一次尝试失败时才算失败。策略的最后一级总会等完它的等待时间，然后策略才会重新开始或停止，因此关机的手机不会在一分钟内再次被呼叫。一旦事件或警报被确认或解决，呼叫会照常停止。
+因提供商没有响应而未能发出的消息也算失败：策略会继续进行，OneUptime 会不断尝试发送它，直到有人回应呼叫，最长一天。策略的最后一级总会等完它的等待时间，然后策略才会重新开始或停止，因此关机的手机不会在一分钟内再次被呼叫。一旦事件或警报被确认或解决，呼叫会照常停止。
 
 要重复策略，请在 **重复策略** 卡片上点击 **编辑** ，选择 **从 Level 1 重新开始** ，并设置 **再重复几次？** 。
 
@@ -180,7 +180,7 @@ OneUptime 发给你的其他短信，例如你作为所有者的事件发生变�
 
 项目所有者会就此收到一封电子邮件，直到余额充值或渠道重新开启。
 
-未能到达 OneUptime 通知服务的呼叫会显示 `Could not reach the Notification service to send this (ECONNREFUSED).` ，括号里是网络错误的代码。发送始终没有完成的呼叫（例如发送过程中服务器重启）会显示 `Sending did not finish within 15 minutes, so this notification may not have been sent.` 。如果发送最终完成，其结果会替换这条消息。
+发送始终没有完成的呼叫（例如发送过程中服务器重启）会显示 `Sending did not finish within 15 minutes, so this notification may not have been sent.` 。如果发送最终完成，其结果会替换这条消息。
 
 在 OneUptime Cloud 上，每条短信、每次通话、每条 WhatsApp 和 Telegram 消息都从 **项目设置 > 通知 > 通知渠道** 上的项目余额中支付：服务商接收消息时，确切费用从余额中扣除，无论同时发出多少条消息。
 
@@ -272,7 +272,7 @@ flowchart TB
 
 升级规则是 `/api/on-call-duty-policy-escalation-rule` 资源；规则所呼叫的人员、团队和计划是 `/api/on-call-duty-policy-escalation-rule-user` 、 `-team` 和 `-schedule` 资源。
 
-- 不带 `name` 创建的规则会像在仪表板中一样以其级别命名：成为策略第三级的规则命名为 **Level 3** 。Terraform 的升级规则资源仍然需要名称。
+- 不带 `name` 创建的规则会像在仪表板中一样以其级别命名：成为策略第三级的规则命名为 **Level 3** 。
 - `escalateAfterInMinutes` 在仪表板之外没有默认值。不带它创建的规则不会等待：此级别运行后会立即呼叫下一级。请显式设置它——仪表板建议的值是 30。
 - 在 `miscDataProps` 中带 `onCallSchedules` 、 `teams` 或 `users` （ID 列表）创建的规则会获得这些响应人，仪表板的 **通知** 选择器就是这样发送它们的。不带它们创建的规则在你通过上述资源添加响应人之前不会呼叫任何人。
 - 在 `miscDataProps` 中带 `nextInRotationSchedules` （值班计划 ID 列表）创建的规则，会呼叫其中每个值班计划轮换中的下一个人。在 `-schedule` 资源上， `pageNextInRotation` 设为 `true` 的行作用相同；该值在创建该行时设置。

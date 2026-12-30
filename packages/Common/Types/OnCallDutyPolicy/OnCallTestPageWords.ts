@@ -10,7 +10,7 @@ import { translationKey, Translator } from "../Translator";
  * person's language, as every page's words are (Types/UserLanguage,
  * Common/Server/Locales) - and that nothing is wrong. Each sentence is a
  * whole sentence for each kind of record the test stands in for, so a
- * language words "an incident" and "an alert" its own way.
+ * language words "an incident" and "an alert episode" its own way.
  *
  * A call is in the person's language too, spoken by a voice of that
  * language where the call has one (#11066), and English otherwise.
@@ -42,6 +42,63 @@ export const getOnCallTestPageHeadline: (
 };
 
 /*
+ * What a test says that it tests, for each kind of record it stands in for:
+ * with the word that nothing is wrong, and for a call, which said that
+ * before - of a severity, or of none that is known.
+ */
+const WHAT_IT_TESTS: Readonly<
+  Record<
+    OnCallTestPageRecordKind,
+    { message: string; call: string; callOfNoSeverity: string }
+  >
+> = {
+  [OnCallTestPageRecordKind.Incident]: {
+    message: translationKey(
+      "Nothing is wrong. This tests how {{project}} pages you for an incident of severity {{severity}}.",
+    ),
+    call: translationKey(
+      "This tests how {{project}} pages you for an incident of severity {{severity}}.",
+    ),
+    callOfNoSeverity: translationKey(
+      "This tests how {{project}} pages you for an incident.",
+    ),
+  },
+  [OnCallTestPageRecordKind.IncidentEpisode]: {
+    message: translationKey(
+      "Nothing is wrong. This tests how {{project}} pages you for an incident episode of severity {{severity}}.",
+    ),
+    call: translationKey(
+      "This tests how {{project}} pages you for an incident episode of severity {{severity}}.",
+    ),
+    callOfNoSeverity: translationKey(
+      "This tests how {{project}} pages you for an incident episode.",
+    ),
+  },
+  [OnCallTestPageRecordKind.Alert]: {
+    message: translationKey(
+      "Nothing is wrong. This tests how {{project}} pages you for an alert of severity {{severity}}.",
+    ),
+    call: translationKey(
+      "This tests how {{project}} pages you for an alert of severity {{severity}}.",
+    ),
+    callOfNoSeverity: translationKey(
+      "This tests how {{project}} pages you for an alert.",
+    ),
+  },
+  [OnCallTestPageRecordKind.AlertEpisode]: {
+    message: translationKey(
+      "Nothing is wrong. This tests how {{project}} pages you for an alert episode of severity {{severity}}.",
+    ),
+    call: translationKey(
+      "This tests how {{project}} pages you for an alert episode of severity {{severity}}.",
+    ),
+    callOfNoSeverity: translationKey(
+      "This tests how {{project}} pages you for an alert episode.",
+    ),
+  },
+};
+
+/*
  * What the test is, and that nothing is wrong: "Nothing is wrong. This
  * tests how Acme pages you for an incident of severity Critical."
  */
@@ -60,24 +117,10 @@ export const getOnCallTestPageWhatItTests: (
     severityName: string;
   },
 ): string => {
-  const values: { project: string; severity: string } = {
+  return translator.translateTemplate(WHAT_IT_TESTS[data.recordKind].message, {
     project: data.projectName,
     severity: data.severityName,
-  };
-
-  return data.recordKind === OnCallTestPageRecordKind.Alert
-    ? translator.translateTemplate(
-        translationKey(
-          "Nothing is wrong. This tests how {{project}} pages you for an alert of severity {{severity}}.",
-        ),
-        values,
-      )
-    : translator.translateTemplate(
-        translationKey(
-          "Nothing is wrong. This tests how {{project}} pages you for an incident of severity {{severity}}.",
-        ),
-        values,
-      );
+  });
 };
 
 // What the person is asked to do.
@@ -222,29 +265,18 @@ export const getOnCallTestPageCallWhatItTests: (data: {
 }): string => {
   const translator: Translator = data.translator || getEnglishPageTranslator();
   const severityName: string = (data.severityName || "").trim();
-  const isAlert: boolean = data.recordKind === OnCallTestPageRecordKind.Alert;
 
   if (!severityName) {
     return translator.translateTemplate(
-      isAlert
-        ? translationKey("This tests how {{project}} pages you for an alert.")
-        : translationKey(
-            "This tests how {{project}} pages you for an incident.",
-          ),
+      WHAT_IT_TESTS[data.recordKind].callOfNoSeverity,
       { project: data.projectName },
     );
   }
 
-  return translator.translateTemplate(
-    isAlert
-      ? translationKey(
-          "This tests how {{project}} pages you for an alert of severity {{severity}}.",
-        )
-      : translationKey(
-          "This tests how {{project}} pages you for an incident of severity {{severity}}.",
-        ),
-    { project: data.projectName, severity: severityName },
-  );
+  return translator.translateTemplate(WHAT_IT_TESTS[data.recordKind].call, {
+    project: data.projectName,
+    severity: severityName,
+  });
 };
 
 // What the test's call asks for: its key is 1 in every language.

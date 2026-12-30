@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -26,7 +24,6 @@ import {
   SecurityBlockAction,
   SecurityBlockDuration,
 } from "../../Types/SecurityBlocklist/SecurityBlock";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT AN AUTOMATIC RESPONSE POLICY DID ABOUT ONE ADDRESS (#10350): it
@@ -101,9 +98,6 @@ const blockRelationAccess: {
   update: [],
 })
 @CrudApiEndpoint(new Route("/security-automatic-response-action"))
-@Entity({
-  name: "SecurityAutomaticResponseAction",
-})
 @TableMetadata({
   tableName: "SecurityAutomaticResponseAction",
   singularName: "Automatic Response Action",
@@ -113,8 +107,6 @@ const blockRelationAccess: {
     "What each automatic response policy did about an address: challenged or blocked it (or, in its trial run, would have), or a guardrail spared it - and how long the block took.",
 })
 // The hourly limit and the trial's summary read a project's and a policy's rows by when.
-@Index(["projectId", "createdAt"])
-@Index(["securityAutomaticResponsePolicyId", "createdAt"])
 export default class SecurityAutomaticResponseAction extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
@@ -124,18 +116,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Project",
     description: "Relation to the project the policy acted for.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -146,11 +126,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project the policy acted for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -163,18 +138,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Automatic Response Policy",
     description: "The policy that acted.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityAutomaticResponsePolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityAutomaticResponsePolicyId" })
   public securityAutomaticResponsePolicy?: SecurityAutomaticResponsePolicy =
     undefined;
 
@@ -187,11 +150,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Automatic Response Policy ID",
     description: "ID of the policy that acted.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityAutomaticResponsePolicyId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -202,11 +160,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Policy Name",
     description:
       "The policy's name when it acted, kept if the policy is renamed or deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public policyName?: string = undefined;
 
@@ -219,33 +172,15 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Security Case",
     description: "The case whose detection the policy acted on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case whose detection the policy acted on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -257,15 +192,9 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Address",
     description: "The address the policy acted on: 35.205.11.131.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public value?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     computed: true,
@@ -274,11 +203,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Outcome",
     description:
       "What the policy did: Challenged or Blocked (in a trial run, what it would have done), or why it left the address alone.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public outcome?: SecurityAutomaticResponseOutcome = undefined;
 
@@ -292,11 +216,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
       "Decided in the policy's trial run: recorded, and nothing done.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isTrialRun?: boolean = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -307,11 +226,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     allowedValues: [SecurityBlockAction.Block, SecurityBlockAction.Challenge],
     title: "Action",
     description: "What the policy did, or would have done: Block or Challenge.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public blockAction?: SecurityBlockAction = undefined;
 
@@ -325,11 +239,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "How long the block lasts: the policy's first length, longer for an address blocked before in the last 30 days.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public duration?: SecurityBlockDuration = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -340,10 +249,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "How many times the address, or a range holding it, was blocked in the 30 days before.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public priorBlockCount?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -352,11 +257,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     computed: true,
     title: "Detection",
     description: "The detection the policy acted on, as its case names it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public detectionTitle?: string = undefined;
 
@@ -369,10 +269,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "When the address's first request of the detection happened: time to block is measured from here.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public firstRequestAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -382,10 +278,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Blocked At",
     description: "When the policy's block was made on the blocklist.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public blockedAt?: Date = undefined;
 
@@ -398,10 +290,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "When the block first took hold at a destination that enforces the blocklist: Cloudflare, AWS WAF or a firewall.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public appliedAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -413,10 +301,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "Seconds from the address's first request to the block taking hold.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public timeToBlockInSeconds?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -426,10 +310,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Enforced At",
     description:
       "Where the block took hold, by name, and whether an edge that cannot challenge holds a challenge as a block there.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public enforcedAt?: JSONObject = undefined;
 
@@ -441,10 +321,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "Why the policy left the address alone or could not block it, in a sentence: what protects it, who signed in from it, or what failed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public detail?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -454,10 +330,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Paged At",
     description:
       "For an action stopped at the hourly limit: when the project's security owners were paged about it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public pagedAt?: Date = undefined;
 
@@ -470,10 +342,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "When a signed-in user was seen from the address after the policy acted on it: the policy lifted its block then (in a trial run, it would have).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public doubtSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -483,10 +351,6 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Doubt",
     description:
       "Who was seen signed in from the address after the policy acted on it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public doubtDetail?: string = undefined;
 
@@ -499,32 +363,14 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     title: "Security Block",
     description: "The block the policy made.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityBlock;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityBlockId" })
   public securityBlock?: SecurityBlock = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
     title: "Security Block ID",
     description: "ID of the block the policy made.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityBlockId?: ObjectID = undefined;
 
@@ -538,32 +384,14 @@ export default class SecurityAutomaticResponseAction extends BaseModel {
     description:
       "The run of the playbook engine that made the block, as a person's block from a case is made.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityPlaybookRun;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityPlaybookRunId" })
   public securityPlaybookRun?: SecurityPlaybookRun = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
     title: "Security Playbook Run ID",
     description: "ID of the run of the playbook engine that made the block.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityPlaybookRunId?: ObjectID = undefined;
 }

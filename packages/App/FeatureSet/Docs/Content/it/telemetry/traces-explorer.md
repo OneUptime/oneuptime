@@ -97,7 +97,7 @@ Una traccia grande carica 500 span alla volta. Fate clic sul pulsante in fondo a
 
 Il grafico sopra l'elenco mostra il numero di span nel tempo, suddiviso per stato. Scegliete un'altra misura nell'intestazione del grafico per mostrare invece il loro tempo di risposta medio, mediano (P50) o P95.
 
-Per altro, passate l'elenco da **Span** ad **Analisi**. Scegliete una serie temporale, una classifica o una tabella; misurate il numero di richieste, il numero di errori o i tempi di risposta (media, P50, P90, P95, P99, minimo o massimo); e raggruppate per nome di span, servizio, stato, tipo di span o qualsiasi attributo, poi per un secondo campo. Una classifica o una tabella mostra da 5 a 100 gruppi.
+Per altro, passate l'elenco da **Span** ad **Analisi**. Scegliete una serie temporale, una classifica o una tabella; misurate il numero di richieste, il numero di errori o i tempi di risposta (media, P50, P90, P95, P99, minimo o massimo); e raggruppate per nome di span, servizio, stato, tipo di span o qualsiasi attributo. Una serie temporale o una tabella si può raggruppare anche per un secondo campo. Una classifica o una tabella mostra da 5 a 100 gruppi.
 
 ## Seguire, salvare e condividere
 
@@ -113,11 +113,11 @@ La scheda **Analisi** riassume le richieste di un intervallo di tempo:
 - una tabella sullo stato dei vostri servizi, ordinata per tasso di errore, così i servizi che richiedono attenzione vengono per primi;
 - le richieste fallite più recenti, e le più lente.
 
-Limitatela ad alcuni servizi con il menu a discesa accanto al selettore del tempo.
+Limitatela ad alcuni servizi con il menu a discesa accanto al selettore del tempo. Quando un intervallo di tempo contiene troppi dati per contarli in una volta, la scheda ne descrive la parte più recente e indica da quando.
 
 ## Trovare e correggere le operazioni lente o che falliscono con l'IA
 
-Ogni ora OneUptime esamina le tracce dell'ultima ora di ogni servizio alla ricerca di operazioni lente, che falliscono o le cui tracce non dicono perché, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni ora OneUptime esamina le tracce dell'ultima ora di ogni servizio alla ricerca di operazioni lente, che falliscono o le cui tracce non dicono perché, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno di quelli che persistono e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 Un'operazione sono gli span di uno stesso nome in un servizio, come `GET /orders`. OneUptime legge un servizio non appena ha inviato almeno 100 span nell'ultima ora, e registra tre tipi di rilevamento:
 
@@ -127,17 +127,19 @@ Un'operazione sono gli span di uno stesso nome in un servizio, come `GET /orders
 | **Operazione che fallisce** | Almeno 20 span dell'operazione sono falliti, il 5% o più di essi, e gli errori più recenti dicono perché, con un'eccezione o un messaggio di errore. | Corregge il motivo per cui fallisce. |
 | **Tracciamento mancante** | Le tracce non dicono perché: ciascuno dei 500 o più span di un servizio era la radice della sua traccia, senza alcuno span del servizio sotto di esso, una richiesta lenta ha trascorso il 60% o più del suo tempo (e 500 ms o più) in uno span senza nulla tracciato sotto, oppure gli errori di un'operazione non hanno registrato né un messaggio di errore né un'eccezione. | Aggiunge il tracciamento che manca. |
 
+Ogni ora OneUptime legge a fondo fino a tre servizi per ogni tipo di problema: tre con operazioni lente, tre con operazioni che falliscono e tre senza span all'interno delle loro richieste. In ciascuno guarda le due operazioni più lente e le due che falliscono di più. Se più servizi hanno un problema, le ore successive proseguono con quelli letti da più tempo, e un servizio non ancora letto viene per primo.
+
 OneUptime AI apre da solo la pull request di un'operazione che fallisce solo quando trova il codice responsabile. Un errore che viene da altrove, come una dipendenza non disponibile, non riceve alcuna pull request a meno che qualcuno non la chieda con **Correggi con l'IA**.
 
 ### Attivarlo
 
 **Tracce → IA → Impostazioni** contiene due interruttori: **Trova le operazioni lente o che falliscono**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Correggi le operazioni lente o che falliscono con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, le operazioni lente o che falliscono vengono ancora trovate, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni problema nelle tue tracce e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza ogni problema nelle tue tracce e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |
@@ -145,7 +147,7 @@ Senza regole, OneUptime AI analizza subito ogni problema nelle tue tracce e apre
 | **Indagare** | **Subito**, oppure **Solo se ancora trovato dopo un'attesa**: un problema che scompare durante l'attesa non viene analizzato. |
 | **Correzione** | **Non correggere**, **Chiedi prima di correggere** o **Correggi senza chiedere**. Chiedere prima lascia la pull request a una persona: il rilevamento offre **Correggi con l'IA**. |
 
-In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto.
+In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto. Il suo **Contesto IA** contiene [note su ciò a cui corrisponde](/docs/ai/ai-context#le-note-proprie-di-una-regola-ia), che OneUptime AI legge dopo quelle del progetto.
 
 ### Vedere cosa ha fatto
 

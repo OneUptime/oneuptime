@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,7 +19,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("onCallDutyPolicySchedule")
 @EnableDocumentation()
@@ -81,10 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Calendar,
   tableDescription: "Add users as owners to your on-call schedules.",
 })
-@Entity({
-  name: "OnCallDutyPolicyScheduleOwnerUser",
-})
-@Index(["onCallDutyPolicyScheduleId", "userId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["onCallDutyPolicyScheduleId", "userId", "projectId"],
   "This user is already an owner of this on-call schedule.",
@@ -118,18 +112,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -153,18 +135,12 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,18 +173,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     description:
       "User that is the owner. This user will receive notifications. ",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -232,18 +196,12 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the user who owns the on-call schedule",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -276,18 +234,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     description:
       "Relation to On-Call Schedule Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -317,11 +263,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     canReadOnRelationQuery: true,
     title: "On-Call Schedule ID",
     description: "ID of the on-call schedule the user owns",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -354,17 +295,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -394,11 +324,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -415,7 +340,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -425,11 +349,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

@@ -48,7 +48,7 @@ Listen over servere viser hvordan det står til med hver enkelt: **Tilkoblet**, 
 | **Egendefinerte headere** | Headerne du skriver inn, med hver forespørsel | Et navn og en verdi per header, for eksempel `X-API-Key`. Høyst 10. |
 | **OAuth-klientlegitimasjon** | Et token den ber identitetsleverandøren din om, som bearer-token, og ber om igjen før det utløper | **Token-URL**, **Klient-ID** og **Klienthemmelighet** på et eget trinn; **Omfang** og **Målgruppe (audience)** under **Flere felt** |
 
-Tokenet, headerverdiene og klienthemmeligheten lagres kryptert og vises aldri igjen, heller ikke for dem som lagret dem. En redigering starter med dem tomme; la et felt stå tomt for å beholde det som er lagret. Serverens side viser navnene på headerne den sender, aldri verdiene. Hvis du endrer **Autentisering**, fjernes hemmelighetene den gamle påloggingsmåten brukte.
+Tokenet, headerverdiene og klienthemmeligheten lagres kryptert og vises aldri igjen, heller ikke for dem som lagret dem. En redigering starter med dem tomme; la et felt stå tomt for å beholde det som er lagret. Serverens side viser navnene på headerne den sender, aldri verdiene. Hvis du endrer **Autentisering**, fjernes hemmelighetene den gamle påloggingsmåten brukte. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres URL-en eller token-URL-en, må den oppgis på nytt.
 
 Legg aldri et token eller et passord i **URL**: Alle som kan lese serveren, leser adressen, og et brukernavn eller passord i den avvises.
 
@@ -133,7 +133,7 @@ Hver AI-regel kan nevne MCP-serverne OneUptime AI kan bruke for det den samsvare
 - **Ingen valgt** – alle prosjektets servere som er slått på.
 - **Noen valgt** – bare de. På en AI-regel som retter uten å spørre, er det å nevne serverne også det som lar OneUptime AI gjøre endringene deres uten å spørre.
 
-Når flere regler som undersøker, samsvarer, kan OneUptime AI bruke hver server som en av dem tillater; kan reglene ikke leses, bruker undersøkelsen ingen MCP-server i det hele tatt. En undersøkelse som noen starter på en hendelse eller et varsel som ingen regel samsvarer med, kan bruke alle sammen. Hver samsvarende regel som retter, utarbeider sin egen retting via sine servere, og reglene som ikke nevner noen, deler én retting via alle.
+Når flere regler som undersøker, samsvarer, kan OneUptime AI bruke hver server som en av dem tillater; kan reglene ikke leses, bruker undersøkelsen ingen MCP-server i det hele tatt. En undersøkelse som noen starter på en hendelse eller et varsel som ingen regel samsvarer med, kan bruke alle sammen. Hver samsvarende regel som retter, utarbeider sin egen retting via sine servere, og reglene som ikke nevner noen, deler én retting via alle. En retting gjennom AI-agenten på en klynge eller vert kan lese via hver server som en samsvarende regel som retter med OneUptime AI, tillater.
 
 ## Sikkerhet
 

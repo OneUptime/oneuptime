@@ -18,6 +18,7 @@ const {
   stripComments,
   withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
+const { scriptPath } = require("./StubNginx");
 
 const REPO_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const RUN_SCRIPT_PATH = path.join(NGINX_DIRECTORY, "run.sh");
@@ -99,7 +100,7 @@ function renderWithRealScript(envOverrides = {}) {
     const result = spawnSync("sh", [ENVSUBST_SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templatesDir,
         NGINX_ENVSUBST_OUTPUT_DIR: outDir,
         APP_PORT: "3002",

@@ -25,7 +25,8 @@ flowchart TB
 - **Comprobada.** Antes de que una copia cuente, el volcado en el destino debe tener el tamaño que se escribió, `pg_restore` debe poder leer de nuevo desde el destino el índice del volcado, y el registro de ClickHouse de su copia debe estar ahí. Esto demuestra que el volcado es un archivo de `pg_dump` completo, no que sus datos se restauren: eso lo demuestra un [simulacro de restauración](#simulacros-de-restauración). El SHA-256 del volcado se guarda con la copia, y una restauración lo comprueba antes de reemplazar nada. Una copia que falla o se cancela elimina lo que escribió, así que el destino solo contiene copias completas.
 - **Cifrada.** Las copias llegan al almacenamiento por HTTPS, salvo que introduzcas un endpoint `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage y Cloudflare R2 cifran todo lo que guardan; en otro almacenamiento, activa el cifrado en reposo del bucket. Las credenciales del destino se guardan cifradas y no se vuelven a mostrar.
 - **De una en una.** En toda la instalación se ejecuta una sola copia, restauración o simulacro de restauración a la vez. Las demás esperan su turno: una copia programada a la que le toca mientras otra se ejecuta empieza en cuanto esa termina.
-- **Repetida tras un reinicio.** Cuando OneUptime se reinicia durante una copia programada, como ocurre en una actualización, lo que la copia había escrito se elimina y la copia se vuelve a ejecutar 10 minutos después. Se repite una sola vez: si esa ejecución también se interrumpe, la siguiente copia se hace según la programación.
+- **Repetida tras un reinicio.** Cuando OneUptime se reinicia durante una copia programada, como ocurre en una actualización, la copia se vuelve a ejecutar 10 minutos después. Se repite una sola vez: si esa ejecución también se interrumpe, la siguiente copia se hace según la programación. Lo que escribió la copia interrumpida se elimina cuando no se le ha añadido nada durante 6 horas, porque ClickHouse puede seguir escribiéndolo.
+- **Un destino para cada instalación.** Un servidor que funciona con una copia de la base de datos de esta instalación, por ejemplo para probar una actualización, tiene los mismos ajustes de copia de seguridad: guarda sus copias en el mismo destino y elimina allí las antiguas. Desactiva sus copias de seguridad programadas o dale un destino propio.
 
 Cada copia de seguridad es una carpeta propia dentro de la carpeta del destino (`oneuptime/backups/` salvo que elijas otra), con el nombre de la hora en que empezó, en UTC:
 
@@ -124,6 +125,8 @@ Una clave para Amazon S3 u otro almacenamiento compatible con S3 necesita `s3:Pu
 | **Carpeta** | En **Más campos**. Si se deja vacío, las copias van a `oneuptime/backups/`. |
 
 Amazon S3 cifra cada archivo que almacena, y OneUptime se lo pide (SSE-S3) para cada archivo que escribe.
+
+También sirve un bucket con Object Lock y una retención predeterminada: con los permisos de arriba, la clave de OneUptime no puede cambiar ni quitar un archivo antes de que termine esa retención, así que tus copias están a salvo incluso de quien se haga con este servidor. **Conservar las copias de seguridad (días)** sigue quitando las copias antiguas de la lista, pero en un bucket así solo oculta sus archivos. Amazon S3 los conserva, y los cobra, hasta que termina la retención del bucket y una regla de ciclo de vida del bucket elimina las versiones no actuales. Para recuperar una copia, quita en Amazon S3 los marcadores de eliminación de sus archivos y elige después **Buscar copias de seguridad**.
 
 ### Cloudflare R2
 

@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,7 +18,6 @@ import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 /*
@@ -87,10 +84,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Assign users with specific roles to incident episodes. These assignments propagate to all incidents in the episode.",
 })
-@Entity({
-  name: "IncidentEpisodeRoleMember",
-})
-@Index(["incidentEpisodeId", "userId", "projectId"])
 export default class IncidentEpisodeRoleMember extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -120,18 +113,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -155,18 +136,12 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -211,18 +186,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "User",
     description: "User assigned to the episode with a specific role.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -254,18 +217,12 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
       Permission.EditIncidentEpisodeRoleMember,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of your OneUptime User assigned to this episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -298,18 +255,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     description:
       "Relation to Incident Episode Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return IncidentEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentEpisodeId" })
   public incidentEpisode?: IncidentEpisode = undefined;
 
   @ColumnAccessControl({
@@ -340,11 +285,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "Incident Episode ID",
     description:
       "ID of your OneUptime Incident Episode in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentEpisodeId?: ObjectID = undefined;
 
@@ -383,18 +323,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "Incident Role",
     description: "The role assigned to the user for this episode",
   })
-  @ManyToOne(
-    () => {
-      return IncidentRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentRoleId" })
   public incidentRole?: IncidentRole = undefined;
 
   @ColumnAccessControl({
@@ -425,18 +353,12 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
       Permission.EditIncidentEpisodeRoleMember,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Incident Role ID",
     description: "ID of the Incident Role assigned to this user",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentRoleId?: ObjectID = undefined;
 
@@ -474,11 +396,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "Notes",
     description: "Assignment context or notes",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public notes?: string = undefined;
 
   @ColumnAccessControl({
@@ -510,17 +427,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -549,11 +455,6 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

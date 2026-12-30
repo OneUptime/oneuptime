@@ -91,6 +91,7 @@ Cómo se leen estas claves:
 
 - **Cada clave se lee también con el prefijo `resource.`.** La ingesta OTLP guarda los atributos de recurso con ese prefijo, así que `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` llega como `resource.team.id`. Las claves sin prefijo se prueban primero, así que un valor en el span gana a uno de todo el proceso.
 - **La pestaña Uso muestra el correo de una persona cuando la llamada lo tiene, y el id en caso contrario.** Las filas que muestran el mismo correo se suman, así que un ingeniero en dos equipos es una sola fila.
+- **Una llamada que no nombra a nadie se cuenta para la persona que nombran las métricas de uso de su sesión.** Gemini CLI pone `user.email` en sus métricas y no en sus llamadas, y el id de la sesión en ambas. Si tu rol puede leer trazas pero no métricas, la pestaña Uso cuenta esas llamadas en **Sin atribuir**.
 - **A una persona o un equipo que ocultó una regla de depuración nunca se le atribuye gasto.** Una llamada cuyo correo ocultó una regla se muestra con su id cuando la regla dejó el id intacto. Si no, la pestaña Uso la cuenta en una sola fila de gasto que ocultó una regla de depuración, tanto si la regla ocultó, enmascaró o convirtió en hash el valor.
 - **La identidad solo se lee de las llamadas de IA.** `user.id`, `user.email` y `team.id` son claves genéricas que también llevan los spans del navegador y del backend; solo los spans ya reconocidos como llamadas de IA reciben las columnas.
 - **Los registros de log no se leen para la identidad.** Esto importa en Codex, que solo pone `user.email` en sus logs.
@@ -185,14 +186,13 @@ Los prompts y las respuestas son los datos más arriesgados de este flujo: suele
 | GitHub Copilot | Desactivado: `captureContent`, que los ajustes gestionados pueden bloquear con `lockCaptureContent` |
 | LiteLLM | Activado con el callback `otel` predeterminado (desactívalo con `turn_off_message_logging`); desactivado en el modo OpenTelemetry v2 |
 
-Codex también envía sus métricas a OpenAI por defecto: consulta [OpenAI Codex](/docs/telemetry/openai-codex). Donde captures contenido a propósito, las **Reglas de depuración** y los **Filtros de descarte** de las trazas se aplican a él como a cualquier otra telemetría.
+Codex también envía sus métricas a OpenAI por defecto: consulta [OpenAI Codex](/docs/telemetry/openai-codex). Donde captures contenido a propósito, enmascáralo o descártalo antes de guardarlo con las reglas del lugar al que llega. Claude Code, Cursor, Codex y Gemini CLI lo envían en eventos de log, así que se le aplican las **Reglas de depuración** y los **Filtros de descarte** de los logs, en **Registros → Ajustes**. A lo que una herramienta o una pasarela pone en spans se le aplican los propios de las trazas, en **Trazas → Ajustes**. Una regla de un lado no toca el otro: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ## Lo que OneUptime aún no hace
 
 - **No hay conectores de administración de herramientas de programación, salvo el de Cursor.** OneUptime lee las cuentas de OpenAI, Anthropic, Azure, Bedrock y Vertex AI que hay detrás de las herramientas, y la Admin API de un equipo de Cursor ([Cuentas de proveedores de IA](/docs/telemetry/ai-provider-accounts)), pero no la facturación de Copilot de GitHub ni las API de Windsurf o JetBrains.
 - **El coste es una estimación salvo que una herramienta lo aporte.** Un coste aportado se usa tal cual; si no, OneUptime pone precio a los tokens con precios de lista. El `cursor.cost.usage` de Cursor es en sí una estimación.
 - **No se lee la identidad de los registros de log.** El `user.email` de Codex, que solo envía en los logs, no se une al gasto.
-- **El `cursor.user.email` de Cursor aún no se lee**, así que los usuarios de Cursor aparecen con su entero `cursor.user.id`.
 - **Los spans de Codex no nombran ningún modelo**, así que OneUptime no puede ponerles precio: Codex muestra tokens por persona, y su coste solo en los totales.
 - **Las herramientas cambian rápido.** Si esta página dice que una herramienta no tiene exportación, revisa su documentación actual antes de construir en torno a un gateway.
 

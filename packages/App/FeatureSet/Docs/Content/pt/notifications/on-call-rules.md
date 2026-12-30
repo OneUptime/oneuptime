@@ -25,7 +25,7 @@ flowchart TB
     ack["Você confirma"] -.->|"interrompe o resto"| third
 ```
 
-A maioria das mensagens pode confirmar o acionamento: e-mails, SMS e mensagens do WhatsApp, do Telegram, do Slack, do Microsoft Teams e do Mattermost trazem um link de confirmação, e uma chamada pede que você pressione 1. Se você não puder atender um acionamento, as mesmas mensagens permitem escaloná-lo, e uma chamada pede que você pressione 2: a política aciona o próximo nível na hora, e você não é mais acionado sobre isso. Veja [Escalonar um acionamento](/docs/on-call/escalation-rules#escalonar-um-acionamento). Cada acionamento que você recebe aparece em **Configurações do usuário → Registros de plantão**, onde **Ver linha do tempo** mostra cada mensagem enviada e o que aconteceu com ela, como o log de notificação dela diz: **Entregues** para um SMS que a operadora entregou, **Lido** para uma mensagem do WhatsApp que você abriu, e **Chamando** enquanto uma chamada ainda toca.
+A maioria das mensagens pode confirmar o acionamento: e-mails, SMS e mensagens do WhatsApp, do Telegram, do Slack, do Microsoft Teams e do Mattermost trazem um link de confirmação, e uma chamada pede que você pressione 1. Se você não puder atender um acionamento, as mesmas mensagens permitem escaloná-lo, e uma chamada pede que você pressione 2: a política aciona o próximo nível na hora, e você não é mais acionado sobre isso. Veja [Escalonar um acionamento](/docs/on-call/escalation-rules#escalonar-um-acionamento). Cada acionamento que você recebe aparece em **Configurações do usuário → Acionamentos e chamadas → Registros de plantão**, onde **Ver linha do tempo** mostra cada mensagem enviada e o que aconteceu com ela, como o log de notificação dela diz: **Entregues** para um SMS que a operadora entregou, **Lido** para uma mensagem do WhatsApp que você abriu, e **Chamando** enquanto uma chamada ainda toca.
 
 ### O que uma chamada diz
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Se você pressionar uma tecla que a chamada não ofereceu, como 3, # ou *, a chamada diz "That key does nothing." e pede de novo que você pressione uma tecla. Ela pede de novo no máximo duas vezes, o mesmo número de vezes que diz as teclas quando você não pressiona nenhuma; depois disso, uma tecla errada encerra a chamada e o acionamento continua sem confirmação. As teclas 1 e 2 funcionam como sempre funcionaram.
+Se você pressionar uma tecla que a chamada não ofereceu, como 3, # ou *, a chamada diz "That key does nothing." e pede de novo que você pressione uma tecla. Ela pede de novo no máximo duas vezes, o mesmo número de vezes que diz as teclas quando você não pressiona nenhuma; depois disso, uma tecla errada encerra a chamada e o acionamento continua sem confirmação. As teclas 1 e 2 funcionam como sempre funcionaram. Uma chamada pelo seu próprio [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) também oferece o 3, que resolve aquilo de que trata o acionamento.
 
 A chamada diz o nome do seu projeto. Uma chamada que não é de um projeto, como um código de verificação, diz OneUptime ou o nome que a sua instalação auto-hospedada usa. Um título com mais de cerca de 100 caracteres é cortado depois de uma palavra inteira, e o OneUptime guarda o título completo. As letras de um número como `INC-42` são ditas uma a uma, para que a voz nunca as leia como uma palavra.
 
@@ -72,7 +72,7 @@ Clique no momento de uma etapa, por exemplo **Na hora**, e escolha outro, até u
 Clique em **Salvar alterações**, que aparece assim que algo muda. As mesmas regras são gravadas em cada cartão de cada aba: as regras que você adicionaria à mão em cada cartão.
 :::
 
-**Teste suas chamadas**, no pé da página, envia a você uma chamada de teste por elas.
+**Teste suas chamadas**, no pé da página, envia a você uma chamada de teste por elas. Em **Gravidade**, escolha quais delas testar: as de incidentes, episódios de incidente, alertas ou episódios de alerta de uma gravidade.
 
 Quando o seu servidor não consegue enviar e-mails, SMS ou chamadas telefônicas agora, uma etapa desse tipo aparece marcada com **Não enviado agora**, e a página diz uma única vez quem pode configurá-lo.
 
@@ -97,7 +97,7 @@ Uma gravidade que seu projeto arquivou aparece depois das outras, marcada como *
 
 ## As regras com que você começa
 
-Cada método que você verifica recebe uma regra em cada cartão de cada aba, enviada assim que você é acionado. O seu e-mail de login as tem desde o dia em que você entrou, para que um acionamento sempre chegue até você. Verifique um número de telefone para SMS, e todo acionamento também manda um SMS para você. Quando o seu projeto tem uma sequência padrão, um método que você verifica a segue em vez disso: veja [A sequência padrão](#a-sequência-padrão).
+Cada método que você verifica recebe uma regra em cada cartão de cada aba, enviada assim que você é acionado. O seu e-mail de login as tem desde o dia em que você entrou, para que um acionamento sempre chegue até você. Verifique um número de telefone para SMS, e todo acionamento também manda um SMS para você. Uma gravidade que você desativou de propósito continua desativada. Quando o seu projeto tem uma sequência padrão, um método que você verifica a segue em vez disso: veja [A sequência padrão](#a-sequência-padrão).
 
 É um começo seguro, e normalmente demais. Enxugue para o que cada gravidade merece:
 
@@ -167,7 +167,7 @@ Uma gravidade que o seu projeto adiciona depois recebe regras em poucos minutos,
 Um acionamento que mesmo assim não encontra regra é enviado aos seus métodos verificados de qualquer forma, e você recebe um e-mail sobre isso; veja [Quando nenhuma regra corresponde](/docs/notifications/index#quando-nenhuma-regra-corresponde).
 
 :::details Desativar uma gravidade de propósito
-A API pode salvar uma regra de exclusão, com `isOptOut` definido e sem método: aí você não é acionado para esse tipo de acionamento e essa gravidade, e nada assume no lugar. A linha mostra **Silenciado: notificações desativadas para esta regra**, e excluí-la reativa os acionamentos. Uma gravidade adicionada depois também fica silenciada quando todas as regras que você tem nessa aba são exclusões.
+A API pode salvar uma regra de exclusão, com `isOptOut` definido e sem método: aí você não é acionado para esse tipo de acionamento e essa gravidade, e nada assume no lugar. A linha mostra **Silenciado: notificações desativadas para esta regra**, e excluí-la reativa os acionamentos. Até você excluí-la, um método que você verificar depois não recebe nenhuma regra ali. Uma gravidade adicionada depois também fica silenciada quando todas as regras que você tem nessa aba são exclusões.
 :::
 
 :::details Desativar a alternativa para um projeto inteiro

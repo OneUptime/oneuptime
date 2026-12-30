@@ -161,6 +161,20 @@ Web API 每五分鐘提供每個資料表的定義、列數和最新的 `modifie
 檢查會以唯讀 SQL 在環境的 TDS 端點上執行，連接埠為 1433 或 5558，並以同一個應用程式身分登入。除非管理員已將它關閉，否則該端點是開啟的。如果該端點啟用了使用者層級的存取控制，該應用程式的角色需要 **Allow user to access TDS endpoint** 權限。它的 SQL 不支援規則運算式、`WITH` 和取樣，因此 Dataverse 上的檢查會讀取每一列。
 :::
 
+## 到 PostgreSQL、Redshift 和 MySQL 的 TLS
+
+連線字串決定 OneUptime 是否使用 TLS，以及檢查什麼。只要 PostgreSQL 或 Redshift 的字串要求 TLS，OneUptime 就會檢查憑證以及憑證中寫明的主機，因此與 `psql` 不同，`sslmode=require` 和 `sslmode=verify-full` 一樣嚴格。
+
+| PostgreSQL 和 Redshift | MySQL 和 MariaDB | 作用 |
+| --- | --- | --- |
+| `sslmode=require`、`sslmode=verify-ca` 或 `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | 透過 TLS 連線，並且只連線到憑證受信任且寫明了連線字串中主機的資料庫。 |
+| | `ssl-mode=VERIFY_CA` 加 `ssl-ca` | 透過 TLS 連線，並且只連線到憑證由 `ssl-ca` 中的授權單位簽署的資料庫，不論憑證寫明的是哪個主機。 |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | 透過 TLS 連線，並接受任何憑證。位於 OneUptime 與資料庫之間的人可能讀到密碼和資料，因此只應在你信任的網路中使用。 |
+| `sslmode=disable` | `ssl-mode=DISABLED` | 不使用 TLS 連線。 |
+| 以上都沒有 | 以上都沒有 | 資料庫提供 TLS 時使用 TLS，接受任何憑證；否則不使用 TLS 連線。 |
+
+由公開的憑證授權單位簽署的憑證是受信任的。如果憑證由你自己的授權單位簽署，請透過探測器連線，並以探測器上的路徑指明包含該授權單位憑證的檔案：在 PostgreSQL 或 Redshift 的字串中加上 `sslrootcert=/path/to/ca.pem`，或在 MySQL 的字串中加上 `ssl-ca=/path/to/ca.pem`。如果你自行執行 OneUptime，也可以改為一次為所有連線[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位)。
+
 ## 讀取的內容和頻率
 
 | 內容 | 時間 |
@@ -177,7 +191,7 @@ Web API 每五分鐘提供每個資料表的定義、列數和最新的 `modifie
 
 - **編輯詳細資料** 可重新命名資料庫。資料安全會顯示相同的名稱。
 - **變更連線** 可為資料庫指定新的登入、另一個探測器或 Database Agent。已儲存的連線字串不會再次顯示：將該欄位留空即可保留它。將資料庫改為透過 Database Agent 讀取時，會刪除其已儲存的連線字串，除非資料安全使用它對資料庫的內容進行取樣。
-- **概覽** 上的 **停止監看** 會暫時停止讀取資料庫，並保留它的資料表及其歷程記錄。**重新監看** 會重新開始。
+- **概覽** 上的 **停止監看** 會暫時停止讀取資料庫，並保留它的資料表及其歷程記錄。**重新監看** 會重新開始。在再次讀取之前，它的資料表會顯示 **未監看** 而不是新鮮度：沒有資料表會被視為延遲，資料產品則依其他資料表來判斷。
 - **從資料可觀測性中移除** 會停止讀取資料庫，並清除它的資料表、這些資料表的檢查及其歷程記錄。資料安全會保留該資料庫、其連線以及掃描發現的內容，而且該資料庫會再次出現在 **可連接的資料庫** 中。
 - **刪除資料庫** 會從 OneUptime 中刪除資料庫，連同資料可觀測性和資料安全為其保留的內容。確認對話方塊會先列出將被刪除的內容。
 

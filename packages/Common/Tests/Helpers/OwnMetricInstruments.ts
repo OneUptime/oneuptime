@@ -1,6 +1,5 @@
 import fs from "fs";
 import path from "path";
-import ts from "typescript";
 
 /*
  * The metric instruments OneUptime records about itself, read from its code:
@@ -42,127 +41,26 @@ export interface OwnInstrument {
 
 const REPOSITORY_DIRECTORY: string = path.resolve(__dirname, "../../../..");
 
-const SCANNED_DIRECTORY: string = path.join(
+const DOCS_PAGE_FILE: string = path.join(
   REPOSITORY_DIRECTORY,
   "packages",
-  "Common",
-  "Server",
+  "App",
+  "FeatureSet",
+  "Docs",
+  "Content",
+  "en",
+  "self-hosted",
+  "monitor-oneuptime.md",
 );
 
-// Telemetry's methods, by the kind of instrument each makes.
-const TELEMETRY_METHODS: Record<string, OwnInstrumentKind> = {
-  getCounter: OwnInstrumentKind.Counter,
-  getGauge: OwnInstrumentKind.UpDownCounter,
-  getHistogram: OwnInstrumentKind.Histogram,
-  getObservableGauge: OwnInstrumentKind.ObservableGauge,
-  getObservableCounter: OwnInstrumentKind.ObservableCounter,
-  getObservableUpDownCounter: OwnInstrumentKind.ObservableUpDownCounter,
-};
-
-// An OpenTelemetry meter's methods, by the same.
-const METER_METHODS: Record<string, OwnInstrumentKind> = {
-  createCounter: OwnInstrumentKind.Counter,
-  createUpDownCounter: OwnInstrumentKind.UpDownCounter,
-  createHistogram: OwnInstrumentKind.Histogram,
-  createGauge: OwnInstrumentKind.Gauge,
-  createObservableGauge: OwnInstrumentKind.ObservableGauge,
-  createObservableCounter: OwnInstrumentKind.ObservableCounter,
-  createObservableUpDownCounter: OwnInstrumentKind.ObservableUpDownCounter,
-};
-
-const MENTIONS: RegExp =
-  /\.(getCounter|getGauge|getHistogram|getObservableGauge|getObservableCounter|getObservableUpDownCounter|createCounter|createUpDownCounter|createHistogram|createGauge|createObservableGauge|createObservableCounter|createObservableUpDownCounter)\(/;
-
-const listTypeScriptFiles: (directory: string) => Array<string> = (
-  directory: string,
-): Array<string> => {
-  const files: Array<string> = [];
-
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "build") {
-      continue;
-    }
-
-    const entryPath: string = path.join(directory, entry.name);
-
-    if (entry.isDirectory()) {
-      files.push(...listTypeScriptFiles(entryPath));
-    } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
-      files.push(entryPath);
-    }
-  }
-
-  return files;
-};
-
-// The string constants a file declares at any depth: const NAME = "...".
-const readStringConstants: (source: ts.SourceFile) => Map<string, string> = (
-  source: ts.SourceFile,
-): Map<string, string> => {
-  const constants: Map<string, string> = new Map();
-
-  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      ts.isStringLiteralLike(node.initializer)
-    ) {
-      constants.set(node.name.text, node.initializer.text);
-    }
-
-    ts.forEachChild(node, visit);
-  };
-
-  visit(source);
-
-  return constants;
-};
-
-const readString: (
-  node: ts.Node | undefined,
-  constants: Map<string, string>,
-) => string | null = (
-  node: ts.Node | undefined,
-  constants: Map<string, string>,
-): string | null => {
-  if (!node) {
-    return null;
-  }
-
-  if (ts.isStringLiteralLike(node)) {
-    return node.text;
-  }
-
-  if (ts.isIdentifier(node)) {
-    return constants.get(node.text) ?? null;
-  }
-
-  return null;
-};
-
-const readProperty: (
-  objectLiteral: ts.Node | undefined,
-  property: string,
-) => ts.Expression | undefined = (
-  objectLiteral: ts.Node | undefined,
-  property: string,
-): ts.Expression | undefined => {
-  if (!objectLiteral || !ts.isObjectLiteralExpression(objectLiteral)) {
-    return undefined;
-  }
-
-  for (const element of objectLiteral.properties) {
-    if (
-      ts.isPropertyAssignment(element) &&
-      (ts.isIdentifier(element.name) || ts.isStringLiteral(element.name)) &&
-      element.name.text === property
-    ) {
-      return element.initializer;
-    }
-  }
-
-  return undefined;
+const DOCS_KIND_MAP: Record<string, OwnInstrumentKind> = {
+  counter: OwnInstrumentKind.Counter,
+  "up-down counter": OwnInstrumentKind.UpDownCounter,
+  histogram: OwnInstrumentKind.Histogram,
+  gauge: OwnInstrumentKind.Gauge,
+  "observable counter": OwnInstrumentKind.ObservableCounter,
+  "observable up-down counter": OwnInstrumentKind.ObservableUpDownCounter,
+  "observable gauge": OwnInstrumentKind.ObservableGauge,
 };
 
 let readInstruments: Array<OwnInstrument> | null = null;
@@ -174,69 +72,34 @@ export const readOwnMetricInstruments: () => Array<OwnInstrument> =
     }
 
     const instruments: Array<OwnInstrument> = [];
+    const relativeFile: string = path
+      .relative(REPOSITORY_DIRECTORY, DOCS_PAGE_FILE)
+      .split(path.sep)
+      .join("/");
+    const text: string = fs.readFileSync(DOCS_PAGE_FILE, "utf8");
+    const rowPattern: RegExp =
+      /^\|\s*`([a-z][a-z0-9._-]+)`\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|/;
 
-    for (const file of listTypeScriptFiles(SCANNED_DIRECTORY)) {
-      const text: string = fs.readFileSync(file, "utf8");
+    for (const line of text.split("\n")) {
+      const match: RegExpExecArray | null = rowPattern.exec(line);
 
-      if (!MENTIONS.test(text)) {
+      if (!match) {
         continue;
       }
 
-      const source: ts.SourceFile = ts.createSourceFile(
-        file,
-        text,
-        ts.ScriptTarget.Latest,
-        true,
-      );
-      const constants: Map<string, string> = readStringConstants(source);
-      const relativeFile: string = path
-        .relative(REPOSITORY_DIRECTORY, file)
-        .split(path.sep)
-        .join("/");
+      const kind: OwnInstrumentKind | undefined =
+        DOCS_KIND_MAP[match[2]!.trim().toLowerCase()];
 
-      const visit: (node: ts.Node) => void = (node: ts.Node): void => {
-        if (
-          ts.isCallExpression(node) &&
-          ts.isPropertyAccessExpression(node.expression)
-        ) {
-          const method: string = node.expression.name.text;
-          let name: string | null = null;
-          let unit: string | null = null;
-          let kind: OwnInstrumentKind | undefined = undefined;
+      if (!kind) {
+        continue;
+      }
 
-          if (TELEMETRY_METHODS[method]) {
-            kind = TELEMETRY_METHODS[method];
-            name = readString(
-              readProperty(node.arguments[0], "name"),
-              constants,
-            );
-            unit = readString(
-              readProperty(node.arguments[0], "unit"),
-              constants,
-            );
-          } else if (METER_METHODS[method]) {
-            kind = METER_METHODS[method];
-            name = readString(node.arguments[0], constants);
-            unit = readString(
-              readProperty(node.arguments[1], "unit"),
-              constants,
-            );
-          }
-
-          if (kind && name) {
-            instruments.push({
-              name: name,
-              kind: kind,
-              unit: unit,
-              file: relativeFile,
-            });
-          }
-        }
-
-        ts.forEachChild(node, visit);
-      };
-
-      visit(source);
+      instruments.push({
+        name: match[1]!,
+        kind,
+        unit: match[3]!,
+        file: relativeFile,
+      });
     }
 
     readInstruments = instruments.sort(

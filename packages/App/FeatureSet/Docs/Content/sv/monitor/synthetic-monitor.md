@@ -276,6 +276,7 @@ Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna 
 | Gräns | Standard | Sondinställning |
 | --- | --- | --- |
 | Tidsgräns för skriptet | 60 sekunder. Workers som når tidsgränsen och alla webbläsarens underprocesser avslutas. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontroll med alla sina körningar och nya försök | 15 minuter. En kontroll som tar längre tid har misslyckats. En misslyckad körning görs bara om så länge det finns tid för de körningar som återstår. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Minne för en körnings hela processträd | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar webbläsarlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Skärmbilder som en kontroll sparar, över alla sina webbläsare och skärmstorlekar | 8 MiB, högst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
@@ -284,9 +285,11 @@ Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna 
 
 Om gränsen för minne eller lagring överskrids avslutas den körningen och dess tillfälliga profil tas bort. Sondinställningarna gäller självhostade sonder; Helm-diagrammet anger samma värden per sond (till exempel `syntheticMonitorScriptTimeoutInMs`).
 
-På en sond med en minnesgräns, som en containers, anpassar sonden minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. En sond med en gräns på 2 GiB kör en i taget, och en med 7 GiB kör fyra. Sonden loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
+Webbläsarna körs i en container bredvid sonden, `browser-runner`. Har den en minnesgräns, anpassar den minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. Med en gräns på 2 GiB kör den en i taget, och med 7 GiB fyra. Den loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
 
-Webbläsarna följer med i sondens Docker-avbildning, så en självhostad sond får nyare webbläsare när du uppdaterar dess avbildning.
+Webbläsarna följer med i Docker-avbildningen `oneuptime/browser-runner`, så en självhostad sond får nyare webbläsare när du uppdaterar den avbildningen.
+
+Docker Compose, Helm-chartet och sondens installationsskript startar en `browser-runner` bredvid sonden. En sond som du kör på något annat sätt behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer). På en sond som du kör själv sätter du gränserna ovan på båda containrarna.
 
 ## Felsökning
 
@@ -302,8 +305,8 @@ Händelselyssnare kan inte korsa isoleringsgränsen. Använd `page.waitForEvent(
 **Visa fler detaljer** i monitorns sammanfattning visar ”Sida när skriptet fick timeout”: sidan som skriptet var på när tiden tog slut. Vänta på specifika element med `page.waitForSelector(...)` och en `timeout` som är kortare än skriptets egen gräns, så att körningen misslyckas på det steg som är långsamt, med ett tydligt fel.
 :::
 
-:::details En självhostad sond säger att webbläsarens körbara fil inte hittades
-Sonden körs utanför sin Docker-avbildning, utan Chromium eller Firefox installerade. Kör sondens avbildning eller installera webbläsarna på den datorn.
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder har en `browser-runner` som svarar, så kontrollerna körs inte. Sondens sida säger varför, under **Självkontroller**. Med Docker Compose startar `npm start` den som hör till `probe-1`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer).
 :::
 
 ## Nästa steg

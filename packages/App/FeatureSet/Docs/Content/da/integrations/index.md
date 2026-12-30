@@ -53,17 +53,17 @@ Start fra toppen af tabellen: jo højere en måde står, jo mindre er der at ved
 | [Huntress](/docs/integrations/huntress) | Indgående | Kalder vagten op ved hændelsesrapporter fra Huntress og løser hændelsen, når rapporten lukkes. |
 | [Google SecOps](/docs/integrations/google-secops) | Begge | Henter detektioner og indikatorer fra Google SecOps ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Begge | Henter hændelser fra Microsoft Sentinel ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Indgående | Henter advarsler fra Microsoft Defender XDR ind i Sikkerhedshændelser. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Indgående | Henter advarsler fra CrowdStrike Falcon ind i Sikkerhedshændelser. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Begge | Henter advarsler fra Microsoft Defender XDR ind i Sikkerhedshændelser og blokerer i Defender domænerne, adresserne og filerne på din blokeringsliste. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Begge | Henter advarsler fra CrowdStrike Falcon ind i Sikkerhedshændelser og blokerer i CrowdStrike filerne på din blokeringsliste. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Begge | Henter notable events fra Splunk ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [Elastic Security](/docs/integrations/elastic-security) | Begge | Henter detektionsalarmer fra Elastic Security ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Indgående | Henter fund fra AWS Security Hub ind i Sikkerhedshændelser. |
-| [Okta System Log](/docs/integrations/okta) | Indgående | Henter logins, kontoændringer og trusselsdetektioner fra Okta ind i Sikkerhedshændelser. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Indgående | Henter logins og mappeændringer fra Microsoft Entra ID og Microsoft 365-auditloggen ind i Sikkerhedshændelser. |
-| [Google Workspace](/docs/integrations/google-workspace) | Indgående | Henter logins, administratorændringer og detektioner fra Google Workspace ind i Sikkerhedshændelser. |
-| [Cloudflare](/docs/integrations/cloudflare) | Indgående | Henter det, som Cloudflares firewall blokerede, udfordrede og loggede, ind i Sikkerhedshændelser, ved siden af det, der nåede din app. |
-| [CrowdSec](/docs/integrations/crowdsec) | Indgående | Henter advarsler fra CrowdSec ind i Sikkerhedshændelser og bandlyser i CrowdSec de adresser, du blokerer. |
-| [NeuVector](/docs/integrations/neuvector) | Indgående | Henter container-runtime-advarsler og CVE-scanningsrapporter fra NeuVector ind i Sikkerhedshændelser og sætter kompromitterede containere i karantæne fra playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Begge | Henter logins, kontoændringer og trusselsdetektioner fra Okta ind i Sikkerhedshændelser og suspenderer brugere i Okta fra playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Begge | Henter logins og mappeændringer fra Microsoft Entra ID og Microsoft 365-auditloggen ind i Sikkerhedshændelser og suspenderer brugere i Microsoft Entra ID fra playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Begge | Henter logins, administratorændringer og detektioner fra Google Workspace ind i Sikkerhedshændelser og suspenderer brugere i Google Workspace fra playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Begge | Henter det, som Cloudflares firewall blokerede, udfordrede og loggede, ind i Sikkerhedshændelser, ved siden af det, der nåede din app, og blokerer i Cloudflare adresserne på din blokeringsliste. |
+| [CrowdSec](/docs/integrations/crowdsec) | Begge | Henter advarsler fra CrowdSec ind i Sikkerhedshændelser og bandlyser i CrowdSec de adresser, du blokerer. |
+| [NeuVector](/docs/integrations/neuvector) | Begge | Henter container-runtime-advarsler og CVE-scanningsrapporter fra NeuVector ind i Sikkerhedshændelser og sætter kompromitterede containere i karantæne fra playbooks. |
 
 ### Sagsstyring og IT-servicestyring
 

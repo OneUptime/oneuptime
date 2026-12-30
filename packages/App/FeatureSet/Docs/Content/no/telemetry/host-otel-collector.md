@@ -47,7 +47,7 @@ En vert registreres så snart en batch som har `host.name`, også har `hostmetri
 - En inntaksnøkkel. Opprett en under **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og kopier verdien. Collectoren sender den som headeren `x-oneuptime-token`.
 - Administratorrettigheter på maskinen: `sudo` på Linux og macOS, en PowerShell-ledetekst med forhøyede rettigheter på Windows.
 - Utgående HTTPS fra maskinen til OneUptime-URL-en din.
-- Contrib-distribusjonen av collectoren, `otelcol-contrib`. Kjernebygget `otelcol` mangler receiverne og prosessorene disse konfigurasjonene bruker. Receiveren `systemd` (Linux) fungerer fra v0.143.0 og receiveren `windows_service` (Windows) fra v0.155.0; kommandoene nedenfor installerer v0.166.0, utgivelsen OneUptime fester.
+- Contrib-distribusjonen av collectoren, `otelcol-contrib`. Kjernebygget `otelcol` mangler receiverne og prosessorene disse konfigurasjonene bruker. Receiveren `systemd` (Linux) fungerer fra v0.143.0 og receiveren `windows_service` (Windows) fra v0.155.0; kommandoene nedenfor installerer v0.167.0, utgivelsen OneUptime fester.
 
 ## Installer collectoren
 
@@ -245,14 +245,8 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -271,16 +265,23 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -405,14 +406,8 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -431,16 +426,23 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -517,21 +519,34 @@ receivers:
 
   windowseventlog/security:
     # Not the whole Security log: only the events Security Events reads.
-    # To read every event, put "channel: Security" in place of the query:
-    # the receiver takes one or the other, never both.
+    # To read every event, put "channel: Security" in place of the query
+    # and the operators: the receiver takes a channel or a query, never both.
     query: |
       <QueryList>
         <Query Id="0" Path="Security">
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4647 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4701 or EventID=4702 or EventID=4706 or EventID=4707 or EventID=4716 or EventID=4719 or EventID=4720 or EventID=4722)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726 or EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4739 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767 or EventID=4771 or EventID=4781)]]</Select>
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4662] and EventData[Data[@Name='AccessMask']='0x100' and Data[@Name='ObjectType']='%{19195a5b-6da0-11d0-afd3-00c04fd930c9}']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4769] and EventData[Data[@Name='TicketEncryptionType']='0x17']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=5136 or EventID=5137 or EventID=5141)] and EventData[Data[@Name='ObjectClass']='groupPolicyContainer' or Data[@Name='AttributeLDAPDisplayName']='gPLink']]</Select>
         </Query>
       </QueryList>
     start_at: end
+    # Copies of the domain by domain controllers and by Microsoft Entra
+    # Connect, and tickets for computers, stay on the host.
+    operators:
+      - type: filter
+        expr: >-
+          body.event_id.id == 4662
+          and (not ((body.event_data?.Properties ?? "") contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+          or (body.event_data?.SubjectUserName ?? "") matches "^MSOL_|[$]$")
+          or body.event_id.id == 4769
+          and (body.event_data?.ServiceName ?? "") matches "^krbtgt|[$]$"
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
   windows_service:
@@ -589,14 +604,8 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -615,24 +624,31 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur → Verter → Dokumentasjon**, med en loggpipeline lagt til: prosessorene er `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` og `batch`, og eksportøren er `otlphttp/oneuptime`. Den setter ingen `service.name`, så vertens telemetri tilhører verten selv, lagret som `host/<hostname>`. Legg til en `service.name` i prosessoren `resource` bare hvis du vil ha den lagret under en telemetritjeneste med det navnet i stedet.
+Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur → Verter → Dokumentasjon**, med en loggpipeline lagt til: prosessorene er `memory_limiter`, `resourcedetection`, `resourcedetection/cloud` og `resource`, og eksportøren er `otlphttp/oneuptime`. Den setter ingen `service.name`, så vertens telemetri tilhører verten selv, lagret som `host/<hostname>`. Legg til en `service.name` i prosessoren `resource` bare hvis du vil ha den lagret under en telemetritjeneste med det navnet i stedet.
 
 ### Installer og start collectoren
 
@@ -641,7 +657,7 @@ Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur
 På Debian eller Ubuntu:
 
 ```bash
-VERSION=0.166.0                      # the release OneUptime pins
+VERSION=0.167.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -652,7 +668,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 På RHEL, CentOS, Fedora eller Amazon Linux:
 
 ```bash
-VERSION=0.166.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -673,7 +689,7 @@ sudo systemctl status otelcol-contrib
 Den pakkede enheten kjører collectoren som den uprivilegerte brukeren `otelcol-contrib`. Gruppen `systemd-journal` lar den lese journalen; for å følge filer i `/var/log` (lesbare for gruppen `adm` på Debian og Ubuntu), legg til den gruppen også. For at scraperen `process` skal se prosessene til andre brukere, gi den capabilityen `CAP_SYS_PTRACE`.
 @tab macOS
 ```bash
-VERSION=0.166.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -718,7 +734,7 @@ Bruk denne tarballen, ikke Homebrew: Homebrew-formelen er kjernebygget, som nekt
 Fra en PowerShell-ledetekst med forhøyede rettigheter, i mappen som inneholder `config.yaml`, kjør denne blokken som en helhet: hver linje avhenger av variablene over den.
 
 ```powershell
-$VERSION = "0.166.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.167.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -769,7 +785,7 @@ For å lage en testlogglinje, kjør `logger "hello from oneuptime"` (Linux, macO
 
 ## Velg hva som skal samles inn
 
-Hver konfigurasjon har samme form: receivere for det som skal leses, prosessorene `memory_limiter`, `resourcedetection`, `resource` og `batch`, og eksportøren `otlphttp/oneuptime`. Legg til receiverne nedenfor under `receivers:` og i pipelinen deres, og start deretter collectoren på nytt (`sudo systemctl restart otelcol-contrib`, `launchctl unload` og `load` på en Mac, `Restart-Service otelcol-contrib` på Windows). Flett hvert utdrag inn i seksjonene konfigurasjonen din har: en ny `processors:`- eller `service:`-nøkkel erstatter den første.
+Hver konfigurasjon har samme form: receivere for det som skal leses, prosessorene `memory_limiter`, `resourcedetection` og `resource`, og eksportøren `otlphttp/oneuptime`. Legg til receiverne nedenfor under `receivers:` og i pipelinen deres, og start deretter collectoren på nytt (`sudo systemctl restart otelcol-contrib`, `launchctl unload` og `load` på en Mac, `Restart-Service otelcol-contrib` på Windows). Flett hvert utdrag inn i seksjonene konfigurasjonen din har: en ny `processors:`- eller `service:`-nøkkel erstatter den første.
 
 ### Vertsmålinger
 
@@ -795,11 +811,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` leser bare nye linjer; bruk `beginning` for å lese filene fra starten ved første kjøring. Collectoren husker posisjonen sin i hver fil, så den fortsetter riktig etter en omstart.
 
-OneUptime søker gjennom feil- og fatal-logglinjer etter stakksporinger og grupperer dem i **Unntak**, under verten. For det må en stakksporing over flere linjer (Java, Python, .NET, Ruby) komme inn som én post, og det er det `multiline` gjør; uten den er hver ramme en egen logg. Hvis applikasjonen din kan skrive OpenTelemetry-attributtene `exception.type`, `exception.message` og `exception.stacktrace` selv, er det enda mer pålitelig.
+OneUptime søker gjennom feil- og fatal-logglinjer etter stakksporinger og grupperer dem i **Unntak**, under verten. For det trenger en linje nivået sitt, som `operators` leser fra teksten: en `filelog`-receiver leser ikke noe selv, og en linje uten nivå gjennomsøkes ikke. I tillegg må en stakksporing over flere linjer (Java, Python, .NET, Ruby) komme inn som én post, og det er det `multiline` gjør; uten den er hver ramme en egen logg. Hvis applikasjonen din kan skrive OpenTelemetry-attributtene `exception.type`, `exception.message` og `exception.stacktrace` selv, er det enda mer pålitelig.
 
 På en systemd-vert gjentar `/var/log/syslog` og `/var/log/messages` det journalen allerede har, så les det ene eller det andre.
 
@@ -851,7 +877,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
 ```
 
 Receiveren kom først i `otelcol-contrib` v0.142.0, og v0.143.0 er den første utgivelsen som er verdt å kjøre. På alt eldre feiler det å legge til `systemd` ved oppstart med `'receivers' unknown type: "systemd"`; v0.142.0 alene kaller CPU-målingen sin `systemd.unit.cpu.time` og ser etter cgroup-statistikk på hver enhet, noe som logger en scrape-feil for hver enhet som ikke er `.service`.
@@ -884,16 +910,18 @@ receivers:
     start_at: end
     operators:
       - type: json_parser
+        # log stream begins with a line of its own, which is not JSON.
+        if: 'body startsWith "{"'
         timestamp:
           parse_from: attributes.timestamp
-          layout: "%Y-%m-%d %H:%M:%S.%f%j"
+          layout: "%Y-%m-%d %H:%M:%S.%f%z"
 ```
 
 Mange Mac-flåter klarer seg godt med vertsmålinger og noen få fillogger, uten unified log.
 
 ### Windows-hendelseslogger
 
-Windows-konfigurasjonen over abonnerer på kanalene `System` og `Application`. Fra `Security`-kanalen leser den, med en `query`, bare hendelsene som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Dermed holdes nettverks- og tjenestepålogginger, avlogginger og Kerberos-billetter utenfor, det meste av loggen til en domenekontroller eller en filserver. For å lese hele kanalen, sett `channel: Security` i stedet for `query`: mottakeren tar det ene eller det andre, ikke begge.
+Windows-konfigurasjonen over abonnerer på kanalene `System` og `Application`. Fra `Security`-kanalen leser den, med en `query`, bare hendelsene som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger og avlogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Fra en domenekontroller leser den også endringer i gruppepolicyer, klareringer og passordpolicyen, kopier av domenets passordhasher og Kerberos-billetter i RC4, som kan knekkes. Dermed holdes nettverks- og tjenestepålogginger og alle andre Kerberos-billetter utenfor, det meste av loggen til en domenekontroller eller en filserver. For å lese hele kanalen, sett `channel: Security` i stedet for `query` og `operators`: mottakeren tar en kanal eller en spørring, ikke begge.
 
 ```yaml
 windowseventlog/security:
@@ -952,10 +980,10 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels]
 ```
 
-Etiketter sammenlignes uten skille mellom store og små bokstaver, så en eksisterende `Production`-etikett gjenbrukes i stedet for å dupliseres, og etiketter som er lagt til i OneUptime, fjernes aldri av collectoren.
+Etiketter sammenlignes uten skille mellom store og små bokstaver, så en eksisterende `Production`-etikett gjenbrukes i stedet for å dupliseres, og etiketter som er lagt til i OneUptime, fjernes aldri av collectoren. En vert gir høyst 100 etiketter, og flere utelates.
 
 ### Inventarattributter (IP, MAC, serienummer, produsent, modell, fastvare)
 
@@ -999,7 +1027,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware]
 ```
 
 Legg `resource/oneuptime-hardware` til prosessorlisten du allerede har, i stedet for å lime inn denne linjen over den: fjerner du `resource`, mister verten sin **Agentversjon**. Behold `resourcedetection` først uansett, bare etter `memory_limiter`: det er den som knytter batchen til verten.
@@ -1115,7 +1143,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.166.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -1126,7 +1154,7 @@ docker run -d \
 Der pakker ikke er et alternativ, pakk ut den statiske binærfilen og gi den en egen systemd-enhet:
 
 ```bash
-VERSION=0.166.0
+VERSION=0.167.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -1296,30 +1324,7 @@ processors:
 > [!WARNING]
 > Behold `UNSPECIFIED`-vakten. `SEVERITY_NUMBER_UNSPECIFIED` er `0` og `SEVERITY_NUMBER_WARN` er `13`, så en bar `severity_number < SEVERITY_NUMBER_WARN` er sann for hver post der alvorlighetsgraden aldri ble tolket. En vanlig `filelog`-receiver tolker ingen alvorlighetsgrad fra linjen, så uten vakten sletter betingelsen stille hver linje den leser, uten noen feil noe sted. Med vakten beholdes utolkede poster og kommer inn med alvorlighetsgraden `Unspecified`, som forteller deg at det er en alvorlighetsparser du trenger.
 
-For å filtrere fillogger etter alvorlighetsgrad på riktig måte, tolk først en med en [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md)-operator på receiveren:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+For å filtrere fillogger etter alvorlighetsgrad må receiveren lese den først, som i eksempelet under [Fillogger](#fillogger).
 
 På en systemd-vert trenger journalen ikke noe av dette: `priority:` i `journald` filtrerer etter nivå i selve `journalctl`.
 
@@ -1351,18 +1356,18 @@ processors:
 
 En tillatelsesliste er en stor slegge: det du glemmer å navngi, er borte, sammen med monitorene som bygger på det. Foretrekk å droppe de få målingene du ikke vil ha, eller å utelate scraperen som lager dem: en måling som aldri samles inn, koster ingenting å filtrere.
 
-Legg deretter prosessoren til i pipelinen sin, før `batch`:
+Legg deretter prosessoren til i pipelinen sin:
 
 ```yaml
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1470,14 +1475,8 @@ processors:
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -1496,12 +1495,19 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 

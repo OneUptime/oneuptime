@@ -65,6 +65,10 @@ import Settings from "../../../../App/FeatureSet/Dashboard/src/Pages/Workflow/Vi
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  DuplicatePlan,
+  getCopiedColumns,
+} from "../../../UI/Components/DuplicateModel/DuplicatePlan";
 import Navigation from "../../../UI/Utils/Navigation";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Permission from "../../../Types/Permission";
@@ -186,13 +190,15 @@ describe("workflow Settings", () => {
   test("a duplicate is given a key of its own by the server, never a copy of this one", () => {
     render(<Settings {...PAGE_PROPS} />);
 
-    expect(
-      Object.keys(
-        (mockDuplicateProps?.["fieldsToDuplicate"] as Record<
-          string,
-          unknown
-        >) || {},
-      ).sort(),
-    ).toEqual(["description", "graph", "labels"]);
+    const plan: DuplicatePlan<Workflow> = mockDuplicateProps?.[
+      "plan"
+    ] as DuplicatePlan<Workflow>;
+
+    expect(getCopiedColumns(plan.modelType, plan.leftOut).sort()).toEqual([
+      "description",
+      "graph",
+      "labels",
+      "name",
+    ]);
   });
 });

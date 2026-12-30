@@ -1,0 +1,1304 @@
+{
+  "className": "ProjectSSO",
+  "sourceFile": "packages/Common/Models/DatabaseModels/ProjectSso.ts",
+  "tableName": "ProjectSSO",
+  "singularName": "SSO",
+  "pluralName": "SSO",
+  "crudApiPath": "/project-sso",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": false,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "Entity",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateProjectSSO"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectUser",
+      "ProjectApiKey",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadProjectSSO"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditProjectSSO"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteProjectSSO"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Scale",
+    "read": "Scale",
+    "update": "Scale",
+    "delete": "Scale",
+    "readableBelowPlan": true,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectUser",
+          "Public",
+          "ProjectApiKey",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "example": "Single Sign-On integration with company Okta identity provider"
+    },
+    {
+      "name": "digestMethod",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The digest algorithm your identity provider's SAML signatures use, as a note for you. Each response says which digest it uses.",
+      "allowedValues": [
+        "SHA1",
+        "SHA256",
+        "SHA384",
+        "SHA512"
+      ],
+      "example": "SHA256"
+    },
+    {
+      "name": "isEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectUser",
+          "ProjectApiKey",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "issuerURL",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "example": "https://sso.example.com"
+    },
+    {
+      "name": "isTested",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectUser",
+          "Public",
+          "ProjectApiKey",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Any friendly name of this object",
+      "title": "Name",
+      "example": "Okta SSO Integration"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectUser",
+          "Public",
+          "ProjectApiKey",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "publicCertificate",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "example": "-----BEGIN CERTIFICATE-----\nMIIDXTCCAkWgAwIBAgIJAKL0UG...\n-----END CERTIFICATE-----"
+    },
+    {
+      "name": "signatureMethod",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The algorithm your identity provider signs SAML responses with, as a note for you. Each response says how it is signed, and OneUptime checks it with the provider's certificate.",
+      "allowedValues": [
+        "RSA-SHA1",
+        "RSA-SHA256",
+        "RSA-SHA384",
+        "RSA-SHA512"
+      ],
+      "example": "RSA-SHA256"
+    },
+    {
+      "name": "signInsEndedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: when this provider was last turned off. Sign-ins it gave before then no longer count.",
+      "title": "Sign-ins Ended At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "signOnURL",
+      "sqlType": "text",
+      "columnType": "URL",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO",
+          "Public",
+          "ProjectUser",
+          "ProjectApiKey"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null
+    },
+    {
+      "name": "signOutOfIdentityProvider",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, signing out of OneUptime also signs the person out of this identity provider (SAML Single Logout), so the next person on a shared computer signs in as themselves. It also signs them out of every other app that uses the provider. The provider must have a Sign Out URL, and know OneUptime's Single Logout URL and signing certificate.",
+      "title": "Sign Out of the Identity Provider Too",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "singleLogoutURL",
+      "sqlType": "text",
+      "columnType": "URL",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Sign out URL (SAML SingleLogoutService, HTTP-Redirect binding) of this SSO provider. Signing out of OneUptime sends people there when Sign Out of the Identity Provider Too is on.",
+      "title": "Sign Out URL"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "domains",
+      "relationType": "many-to-many",
+      "targetTable": "Domain",
+      "joinColumn": null,
+      "joinTable": "ProjectSsoDomain",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Domains of the project this provider serves. Once a domain is verified, Sign in with SSO offers the provider to anyone whose email address is on it.",
+      "title": "Domains",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectUser",
+          "Public",
+          "ProjectApiKey",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "teams",
+      "relationType": "many-to-many",
+      "targetTable": "Team",
+      "joinColumn": null,
+      "joinTable": "ProjectSsoTeam",
+      "nullable": true,
+      "onDelete": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateProjectSSO"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProjectSSO"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectSSO"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Manage SSO for your project",
+  "recordsInSentence": "SSO",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "signatureMethod",
+    "digestMethod",
+    "signOnURL",
+    "teams",
+    "domains",
+    "issuerURL",
+    "publicCertificate",
+    "createdByUser",
+    "createdByUserId",
+    "isEnabled",
+    "isTested",
+    "singleLogoutURL",
+    "signOutOfIdentityProvider",
+    "signInsEndedAt"
+  ]
+}

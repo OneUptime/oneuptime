@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 De log-tailer draait dan naast de node-collectors, alleen voor de pods op Windows-nodes. Linux-pods houden het goedkopere volgen van bestanden, en de twee verdelen de pods op het besturingssysteem van de node, zodat geen logregel twee keer wordt verstuurd.
 
-- **Versie van de tailer-image.** De verdeling die alleen voor Windows geldt, zit ingebouwd in de image `kubernetes-log-tailer`. Een oudere image negeert haar en volgt *elke* pod, waardoor de logs van elke Linux-pod twee keer worden verstuurd. Pin `logs.api.image.tag` niet op een versie die ouder is dan de release van de chart, en als een node een oude `release`-image in de cache kan hebben, voeg dan `--set logs.api.image.pullPolicy=Always` aan de upgrade toe.
+- **Versie van de tailer-image.** De verdeling die alleen voor Windows geldt, zit ingebouwd in de log-tailer, die draait vanuit de image `oneuptime/agent`. De chart weigert waarden die nog de image `kubernetes-log-tailer` noemen, die hij heeft vervangen: zet `logs.api.image.repository` op `oneuptime/agent` of op een mirror ervan. Pin `logs.api.image.tag` niet op een versie die ouder is dan de release van de chart, en als een node een oude `release`-image in de cache kan hebben, voeg dan `--set logs.api.image.pullPolicy=Always` aan de upgrade toe.
 - **Filteren op severity.** Met `filters.logs.minSeverity` ingesteld, wordt een regel zonder herkenbare severity op het pad van de node-collector verwijderd maar op dat van de log-tailer bewaard - zie [Filteren op log-severity](/docs/telemetry/kubernetes-agent#filteren-op-log-severity). Windows-pods kunnen dan meer regels zonder niveau sturen dan Linux-pods.
 
 ## Applicatietraces met eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Zet de logverrijker van OBI aan en het overhevelen van `trace_id` door de node-collector. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Welke processen de verrijker aanraakt. Elk item is een OBI-selector [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery), met velden zoals `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` en `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Koppelt ook logregels in platte tekst (geen JSON). Wijzigt de regel die het logbestand van de container bewaart. |
+
+> [!NOTE]
+> Elke regel die een gekozen proces schrijft, staat dan twee keer in het logbestand van de container op de node, één keer als nulbytes: OBI kan een schrijfactie niet tegenhouden, dus overschrijft het de regel en schrijft het die zelf opnieuw, of die nu JSON is of niet en of er een trace te koppelen is of niet. De node-collector laat de nulbytes weg. Het bestand raakt toch ongeveer twee keer zo snel vol en roteert twee keer zo vaak, `grep` ziet het aan voor een binair bestand, en een andere logcollector op de node moet de regels die overeenkomen met `^[\x00\s]*$` ook weglaten. Geen enkele OBI-release tot en met 1.0.1 heeft er een optie tegen, dus richt `ebpf.logEnricher.services` op de services waarvan je de logs koppelt.
 
 #### APM-agents die erdoor crashen
 
@@ -339,7 +342,7 @@ De [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry
 
 **Profilering staat standaard uit:** het kost per node meer CPU en geheugen dan de eBPF-instrumentatie. Zet het aan met `--set profiling.enabled=true`.
 
-Met de eBPF-instrumentatie ook aan (de standaard) draagt elk monster de trace waartoe het behoort, zodat een span een eigen flamegraph heeft. Daarvoor vraagt de chart OBI om de lopende tracecontext beschikbaar te houden (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), wat geïnstrumenteerde apps bij elke asynchrone contextwissel een beetje kost. Stel `profiling.obiProcessContext=false` in voor flamegraphs zonder de koppeling met spans.
+Met de eBPF-instrumentatie ook aan (standaard uit) draagt elk monster de trace waartoe het behoort, zodat een span een eigen flamegraph heeft. Daarvoor vraagt de chart OBI om de lopende tracecontext beschikbaar te houden (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), wat geïnstrumenteerde apps bij elke asynchrone contextwissel een beetje kost. Stel `profiling.obiProcessContext=false` in voor flamegraphs zonder de koppeling met spans.
 
 Profilering vereist **Linux 5.10** of later, en een geprivilegieerde pod met de proces-ID's van de node: het kan niet draaien op GKE Autopilot of EKS Fargate, en hun presets laten het uit. Op nodes die zelf containers zijn, zoals kind of k3d, kan het processen niet uit elkaar houden, en wordt bijna geen monster aan een span gekoppeld.
 
@@ -487,16 +490,15 @@ In dezelfde pods zit een APM-agent die via `LD_PRELOAD` laadt: zie [APM-agents d
 :::
 
 :::details Eén log-tailer is niet genoeg voor het cluster (api-modus)
-Verdeel de namespaces over meerdere releases, elk geïnstalleerd met eigen namespaceregels:
+Verhoog het aantal log-tailers. Ze verdelen de pods onder elkaar, dus de logs van elke pod worden door één van hen gelezen en verstuurd:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` verhogen voegt tailers toe, maar elke tailer leest elke toegestane namespace, dus je moet de namespaces toch verdelen om duplicaten te voorkomen.
+Eén log-tailer leest een paar duizend containers. Wijzig het aantal met deze instelling, niet met `kubectl scale`: elke tailer is een eigen Deployment, en alle pods van één Deployment lezen hetzelfde.
 :::
 
 ## Volgende stappen

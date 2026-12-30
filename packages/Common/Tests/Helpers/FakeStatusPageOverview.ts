@@ -15,7 +15,7 @@ import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
 import StatusPageSummaryUtil from "../../Types/StatusPage/StatusPageSummary";
 import ScheduledMaintenanceStartUtil from "../../Utils/ScheduledMaintenanceStart";
-import StatusPageSummaryBuilder from "../../Utils/StatusPage/StatusPageSummaryBuilder";
+import StatusPageSummaryBuilder from "./StatusPageSummaryBuilder";
 
 /*
  * A OneUptime status page, as its overview answers it - for the suites that

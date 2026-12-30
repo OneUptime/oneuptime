@@ -1,0 +1,1161 @@
+//! Command parsing, target refresh, and execution persistence.
+
+use super::super::agent_job::{self, place_of, HandOverError, Ran};
+use super::super::breakers::{
+    find_round_holding_cluster_conn, find_round_holding_resource_conn,
+    get_cluster_breaker_state_conn, get_resource_breaker_state_conn, RoundReference,
+    TargetSlotLock, INLINE_COMMAND_STEP_ID_PREFIX,
+};
+use super::super::command_plan::{
+    CommandPlan, CommandRun, CommandRunStatus, CommandStepType, CommandTier, PlanCommand,
+    PlanExecutionStatus, PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_LENGTH_CHARS,
+    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MIN_COMMAND_TIMEOUT_MS,
+};
+use super::super::git_ops_inspector;
+use super::super::iso_time;
+use super::super::resource_type::AiResourceType;
+use super::super::stored_plan;
+use super::super::suggestion::SuggestionStatus;
+use super::super::target_access::{
+    get_status_for_cluster, get_status_for_resource, TargetRemediationMode,
+};
+use super::held_changes::{NotHandedOver, SetUp};
+use super::outcome::Outcome;
+use super::rollback_rules::{
+    kubectl_rollback_out_of_scope, refuse_kubectl_rollback, refuse_resource_rollback,
+    refuse_shell_rollback, resource_rollback_out_of_scope,
+};
+use super::*;
+use crate::agent_command::Place;
+use crate::investigation_engine::RunToolOutcome;
+use chrono::Utc;
+use ou_kubectl_policy::kubectl_policy::KubectlCommandTier;
+use ou_kubectl_policy::kubectl_write_scope::{
+    get_refusal as get_kubectl_write_scope_refusal, KubectlWriteScopeInput,
+};
+use ou_model_hooks::js;
+use ou_resource_policy::{
+    evaluate_command as evaluate_resource_command,
+    evaluate_for_auto_execution as evaluate_resource_auto_execution, get_write_scope_refusal,
+    shell, AutoExecutionVerdict, ResourceCommandTier,
+};
+use serde_json::{Map, Value};
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+/// What a command is judged as, `needs` being why a person decides about it.
+fn verdict_of(needs: Option<&NeedsAPerson>) -> PolicyVerdict {
+    if needs.is_none() {
+        PolicyVerdict::AutoApproved
+    } else {
+        PolicyVerdict::RequiresApproval
+    }
+}
+
+struct CommonCommandFields {
+    sequence: i64,
+    command_raw: String,
+    timeout_in_ms: i64,
+    rationale: String,
+    expected_effect: String,
+    rollback_command: Option<String>,
+    rolled_back_change_id: Option<String>,
+}
+
+impl RemediationCommandToolkit {
+    async fn validate_bash_plan_command(
+        &self,
+        obj: &Map<String, Value>,
+        is_full_auto: bool,
+        common: CommonCommandFields,
+    ) -> Result<PlanCommand, String> {
+        if !self.config.allow_bash {
+            return Err("Bash commands are not allowed in this remediation round.".to_string());
+        }
+        let runner_id_str = obj
+            .get("runnerId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let runner_id = Uuid::parse_str(runner_id_str)
+            .map_err(|_| "runnerId must be a valid UUID for Bash commands.".to_string())?;
+        if !self.config.allowed_runner_ids.contains(&runner_id) {
+            return Err("This rule names the Runners its commands may run on, and this runnerId is not one of them. Use list_command_targets.".to_string());
+        }
+        let runner_row = sqlx::query(
+            r#"SELECT "name", "connectionStatus", "canRunAiCommands"
+                 FROM "Runner"
+                WHERE "_id" = $1
+                  AND "projectId" = $2
+                  AND "deletedAt" IS NULL
+                  AND lower(COALESCE("name", '')) NOT LIKE 'kubernetes-agent/%'"#,
+        )
+        .bind(runner_id)
+        .bind(self.config.suggestion.project_id)
+        .fetch_optional(&self.config.pool)
+        .await
+        .map_err(|e| format!("Could not verify Runner \"{runner_id}\": {e}"))?;
+        let Some(runner_row) = runner_row else {
+            return Err(format!(
+                "Runner \"{runner_id}\" was not found in this project or is a Kubernetes agent Runner."
+            ));
+        };
+        let takes_ai_commands: bool = runner_row
+            .try_get("canRunAiCommands")
+            .map_err(|e| format!("Could not verify Runner \"{runner_id}\": {e}"))?;
+        if !takes_ai_commands {
+            return Err("Runner not found in this project, or it does not accept AI commands. Use list_command_targets.".to_string());
+        }
+        let runner_name: String = runner_row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Runner".to_string());
+        let status: Option<String> = runner_row.try_get("connectionStatus").ok().flatten();
+        if is_full_auto && status.as_deref() != Some("connected") {
+            return Err(format!("Runner \"{runner_name}\" is not connected."));
+        }
+
+        let judged = shell::evaluate(&common.command_raw, &self.config.bash_allowlist);
+        let policy_verdict = match judged.verdict {
+            AutoExecutionVerdict::AutoApproved => PolicyVerdict::AutoApproved,
+            AutoExecutionVerdict::RequiresApproval => PolicyVerdict::RequiresApproval,
+            AutoExecutionVerdict::Denied => {
+                return Err(format!("{} Take a different approach.", judged.reason));
+            }
+        };
+        if let Some(refusal) = common
+            .rollback_command
+            .as_deref()
+            .and_then(refuse_shell_rollback)
+        {
+            return Err(refusal);
+        }
+
+        Ok(PlanCommand {
+            sequence: common.sequence,
+            step_type: CommandStepType::Bash,
+            runner_id: runner_id.to_string(),
+            runner_name_snapshot: runner_name,
+            kubernetes_cluster_id: None,
+            kubernetes_cluster_name_snapshot: None,
+            kubectl_tier: None,
+            resource_type: None,
+            resource_id: None,
+            resource_name_snapshot: None,
+            resource_command_tier: None,
+            managed_as_code: None,
+            command: common.command_raw,
+            timeout_in_ms: common.timeout_in_ms,
+            rationale: common.rationale,
+            expected_effect: common.expected_effect,
+            rollback_command: common.rollback_command,
+            policy_verdict,
+            rolled_back_change_id: common.rolled_back_change_id,
+            was_auto_executed: false,
+            git_ops: None,
+            revert_watch: None,
+            git_ops_lasting_fix: None,
+            dry_run: None,
+            reach: None,
+            track_record: None,
+            execution: None,
+            rollback_execution: None,
+        })
+    }
+
+    async fn validate_kubectl_plan_command(
+        &self,
+        obj: &Map<String, Value>,
+        common: CommonCommandFields,
+    ) -> Result<PlanCommand, String> {
+        let cluster_id_str = obj
+            .get("kubernetesClusterId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let cluster_id = Uuid::parse_str(cluster_id_str).map_err(|_| {
+            "kubernetesClusterId must be a valid UUID for Kubectl commands.".to_string()
+        })?;
+
+        let cluster = {
+            let state = self.state.lock().await;
+            if state.revoked_clusters.contains(&cluster_id) {
+                return Err(
+                    "This Kubernetes cluster is no longer available for AI remediation in this round."
+                        .to_string(),
+                );
+            }
+            state.clusters.get(&cluster_id).cloned()
+        }
+        .ok_or_else(|| {
+            format!("Kubernetes cluster \"{cluster_id}\" is not an eligible target in this round.")
+        })?;
+
+        let eval = ou_kubectl_policy::evaluate_command(&common.command_raw);
+        if eval.tier == KubectlCommandTier::Denied {
+            return Err(format!("kubectl command denied: {}", eval.reason));
+        }
+
+        // Write scope check against the cluster agent's posture.
+        if let Some(posture) = &cluster.posture {
+            if let Some(scope_refusal) = get_kubectl_write_scope_refusal(&KubectlWriteScopeInput {
+                command: &eval,
+                write_namespaces: &posture.write_namespaces,
+                pod_namespace: posture.pod_namespace.as_deref(),
+                allow_node_operations: posture.allow_node_operations,
+                uses_credential: false,
+            }) {
+                return Err(scope_refusal.reason);
+            }
+        }
+
+        if let Some(refusal) = common
+            .rollback_command
+            .as_deref()
+            .and_then(|undo| refuse_kubectl_rollback(&cluster, undo))
+        {
+            return Err(refusal);
+        }
+
+        let bypasses = cluster.mode == TargetRemediationMode::BypassApproval;
+        let round = self.config.suggestion.round();
+        let unattended_refusal = if cluster.mode.lets_round_run_unattended(round) {
+            ou_kubectl_policy::refusal_unattended(&common.command_raw, &cluster.allowlist, bypasses)
+        } else {
+            Some("Cluster mode requires approval.".to_string())
+        };
+        let policy_verdict = if unattended_refusal.is_none() {
+            PolicyVerdict::AutoApproved
+        } else {
+            PolicyVerdict::RequiresApproval
+        };
+
+        let kubectl_tier = match eval.tier {
+            KubectlCommandTier::Read => CommandTier::Read,
+            KubectlCommandTier::SafeWrite => CommandTier::SafeWrite,
+            KubectlCommandTier::RiskyWrite => CommandTier::RiskyWrite,
+            KubectlCommandTier::Denied => CommandTier::Denied,
+        };
+
+        Ok(PlanCommand {
+            sequence: common.sequence,
+            step_type: CommandStepType::Kubectl,
+            runner_id: cluster.runner_id.to_string(),
+            runner_name_snapshot: cluster.runner_name.clone(),
+            kubernetes_cluster_id: Some(cluster.cluster_id.to_string()),
+            kubernetes_cluster_name_snapshot: Some(cluster.cluster_name.clone()),
+            kubectl_tier: Some(kubectl_tier),
+            resource_type: None,
+            resource_id: None,
+            resource_name_snapshot: None,
+            resource_command_tier: None,
+            managed_as_code: None,
+            command: common.command_raw,
+            timeout_in_ms: common.timeout_in_ms,
+            rationale: common.rationale,
+            expected_effect: common.expected_effect,
+            rollback_command: common.rollback_command,
+            policy_verdict,
+            rolled_back_change_id: common.rolled_back_change_id,
+            was_auto_executed: false,
+            git_ops: None,
+            revert_watch: None,
+            git_ops_lasting_fix: None,
+            dry_run: None,
+            reach: None,
+            track_record: None,
+            execution: None,
+            rollback_execution: None,
+        })
+    }
+
+    async fn validate_resource_plan_command(
+        &self,
+        obj: &Map<String, Value>,
+        common: CommonCommandFields,
+    ) -> Result<PlanCommand, String> {
+        if obj.contains_key("credentialId")
+            || obj.contains_key("credentialNameSnapshot")
+            || obj.contains_key("credential")
+        {
+            return Err("ResourceCommand must not include credential fields.".to_string());
+        }
+        let resource_type_raw = obj
+            .get("resourceType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let resource_type = AiResourceType::from_value(resource_type_raw)
+            .ok_or_else(|| format!("Unknown resourceType \"{resource_type_raw}\"."))?;
+        let resource_id_str = obj
+            .get("resourceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let resource_id = Uuid::parse_str(resource_id_str)
+            .map_err(|_| "resourceId must be a valid UUID for ResourceCommand.".to_string())?;
+
+        let resource = {
+            let state = self.state.lock().await;
+            if state
+                .revoked_resources
+                .contains(&(resource_type, resource_id))
+            {
+                return Err(format!(
+                    "This {} is no longer available for AI remediation in this round.",
+                    resource_type.noun()
+                ));
+            }
+            state.resources.get(&(resource_type, resource_id)).cloned()
+        }
+        .ok_or_else(|| {
+            format!(
+                "{} \"{resource_id}\" is not an eligible target in this round.",
+                resource_type.display_name()
+            )
+        })?;
+
+        let policy_kind = resource_type.to_policy_type();
+        let eval = evaluate_resource_command(policy_kind, &common.command_raw);
+        if eval.tier == ResourceCommandTier::Denied {
+            return Err(format!("Resource command denied: {}", eval.reason));
+        }
+
+        // Write scope check against agent posture.
+        if let Some(posture) = &resource.posture {
+            if let Some(scope_refusal) = get_write_scope_refusal(
+                &eval,
+                posture.allow_writes,
+                &posture.write_targets,
+                &posture.protected_targets,
+                policy_kind,
+            ) {
+                return Err(scope_refusal);
+            }
+        }
+
+        // The undo of a cloud change is OneUptime's to write, from the value the change replaced
+        // (`undo_of_cloud_change`): one the model wrote is not kept.
+        let rollback_command = common
+            .rollback_command
+            .filter(|_| !resource_type.is_cloud());
+        if let Some(refusal) = rollback_command
+            .as_deref()
+            .and_then(|undo| refuse_resource_rollback(&resource, undo))
+        {
+            return Err(refusal);
+        }
+
+        let bypasses = resource.mode == TargetRemediationMode::BypassApproval;
+        let round = self.config.suggestion.round();
+        let auto_verdict = if resource.mode.lets_round_run_unattended(round) {
+            evaluate_resource_auto_execution(
+                policy_kind,
+                &common.command_raw,
+                &resource.allowlist,
+                bypasses,
+            )
+            .verdict
+        } else {
+            AutoExecutionVerdict::RequiresApproval
+        };
+        let policy_verdict = match auto_verdict {
+            AutoExecutionVerdict::AutoApproved => PolicyVerdict::AutoApproved,
+            AutoExecutionVerdict::RequiresApproval | AutoExecutionVerdict::Denied => {
+                PolicyVerdict::RequiresApproval
+            }
+        };
+
+        let resource_tier = match eval.tier {
+            ResourceCommandTier::Read => CommandTier::Read,
+            ResourceCommandTier::SafeWrite => CommandTier::SafeWrite,
+            ResourceCommandTier::RiskyWrite => CommandTier::RiskyWrite,
+            ResourceCommandTier::Denied => CommandTier::Denied,
+        };
+
+        Ok(PlanCommand {
+            sequence: common.sequence,
+            step_type: CommandStepType::ResourceCommand,
+            runner_id: resource.agent_id.to_string(),
+            runner_name_snapshot: resource.agent_name.clone(),
+            kubernetes_cluster_id: None,
+            kubernetes_cluster_name_snapshot: None,
+            kubectl_tier: None,
+            resource_type: Some(resource_type),
+            resource_id: Some(resource_id.to_string()),
+            resource_name_snapshot: Some(resource.resource_name.clone()),
+            resource_command_tier: Some(resource_tier),
+            managed_as_code: None,
+            command: common.command_raw,
+            timeout_in_ms: common.timeout_in_ms,
+            rationale: common.rationale,
+            expected_effect: common.expected_effect,
+            rollback_command,
+            policy_verdict,
+            rolled_back_change_id: common.rolled_back_change_id,
+            was_auto_executed: false,
+            git_ops: None,
+            revert_watch: None,
+            git_ops_lasting_fix: None,
+            dry_run: None,
+            reach: None,
+            track_record: None,
+            execution: None,
+            rollback_execution: None,
+        })
+    }
+
+    /// Parses and validates a command object (`parseAndValidateCommand`).
+    pub(super) async fn parse_and_validate_command(
+        &self,
+        obj: &Map<String, Value>,
+        sequence: i64,
+        is_full_auto: bool,
+        rolled_back_change_id: Option<String>,
+    ) -> Result<PlanCommand, String> {
+        let step_type_raw = obj
+            .get("stepType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let step_type = CommandStepType::from_value(step_type_raw).ok_or_else(|| {
+            format!("stepType must be Bash, Kubectl, or ResourceCommand (got \"{step_type_raw}\").")
+        })?;
+        if step_type == CommandStepType::Ssh {
+            return Err("SSH commands are not supported.".to_string());
+        }
+
+        let command_raw = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if command_raw.is_empty() {
+            return Err("command must be a non-empty string.".to_string());
+        }
+        if js::length(command_raw) > MAX_COMMAND_LENGTH_CHARS {
+            return Err(format!(
+                "command exceeds maximum length of {MAX_COMMAND_LENGTH_CHARS} characters."
+            ));
+        }
+
+        let rationale = obj
+            .get("rationale")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if rationale.is_empty() {
+            return Err("rationale is required.".to_string());
+        }
+        let expected_effect = obj
+            .get("expectedEffect")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if expected_effect.is_empty() {
+            return Err("expectedEffect is required.".to_string());
+        }
+
+        let rollback_command = obj
+            .get("rollbackCommand")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(undo) = &rollback_command {
+            if js::length(undo) > MAX_COMMAND_LENGTH_CHARS {
+                return Err(format!(
+                    "rollbackCommand exceeds maximum length of {MAX_COMMAND_LENGTH_CHARS} characters."
+                ));
+            }
+        }
+
+        let most = match step_type {
+            CommandStepType::Kubectl => MAX_KUBECTL_TIMEOUT_MS,
+            _ => MAX_COMMAND_TIMEOUT_MS,
+        };
+        let timeout_in_ms = obj
+            .get("timeoutInMs")
+            .and_then(Value::as_i64)
+            .map(|ms| ms.clamp(MIN_COMMAND_TIMEOUT_MS, most))
+            .unwrap_or(DEFAULT_COMMAND_TIMEOUT_MS);
+
+        let common = CommonCommandFields {
+            sequence,
+            command_raw: command_raw.to_string(),
+            timeout_in_ms,
+            rationale,
+            expected_effect,
+            rollback_command,
+            rolled_back_change_id,
+        };
+
+        match step_type {
+            CommandStepType::Bash => {
+                self.validate_bash_plan_command(obj, is_full_auto, common)
+                    .await
+            }
+            CommandStepType::Kubectl => self.validate_kubectl_plan_command(obj, common).await,
+            CommandStepType::ResourceCommand => {
+                self.validate_resource_plan_command(obj, common).await
+            }
+            CommandStepType::Ssh => Err("SSH commands are not supported.".to_string()),
+        }
+    }
+
+    /// Keeps on a command that is proposed what the person who approves it is shown: who
+    /// declares what a kubectl command changes, which code a cloud resource, and what a change
+    /// to an OpenStack cloud touches. One on a cluster or a resource runs once a person approves
+    /// it, whatever may run there without asking. `Err` says why it is not proposed.
+    pub(super) async fn enrich_proposed_command(
+        &self,
+        cmd: &mut PlanCommand,
+    ) -> Result<(), String> {
+        if matches!(
+            cmd.step_type,
+            CommandStepType::Kubectl | CommandStepType::ResourceCommand
+        ) {
+            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+        }
+        if cmd.step_type == CommandStepType::Kubectl {
+            if let Some(insp) =
+                git_ops_inspector::inspect(&self.config.pool, &self.config.suggestion, cmd).await
+            {
+                cmd.git_ops = insp.git_ops;
+            }
+        }
+        self.find_declaring_code(cmd).await?;
+        self.inspect_openstack_reach(cmd).await
+    }
+
+    /// Re-reads the live cluster or resource status before executing a command, revoking the
+    /// target mid-run if remediation was turned off or its agent changed. As it is set up now,
+    /// the command may run with nobody asked, or why a person decides about it.
+    pub(super) async fn refresh_target_before_run(
+        &self,
+        cmd: &mut PlanCommand,
+    ) -> Result<Option<NeedsAPerson>, String> {
+        let project_id = self.config.suggestion.project_id;
+        let round = self.config.suggestion.round();
+        match cmd.step_type {
+            CommandStepType::Kubectl => {
+                let cluster_id = cmd
+                    .kubernetes_cluster_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .ok_or_else(|| "Missing kubernetesClusterId.".to_string())?;
+                let live = get_status_for_cluster(&self.config.pool, project_id, cluster_id, None)
+                    .await
+                    .map_err(|e| format!("Could not re-check cluster status: {e}"))?;
+                let Some(live) = live else {
+                    self.revoke_cluster(cluster_id).await;
+                    return Err("Cluster no longer exists in this project.".to_string());
+                };
+                let Some(runner) = &live.runner else {
+                    self.revoke_cluster(cluster_id).await;
+                    return Err(format!(
+                        "Cluster \"{}\" no longer has a connected Kubernetes AI agent.",
+                        live.cluster_name
+                    ));
+                };
+                if !live.is_remediation_ready
+                    || !runner.is_online
+                    || runner.id.to_string() != cmd.runner_id
+                {
+                    self.revoke_cluster(cluster_id).await;
+                    return Err(format!(
+                        "Cluster \"{}\" is no longer ready for AI remediation ({}).",
+                        live.cluster_name,
+                        live.remediation_gaps_summary()
+                    ));
+                }
+                // Re-check write scope & auto-execution verdict with live posture/mode/allowlist.
+                let eval = ou_kubectl_policy::evaluate_command(&cmd.command);
+                if let Some(posture) = &runner.posture {
+                    if let Some(refusal) =
+                        get_kubectl_write_scope_refusal(&KubectlWriteScopeInput {
+                            command: &eval,
+                            write_namespaces: &posture.write_namespaces,
+                            pod_namespace: posture.pod_namespace.as_deref(),
+                            allow_node_operations: posture.allow_node_operations,
+                            uses_credential: false,
+                        })
+                    {
+                        return Err(refusal.reason);
+                    }
+                }
+                if let Some(refusal) = cmd
+                    .rollback_command
+                    .as_deref()
+                    .and_then(|undo| kubectl_rollback_out_of_scope(runner.posture.as_ref(), undo))
+                {
+                    return Err(refusal);
+                }
+                let bypasses = live.remediation_mode == TargetRemediationMode::BypassApproval;
+                let runs_on_its_own = live.remediation_mode.lets_round_run_unattended(round)
+                    && ou_kubectl_policy::refusal_unattended(
+                        &cmd.command,
+                        &live.kubectl_allowlist,
+                        bypasses,
+                    )
+                    .is_none();
+                let needs = (!runs_on_its_own).then(|| {
+                    let mut began_with = self.config.clusters.iter();
+                    let began_as = began_with.find(|cluster| cluster.cluster_id == cluster_id);
+                    let set_up = SetUp {
+                        mode: live.remediation_mode,
+                        began_as: began_as.map(|cluster| cluster.mode),
+                        round,
+                        allowlist: &live.kubectl_allowlist,
+                    };
+                    let posture = runner.posture.as_ref();
+                    let may_change_nodes =
+                        posture.is_none_or(|posture| posture.allow_node_operations);
+                    let place = place_of(cmd);
+                    NeedsAPerson::for_kubectl(&place, &set_up, &cmd.command, may_change_nodes)
+                });
+                cmd.policy_verdict = verdict_of(needs.as_ref());
+                // Update cached target snapshot.
+                let mut state = self.state.lock().await;
+                if let Some(target) = state.clusters.get_mut(&cluster_id) {
+                    target.mode = live.remediation_mode;
+                    target.allowlist = live.kubectl_allowlist;
+                    target.posture = runner.posture.clone();
+                }
+                Ok(needs)
+            }
+
+            CommandStepType::ResourceCommand => {
+                let kind = cmd
+                    .resource_type
+                    .ok_or_else(|| "Missing resourceType.".to_string())?;
+                let resource_id = cmd
+                    .resource_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .ok_or_else(|| "Missing resourceId.".to_string())?;
+                let live =
+                    get_status_for_resource(&self.config.pool, project_id, kind, resource_id, None)
+                        .await
+                        .map_err(|e| format!("Could not re-check resource status: {e}"))?;
+                let Some(live) = live else {
+                    self.revoke_resource(kind, resource_id).await;
+                    return Err(format!(
+                        "{} no longer exists in this project.",
+                        kind.display_name()
+                    ));
+                };
+                let Some(agent) = &live.agent else {
+                    self.revoke_resource(kind, resource_id).await;
+                    return Err(format!(
+                        "{} \"{}\" no longer has a connected {}.",
+                        kind.display_name(),
+                        live.resource_name,
+                        kind.agent_display_name()
+                    ));
+                };
+                if !live.is_remediation_ready
+                    || !agent.is_online
+                    || agent.id.to_string() != cmd.runner_id
+                {
+                    self.revoke_resource(kind, resource_id).await;
+                    return Err(format!(
+                        "{} \"{}\" is no longer ready for AI remediation ({}).",
+                        kind.display_name(),
+                        live.resource_name,
+                        live.remediation_gaps_summary()
+                    ));
+                }
+                let policy_kind = kind.to_policy_type();
+                let eval = evaluate_resource_command(policy_kind, &cmd.command);
+                if let Some(posture) = &agent.posture {
+                    if let Some(refusal) = get_write_scope_refusal(
+                        &eval,
+                        posture.allow_writes,
+                        &posture.write_targets,
+                        &posture.protected_targets,
+                        policy_kind,
+                    ) {
+                        return Err(refusal);
+                    }
+                }
+                if let Some(refusal) = cmd.rollback_command.as_deref().and_then(|undo| {
+                    resource_rollback_out_of_scope(kind, agent.posture.as_ref(), undo)
+                }) {
+                    return Err(refusal);
+                }
+                let bypasses = live.ai_remediation_mode == TargetRemediationMode::BypassApproval;
+                let verdict = if live.ai_remediation_mode.lets_round_run_unattended(round) {
+                    evaluate_resource_auto_execution(
+                        policy_kind,
+                        &cmd.command,
+                        &live.ai_command_allowlist,
+                        bypasses,
+                    )
+                    .verdict
+                } else {
+                    AutoExecutionVerdict::RequiresApproval
+                };
+                let needs = (verdict != AutoExecutionVerdict::AutoApproved).then(|| {
+                    let mut began_with = self.config.resources.iter();
+                    let began_as = began_with.find(|resource| {
+                        resource.resource_type == kind && resource.resource_id == resource_id
+                    });
+                    let set_up = SetUp {
+                        mode: live.ai_remediation_mode,
+                        began_as: began_as.map(|resource| resource.mode),
+                        round,
+                        allowlist: &live.ai_command_allowlist,
+                    };
+                    NeedsAPerson::for_resource(&place_of(cmd), &set_up, kind, &cmd.command)
+                });
+                cmd.policy_verdict = verdict_of(needs.as_ref());
+                let mut state = self.state.lock().await;
+                if let Some(target) = state.resources.get_mut(&(kind, resource_id)) {
+                    target.mode = live.ai_remediation_mode;
+                    target.allowlist = live.ai_command_allowlist;
+                    target.posture = agent.posture.clone();
+                }
+                Ok(needs)
+            }
+
+            // Its rule's allowlist was read when the round began.
+            CommandStepType::Bash | CommandStepType::Ssh => Ok((cmd.policy_verdict
+                != PolicyVerdict::AutoApproved)
+                .then(|| NeedsAPerson::for_shell(&cmd.command, &self.config.bash_allowlist))),
+        }
+    }
+
+    pub(super) async fn revoke_cluster(&self, cluster_id: Uuid) {
+        let mut state = self.state.lock().await;
+        state.clusters.remove(&cluster_id);
+        state.revoked_clusters.insert(cluster_id);
+        let id_str = cluster_id.to_string();
+        state
+            .commands_needing_approval
+            .retain(|held| held.command.kubernetes_cluster_id.as_deref() != Some(id_str.as_str()));
+    }
+
+    pub(super) async fn revoke_resource(&self, kind: AiResourceType, resource_id: Uuid) {
+        let mut state = self.state.lock().await;
+        state.resources.remove(&(kind, resource_id));
+        state.revoked_resources.insert((kind, resource_id));
+        let id_str = resource_id.to_string();
+        state
+            .commands_needing_approval
+            .retain(|HeldChange { command, .. }| {
+                !(command.resource_type == Some(kind)
+                    && command.resource_id.as_deref() == Some(id_str.as_str()))
+            });
+    }
+
+    /// The slot in which the unattended fixes of `cmd`'s cluster or resource are counted, held
+    /// until the change is handed over; none for a command on a Runner's host, where none are.
+    /// `Err` says why it is not handed over: the hour's fixes are used up, another round works
+    /// there, or neither can be told.
+    async fn acquire_target_slot_and_check_guards(
+        &self,
+        cmd: &PlanCommand,
+    ) -> Result<Option<TargetSlotLock>, NotHandedOver> {
+        let id_of = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id).ok());
+        let missing = |what: &str| NotHandedOver::Refused(tool_error(format!("Missing {what}.")));
+        let (namespace, key, kind, id) = match cmd.step_type {
+            CommandStepType::Bash | CommandStepType::Ssh => return Ok(None),
+            CommandStepType::Kubectl => {
+                let id = id_of(cmd.kubernetes_cluster_id.as_deref())
+                    .ok_or_else(|| missing("kubernetesClusterId"))?;
+                ("AutoRemediationClusterSlot", id.to_string(), None, id)
+            }
+            CommandStepType::ResourceCommand => {
+                let id = id_of(cmd.resource_id.as_deref());
+                let (Some(kind), Some(id)) = (cmd.resource_type, id) else {
+                    return Err(missing("resourceType or resourceId"));
+                };
+                let key = format!("{}:{id}", kind.as_str());
+                ("AutoRemediationResourceSlot", key, Some(kind), id)
+            }
+        };
+        let place = place_of(cmd);
+        let mut lock = match TargetSlotLock::acquire(&self.config.pool, namespace, &key).await {
+            Ok(Some(lock)) => lock,
+            // Another change to the same target is still being handed over.
+            Ok(None) => return Err(NeedsAPerson::limit_unknown(&place).into()),
+            Err(error) => {
+                tracing::error!(suggestion_id = %self.config.suggestion.id, "auto-remediation: could not hold the slot of {key}: {error}");
+                return Err(NeedsAPerson::limit_unknown(&place).into());
+            }
+        };
+        match self
+            .stopped_by_other_fixes(lock.conn_mut(), &place, kind, id)
+            .await
+        {
+            Some(needs) => {
+                lock.release().await;
+                Err(needs.into())
+            }
+            None => Ok(Some(lock)),
+        }
+    }
+
+    /// What other fixes of `place` keep a change there from running on its own now, `place` being
+    /// the cluster `id`, or the resource `id` of `kind`; none when nothing does.
+    async fn stopped_by_other_fixes(
+        &self,
+        connection: &mut PgConnection,
+        place: &Place,
+        kind: Option<AiResourceType>,
+        id: Uuid,
+    ) -> Option<NeedsAPerson> {
+        let fix = &self.config.suggestion;
+        let round = Some(RoundReference {
+            suggestion_id: fix.id,
+            created_at: self.config.created_at,
+        });
+        let project = fix.project_id;
+        let breaker = match kind {
+            None => get_cluster_breaker_state_conn(connection, Some(project), id, round).await,
+            Some(kind) => {
+                get_resource_breaker_state_conn(connection, Some(project), kind, id, round).await
+            }
+        };
+        match breaker {
+            Ok(breaker) if breaker.has_headroom => {}
+            Ok(breaker) => {
+                let made = breaker.auto_executed_in_window;
+                return Some(NeedsAPerson::limit_reached(place, made));
+            }
+            Err(error) => {
+                tracing::error!(suggestion_id = %fix.id, "auto-remediation: could not count the unattended fixes of {}: {error}", place.label());
+                return Some(NeedsAPerson::limit_unknown(place));
+            }
+        }
+        let subject = fix.subject();
+        let hold = match kind {
+            None => {
+                find_round_holding_cluster_conn(connection, project, id, round, subject, false)
+                    .await
+            }
+            Some(kind) => {
+                find_round_holding_resource_conn(
+                    connection, project, kind, id, round, subject, false,
+                )
+                .await
+            }
+        };
+        match hold {
+            Ok(None) => None,
+            Ok(Some(hold)) => Some(NeedsAPerson::held_by(place, &hold.describe())),
+            Err(error) => {
+                tracing::error!(suggestion_id = %fix.id, "auto-remediation: could not tell which round works on {}: {error}", place.label());
+                Some(NeedsAPerson::hold_unknown(place))
+            }
+        }
+    }
+
+    /// Acquires target slot lock, checks breaker + hold, persists plan before enqueue, runs the
+    /// command via `agent_job`, persists `runnerJobId`, waits with heartbeat, captures
+    /// `revertWatch` & Cloud undo, and persists the settled outcome (`recordAndRun`).
+    /// Persists the live executed command plan, retrying once on transient failure for
+    /// critical milestones (`runnerJobId`, final command outcomes) and logging any DB failure
+    /// via `tracing::error!` instead of silently discarding errors (#16412).
+    async fn persist_executed_plan_logged(
+        &self,
+        status: PlanExecutionStatus,
+        phase: &str,
+        retry_once: bool,
+    ) {
+        if let Err(first_err) = self.persist_executed_plan(status).await {
+            if retry_once {
+                tracing::warn!(
+                    suggestion_id = %self.config.suggestion.id,
+                    run_id = %self.config.run_id,
+                    phase,
+                    error = %first_err,
+                    "auto-remediation: commandPlan persistence failed; retrying once"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if let Err(retry_err) = self.persist_executed_plan(status).await {
+                    tracing::error!(
+                        suggestion_id = %self.config.suggestion.id,
+                        run_id = %self.config.run_id,
+                        phase,
+                        error = %retry_err,
+                        "auto-remediation: commandPlan persistence failed after retry"
+                    );
+                }
+            } else {
+                tracing::error!(
+                    suggestion_id = %self.config.suggestion.id,
+                    run_id = %self.config.run_id,
+                    phase,
+                    error = %first_err,
+                    "auto-remediation: commandPlan persistence failed"
+                );
+            }
+        }
+    }
+
+    pub(super) async fn record_and_run(
+        &self,
+        mut cmd: PlanCommand,
+        gitops_inspection: Option<git_ops_inspector::Inspection>,
+    ) -> RunToolOutcome {
+        let now_ms = Utc::now().timestamp_millis();
+        if let Some(refused) = Outcome::of(&self.run_shared, &cmd).not_now(now_ms) {
+            return refused;
+        }
+        // Acquire the slot of the cluster or resource target to serialize breaker + hold + enqueue.
+        let mut slot_lock = match self.acquire_target_slot_and_check_guards(&cmd).await {
+            Ok(lock) => lock,
+            Err(NotHandedOver::Refused(outcome)) => return outcome,
+            Err(NotHandedOver::NeedsAPerson(needs)) => {
+                return self.leave_to_a_person(cmd, needs).await;
+            }
+        };
+
+        // Mark command Pending and persist commandPlan BEFORE enqueue so crashes leave an audit trail.
+        let now = Utc::now();
+        cmd.was_auto_executed = true;
+        cmd.execution = Some(CommandRun {
+            status: CommandRunStatus::Pending,
+            runner_job_id: None,
+            output: None,
+            exit_code: None,
+            error_message: None,
+            started_at: Some(iso_time(now)),
+            completed_at: None,
+        });
+
+        let cmd_index = {
+            let mut state = self.state.lock().await;
+            cmd.sequence = i64::try_from(state.executed_commands.len() + 1).unwrap_or(1);
+            state.executed_commands.push(cmd.clone());
+            state.executed_commands.len() - 1
+        };
+
+        if let Err(error) = self
+            .persist_executed_plan(PlanExecutionStatus::Running)
+            .await
+        {
+            // Roll back in-memory push since it never reached persistence or enqueue.
+            self.state.lock().await.executed_commands.pop();
+            if let Some(lock) = slot_lock.take() {
+                lock.release().await;
+            }
+            return tool_error(format!(
+                "Could not persist command plan before execution: {error}"
+            ));
+        }
+
+        let step_id = format!("{INLINE_COMMAND_STEP_ID_PREFIX}{}", cmd.sequence);
+        let enqueue_result = match slot_lock.as_mut() {
+            Some(lock) => {
+                agent_job::hand_over(
+                    lock.conn_mut(),
+                    &self.config.suggestion,
+                    &cmd,
+                    &cmd.command,
+                    &step_id,
+                    now,
+                )
+                .await
+            }
+            None => match self.config.pool.acquire().await {
+                Ok(mut conn) => {
+                    agent_job::hand_over(
+                        &mut conn,
+                        &self.config.suggestion,
+                        &cmd,
+                        &cmd.command,
+                        &step_id,
+                        now,
+                    )
+                    .await
+                }
+                Err(e) => Err(HandOverError::Database(e)),
+            },
+        };
+
+        let job_id = match enqueue_result {
+            Ok(id) => id,
+            Err(err) => {
+                if let Some(lock) = slot_lock.take() {
+                    lock.release().await;
+                }
+                // It reached no agent: the fix records what ran.
+                self.state.lock().await.never_ran.insert(cmd_index);
+                self.persist_executed_plan_logged(
+                    PlanExecutionStatus::Running,
+                    "enqueue_failed",
+                    true,
+                )
+                .await;
+                return tool_error(format!(
+                    "Command could not be handed to its agent (nothing ran): {err}"
+                ));
+            }
+        };
+
+        // Persist runnerJobId BEFORE releasing lock / waiting.
+        {
+            let mut state = self.state.lock().await;
+            if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
+                if let Some(run) = entry.execution.as_mut() {
+                    run.runner_job_id = Some(job_id.to_string());
+                    run.status = CommandRunStatus::Running;
+                }
+            }
+        }
+        self.persist_executed_plan_logged(
+            PlanExecutionStatus::Running,
+            "record_runner_job_id",
+            true,
+        )
+        .await;
+
+        // Release target slot lock now that RunnerJob row is committed.
+        if let Some(lock) = slot_lock.take() {
+            lock.release().await;
+        }
+
+        // Wait for job completion while keeping AIRun.lastHeartbeatAt alive.
+        let job = match wait_with_heartbeat(
+            &self.config.pool,
+            self.config.run_id,
+            HEARTBEAT_TOUCH_EVERY,
+            job_id,
+            &cmd,
+        )
+        .await
+        {
+            Ok(job) => job,
+            Err(error) => {
+                let message = format!("Lost contact while waiting for job {job_id}: {error}");
+                {
+                    let mut state = self.state.lock().await;
+                    if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
+                        if let Some(run) = entry.execution.as_mut() {
+                            run.status = CommandRunStatus::Failed;
+                            run.error_message = Some(message.clone());
+                            run.completed_at = Some(iso_time(Utc::now()));
+                        }
+                    }
+                }
+                self.persist_executed_plan_logged(
+                    PlanExecutionStatus::Running,
+                    "wait_lost_contact",
+                    true,
+                )
+                .await;
+                let outcome =
+                    Outcome::of(&self.run_shared, &cmd).unknown("Waiting for its result failed");
+                return self.beside_held_changes(outcome).await;
+            }
+        };
+
+        let ran = job.ran();
+        let completed_at = Utc::now();
+
+        // Capture GitOps revertWatch after the change succeeded or ran in part.
+        let revert_watch = match (&gitops_inspection, ran) {
+            (Some(insp), Ran::ToItsEnd | Ran::InPart) if job.succeeded() => {
+                insp.changed(&self.config.pool, &self.config.suggestion, &cmd)
+                    .await
+            }
+            _ => None,
+        };
+
+        // A cloud change's undo comes from what its agent says it replaced.
+        let cloud_undo = if job.succeeded() {
+            self.undo_of_change_made(&cmd, job.output.as_deref().unwrap_or_default())
+                .await
+        } else {
+            None
+        };
+
+        // Update persisted PlanCommand outcome. One that certainly did not run is no fix: the
+        // round proposes what it left to a person, and nothing is verified for it.
+        {
+            let mut state = self.state.lock().await;
+            if ran == Ran::Never {
+                state.never_ran.insert(cmd_index);
+            } else if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
+                let run = entry
+                    .execution
+                    .get_or_insert_with(|| CommandRun::new(CommandRunStatus::Running));
+                job.settle(run, false, completed_at);
+                if let Some(watch) = revert_watch {
+                    entry.revert_watch = Some(watch);
+                }
+                if let Some(undo_cmd) = cloud_undo {
+                    entry.rollback_command = Some(undo_cmd);
+                }
+            }
+        }
+
+        self.persist_executed_plan_logged(
+            PlanExecutionStatus::Running,
+            "final_command_outcome",
+            true,
+        )
+        .await;
+
+        let outcome = Outcome::of(&self.run_shared, &cmd).ended(&job);
+        if ran == Ran::Never {
+            return outcome;
+        }
+        self.beside_held_changes(outcome).await
+    }
+
+    pub(super) async fn persist_executed_plan(
+        &self,
+        status: PlanExecutionStatus,
+    ) -> Result<(), sqlx::Error> {
+        let (commands, never_ran) = {
+            let state = self.state.lock().await;
+            (state.changes_made(), !state.never_ran.is_empty())
+        };
+        if commands.is_empty() {
+            // Nobody took the one it was recorded with.
+            if never_ran {
+                let mut conn = self.config.pool.acquire().await?;
+                stored_plan::clear(&mut conn, self.config.suggestion.id).await?;
+            }
+            return Ok(());
+        }
+        let started_at = commands
+            .first()
+            .and_then(|c| c.execution.as_ref())
+            .and_then(|r| r.started_at.clone())
+            .or_else(|| Some(iso_time(Utc::now())));
+        let plan = CommandPlan {
+            commands,
+            execution_status: Some(status),
+            execution_started_at: started_at,
+            execution_completed_at: None,
+            rollback_status: None,
+            rollback_heartbeat_at: None,
+            telemetry_verification_baseline: None,
+        };
+        let mut conn = self.config.pool.acquire().await?;
+        stored_plan::write(&mut conn, self.config.suggestion.id, &plan).await
+    }
+
+    pub(super) async fn is_suggestion_still_planning(&self) -> Result<bool, sqlx::Error> {
+        let status: Option<String> = sqlx::query_scalar(
+            r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.config.suggestion.id)
+        .fetch_optional(&self.config.pool)
+        .await?;
+        Ok(status.as_deref() == Some(SuggestionStatus::Planning.as_str()))
+    }
+}
+
+#[cfg(test)]
+#[path = "validation_and_exec_coverage_tests.rs"]
+mod coverage_tests;

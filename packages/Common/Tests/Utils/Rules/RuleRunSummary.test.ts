@@ -251,7 +251,7 @@ describe("RuleRunSummary.describe - SLO monitor rules", () => {
 });
 
 describe("RuleRunSummary.describe - truncation", () => {
-  it("says the run stopped and that running again continues safely", () => {
+  it("says the run stopped, and not that running it again gets further", () => {
     const text: string = describeRun(RuleRunType.MonitorLabelRule, {
       resourcesEvaluated: 100000,
       resourcesMatched: 100000,
@@ -263,7 +263,18 @@ describe("RuleRunSummary.describe - truncation", () => {
     expect(text).toContain(
       "The run stopped after evaluating 100000 monitors so that it stays bounded.",
     );
-    expect(text).toContain("monitors it already updated are skipped");
+    expect(text).not.toContain("again");
+    expect(text).not.toContain("Continue");
+  });
+
+  it("says how to go on where the run can go on", () => {
+    const text: string = RuleRunSummary.describe({
+      ruleType: RuleRunType.MonitorLabelRule,
+      result: result({ resourcesEvaluated: 100000, isTruncated: true }),
+      canContinue: true,
+    });
+
+    expect(text).toMatch(/ Select Continue to go on with the rest\.$/);
   });
 });
 

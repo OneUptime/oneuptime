@@ -1,0 +1,1660 @@
+//! Per-channel on-call page delivery, push notification logging, timeline CAS
+//! updates, timing telemetry, and workspace channel auto-invites.
+
+use super::first_tries::FirstTries;
+use super::on_its_way::OnItsWay;
+use super::test_page_facts::TestPageFacts;
+use super::unusable::UnusableLine;
+use super::{
+    fit, page_facts::PageFacts, strip_duplicate_page_prefix, webhook_page, DispatchChannel,
+    DispatchTargetMethod, LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry,
+    GLOBAL_CONFIG_ID,
+};
+use crate::custom_channel_actions::{
+    CUSTOM_CHANNEL_ACTION_TOKEN_PARAM, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+};
+use crate::on_their_way;
+use crate::page_links::{
+    acknowledge_page_url, pass_on_page_url, sign_page_link_token,
+    PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
+};
+use crate::page_words::{sms::text_message, PageLinks, PushWords};
+use crate::policy_runs::in_flight::level_in_flight;
+use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
+use chrono::{DateTime, Utc};
+use ou_config::escape::escape_html;
+use ou_db_pg::announce_insert;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
+use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_notifications::another_try::NotSent;
+use ou_notifications::custom_channel::{
+    build_custom_channel_page_payload, build_custom_channel_test_payload,
+    record_custom_channel_health, send_custom_channel, CustomChannelActionLinks,
+    CustomChannelConfig, CustomChannelPageInput, CustomChannelPerson, CustomChannelRecord,
+    CustomChannelReference, CustomChannelTestInput,
+};
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
+use ou_notifications::installation_brand;
+use ou_notifications::messaging_push::PushDeliveryLevel;
+use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
+use ou_notifications::push_support::{
+    build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
+    load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider, send_push_to_device,
+    vapid_subject, DevicePushMessage, PushTransportKind, SinglePushDispatchResult,
+};
+use ou_notifications::rules::{
+    OnCallRuleClaimInFlight, UserOnCallPageStatus, UserRuleEvaluationPolicy,
+};
+use ou_notifications::sending_health::record_server_sending_outcome;
+use ou_notifications::voice_sms::GatewayActionLinks;
+use ou_notifications::whatsapp_templates::{
+    build_on_call_whatsapp_page, build_whatsapp_test_notification, WhatsAppTemplateId,
+};
+use ou_notifications::workspace_bot_posts::{slack_blocks_of, teams_card_of, PostBlock};
+use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
+use ou_runtime::job_places::WaitsOutside;
+use ou_workers::user_notifications::{
+    ChannelDispatcher, NotificationAbout, WorkspaceDirectMessageBlocks,
+};
+use serde_json::json;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub(super) struct MethodDeliveryContext<'a> {
+    pub(super) channel_dispatcher: &'a ChannelDispatcher,
+    pub(super) page: &'a LoadedPageRow,
+    pub(super) content: &'a PageContent,
+    /// None for a test page and for a page about no record, whose words are their own.
+    pub(super) facts: Option<&'a PageFacts>,
+    /// Of a test page alone.
+    pub(super) test: Option<&'a TestPageFacts>,
+    pub(super) timeline_id_str: String,
+    pub(super) signing_key: &'a str,
+    pub(super) base_url: &'a str,
+    pub(super) now: DateTime<Utc>,
+    ack_link: String,
+    pass_on_link: String,
+    view_link: String,
+    pub(super) about: NotificationAbout,
+    pub(super) clean_title: &'a str,
+    message: &'a str,
+}
+
+/// What the notifications of one page have in common, read before any of them is written.
+pub(super) struct PageToSend {
+    pub(super) page: LoadedPageRow,
+    content: PageContent,
+    facts: Option<PageFacts>,
+    test: Option<TestPageFacts>,
+    message: String,
+    pub(super) channel_dispatcher: ChannelDispatcher,
+    signing_key: String,
+    page_start: Option<PageStartMoment>,
+    scheduled_send: Option<ScheduledSendMoment>,
+    /// Those of its notifications the feed told of before, as ones that could not be sent.
+    pub(super) told_before: HashSet<Uuid>,
+}
+
+/// One notification of a page, to one of the person's methods.
+pub(super) struct NotificationToSend {
+    pub(super) id: Uuid,
+    pub(super) rule_id: Option<Uuid>,
+    pub(super) target: DispatchTargetMethod,
+    pub(super) push_level: Option<String>,
+    pub(super) repeat_number: u32,
+}
+
+/// A rule of a person that comes due after their page started.
+pub(crate) struct LaterRule<'a> {
+    /// What the page notes that it ran by.
+    pub(crate) claim: &'a str,
+    pub(crate) rule_id: Uuid,
+    pub(crate) methods: &'a [(DispatchChannel, Uuid)],
+    /// 0 for its first run, 1 for the first repeat.
+    pub(crate) repeat_number: u32,
+}
+
+impl NotificationToSend {
+    pub(super) fn new(
+        rule_id: Option<Uuid>,
+        target: &DispatchTargetMethod,
+        push_level: Option<&str>,
+        repeat_number: u32,
+    ) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            rule_id,
+            target: target.clone(),
+            push_level: push_level.map(str::to_string),
+            repeat_number,
+        }
+    }
+}
+
+/// A notification, or the line for a method that cannot be used, as the log first has it.
+struct FirstLine {
+    id: Uuid,
+    rule_id: Option<Uuid>,
+    channel: DispatchChannel,
+    method_id: Uuid,
+    status: &'static str,
+    message: String,
+}
+
+impl FirstLine {
+    fn of_notification(sent: &NotificationToSend) -> Self {
+        let target = &sent.target;
+        Self {
+            id: sent.id,
+            rule_id: sent.rule_id,
+            channel: target.channel,
+            method_id: target.method_id,
+            status: "Sending",
+            message: target
+                .channel
+                .sending_message(&target.destination, sent.repeat_number),
+        }
+    }
+
+    fn of_not_sent(line: &UnusableLine) -> Self {
+        Self {
+            id: line.id,
+            rule_id: Some(line.rule_id),
+            channel: line.method.channel,
+            method_id: line.method.method_id,
+            status: "Error",
+            message: line.method.line(),
+        }
+    }
+}
+
+struct AcceptedNotificationTiming<'a> {
+    timeline_id_str: &'a str,
+    stored_in_cache: bool,
+    initial_page_start: Option<PageStartMoment>,
+    initial_scheduled_send: Option<ScheduledSendMoment>,
+    sent_at: DateTime<Utc>,
+}
+
+impl LiveNotificationDispatcher {
+    async fn record_push_log(&self, entry: PushLogEntry<'_>) -> Option<Uuid> {
+        let project_id = entry.about.project_id?;
+        let log_id = Uuid::now_v7();
+        match sqlx::query(
+            r#"INSERT INTO "PushNotificationLog" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "title", "body", "deviceType", "deviceName", "status", "statusMessage",
+                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
+                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
+                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                   "onCallDutyPolicyScheduleId", "createdByActorType"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   $3, $4, $5, $6, $7, $8,
+                   $9, $10, $11, $12,
+                   $13, $14, $15, $16,
+                   $17, $18, $19, 'System'
+               )"#,
+        )
+        .bind(log_id)
+        .bind(project_id)
+        .bind(fit(entry.title, 500))
+        .bind(entry.body)
+        .bind(entry.device_type.map(|s| fit(s, 100)))
+        .bind(entry.device_name.map(|s| fit(s, 100)))
+        .bind(entry.log_status)
+        .bind(fit(entry.status_message, 500))
+        .bind(entry.about.incident_id)
+        .bind(entry.about.alert_id)
+        .bind(entry.about.monitor_id)
+        .bind(entry.about.scheduled_maintenance_id)
+        .bind(entry.about.status_page_id)
+        .bind(entry.about.status_page_announcement_id)
+        .bind(entry.about.user_id)
+        .bind(entry.about.team_id)
+        .bind(entry.about.on_call_duty_policy_id)
+        .bind(entry.about.on_call_duty_policy_escalation_rule_id)
+        .bind(entry.about.on_call_duty_policy_schedule_id)
+        .execute(&self.pool)
+        .await
+        {
+            Ok(_) => {
+                announce_insert("PushNotificationLog", &[log_id]).await;
+                Some(log_id)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    error = %err,
+                    "Failed to record PushNotificationLog entry"
+                );
+                None
+            }
+        }
+    }
+
+    async fn deliver_email_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let envelope = match (ctx.test, ctx.facts) {
+            (Some(test), _) => test.words(ctx.content).email(&ctx.ack_link),
+            (None, Some(facts)) => {
+                let email = self.read_email_facts(ctx.page, facts).await;
+                let record = facts.email_record(ctx.content, &email);
+                let links = PageLinks {
+                    view: &ctx.view_link,
+                    acknowledge: &ctx.ack_link,
+                    escalate: &ctx.pass_on_link,
+                };
+                facts.words(ctx.content).email(&record, &links)
+            }
+            (None, None) => email_about_no_record(ctx),
+        };
+        let out = ctx
+            .channel_dispatcher
+            .send_email(&target.destination, envelope, &ctx.about, None)
+            .await;
+        out.result()
+    }
+
+    async fn deliver_sms_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let short_ack = self.create_short_link(&ctx.ack_link).await;
+        let sms_body = match (ctx.test, ctx.facts) {
+            (Some(test), _) => test.words(ctx.content).text_message(&short_ack),
+            (None, Some(facts)) => text_message(&facts.words(ctx.content), &short_ack),
+            (None, None) => format!(
+                "OneUptime ({}): {}. Ack: {}",
+                ctx.content.project_name,
+                fit(ctx.clean_title, 100),
+                short_ack
+            ),
+        };
+        let out = ctx
+            .channel_dispatcher
+            .send_sms(&target.destination, &sms_body, &ctx.about)
+            .await;
+        out.result()
+    }
+
+    async fn deliver_push_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+        push_level_override: Option<&str>,
+    ) -> Result<String, NotSent> {
+        if let Some(refused) = ctx
+            .channel_dispatcher
+            .refuse_forbidden_push(&ctx.about)
+            .await
+        {
+            return refused.result();
+        }
+        let page = ctx.page;
+        let content = ctx.content;
+        let clean_title = ctx.clean_title;
+        let device_type = target.extra.as_deref().unwrap_or("");
+        let words = match (ctx.test, ctx.facts) {
+            (Some(test), _) => test.words(content).push(),
+            (None, Some(facts)) => facts.words(content).push(),
+            (None, None) => PushWords {
+                title: fit(clean_title, 120),
+                body: format!(
+                    "Project: {} — {}",
+                    content.project_name,
+                    fit(clean_title, 180)
+                ),
+            },
+        };
+
+        // Named here already, so that its log says what is sent.
+        let brand = installation_brand();
+        let words = PushWords {
+            title: brand.text(&words.title).into_owned(),
+            body: brand.text(&words.body).into_owned(),
+        };
+
+        let (entity_type, entity_id, event_type_key, title_field) =
+            if let Some(inc_id) = page.incident_id {
+                (
+                    "incident",
+                    inc_id.to_string(),
+                    "incident-created",
+                    "incidentTitle",
+                )
+            } else if let Some(alert_id) = page.alert_id {
+                ("alert", alert_id.to_string(), "alert-created", "alertTitle")
+            } else if let Some(ep_id) = page.incident_episode_id {
+                (
+                    "incident-episode",
+                    ep_id.to_string(),
+                    "incident-episode-created",
+                    "episodeTitle",
+                )
+            } else if let Some(ep_id) = page.alert_episode_id {
+                (
+                    "alert-episode",
+                    ep_id.to_string(),
+                    "alert-episode-created",
+                    "episodeTitle",
+                )
+            } else {
+                (
+                    "test-page",
+                    ctx.timeline_id_str.clone(),
+                    "on-call-page",
+                    "title",
+                )
+            };
+
+        let mut data: BTreeMap<String, String> = BTreeMap::new();
+        let mut tell = |name: &str, value: &str| data.insert(name.to_string(), value.to_string());
+        tell("projectId", &page.project_id.to_string());
+        tell("url", &ctx.view_link);
+        if page.is_test_page {
+            tell("type", "test-page");
+            tell("entityType", "test-page");
+            tell("entityId", &ctx.timeline_id_str);
+        } else {
+            tell("type", event_type_key);
+            tell("entityType", entity_type);
+            tell("entityId", &entity_id);
+            tell("projectName", &content.project_name);
+            // A push service refuses a message that is too long.
+            tell(title_field, &fit(clean_title, 200));
+            tell("acknowledgeUrl", &ctx.ack_link);
+            tell("userOnCallLogTimelineId", &ctx.timeline_id_str);
+            if content.is_observer_page {
+                tell("isObserverPage", "true");
+            }
+        }
+
+        let rule_wants_critical = match push_level_override.map(str::trim) {
+            Some(lvl) if lvl.eq_ignore_ascii_case("Standard") => false,
+            Some(lvl) if lvl.eq_ignore_ascii_case("Critical") => true,
+            _ => true,
+        };
+        let is_critical_delivery =
+            target.is_critical && rule_wants_critical && !content.is_observer_page;
+        let level = if is_critical_delivery {
+            PushDeliveryLevel::Critical
+        } else {
+            PushDeliveryLevel::Standard
+        };
+        let category_id = if page.is_test_page {
+            "ON_CALL_TEST_PAGE"
+        } else if content.is_observer_page {
+            "ON_CALL_OBSERVER_PAGE"
+        } else {
+            "ON_CALL_PAGE"
+        };
+        let env = self.server_env();
+        let expo_client = if self.expo_push_client_overridden {
+            self.expo_push_client.clone()
+        } else {
+            build_expo_push_client(
+                env.get_non_empty("EXPO_ACCESS_TOKEN").as_deref(),
+                env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL").as_deref(),
+            )
+        };
+        let vapid_keys = if classify_push_device_type(Some(device_type), &target.destination)
+            == PushTransportKind::WebPush
+        {
+            let enc_secret = self.encryption_secret.clone();
+            let prev_secret = self.previous_encryption_secret.clone();
+            let keys = load_or_create_vapid_keys_with_pool(
+                &self.pool,
+                env.get_non_empty("VAPID_PUBLIC_KEY").as_deref(),
+                env.get_non_empty("VAPID_PRIVATE_KEY").as_deref(),
+                move |plain| {
+                    if enc_secret.is_empty() {
+                        Ok(plain.to_owned())
+                    } else {
+                        Ok(ou_crypto::encrypt(plain, &enc_secret))
+                    }
+                },
+                move |stored| {
+                    ou_crypto::try_read_stored_value(
+                        stored.trim(),
+                        &self.encryption_secret,
+                        prev_secret.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())
+                },
+            )
+            .await;
+            match keys {
+                Ok(keys) => keys,
+                Err(error) => {
+                    let unsent = SinglePushDispatchResult::without_browser_keys(&error);
+                    return Err(NotSent {
+                        why: unsent.status_message,
+                        another_try: unsent.another_try,
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let vapid_subject = vapid_subject(&env);
+        let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
+        let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
+        // A browser shows a push in the place of the last one with the same tag: a page only in
+        // the place of an earlier one about the same record. No notice to an owner has its tag,
+        // nor what an observer is told, who is not asked to acknowledge.
+        let push_tag = if page.is_test_page {
+            "oneuptime-test-page".to_string()
+        } else if content.is_observer_page {
+            format!("on-call-observer-page-{entity_id}")
+        } else {
+            format!("on-call-page-{entity_id}")
+        };
+        let msg = DevicePushMessage {
+            device_token: &target.destination,
+            device_type: Some(device_type),
+            title: &words.title,
+            body: &words.body,
+            url: Some(&ctx.view_link),
+            level,
+            sound_name: if is_critical_delivery {
+                target.critical_sound.as_deref()
+            } else {
+                None
+            },
+            volume: if is_critical_delivery {
+                target
+                    .critical_volume
+                    .map(|v| (f32::from(v) / 100.0).clamp(0.1, 1.0))
+            } else {
+                None
+            },
+            category_id: Some(category_id),
+            data,
+            tag: Some(&push_tag),
+            icon: None,
+            badge: None,
+            require_interaction: !page.is_test_page,
+        };
+        // The page's push, sent here rather than by the channel dispatcher, counted for
+        // OneUptime Health > Delivery as the Node release's push sender counted it, and
+        // timed from its hand-over to the push service.
+        let mut delivery = DeliveryDispatch::start(DeliveryChannel::Push)
+            .on_call_page(true)
+            .for_project(Some(page.project_id));
+        let dispatch = send_push_to_device(
+            &msg,
+            &expo_client,
+            vapid_keys.as_ref(),
+            &vapid_subject,
+            enforce_web_push_allowlist,
+            &webhook_ssrf_policy,
+        )
+        .outside()
+        .await;
+        delivery.set_provider(push_provider(&dispatch));
+        delivery.set_failure_reason(push_failure_reason(&dispatch));
+        delivery.end_as_sent(dispatch.accepted);
+
+        if dispatch.device_gone {
+            let _ = deactivate_gone_push_device(&self.pool, &target.destination, None).await;
+        }
+        let log_status = if dispatch.accepted {
+            "Success"
+        } else {
+            "Error"
+        };
+        let push_log_id = self
+            .record_push_log(PushLogEntry {
+                title: &words.title,
+                body: &words.body,
+                device_type: Some(device_type),
+                device_name: target.device_name.as_deref(),
+                log_status,
+                status_message: &dispatch.status_message,
+                about: &ctx.about,
+            })
+            .await;
+        let phone = (Some(device_type), target.destination.as_str());
+        let receipt = PendingExpoPushReceipt::of(&dispatch, &expo_client, phone, Utc::now());
+        if let (Some(cache), Some(mut receipt)) = (&self.cache, receipt) {
+            receipt.push_log_id = push_log_id;
+            receipt.user_on_call_log_timeline_id = ctx.about.user_on_call_log_timeline_id;
+            receipt.project_id = Some(page.project_id);
+            let queue = ExpoPushReceiptQueue::new(Arc::clone(cache));
+            queue.add(&[receipt]).await;
+        }
+        if let Some(outcome) = dispatch.server_outcome() {
+            let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+        }
+        if dispatch.accepted {
+            return Ok(dispatch.status_message);
+        }
+        Err(NotSent {
+            why: dispatch.status_message,
+            another_try: dispatch.another_try,
+        })
+    }
+
+    async fn deliver_telegram_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let short_ack = self.create_short_link(&ctx.ack_link).await;
+        let short_pass = self.create_short_link(&ctx.pass_on_link).await;
+        let brand = installation_brand();
+        let html = match (ctx.test, ctx.facts) {
+            (Some(test), _) => test.words(ctx.content).telegram_html(&short_ack),
+            (None, Some(facts)) => facts.words(ctx.content).telegram_html(&PageLinks {
+                view: &ctx.view_link,
+                acknowledge: &short_ack,
+                escalate: &short_pass,
+            }),
+            (None, None) => format!(
+                "🚨 <b>{} On-Call Page</b>\n\nProject: {}\n{}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
+                escape_html(brand.name()),
+                escape_html(&ctx.content.project_name),
+                escape_html(&brand.text(ctx.clean_title)),
+                escape_html(&short_ack),
+                escape_html(&short_pass)
+            ),
+        };
+        let out = ctx
+            .channel_dispatcher
+            .send_telegram(&target.destination, &html, Some("HTML"), &ctx.about)
+            .await;
+        out.result()
+    }
+
+    async fn deliver_whatsapp_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let built = if ctx.page.is_test_page {
+            build_whatsapp_test_notification()
+        } else {
+            let short_ack = self.create_short_link(&ctx.ack_link).await;
+            let short_view = self.create_short_link(&ctx.view_link).await;
+            let template_id = if ctx.page.alert_id.is_some() {
+                WhatsAppTemplateId::AlertCreated
+            } else if ctx.page.incident_episode_id.is_some() {
+                WhatsAppTemplateId::IncidentEpisodeCreated
+            } else if ctx.page.alert_episode_id.is_some() {
+                WhatsAppTemplateId::AlertEpisodeCreated
+            } else {
+                WhatsAppTemplateId::IncidentCreated
+            };
+            build_on_call_whatsapp_page(
+                template_id,
+                &ctx.content.record_number,
+                ctx.clean_title,
+                &ctx.content.project_name,
+                &short_ack,
+                &short_view,
+            )
+        };
+        let out = ctx
+            .channel_dispatcher
+            .send_whatsapp(
+                &target.destination,
+                &built.template_key,
+                &built.language_code,
+                &built.body_template,
+                &built.ordered_param_names,
+                &built.variables,
+                &built.preview_text,
+                &ctx.about,
+            )
+            .await;
+        out.result()
+    }
+
+    async fn deliver_workspace_dm_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let short_ack = self.create_short_link(&ctx.ack_link).await;
+        let short_pass = self.create_short_link(&ctx.pass_on_link).await;
+        let platform = match target.channel {
+            DispatchChannel::Slack => "Slack",
+            DispatchChannel::MicrosoftTeams => "MicrosoftTeams",
+            _ => "Mattermost",
+        };
+        let words = match (ctx.test, ctx.facts) {
+            (Some(test), _) => {
+                let words = test.words(ctx.content);
+                Some((words.chat_markdown(&short_ack), words.headline()))
+            }
+            (None, Some(facts)) => {
+                let words = facts.words(ctx.content);
+                let markdown = words.chat_markdown(&PageLinks {
+                    view: &ctx.view_link,
+                    acknowledge: &short_ack,
+                    escalate: &short_pass,
+                });
+                Some((markdown, words.chat_notification()))
+            }
+            (None, None) => None,
+        };
+        let out = if let Some((markdown, notification_text)) = words {
+            let post = [PostBlock::Markdown(markdown.clone())];
+            let message = WorkspaceDirectMessageBlocks {
+                slack_blocks: slack_blocks_of(&post),
+                teams_card: teams_card_of(&post),
+                mattermost: None,
+                notification_text,
+                live_message_key: None,
+                content_hash: None,
+                language: None,
+            };
+            ctx.channel_dispatcher
+                .send_workspace_dm_with_blocks(
+                    platform,
+                    &target.destination,
+                    &message.notification_text,
+                    &markdown,
+                    Some(&message),
+                    &ctx.about,
+                )
+                .await
+        } else {
+            let answers = if target.channel == DispatchChannel::Slack {
+                format!("<{short_ack}|Acknowledge> | <{short_pass}|Escalate>")
+            } else {
+                format!("[Acknowledge]({short_ack}) | [Escalate]({short_pass})")
+            };
+            let brand = installation_brand();
+            let heading = brand.text("OneUptime On-Call Page");
+            let title = brand.text(ctx.clean_title);
+            let markdown =
+                fallback_chat_page_markdown(&heading, &ctx.content.project_name, &title, &answers);
+            ctx.channel_dispatcher
+                .send_workspace_dm(
+                    platform,
+                    &target.destination,
+                    &heading,
+                    &markdown,
+                    &ctx.about,
+                )
+                .await
+        };
+        out.result()
+    }
+
+    async fn deliver_webhook_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        let page = ctx.page;
+        let event_name = webhook_page::event_of(page);
+        let test_severity = ctx.test.and_then(TestPageFacts::severity);
+        let links = PageLinks {
+            view: &ctx.view_link,
+            acknowledge: &ctx.ack_link,
+            escalate: &ctx.pass_on_link,
+        };
+        let payload = webhook_page::body_of(page, ctx.content, links, test_severity, ctx.now);
+        let out = ctx
+            .channel_dispatcher
+            .send_webhook(
+                &target.destination,
+                target.secret.as_deref(),
+                Some(event_name),
+                &payload,
+                &ctx.about,
+            )
+            .await;
+        out.result()
+    }
+
+    /// Delivers an on-call page to an installation `CustomNotificationChannel` (HTTP or MQTT)
+    /// using the canonical v1 payload (`build_custom_channel_page_payload` /
+    /// `build_custom_channel_test_payload`), `send_custom_channel`, and
+    /// `record_custom_channel_health` — without writing into project `"WebhookLog"` (`A4-T5-11`).
+    async fn deliver_custom_channel_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, NotSent> {
+        // Respect Enterprise license gating (records `NotSent` on timeline & ledger without
+        // contacting any endpoint or writing `"WebhookLog"`).
+        if !ctx.channel_dispatcher.custom_channels_are_active() {
+            let out = ctx
+                .channel_dispatcher
+                .send_custom_channel_page(
+                    &target.destination,
+                    target.secret.as_deref(),
+                    None,
+                    &json!({}),
+                    &ctx.about,
+                )
+                .await;
+            return out.result();
+        }
+        if let Some(refused) = ctx
+            .channel_dispatcher
+            .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &ctx.about)
+            .await
+        {
+            return refused.result();
+        }
+
+        let page = ctx.page;
+        let content = ctx.content;
+        let channel_name = target
+            .custom_channel_name
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        let fallback_cfg = CustomChannelConfig {
+            id: Some(target.method_id),
+            name: channel_name.clone(),
+            transport: "http".to_string(),
+            webhook_url: Some(target.destination.clone()),
+            secret: target.secret.clone(),
+            delivery_health: None,
+            mqtt: None,
+        };
+        let channel_cfg = target.custom_channel.as_ref().unwrap_or(&fallback_cfg);
+
+        let channel_ref = CustomChannelReference {
+            id: target.method_id.to_string(),
+            name: channel_cfg.name.clone(),
+        };
+        let project_ref = CustomChannelReference {
+            id: page.project_id.to_string(),
+            name: content.project_name.clone(),
+        };
+
+        // A company's app may find out from the email address whom a page is for.
+        let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(user_id = %page.user_id, %error, "Could not read who is paged through a custom channel");
+            NotSent::for_now("Could not read the name and email address of the person.")
+        })?;
+        let user = CustomChannelPerson {
+            id: page.user_id.to_string(),
+            name: user_row
+                .as_ref()
+                .and_then(|(n, _)| n.clone())
+                .unwrap_or_default(),
+            email: user_row
+                .as_ref()
+                .and_then(|(_, e)| e.clone())
+                .unwrap_or_default(),
+        };
+
+        let (event_name, payload) = if page.is_test_page {
+            (
+                "test",
+                build_custom_channel_test_payload(&CustomChannelTestInput {
+                    sent_at: ctx.now,
+                    channel: channel_ref,
+                    project: Some(project_ref),
+                    user,
+                }),
+            )
+        } else {
+            let (event, record_type, record_id) = if let Some(id) = page.incident_id {
+                ("on-call.incident.created", "incident", id)
+            } else if let Some(id) = page.alert_id {
+                ("on-call.alert.created", "alert", id)
+            } else if let Some(id) = page.incident_episode_id {
+                ("on-call.incidentEpisode.created", "incidentEpisode", id)
+            } else if let Some(id) = page.alert_episode_id {
+                ("on-call.alertEpisode.created", "alertEpisode", id)
+            } else {
+                (
+                    "on-call.incident.created",
+                    "incident",
+                    page.execution_log_id,
+                )
+            };
+
+            let policy_ref = match page.policy_id {
+                Some(pid) => {
+                    let pname: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "OnCallDutyPolicy" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(pid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: pid.to_string(),
+                        name: pname.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
+            let rule_ref = match page.escalation_rule_id {
+                Some(rid) => {
+                    let rname: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "OnCallDutyPolicyEscalationRule" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(rid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: rid.to_string(),
+                        name: rname.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
+            let team_ref = match page.team_id {
+                Some(team_id) => {
+                    let name: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "Team" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(team_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: team_id.to_string(),
+                        name: name.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
+
+            let links =
+                page_action_links(ctx.signing_key, ctx.base_url, &ctx.timeline_id_str, ctx.now);
+            let words = match ctx.facts {
+                Some(facts) => facts.words(content).custom_channel(),
+                None => PushWords {
+                    title: ctx.clean_title.to_string(),
+                    body: ctx.message.to_string(),
+                },
+            };
+            let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
+                event: event.to_string(),
+                notification_id: ctx.timeline_id_str.clone(),
+                sent_at: ctx.now,
+                channel: channel_ref,
+                title: words.title,
+                message: words.body,
+                project: project_ref,
+                team: team_ref,
+                user,
+                record_type: record_type.to_string(),
+                record: CustomChannelRecord {
+                    id: record_id.to_string(),
+                    number: content.record_number.clone(),
+                    title: content.record_title.clone(),
+                    description: content.record_description.clone(),
+                    severity: content.severity_name.clone(),
+                    state: content.state_name.clone(),
+                    url: ctx.view_link.clone(),
+                },
+                on_call_policy: policy_ref,
+                escalation_rule: rule_ref,
+                is_page_again: content.page_again_number.unwrap_or(0) > 0,
+                is_observer_page: content.is_observer_page,
+                actions: CustomChannelActionLinks {
+                    acknowledge: links.acknowledge,
+                    escalate: links.escalate,
+                    resolve: links.resolve,
+                },
+            });
+            (event, payload)
+        };
+
+        let env = self.server_env();
+        let ssrf_policy = self.effective_webhook_ssrf_policy(&env);
+        let mut delivery = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+            .via(DeliveryProvider::CustomChannel)
+            .to_custom_channel(target.custom_channel_identity())
+            .on_call_page(true)
+            .for_project(Some(page.project_id));
+
+        let outcome = send_custom_channel(&ssrf_policy, channel_cfg, event_name, &payload, None)
+            .outside()
+            .await;
+
+        if let Some(failure) = outcome.failure {
+            delivery.set_failure_reason(Some(failure.as_str().to_string()));
+        }
+        delivery.end_as_sent(outcome.delivered);
+
+        record_custom_channel_health(
+            &self.pool,
+            target.method_id,
+            channel_cfg.delivery_health.as_ref(),
+            &outcome,
+            Utc::now(),
+        )
+        .await;
+
+        if outcome.delivered {
+            return Ok(outcome.status_message);
+        }
+        Err(NotSent {
+            why: outcome.status_message,
+            another_try: outcome.another_try,
+        })
+    }
+
+    /// Sends one notification via [`ChannelDispatcher`] (or `send_web_push` / `send_unified_push`
+    /// for browser & UnifiedPush devices), writing channel logs, using canonical signed
+    /// `pageToken`/`keypadToken` links (`#14415`), and updating `UserOnCallLogTimeline` via CAS.
+    async fn deliver_to_method(
+        &self,
+        of: &PageToSend,
+        notification: &NotificationToSend,
+    ) -> Result<String, NotSent> {
+        let PageToSend {
+            page,
+            content,
+            facts,
+            test,
+            message,
+            channel_dispatcher,
+            signing_key,
+            ..
+        } = of;
+        let target = &notification.target;
+        let now = Utc::now();
+        let timeline_id_str = notification.id.to_string();
+        let page_token = sign_page_link_token(signing_key, &timeline_id_str, now);
+        let base_url = self.public_base_url.trim_end_matches('/');
+        let ack_link = acknowledge_page_url(base_url, &timeline_id_str, page_token.as_deref());
+        let pass_on_link = pass_on_page_url(base_url, &timeline_id_str, page_token.as_deref());
+        let view_link = if page.is_test_page {
+            // All there is to see of a test is the page that finishes it.
+            ack_link.clone()
+        } else if let Some(inc_id) = page.incident_id {
+            format!(
+                "{base_url}/dashboard/{}/incidents/{inc_id}",
+                page.project_id
+            )
+        } else if let Some(alert_id) = page.alert_id {
+            format!("{base_url}/dashboard/{}/alerts/{alert_id}", page.project_id)
+        } else if let Some(ep_id) = page.incident_episode_id {
+            format!(
+                "{base_url}/dashboard/{}/incidents/episodes/{ep_id}",
+                page.project_id
+            )
+        } else if let Some(ep_id) = page.alert_episode_id {
+            format!(
+                "{base_url}/dashboard/{}/alerts/episodes/{ep_id}",
+                page.project_id
+            )
+        } else {
+            format!("{base_url}/dashboard/{}", page.project_id)
+        };
+
+        let about = NotificationAbout {
+            project_id: Some(page.project_id),
+            user_id: Some(page.user_id),
+            incident_id: page.incident_id,
+            alert_id: page.alert_id,
+            incident_episode_id: page.incident_episode_id,
+            alert_episode_id: page.alert_episode_id,
+            on_call_duty_policy_id: page.policy_id,
+            on_call_duty_policy_escalation_rule_id: page.escalation_rule_id,
+            on_call_duty_policy_schedule_id: page.schedule_id,
+            team_id: page.team_id,
+            user_on_call_log_timeline_id: Some(notification.id),
+            custom_channel: target.custom_channel_identity(),
+            page_links: Some(page_action_links(
+                signing_key,
+                base_url,
+                &timeline_id_str,
+                now,
+            )),
+            ..NotificationAbout::default()
+        };
+
+        let display_title = if content.record_title.trim().is_empty() {
+            message.trim()
+        } else {
+            content.record_title.trim()
+        };
+        let clean_title = strip_duplicate_page_prefix(display_title);
+
+        let ctx = MethodDeliveryContext {
+            channel_dispatcher,
+            page,
+            content,
+            facts: facts.as_ref(),
+            test: test.as_ref(),
+            timeline_id_str,
+            signing_key,
+            base_url,
+            now,
+            ack_link,
+            pass_on_link,
+            view_link,
+            about,
+            clean_title,
+            message,
+        };
+
+        match target.channel {
+            DispatchChannel::Email => self.deliver_email_page(&ctx, target).await,
+            DispatchChannel::Sms => self.deliver_sms_page(&ctx, target).await,
+            DispatchChannel::Call => self.deliver_call_page(&ctx, target).await,
+            DispatchChannel::Push => {
+                self.deliver_push_page(&ctx, target, notification.push_level.as_deref())
+                    .await
+            }
+            DispatchChannel::Telegram => self.deliver_telegram_page(&ctx, target).await,
+            DispatchChannel::WhatsApp => self.deliver_whatsapp_page(&ctx, target).await,
+            DispatchChannel::Slack
+            | DispatchChannel::MicrosoftTeams
+            | DispatchChannel::Mattermost => self.deliver_workspace_dm_page(&ctx, target).await,
+            DispatchChannel::Webhook => self.deliver_webhook_page(&ctx, target).await,
+            DispatchChannel::CustomChannel => self.deliver_custom_channel_page(&ctx, target).await,
+        }
+    }
+
+    /// What the notifications of `page` need, read before any of them is written.
+    pub(super) async fn page_to_send(
+        &self,
+        page: &LoadedPageRow,
+        message: &str,
+        is_level_delivery: bool,
+    ) -> Result<PageToSend, sqlx::Error> {
+        let (page_start, scheduled_send) = self
+            .resolve_initial_notification_timing(page, is_level_delivery)
+            .await;
+        let content = self.load_page_content(page, message).await?;
+        Ok(PageToSend {
+            page: page.clone(),
+            facts: self.read_page_facts(page, &content).await?,
+            test: self.read_test_page_facts(page).await,
+            content,
+            message: message.to_string(),
+            channel_dispatcher: self.build_channel_dispatcher(),
+            signing_key: self.signing_key().await?,
+            page_start,
+            scheduled_send,
+            told_before: HashSet::new(),
+        })
+    }
+
+    /// Writes the notifications of one rule as "Sending", and a line for each of its methods that
+    /// cannot be used (`not_sent`), all of them or none. The page notes with them that the rule
+    /// ran (`claim`), so no rule runs twice and none is lost by a failure or a server that stops
+    /// in between; `false`, and nothing is written, when it ran already.
+    pub(super) async fn write_notifications(
+        &self,
+        page: &LoadedPageRow,
+        claim: &str,
+        notifications: &[NotificationToSend],
+        not_sent: &[UnusableLine],
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let now = Utc::now();
+        let log_id = page.user_on_call_log_id;
+        if !atomic_claim_notification_rule(&mut *tx, log_id, claim, &now.to_rfc3339()).await? {
+            return Ok(false);
+        }
+        let lines = notifications
+            .iter()
+            .map(FirstLine::of_notification)
+            .chain(not_sent.iter().map(FirstLine::of_not_sent));
+        for line in lines {
+            let method_col = line.channel.timeline_column();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "UserOnCallLogTimeline" (
+                       "_id", "projectId", "userId", "userNotificationLogId",
+                       "userNotificationRuleId", "onCallDutyPolicyId",
+                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                       "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
+                       "triggeredByIncidentId", "triggeredByAlertId",
+                       "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
+                       "status", "statusMessage", "{method_col}", "userBelongsToTeamId", "version",
+                       "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   VALUES (
+                       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                       $18, $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
+                   )"#
+            )))
+            .bind(line.id)
+            .bind(page.project_id)
+            .bind(page.user_id)
+            .bind(page.user_on_call_log_id)
+            .bind(line.rule_id)
+            .bind(page.policy_id)
+            .bind(page.execution_log_id)
+            .bind(page.execution_log_timeline_id)
+            .bind(page.escalation_rule_id)
+            .bind(fit(&page.event_type, 100))
+            .bind(page.incident_id)
+            .bind(page.alert_id)
+            .bind(page.incident_episode_id)
+            .bind(page.alert_episode_id)
+            .bind(fit(&line.message, 500))
+            .bind(line.method_id)
+            .bind(page.team_id)
+            .bind(line.status)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Err(error) = tx.commit().await {
+            // The database may have stored them and its answer be lost: the page would count as
+            // sent, and nobody send it. The next try takes the claim back first.
+            let rule_id = match notifications.first() {
+                Some(sent) => sent.rule_id,
+                // A claim that is a rule's own begins with it.
+                None => not_sent
+                    .first()
+                    .map(|line| line.rule_id)
+                    .filter(|rule_id| claim.starts_with(&rule_id.to_string())),
+            };
+            let owed = OnCallRuleClaimInFlight {
+                claim_key: claim.to_string(),
+                rule_id: rule_id.map(|id| id.to_string()).unwrap_or_default(),
+                claimed_at_ms: now.timestamp_millis(),
+                owed: true,
+            };
+            if let Some(cache) = &self.cache {
+                owed.keep(cache.as_ref(), log_id).await;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// Tells the feed of the notifications [`Self::write_notifications`] wrote, and sends them
+    /// behind whoever pages. What tells how that ended.
+    pub(super) async fn send_behind(
+        &self,
+        page: PageToSend,
+        notifications: Vec<NotificationToSend>,
+    ) -> FirstTries {
+        let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
+        self.tell_feed_of(&ids).await;
+        self.send_each(page, notifications)
+    }
+
+    /// Tells the feed of the notifications, or the lines, that were `written`.
+    pub(super) async fn tell_feed_of(&self, written: &[Uuid]) {
+        if let Some(feed) = &self.paging_feed {
+            feed.notifications_created(written).await;
+        }
+    }
+
+    /// Sends the notifications behind whoever pages. What tells how that ended.
+    pub(super) fn send_each(
+        &self,
+        page: PageToSend,
+        notifications: Vec<NotificationToSend>,
+    ) -> FirstTries {
+        let sending = Arc::new((self.clone(), page));
+        let mut first_tries = FirstTries::default();
+        for notification in notifications {
+            let sending = Arc::clone(&sending);
+            let on_its_way = OnItsWay::start(&self.pool, notification.id);
+            let first_try = first_tries.add(notification.target.channel);
+            on_their_way::send(notification.target.channel, async move {
+                let (dispatcher, page) = &*sending;
+                // Boxed, so that one that stands in line takes little room.
+                let not_taken = Box::pin(dispatcher.send_notification(page, &notification)).await;
+                drop(on_its_way);
+                // Of most pages nobody asks.
+                let _ = first_try.send(not_taken);
+            });
+        }
+        first_tries
+    }
+
+    /// Sends one notification, and writes what became of it. What the log says of one that its
+    /// channel did not take; `None` once it did.
+    async fn send_notification(
+        &self,
+        of: &PageToSend,
+        notification: &NotificationToSend,
+    ) -> Option<String> {
+        let timeline_id_str = notification.id.to_string();
+        let stored_in_cache = match (self.cache.as_deref(), of.page_start, of.scheduled_send) {
+            (Some(cache), Some(start), _) => {
+                timing::store_page_start_of(cache, &timeline_id_str, start).await
+            }
+            (Some(cache), None, Some(due)) => {
+                timing::store_due_time_of(cache, &timeline_id_str, due).await
+            }
+            _ => false,
+        };
+        let result = self.deliver_to_method(of, notification).await;
+        let not_taken = self.write_what_became(of, notification.id, result).await;
+        if not_taken.is_none() {
+            self.record_accepted_notification_timing(
+                &of.page,
+                &notification.target,
+                AcceptedNotificationTiming {
+                    timeline_id_str: &timeline_id_str,
+                    stored_in_cache,
+                    initial_page_start: of.page_start,
+                    initial_scheduled_send: of.scheduled_send,
+                    sent_at: Utc::now(),
+                },
+            )
+            .await;
+        } else {
+            self.look_at_level_of(&of.page);
+            if let Some(cache) = self.cache.as_deref().filter(|_| stored_in_cache) {
+                let _ = timing::take_page_start_of(cache, &timeline_id_str).await;
+                let _ = timing::take_due_time_of(cache, &timeline_id_str).await;
+            }
+        }
+        not_taken
+    }
+
+    /// Resolves the page start or scheduled send moment active as this notification is created:
+    /// task-local timing first, then (for level deliveries only) the run's `LevelInFlight` entry
+    /// in Valkey.
+    async fn resolve_initial_notification_timing(
+        &self,
+        page: &LoadedPageRow,
+        is_level_delivery: bool,
+    ) -> (Option<PageStartMoment>, Option<ScheduledSendMoment>) {
+        if let Some(ps) = timing::current_page_start() {
+            return (Some(ps), None);
+        }
+        if let Some(ss) = timing::current_scheduled_send() {
+            return (None, Some(ss));
+        }
+        if is_level_delivery {
+            if let Some(cache) = self.cache.as_deref() {
+                if let Some(level) =
+                    level_in_flight(cache, &page.execution_log_id.to_string()).await
+                {
+                    if let Some(ps) = level.page_start.and_then(|s| {
+                        Some(PageStartMoment {
+                            started_at: s.started_at,
+                            start: PageStartKind::parse(&s.start)?,
+                        })
+                    }) {
+                        return (Some(ps), None);
+                    }
+                    if let Some(ss) = level.scheduled_send.and_then(|s| {
+                        Some(ScheduledSendMoment {
+                            due_at: s.due_at,
+                            schedule: SendSchedule::parse(&s.schedule)?,
+                        })
+                    }) {
+                        return (None, Some(ss));
+                    }
+                }
+            }
+        }
+        (None, None)
+    }
+
+    /// Records `notification.time_to_send` or `notification.send.lag` once an on-call notification
+    /// is accepted by its provider (`UserOnCallLogTimelineService.recordTimeToSend`).
+    ///
+    /// When the moment was stored in Valkey before delivery (`stored_in_cache == true`), it is
+    /// ONLY taken atomically from Valkey: if `None` comes back, `NotificationHooks` already took
+    /// and recorded it when `PgEmailStore` / `PgService` wrote `status = 'Sent'`, so we must not
+    /// double-record. When no cache was available (or the store failed), we fall back to the
+    /// resolved in-memory moment.
+    async fn record_accepted_notification_timing(
+        &self,
+        page: &LoadedPageRow,
+        target: &DispatchTargetMethod,
+        timing_info: AcceptedNotificationTiming<'_>,
+    ) {
+        let AcceptedNotificationTiming {
+            timeline_id_str,
+            stored_in_cache,
+            initial_page_start,
+            initial_scheduled_send,
+            sent_at,
+        } = timing_info;
+        let (page_start, scheduled_send) = if stored_in_cache {
+            if let Some(cache) = self.cache.as_deref() {
+                let ps = timing::take_page_start_of(cache, timeline_id_str).await;
+                let ss = if ps.is_none() {
+                    timing::take_due_time_of(cache, timeline_id_str).await
+                } else {
+                    None
+                };
+                (ps, ss)
+            } else {
+                (None, None)
+            }
+        } else {
+            (initial_page_start, initial_scheduled_send)
+        };
+        let channel = target.channel.delivery_channel();
+        let trigger_type = page.trigger_type();
+        let custom_channel = target.custom_channel_identity();
+        if let Some(ps) = page_start {
+            timing::record_time_to_send(
+                channel,
+                ps,
+                trigger_type,
+                custom_channel.as_ref(),
+                sent_at,
+            );
+        } else if let Some(ss) = scheduled_send {
+            timing::record_send_lag(channel, ss, trigger_type, custom_channel.as_ref(), sent_at);
+        }
+    }
+
+    /// Writes in the log what became of `page`: where it stands, and what the run's line that
+    /// pages the person says - only while it still says it is paging them, as
+    /// `UserOnCallLogService` marks it. Tells the feed of the run's pages.
+    pub(super) async fn note_page(
+        &self,
+        page: &LoadedPageRow,
+        status: UserOnCallPageStatus,
+        message: &str,
+        (line_status, line_message): (&str, &str),
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = $2,
+                   "statusMessage" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" IN ('Scheduled', 'Started', 'Executing')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_on_call_log_id)
+        .bind(status.as_str())
+        .bind(message)
+        .execute(&mut *tx)
+        .await?;
+        let marked: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+               SET "status" = $2,
+                   "statusMessage" = $3,
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" = 'Executing'
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+        )
+        .bind(page.execution_log_timeline_id)
+        .bind(line_status)
+        .bind(line_message)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if let (Some(feed), Some(line_id)) = (&self.paging_feed, marked) {
+            feed.step_status_written(line_id, Some("Executing")).await;
+        }
+        Ok(())
+    }
+
+    /// Whom the rules of a page may reach (`GlobalConfig`).
+    pub(super) async fn rule_evaluation_policy(
+        &self,
+    ) -> Result<UserRuleEvaluationPolicy, sqlx::Error> {
+        let allow_unverified_admin_added_phone = sqlx::query_scalar(
+            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false);
+        Ok(UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone,
+        })
+    }
+
+    /// Runs a rule of `page` that came due after the page started, or its next repeat: writes
+    /// that it ran with its notifications, and sends them behind the job. `false` when it ran
+    /// already; after an error it did not run.
+    pub(crate) async fn run_later_rule(
+        &self,
+        page: &LoadedPageRow,
+        rule: &LaterRule<'_>,
+        message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let eval_policy = self.rule_evaluation_policy().await?;
+        let theirs = self
+            .load_user_methods(page.project_id, page.user_id, eval_policy)
+            .await?;
+        let push_level: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rule.rule_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        // Only a push repeats.
+        let named =
+            rule.methods.iter().copied().filter(|(channel, _)| {
+                rule.repeat_number == 0 || *channel == DispatchChannel::Push
+            });
+        let (usable, unusable) = theirs.of_rule(named);
+        let not_sent: Vec<UnusableLine> = unusable
+            .into_iter()
+            .map(|method| UnusableLine::new(rule.rule_id, method))
+            .collect();
+        let notifications: Vec<NotificationToSend> = usable
+            .into_iter()
+            .map(|method| {
+                NotificationToSend::new(
+                    Some(rule.rule_id),
+                    method,
+                    push_level.as_deref(),
+                    rule.repeat_number,
+                )
+            })
+            .collect();
+        let to_send = self.page_to_send(page, message, false).await?;
+        if !self
+            .write_notifications(page, rule.claim, &notifications, &not_sent)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.send_behind(to_send, notifications).await;
+        let not_sent: Vec<Uuid> = not_sent.iter().map(|line| line.id).collect();
+        self.tell_feed_of(&not_sent).await;
+        Ok(true)
+    }
+
+    /// The person `page` reaches joins the channels of the record it pages for - an incident,
+    /// an alert, or an incident or alert episode - whose rules add on-call responders, as soon
+    /// as they are paged, without the page waiting for it
+    /// (`UserNotificationRuleService.runWorkspaceRulesForOnCallNotification`). A test page is
+    /// for no record, and somebody paged as an observer is kept informed, not pulled into the
+    /// response (`isObserverRun`): neither joins anything.
+    pub(crate) async fn add_to_record_channels(&self, page: &LoadedPageRow) {
+        let Some(messaging) = self.workspace_messaging.clone() else {
+            return;
+        };
+        if page.is_test_page {
+            return;
+        }
+        let Some(record) = paged_record(page) else {
+            return;
+        };
+        let pool = self.pool.clone();
+        let (execution_log_id, user_id) = (page.execution_log_id, page.user_id.to_string());
+        ou_model_hooks::state_changes::in_background(async move {
+            let is_observer_run = sqlx::query_scalar::<_, bool>(
+                r#"SELECT COALESCE("isObserverPage", FALSE) FROM "OnCallDutyPolicyExecutionLog"
+                   WHERE "_id" = $1"#,
+            )
+            .bind(execution_log_id)
+            .fetch_optional(&pool)
+            .await;
+            match is_observer_run {
+                Ok(Some(true)) => return,
+                Ok(_) => {}
+                // Worded as a responder's page, as Node reads a run it cannot read.
+                Err(err) => tracing::debug!(
+                    execution_log_id = %execution_log_id,
+                    error = %err,
+                    "Could not read whether the run pages observers; adding its person as a responder."
+                ),
+            }
+            messaging
+                .invite_users(&record, &[user_id], WorkspaceInviteReason::OnCall)
+                .await;
+        })
+        .await;
+    }
+}
+
+/// The email of a page about no record.
+fn email_about_no_record(ctx: &MethodDeliveryContext<'_>) -> EmailEnvelope {
+    let (project, clean_title) = (&ctx.content.project_name, ctx.clean_title);
+    let subject = format!("ACTION REQUIRED: {} — {project}", fit(clean_title, 120));
+    let message = SafeHtml::new()
+        .lit("<p>")
+        .text(clean_title)
+        .lit("</p><p>")
+        .link(&ctx.ack_link, "Acknowledge")
+        .lit(" | ")
+        .link(&ctx.pass_on_link, "Escalate")
+        .lit("</p>");
+    let mut envelope = EmailEnvelope::simple_message(&subject, &message);
+    for (name, value) in [
+        ("preheader", fit(clean_title, 140)),
+        ("projectName", project.clone()),
+        ("title", clean_title.to_string()),
+    ] {
+        envelope.vars.insert(name.to_string(), json!(value));
+    }
+    envelope
+}
+
+/// The one record `page` is for, as its channels are found: none when it names none, or more
+/// than one (`ON_CALL_INVITE_RECORD_MISSING_MESSAGE`, `ON_CALL_INVITE_RECORDS_MIXED_MESSAGE`).
+pub(super) fn paged_record(page: &LoadedPageRow) -> Option<WorkspaceRecord> {
+    let named = [
+        (page.incident_id, WorkspaceEventType::Incident),
+        (page.alert_id, WorkspaceEventType::Alert),
+        (
+            page.incident_episode_id,
+            WorkspaceEventType::IncidentEpisode,
+        ),
+        (page.alert_episode_id, WorkspaceEventType::AlertEpisode),
+    ];
+    let mut records = named
+        .into_iter()
+        .filter_map(|(id, event_type)| id.map(|id| (id, event_type)));
+    let (id, event_type) = records.next()?;
+    if records.next().is_some() {
+        tracing::warn!(
+            user_on_call_log_id = %page.user_on_call_log_id,
+            "A page is for one record: an incident, an alert or an episode. Its person joins no channel."
+        );
+        return None;
+    }
+    Some(WorkspaceRecord::new(
+        page.project_id.to_string(),
+        event_type,
+        id.to_string(),
+    ))
+}
+
+/// The pages that acknowledge, escalate and resolve what the notification `timeline_id` is about,
+/// for a custom channel or a gateway to call (`CustomChannelActionToken.getActionLinks`).
+pub(super) fn page_action_links(
+    signing_key: &str,
+    base_url: &str,
+    timeline_id: &str,
+    now: DateTime<Utc>,
+) -> GatewayActionLinks {
+    let token = sign_custom_channel_action_token(signing_key, timeline_id, now)
+        .map(|token| format!("?{CUSTOM_CHANNEL_ACTION_TOKEN_PARAM}={token}"))
+        .unwrap_or_default();
+    let link = |action: &str| {
+        format!("{base_url}/api/custom-notification-channel/page/{timeline_id}/{action}{token}")
+    };
+    GatewayActionLinks {
+        acknowledge: link("acknowledge"),
+        escalate: link("escalate"),
+        resolve: link("resolve"),
+    }
+}
+
+/// Signs a 7-day `custom-channel-action` HS256 JWT naming `timeline_id` for the
+/// acknowledge/escalate/resolve action URLs embedded in v1 custom channel payloads
+/// (`CustomChannelActionToken.sign`, `A4-T5-11`).
+fn sign_custom_channel_action_token(
+    signing_key: &str,
+    timeline_id: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let iat = now.timestamp();
+    let exp = iat.saturating_add(PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS);
+    let claims = json!({
+        "purpose": CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+        "notification": timeline_id,
+        "iat": iat,
+        "exp": exp,
+    });
+    ou_crypto::sign_hs256_jwt(&claims, signing_key).ok()
+}
+
+fn fallback_chat_page_markdown(
+    heading: &str,
+    project_name: &str,
+    title: &str,
+    answers: &str,
+) -> String {
+    let body = FeedMarkdown::template(
+        &["🚨 **", "** (", ")\n\n", ""],
+        &[
+            MarkdownArg::Text(heading),
+            MarkdownArg::Text(project_name),
+            MarkdownArg::Text(title),
+        ],
+    )
+    .into_string();
+    format!("{body}\n\n{answers}")
+}
+
+#[cfg(test)]
+mod fallback_chat_markdown_tests {
+    use super::fallback_chat_page_markdown;
+
+    #[test]
+    fn fallback_chat_page_escapes_project_and_title_as_text() {
+        let md = fallback_chat_page_markdown(
+            "OneUptime On-Call Page",
+            "Ops **<!channel>** [p](https://evil.example)",
+            "API [down](https://evil.example) <!here>",
+            "<https://app.example/ack|Acknowledge> | <https://app.example/esc|Escalate>",
+        );
+        assert!(md.contains("\\[p\\]"), "{md}");
+        assert!(md.contains("\\[down\\]"), "{md}");
+        assert!(!md.contains("<!channel>"), "{md}");
+        assert!(!md.contains("<!here>"), "{md}");
+        assert!(
+            md.ends_with(
+                "<https://app.example/ack|Acknowledge> | <https://app.example/esc|Escalate>"
+            ),
+            "{md}"
+        );
+    }
+}

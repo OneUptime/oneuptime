@@ -1,15 +1,12 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
-import { Column, Entity, Index } from "typeorm";
 
 export enum InstanceHealthLogEventType {
   ClickHouseCapacityNotification = "ClickHouseCapacityNotification",
@@ -92,22 +89,6 @@ export enum InstanceHealthLogStatus {
   Failed = "Failed",
 }
 
-const decimalNumberTransformer: {
-  to: (value: number | null | undefined) => number | null | undefined;
-  from: (value: string | number | null | undefined) => number | undefined;
-} = {
-  to: (value: number | null | undefined): number | null | undefined => {
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | undefined => {
-    if (value === undefined || value === null) {
-      return undefined;
-    }
-
-    return typeof value === "number" ? value : Number(value);
-  },
-};
-
 /*
  * Internal, instance-wide audit trail for capacity notifications and automatic
  * ClickHouse pruning. It intentionally has no CRUD API: root services write
@@ -128,10 +109,6 @@ const decimalNumberTransformer: {
     "Internal log of instance capacity notifications and automatic data-pruning work.",
 })
 @TimeOrderedIds()
-@Entity({
-  name: "InstanceHealthLog",
-})
-@Index(["eventType", "createdAt"])
 export default class InstanceHealthLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -144,11 +121,6 @@ export default class InstanceHealthLog extends BaseModel {
     allowedValues: Object.values(InstanceHealthLogEventType),
     title: "Event Type",
     description: "The instance-health event represented by this log entry.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public eventType?: InstanceHealthLogEventType = undefined;
 
@@ -164,11 +136,6 @@ export default class InstanceHealthLog extends BaseModel {
     title: "Status",
     description: "Current or final status of the instance-health work.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: InstanceHealthLogStatus = undefined;
 
   @ColumnAccessControl({
@@ -181,10 +148,6 @@ export default class InstanceHealthLog extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "Message",
     description: "Human-readable summary of the event or work performed.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public message?: string = undefined;
 
@@ -207,10 +170,6 @@ export default class InstanceHealthLog extends BaseModel {
     description:
       "The message's template, in English with {{placeholders}}, which the Admin Dashboard writes in the reader's language.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public messageTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -224,10 +183,6 @@ export default class InstanceHealthLog extends BaseModel {
     title: "Message Values",
     description: "The values that fill the message's template.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public messageValues?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -240,10 +195,6 @@ export default class InstanceHealthLog extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When this instance-health operation reached a final state.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 
@@ -259,10 +210,6 @@ export default class InstanceHealthLog extends BaseModel {
     description:
       "Earliest time capacity should be checked again while ClickHouse reclaims inactive parts.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public nextCheckAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -275,11 +222,6 @@ export default class InstanceHealthLog extends BaseModel {
     type: TableColumnType.Number,
     title: "Capacity Before (%)",
     description: "Highest ClickHouse node capacity before the operation.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalNumberTransformer,
   })
   public capacityBeforePercent?: number = undefined;
 
@@ -294,11 +236,6 @@ export default class InstanceHealthLog extends BaseModel {
     title: "Capacity After (%)",
     description: "Highest ClickHouse node capacity after the operation.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalNumberTransformer,
-  })
   public capacityAfterPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -311,10 +248,6 @@ export default class InstanceHealthLog extends BaseModel {
     type: TableColumnType.Number,
     title: "Threshold (%)",
     description: "Configured capacity threshold used for this event.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public thresholdPercent?: number = undefined;
 
@@ -329,10 +262,6 @@ export default class InstanceHealthLog extends BaseModel {
     title: "Target (%)",
     description: "Configured capacity target for pruning work.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public targetPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -345,26 +274,6 @@ export default class InstanceHealthLog extends BaseModel {
     type: TableColumnType.BigNumber,
     title: "Estimated Freed Bytes",
     description: "Estimated number of bytes freed by the pruning work.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigNumber,
-    transformer: {
-      to: (value: number | undefined): string | undefined => {
-        if (value === undefined || value === null) {
-          return undefined;
-        }
-
-        return value.toString();
-      },
-      from: (value: string | undefined): number | undefined => {
-        if (value === undefined || value === null) {
-          return undefined;
-        }
-
-        return Number(value);
-      },
-    },
   })
   public estimatedFreedBytes?: number = undefined;
 
@@ -379,10 +288,6 @@ export default class InstanceHealthLog extends BaseModel {
     title: "Metadata",
     description:
       "Structured details about affected nodes, tables, partitions, and errors.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public metadata?: JSONObject = undefined;
 }

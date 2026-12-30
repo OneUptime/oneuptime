@@ -205,9 +205,7 @@ describe("the address check diagnose.sh runs in the app pod (#12976)", () => {
     expect(result.requests).toHaveLength(1);
     expect(result.requests[0].method).toBe("POST");
     expect(result.requests[0].url).toBe("/api/admin/health/address-check");
-    expect(result.requests[0].headers.clusterkey).toBe(
-      encodeURIComponent(key),
-    );
+    expect(result.requests[0].headers.clusterkey).toBe(encodeURIComponent(key));
     expect(result.requests[0].body).toBe("");
     expect(result.lines).toEqual([]);
   });
@@ -363,7 +361,7 @@ const runShell = (data) => {
       `SERVER_FINDINGS_ANSWERED=${data.answered === false ? "false" : "true"}`,
       `first_ready_pod() { case "$1" in *-nginx) printf '%s' "${data.nginxPod || ""}" ;; *) printf '%s' "oneuptime-app-abc" ;; esac; }`,
       "kc_exec() {",
-      `  case "$4" in *"/api/admin/health/address-check"*) echo address-check >> "${callsFile}"; cat "${checkFile}" ;; *) echo external >> "${callsFile}"; cat "${externalFile}" ;; esac`,
+      `  case "$4" in address-check|*"/api/admin/health/address-check"*) echo address-check >> "${callsFile}"; cat "${checkFile}" ;; *) echo external >> "${callsFile}"; cat "${externalFile}" ;; esac`,
       "}",
       data.run || "check_external_address",
       'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',

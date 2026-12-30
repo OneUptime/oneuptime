@@ -1,0 +1,1178 @@
+{
+  "className": "InventoryItemRelationship",
+  "sourceFile": "packages/Common/Models/DatabaseModels/InventoryItemRelationship.ts",
+  "tableName": "InventoryItemRelationship",
+  "singularName": "Inventory Item Relationship",
+  "pluralName": "Inventory Item Relationships",
+  "crudApiPath": "/inventory-item-relationship",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateTelemetryService",
+      "InventoryAdmin"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "TelemetryViewer",
+      "ReadTelemetryService",
+      "InventoryAdmin",
+      "InventoryViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "EditTelemetryService",
+      "InventoryAdmin"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteTelemetryService",
+      "InventoryAdmin"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "avgDurationMs",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "EditTelemetryService",
+          "InventoryAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Average call duration in milliseconds over this edge in the most recent computation window (depends-on edges only).",
+      "title": "Average Duration (ms)"
+    },
+    {
+      "name": "callCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "EditTelemetryService",
+          "InventoryAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Calls observed over this edge in the most recent computation window (depends-on edges only).",
+      "title": "Call Count",
+      "volatile": true
+    },
+    {
+      "name": "coarseLastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this relationship was last seen, to within a day. Managed by the server, for removing what telemetry stopped reporting.",
+      "title": "Coarse Last Seen At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "errorCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "EditTelemetryService",
+          "InventoryAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Errored calls observed over this edge in the most recent computation window (depends-on edges only).",
+      "title": "Error Count",
+      "volatile": true
+    },
+    {
+      "name": "firstSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "EditTelemetryService",
+          "InventoryAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When this relationship was first observed in telemetry.",
+      "title": "First Seen At"
+    },
+    {
+      "name": "fromEntityKey",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Stable identity key of the source entity of this edge.",
+      "title": "From Entity Key",
+      "example": "de68fe62220ce1d5"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "EditTelemetryService",
+          "InventoryAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Most recent time this relationship was observed (bumped, throttled). Drives staleness pruning.",
+      "title": "Last Seen At",
+      "volatile": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "relationshipType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The inferred relationship (runs-on, member-of, hosted-on, part-of, instance-of, depends-on).",
+      "title": "Relationship Type",
+      "allowedValues": [
+        "runs-on",
+        "member-of",
+        "hosted-on",
+        "part-of",
+        "instance-of",
+        "depends-on"
+      ],
+      "example": "runs-on"
+    },
+    {
+      "name": "source",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "discovered",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether this edge was derived from telemetry or drawn manually by a user. Determines whether stale-edge pruning applies.",
+      "title": "Source",
+      "allowedValues": [
+        "discovered",
+        "inventory",
+        "manual"
+      ],
+      "example": "discovered"
+    },
+    {
+      "name": "toEntityKey",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Stable identity key of the target entity of this edge.",
+      "title": "To Entity Key",
+      "example": "8a238f41aaf2c179"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateTelemetryService",
+          "InventoryAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryService",
+          "InventoryAdmin",
+          "InventoryViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "coarseLastSeenAt"
+      ],
+      "unique": false,
+      "whereClause": "\"source\" = 'discovered'",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "fromEntityKey",
+        "toEntityKey",
+        "relationshipType"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "toEntityKey"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "source"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Directed relationships between telemetry entities (runs-on, member-of, hosted-on, part-of, instance-of, depends-on), inferred from resource co-occurrence.",
+  "recordsInSentence": "inventory item relationships",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "fromEntityKey",
+    "toEntityKey",
+    "relationshipType",
+    "source",
+    "firstSeenAt",
+    "lastSeenAt",
+    "coarseLastSeenAt",
+    "callCount",
+    "errorCount",
+    "avgDurationMs",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

@@ -8,7 +8,7 @@
 #     hold that byte for byte, and to check that no workload was missed);
 #   - with it set, every workload that runs the server's env helper
 #     (oneuptime.env.runtime) gets all 25 GLOBAL_EMAIL_ variables, which
-#     packages/Common/Types/Email/ServerEmailEnvironment.ts reads;
+#     rust/crates/ou-auth/src/server_email/environment.rs reads;
 #   - the one password or key the settings read comes from its value, or
 #     from the Secret email.existingSecret names - under existingSecret.key,
 #     or else under the name of its value - and then never as a plain value

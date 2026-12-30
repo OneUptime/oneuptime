@@ -13,7 +13,7 @@ OneUptime용 DISA STIG는 없습니다. 이 가이드는 STIG와 SRG 검토가 K
 
 ## 최소 권한으로 컨테이너 실행하기
 
-앱, 워커, 텔레메트리 라이터는 이미지의 `node` 사용자(UID 1000)로 실행됩니다. Kubernetes에 이를 알리고, 이들이 사용하지 않는 것은 빼세요:
+앱, 워커, 텔레메트리 라이터는 UID 1000으로, 프로브는 UID 65532로 실행됩니다. Kubernetes에 이를 알리고, 이들이 사용하지 않는 것은 빼세요:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 `worker`와 `telemetryWriter`를 실행한다면 그 아래에도 같은 값을 설정하세요. 각 서비스는 자체 `podSecurityContext`와 `containerSecurityContext`를 받으며, 최상위 값은 이를 설정하지 않은 모든 서비스에 적용됩니다. 먼저 자체 어드미션 정책을 적용한 스테이징 클러스터에서 설정을 시험해 보세요.
 
-두 컨테이너는 의도적으로 root로 시작합니다:
+컨테이너 하나는 의도적으로 root로 시작합니다:
 
 | 컨테이너 | 이유 | 제한하는 것 |
 | --- | --- | --- |
-| 프로브 | 각 합성 브라우저 검사를 서로 다른 저권한 사용자로 실행하는데, 그 사용자로 전환할 수 있는 것은 root뿐입니다. | 기본값인 `probeContainerSecurityContext`: 권한 상승 없음, 필요한 여섯 개를 제외한 모든 capability 제거, `RuntimeDefault` seccomp 프로필. |
 | 인그레스 게이트웨이(nginx) | 설치를 제공하는 유일한 진입점입니다. | 네트워크 정책과, 그 네임스페이스에 적용하는 Kubernetes Pod Security 수준. |
 
 ## 트래픽을 경계 안에 유지하기
@@ -65,11 +64,32 @@ app:
 - **필수로 설정.** **Admin Dashboard > 설정 > SSO**에서 서버 전체에 **로그인에 SSO 필수**를 켜세요. 그러면 모든 프로젝트가 마스터 관리자를 제외한 모든 사람에게 SSO를 요구하고, 로그인 페이지에는 SSO만 표시됩니다.
 - **로그인 링크.** 로그인 페이지는 비밀번호 없이 로그인하게 해 주는 링크를 이메일로 보내 줍니다. 2단계 인증은 그대로 적용됩니다. 이 옵션을 페이지에서 없애고 이미 보낸 링크를 막으려면 **Admin Dashboard > 설정 > 인증**에서 **이메일로 보낸 링크로 로그인 허용**을 끄세요. [이메일로 받은 링크로 로그인](/docs/introduction/your-account#이메일로-받은-링크로-로그인)을 참고하세요.
 - **2단계 인증.** 비밀번호로 로그인하는 사람은 두 번째 단계로 인증 앱이나 보안 키를 추가할 수 있습니다.
-- **마스터 관리자의 2단계 인증.** **Admin Dashboard > 설정 > 인증**에서 **모든 마스터 관리자에게 2단계 인증 필수**를 켜면, 비밀번호나 이메일로 받은 링크로 로그인하는 모든 마스터 관리자가 두 번째 단계도 거칩니다. 나중에 마스터 관리자가 된 사람도 마찬가지입니다. 켜면 두 번째 인증 요소가 없는 마스터 관리자는 로그아웃되고(켠 세션은 제외), 각자 다음 로그인 때 인증 앱이나 보안 키를 설정합니다. 켜져 있는 동안에는 어떤 마스터 관리자도 자기 2단계 인증을 끌 수 없습니다. SSO로 계정이 만들어진 마스터 관리자는 제외됩니다. 그들의 ID 공급자가 두 번째 인증 요소를 요구하기 때문입니다.
+- **마스터 관리자의 2단계 인증.** **Admin Dashboard > 설정 > 인증**에서 **모든 마스터 관리자에게 2단계 인증 필수**를 켜면, 비밀번호나 이메일로 받은 링크로 로그인하는 모든 마스터 관리자가 두 번째 단계도 거칩니다. 나중에 마스터 관리자가 된 사람도 마찬가지입니다. 켜면 두 번째 인증 요소가 없는 마스터 관리자는 로그아웃되고(켠 세션은 제외), 각자 다음 로그인 때 인증 앱이나 보안 키를 설정합니다. 켜져 있는 동안에는 어떤 마스터 관리자도 자기 2단계 인증을 끌 수 없습니다. SSO로 계정이 만들어진 마스터 관리자는 제외됩니다. 그들의 ID 공급자가 두 번째 인증 요소를 요구하기 때문입니다. 이메일로 받은 링크로 로그인할 때만 두 번째 단계도 거칩니다.
 - **계정.** [SCIM](/docs/identity/scim)(Enterprise Edition)으로 ID 공급자에서 계정을 만들고 제거하세요. 그러면 퇴사한 사람은 계정이 사라질 때 접근 권한도 잃습니다.
 - **초대 제안.** 초대할 주소를 입력하면 OneUptime은 해당 프로젝트의 구성원을 제안하고, 서버의 모든 계정은 마스터 관리자에게만 제안합니다. 서버가 둘 이상의 조직을 호스팅한다면 **Admin Dashboard > 설정 > 인증**에서 **이 서버의 모든 계정 제안**을 꺼 두세요. 켜면 프로젝트에 사람을 초대할 수 있는 누구에게나 서버에 있는 모든 계정의 이름과 이메일이 표시됩니다.
 - **세션.** [세션 길이](/docs/self-hosted/session-length)(Enterprise Edition)로 로그인이 지속되는 시간과 사용하지 않은 채 유지될 수 있는 시간을 제한하세요.
 - **최소 권한.** 각 사람, 팀, API 키에 필요한 권한만 부여하고, 각 API 키에는 만료일을 지정하세요. [권한](/docs/permissions/index)을 참조하세요.
+
+### 마스터 관리자가 다시 들어오게 하기
+
+두 번째 단계나 비밀번호를 잃은 마스터 관리자는 다른 마스터 관리자에게 재설정을 요청합니다. 마스터 관리자가 한 명뿐이라면, OneUptime이 실행되는 곳에서 명령 하나로 다시 들어올 수 있습니다:
+
+:::tabs
+@tab Docker Compose
+OneUptime을 설치한 폴더에서:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+이 명령은 계정의 인증 앱, 패스키, 보안 키, 백업 코드를 제거하고, 세션을 끝내고, 새 비밀번호를 정할 링크를 출력합니다. 링크는 하루 안에 한 번, 링크를 가진 사람 누구에게나 작동합니다. 전에 두 번째 단계를 요구했다면 계속 요구합니다. 계정은 다음 로그인 때 새로 설정합니다. 이 명령은 마스터 관리자에게만 작동하며, 해당 프로젝트의 [감사 로그](/docs/configuration/audit-logs)(Enterprise Edition)에 기록됩니다.
+
+독립 실행 빠른 시작에서는 `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` 명령을 실행하세요.
 
 ## 일어난 일 기록하기
 
@@ -86,7 +106,7 @@ app:
 이 설정들은 각각 파일에서 가져올 수도 있습니다. `NAME_FILE`을 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`처럼 파일 경로로 설정하면, OneUptime은 앞뒤의 공백과 줄바꿈을 뺀 파일 내용으로 `NAME`을 읽습니다:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` 및 `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`와 Valkey의 비밀번호: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD`, `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`와 Valkey의 비밀번호: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`
 - 서버의 이메일 시크릿: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN`, `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` 및 `LETS_ENCRYPT_ACCOUNT_KEY`
 - 이전과 같이 `DATABASE_PASSWORD`
@@ -211,7 +231,7 @@ HashiCorp Vault에서는 해당 CSI 공급자를 사용하세요. Vault Agent In
 
 ## 저장 데이터 보호하기
 
-OneUptime은 구성을 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시와 큐를 Valkey에 보관합니다. 이들이 사용하는 볼륨은 스토리지 플랫폼으로 암호화하세요. 백업하고 복원을 테스트하세요. Enterprise Edition은 [백업](/docs/installation/backups)에서 설명하는 대로 PostgreSQL과 ClickHouse를 직접 운영하는 S3 호환 스토리지에 백업합니다.
+OneUptime은 구성과 작업 큐를 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시를 Valkey에 보관합니다. 이들이 사용하는 볼륨은 스토리지 플랫폼으로 암호화하세요. 백업하고 복원을 테스트하세요. Enterprise Edition은 [백업](/docs/installation/backups)에서 설명하는 대로 PostgreSQL과 ClickHouse를 직접 운영하는 S3 호환 스토리지에 백업합니다.
 
 ClickHouse는 자체 기록도 남깁니다. 실행하는 모든 쿼리를 값이 채워진 채로 `system.query_log`에 기록하고, `debug`와 `trace` 로그 수준에서는 계획한 조건을 서버 로그와 `system.text_log`에 기록합니다. 보안 스캔은 찾는 단어를 어떤 로그 수준에서도 이 기록들에 남지 않는 방식으로 보냅니다. 사람의 값을 비교하는 읽기도 같은 방식으로 값을 보내며, 클러스터에서는 각 샤드가 받아서 기록하는 쿼리에도 값이 들어가지 않습니다. 누군가 검색하는 주소와 스크럽 규칙이 그 주소를 가리는 토큰, 보안 케이스의 이메일, 주소, URL, 해시, 위협 인텔리전스에서 조회하는 값, 관심 목록의 항목, 네트워크 트래픽을 읽는 주소, 값을 담은 메트릭 이름, 그리고 직접 만든 것을 포함한 데이터 유형의 패턴이 그렇습니다. ClickHouse를 이전 분석기(`enable_analyzer = 0`)로 설정하면, 24.8을 비롯한 일부 버전의 `trace` 줄에는 이 읽기 중 하나가 인덱스로 조회하는 값이 여전히 보일 수 있습니다. 로그 검색의 텍스트나 필터에 입력한 주소처럼, 다른 읽기는 값을 그대로 보냅니다. OneUptime 자체의 ClickHouse는 `warning` 수준으로 로그를 남기고 시스템 로그를 제한된 기간 동안만 보관합니다. 자체 ClickHouse를 운영한다면 [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d)의 파일처럼 똑같이 하세요. `<logger><level>warning</level></logger>`를 설정하고, `system.query_log`와 `system.text_log`에 TTL을 설정하세요.
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 암호화와 FIPS 140
 
-OneUptime의 이미지는 FIPS 140 검증 빌드가 아닙니다. 서비스는 Node.js에서 실행되며, Node.js의 암호화는 함께 빌드된 OpenSSL에서 나옵니다. Node.js는 FIPS 140 검증 모듈로 빌드되고 FIPS 모드로 시작될 때만 그 모듈을 사용하며, OneUptime의 이미지는 그렇게 빌드되지 않습니다. PostgreSQL, ClickHouse, Valkey는 자체 암호화 라이브러리를 사용합니다. 노드를 FIPS 모드로 실행해도 컨테이너 안에서 실행되는 것은 바뀌지 않습니다.
+OneUptime의 이미지는 FIPS 140 검증 빌드가 아닙니다. 서비스는 OpenSSL, AWS-LC 등 사용하는 암호화 라이브러리와 함께 빌드되며, 그중 어느 것도 FIPS 140 검증 모듈이 아닙니다. PostgreSQL, ClickHouse, Valkey는 자체 암호화 라이브러리를 사용합니다. 노드를 FIPS 모드로 실행해도 컨테이너 안에서 실행되는 것은 바뀌지 않습니다.
 
 FIPS 140 검증 암호화가 필요한 경우:
 
@@ -287,7 +307,7 @@ FIPS 140 검증 암호화가 필요한 경우:
 OneUptime의 nginx 인그레스가 TLS를 종단할 때(사용자 지정 도메인 상태 페이지 또는 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`을 사용하는 설치 주소), 기본적으로 `TLSv1.2 TLSv1.3`을 사용하며 기존 ECDHE 폴백보다 양자 내성 하이브리드 ML-KEM 키 교환 그룹을 우선합니다.
 
 - **기본 하이브리드 그룹:** `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`(기존 X25519 / NIST P-256 / P-384와 결합된 NIST FIPS 203 ML-KEM)이며, 하이브리드 그룹을 광고하지 않는 클라이언트에는 `X25519`, `prime256v1`, `secp384r1`, `secp521r1`로 자동 폴백됩니다.
-- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다.
+- **엄격한 TLS 1.3 또는 사용자 지정 그룹:** TLS 1.2를 비활성화하려면 `NGINX_SSL_PROTOCOLS="TLSv1.3"`(Helm에서는 `nginx.sslProtocols: "TLSv1.3"`)을 설정하고, OpenSSL 그룹 목록을 조정하려면 `NGINX_SSL_ECDH_CURVE`(Helm에서는 `nginx.sslEcdhCurve`)를 재정의하세요. 더 이상 사용되지 않는 프로토콜(`TLSv1`, `TLSv1.1`, `SSLv3`)은 허용되지 않습니다. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **가시성 및 검증:** 인그레스 액세스 로그의 모든 HTTPS 항목에 `tls_proto`, `tls_cipher`, `tls_group`(`$ssl_curve`)이 기록되므로 기존 ECDHE 대비 하이브리드 ML-KEM 협상 비율을 감사할 수 있습니다. OpenSSL 3.5 이상으로 라이브 엔드포인트를 테스트할 수도 있습니다.
 
 ```bash

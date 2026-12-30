@@ -1187,8 +1187,8 @@ describe("where the cards are drawn", () => {
     expect(callAndSms.indexOf("<ServerTestCard")).toBeLessThan(
       callAndSms.indexOf("<CallAndSmsGatewayCard"),
     );
-    expect(callAndSms).toContain(
-      "<CallAndSmsGatewayCard onSaveSuccess={onSettingsSaved} />",
+    expect(callAndSms).toMatch(
+      /<CallAndSmsGatewayCard\s+onSaveSuccess=\{onSettingsSaved\}/,
     );
   });
 

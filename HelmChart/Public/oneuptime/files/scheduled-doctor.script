@@ -1,0 +1,422 @@
+# The chart's scheduled doctor (templates/doctor-cron-job.yaml, #12820):
+# what OneUptime cannot see of itself, seen from the cluster, on OneUptime
+# Health.
+#
+# OneUptime checks itself: its databases, migrations, queues and disks. It
+# cannot see one of its own pods that keeps crashing, waits for a node,
+# cannot pull its image or never gets ready, nor an upgrade whose rollout or
+# migrate Job stalled while the old pods keep serving. diagnose.sh sees
+# those, when someone runs it. This runs it on a schedule and tells
+# OneUptime Health what it found: the page lists it under "Seen from the
+# cluster", with when it came, and master admins are told of a new finding
+# to fix, once.
+#
+#   1. It downloads diagnose.sh from the app, which serves the release's own
+#      at /install/diagnose.
+#   2. It runs it with --scheduled --json: the checks this pod's Role lets it
+#      make - the pods, events, Jobs, Deployments, ReplicaSets,
+#      PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
+#      namespace, read-only: no Secret, no exec, no log - as one JSON
+#      document (Scripts/Install/DoctorReport.schema.json in the
+#      repository).
+#   3. It posts that report, with how often it runs and without where it ran,
+#      to the app's POST /api/admin/health/host-checks, with the cluster key
+#      every OneUptime pod is given. OneUptime keeps each finding to fix or
+#      worth a look, without its details.
+#
+# It is plain bash, curl and POSIX awk, with no Node.js or extra packages, so
+# the CronJob runs it as it is (`bash -e -c`) on the Rust Runner image, which
+# has the bash, curl and kubectl diagnose.sh runs with. It exits 1 when
+# OneUptime Health was not told, so the Job says it failed.
+# Tests/Ops/HelmScheduledDoctor.test.js runs it against a stand-in app.
+
+set -u
+
+MARK_OK="✓"
+MARK_STOP="✗"
+
+DIAGNOSE_PATH="/install/diagnose"
+HOST_CHECKS_PATH="/api/admin/health/host-checks"
+REQUEST_TIMEOUT_SECONDS=30
+DIAGNOSE_TIMEOUT_SECONDS=300
+
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+APP_URL="${ONEUPTIME_DOCTOR_APP_URL:-}"
+while [ "${APP_URL%/}" != "$APP_URL" ]; do
+  APP_URL="${APP_URL%/}"
+done
+NAMESPACE="${ONEUPTIME_DOCTOR_NAMESPACE:-}"
+RELEASE="${ONEUPTIME_DOCTOR_RELEASE:-}"
+
+case "${ONEUPTIME_DOCTOR_EVERY_MINUTES:-}" in
+  5|10|15|30|60) EVERY_MINUTES="${ONEUPTIME_DOCTOR_EVERY_MINUTES}" ;;
+  *) EVERY_MINUTES=15 ;;
+esac
+
+kubectl_cmd() {
+  printf 'kubectl %s --namespace %s' "$1" "$NAMESPACE"
+}
+
+stop_with() {
+  printf '  %s %s\n' "$MARK_STOP" "$1"
+  printf '      Fix: %s\n' "$2"
+  exit 1
+}
+
+# The rule of EnvironmentConfig.isShippedSecretValue: unset or blank, "secret",
+# or a "please-change-this" placeholder. OneUptime refuses such a key from
+# every caller.
+is_shipped_secret_value() {
+  local trimmed
+  trimmed="$(trim_ws "$1")"
+  if [ -z "$trimmed" ] || [ "$trimmed" = "secret" ]; then
+    return 0
+  fi
+  case "$trimmed" in
+    *please-change-this*) return 0 ;;
+  esac
+  return 1
+}
+
+# URI-encode matching JS encodeURIComponent (RFC 2396 unreserved + !'()*~).
+uri_encode() {
+  LC_ALL=C awk '
+    BEGIN {
+      for (i = 0; i < 256; i++) {
+        ord[sprintf("%c", i)] = i
+      }
+      safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'\''()"
+      n = split(ARGV[1], chars, "")
+      out = ""
+      for (i = 1; i <= n; i++) {
+        c = chars[i]
+        if (index(safe, c) > 0) {
+          out = out c
+        } else {
+          out = out sprintf("%%%02X", ord[c])
+        }
+      }
+      printf "%s", out
+    }
+  ' "$1"
+}
+
+last_line_of() {
+  awk '
+    {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if (length($0) > 0) last = $0
+    }
+    END {
+      if (length(last) > 0) printf "%s", substr(last, 1, 300)
+    }
+  ' "$1"
+}
+
+collapse_ws() {
+  awk '{ gsub(/[[:space:]]+/, " "); buf = (buf == "" ? $0 : buf " " $0) } END { gsub(/^ | $/, "", buf); printf "%s", buf }'
+}
+
+# Validates diagnose.sh JSON output, rewrites top-level "target" to the
+# scrubbed kubernetes target, writes {"everyMinutes":N,"report":...} to $2,
+# and prints the report summary to stdout. Exits non-zero if invalid.
+prepare_report_payload() {
+  local report_file="$1"
+  local payload_file="$2"
+  awk -v every="$EVERY_MINUTES" -v out_file="$payload_file" '
+    function skip_ws(s, p,   len, c) {
+      len = length(s)
+      while (p <= len) {
+        c = substr(s, p, 1)
+        if (c != " " && c != "\t" && c != "\r" && c != "\n") break
+        p++
+      }
+      return p
+    }
+    function scan_str(s, p,   len, c) {
+      len = length(s)
+      if (substr(s, p, 1) != "\"") return 0
+      p++
+      while (p <= len) {
+        c = substr(s, p, 1)
+        if (c == "\\") {
+          p += 2
+          continue
+        }
+        if (c == "\"") return p
+        p++
+      }
+      return 0
+    }
+    function decode_str(raw,   inner, i, len, c, nxt, out) {
+      inner = substr(raw, 2, length(raw) - 2)
+      len = length(inner)
+      out = ""
+      i = 1
+      while (i <= len) {
+        c = substr(inner, i, 1)
+        if (c == "\\" && i < len) {
+          nxt = substr(inner, i + 1, 1)
+          if (nxt == "\"" || nxt == "\\" || nxt == "/") out = out nxt
+          else if (nxt == "n") out = out "\n"
+          else if (nxt == "r") out = out "\r"
+          else if (nxt == "t") out = out "\t"
+          else out = out nxt
+          i += 2
+        } else {
+          out = out c
+          i++
+        }
+      }
+      return out
+    }
+    function scan_val(s, p,   len, c, d, q) {
+      len = length(s)
+      c = substr(s, p, 1)
+      if (c == "\"") return scan_str(s, p)
+      if (c == "{" || c == "[") {
+        d = 0
+        while (p <= len) {
+          c = substr(s, p, 1)
+          if (c == "\"") {
+            q = scan_str(s, p)
+            if (q == 0) return 0
+            p = q + 1
+            continue
+          }
+          if (c == "{" || c == "[") d++
+          else if (c == "}" || c == "]") {
+            d--
+            if (d == 0) return p
+          }
+          p++
+        }
+        return 0
+      }
+      while (p <= len) {
+        c = substr(s, p, 1)
+        if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") {
+          return p - 1
+        }
+        p++
+      }
+      return len
+    }
+    BEGIN {
+      src = ""
+    }
+    {
+      src = (NR == 1 ? $0 : src "\n" $0)
+    }
+    END {
+      len = length(src)
+      p = skip_ws(src, 1)
+      if (p > len || substr(src, p, 1) != "{") exit 1
+      obj_start = p
+      p = skip_ws(src, p + 1)
+
+      has_schema = 0
+      has_tool = 0
+      has_findings = 0
+      summary = ""
+      target_start = 0
+      target_end = 0
+      obj_end = 0
+
+      if (p <= len && substr(src, p, 1) == "}") {
+        obj_end = p
+      } else {
+        while (p <= len) {
+          k_end = scan_str(src, p)
+          if (k_end == 0) exit 1
+          key = decode_str(substr(src, p, k_end - p + 1))
+          p = skip_ws(src, k_end + 1)
+          if (substr(src, p, 1) != ":") exit 1
+          p = skip_ws(src, p + 1)
+          v_start = p
+          v_end = scan_val(src, v_start)
+          if (v_end < v_start) exit 1
+          raw_val = substr(src, v_start, v_end - v_start + 1)
+
+          if (key == "schemaVersion" && raw_val == "1") has_schema = 1
+          else if (key == "tool" && substr(raw_val, 1, 1) == "\"" && decode_str(raw_val) == "diagnose-sh") has_tool = 1
+          else if (key == "findings" && substr(raw_val, 1, 1) == "[") has_findings = 1
+          else if (key == "summary" && substr(raw_val, 1, 1) == "\"") summary = decode_str(raw_val)
+          else if (key == "target") {
+            target_start = v_start
+            target_end = v_end
+          }
+
+          p = skip_ws(src, v_end + 1)
+          c = substr(src, p, 1)
+          if (c == ",") {
+            p = skip_ws(src, p + 1)
+            continue
+          }
+          if (c == "}") {
+            obj_end = p
+            break
+          }
+          exit 1
+        }
+      }
+
+      if (obj_end == 0) exit 1
+      trailing = skip_ws(src, obj_end + 1)
+      if (trailing <= len) exit 1
+      if (!has_schema || !has_tool || !has_findings) exit 1
+
+      scrubbed = "{\"kind\":\"kubernetes\",\"context\":null,\"namespace\":null,\"release\":null,\"folder\":null,\"host\":null}"
+      if (target_start > 0) {
+        rewritten = substr(src, obj_start, target_start - obj_start) scrubbed substr(src, target_end + 1, obj_end - target_end)
+      } else {
+        rewritten = substr(src, obj_start, obj_end - obj_start) ",\"target\":" scrubbed "}"
+      }
+
+      printf "{\"everyMinutes\":%d,\"report\":%s}", every, rewritten > out_file
+      close(out_file)
+      printf "%s", summary
+    }
+  ' "$report_file"
+}
+
+printf 'Checking the cluster for OneUptime Health: release %s, namespace %s, every %s minutes.\n' \
+  "$RELEASE" "$NAMESPACE" "$EVERY_MINUTES"
+
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+FOLDER="$(mktemp -d "${TMP_BASE}/oneuptime-doctor-XXXXXX")"
+cleanup() {
+  rm -rf "$FOLDER"
+}
+trap cleanup EXIT
+
+DIAGNOSE_FILE="${FOLDER}/diagnose.sh"
+DL_ERR="${FOLDER}/download.err"
+DIAG_URL="${APP_URL}${DIAGNOSE_PATH}"
+
+# 1. Download the release's own diagnose.sh (presents no cluster key).
+DL_STATUS=""
+DL_RC=0
+DL_STATUS="$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" -o "$DIAGNOSE_FILE" -w '%{http_code}' "$DIAG_URL" 2>"$DL_ERR")" || DL_RC=$?
+if [ "$DL_RC" -ne 0 ]; then
+  DL_REASON="$(collapse_ws < "$DL_ERR")"
+  [ -z "$DL_REASON" ] && DL_REASON="curl exited $DL_RC"
+  stop_with \
+    "Could not download diagnose.sh from OneUptime at ${DIAG_URL} (${DL_REASON}), so the cluster was not checked." \
+    "The app serves it: see whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
+fi
+if [ "$DL_STATUS" != "200" ] || [ ! -s "$DIAGNOSE_FILE" ]; then
+  stop_with \
+    "Could not download diagnose.sh from OneUptime at ${DIAG_URL} (HTTP ${DL_STATUS}), so the cluster was not checked." \
+    "The app serves it: see whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
+fi
+
+# 2. Run diagnose.sh --scheduled --json --exit-zero and validate its report.
+DIAG_OUT="${FOLDER}/report.json"
+DIAG_ERR="${FOLDER}/diagnose.err"
+PAYLOAD_FILE="${FOLDER}/payload.json"
+DIAG_RC=0
+if command -v timeout >/dev/null 2>&1; then
+  timeout "$DIAGNOSE_TIMEOUT_SECONDS" bash "$DIAGNOSE_FILE" --scheduled --json --exit-zero -n "$NAMESPACE" -r "$RELEASE" >"$DIAG_OUT" 2>"$DIAG_ERR" || DIAG_RC=$?
+else
+  bash "$DIAGNOSE_FILE" --scheduled --json --exit-zero -n "$NAMESPACE" -r "$RELEASE" >"$DIAG_OUT" 2>"$DIAG_ERR" || DIAG_RC=$?
+fi
+
+SUMMARY=""
+if ! SUMMARY="$(prepare_report_payload "$DIAG_OUT" "$PAYLOAD_FILE")"; then
+  SAID="$(last_line_of "$DIAG_ERR")"
+  if [ -z "$SAID" ]; then
+    SAID="it exited ${DIAG_RC}"
+  fi
+  stop_with \
+    "diagnose.sh printed no report (${SAID}), so the cluster was not checked." \
+    "An app of an older OneUptime than this chart serves a diagnose.sh without --scheduled: upgrade OneUptime with helm upgrade."
+fi
+
+printf '  %s Checked: %s\n' "$MARK_OK" "$SUMMARY"
+
+# 3. Read the cluster key (ONEUPTIME_SECRET_FILE wins over ONEUPTIME_SECRET)
+#    and POST the report to /api/admin/health/host-checks without redirects.
+KEY_FILE="$(trim_ws "${ONEUPTIME_SECRET_FILE:-}")"
+KEY_FILE_ERROR=""
+SECRET=""
+
+if [ -n "$KEY_FILE" ]; then
+  KEY_ERR="${FOLDER}/key.err"
+  if SECRET_RAW="$(cat "$KEY_FILE" 2>"$KEY_ERR")"; then
+    SECRET="$(trim_ws "$SECRET_RAW")"
+  else
+    KEY_FILE_ERROR="$(collapse_ws < "$KEY_ERR")"
+    [ -z "$KEY_FILE_ERROR" ] && KEY_FILE_ERROR="unreadable file"
+    SECRET=""
+  fi
+else
+  SECRET="$(trim_ws "${ONEUPTIME_SECRET:-}")"
+fi
+
+if [ -n "$KEY_FILE_ERROR" ]; then
+  stop_with \
+    "OneUptime Health was not told what the cluster's doctor found: the cluster key's file, ${KEY_FILE} (ONEUPTIME_SECRET_FILE), could not be read (${KEY_FILE_ERROR})." \
+    "The chart mounts the top-level extraVolumeMounts that hold that path in the doctor's pod, as in OneUptime's: check that they put the file there, readable by the user OneUptime runs as."
+fi
+
+if is_shipped_secret_value "$SECRET"; then
+  if [ -n "$KEY_FILE" ]; then
+    stop_with \
+      "OneUptime Health was not told what the cluster's doctor found: the cluster key in ${KEY_FILE} (ONEUPTIME_SECRET_FILE) is empty or a value OneUptime ships, and OneUptime refuses that from every caller." \
+      "Put a long random value, such as the output of openssl rand -hex 32, where that file comes from, such as your secret store. Then restart OneUptime's pods, which read it only as they start: $(kubectl_cmd "rollout restart deployment")."
+  fi
+  stop_with \
+    "OneUptime Health was not told what the cluster's doctor found: the cluster key (oneuptimeSecret) is empty or a value OneUptime ships, and OneUptime refuses that from every caller." \
+    "Set oneuptimeSecret in your values to a long random value, such as the output of openssl rand -hex 32, or leave it empty for the chart to generate one, and run helm upgrade."
+fi
+
+ENCODED_SECRET="$(uri_encode "$SECRET")"
+HOST_CHECKS_URL="${APP_URL}${HOST_CHECKS_PATH}"
+POST_ERR="${FOLDER}/post.err"
+POST_BODY="${FOLDER}/post.body"
+POST_RC=0
+# Pass the clusterkey header via stdin (-K -) so it never appears in process args,
+# and do not pass -L so redirects are never followed.
+POST_STATUS="$(printf 'header = "clusterkey: %s"\n' "$ENCODED_SECRET" | curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" -X POST -H "Content-Type: application/json" -K - --data-binary "@${PAYLOAD_FILE}" -o "$POST_BODY" -w '%{http_code}' "$HOST_CHECKS_URL" 2>"$POST_ERR")" || POST_RC=$?
+
+if [ "$POST_RC" -ne 0 ]; then
+  POST_REASON="$(collapse_ws < "$POST_ERR")"
+  [ -z "$POST_REASON" ] && POST_REASON="curl exited $POST_RC"
+  stop_with \
+    "OneUptime did not take the report (${POST_REASON}), so OneUptime Health was not told what the cluster's doctor found." \
+    "See whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."
+fi
+
+if [ "$POST_STATUS" = "200" ]; then
+  printf '  %s OneUptime Health was told what the cluster'\''s doctor found, and lists it under Seen from the cluster.\n' "$MARK_OK"
+  exit 0
+fi
+
+if [ "$POST_STATUS" = "404" ]; then
+  stop_with \
+    "This OneUptime does not take the doctor's reports yet, so OneUptime Health does not show what the cluster's doctor sees." \
+    "Upgrade OneUptime with helm upgrade, or turn the doctor off with doctor.schedule.enabled: false."
+fi
+
+if [ "$POST_STATUS" = "400" ] || [ "$POST_STATUS" = "401" ]; then
+  if [ -n "$KEY_FILE" ]; then
+    stop_with \
+      "OneUptime did not take the report (HTTP ${POST_STATUS}): it did not accept the cluster key this pod read from ${KEY_FILE} (ONEUPTIME_SECRET_FILE), as the app pods read it, so OneUptime Health was not told what the cluster's doctor found." \
+      "The app pods run with the key the file held when they started, and it holds another now. Restart OneUptime's pods so that each reads it again: $(kubectl_cmd "rollout restart deployment")."
+  fi
+  stop_with \
+    "OneUptime did not take the report (HTTP ${POST_STATUS}): it did not accept the cluster key this pod presents, so OneUptime Health was not told what the cluster's doctor found." \
+    "The app pods run with another key, as after a change to oneuptimeSecret or its Secret they were not restarted for: $(kubectl_cmd "rollout restart deployment/${RELEASE}-app")."
+fi
+
+stop_with \
+  "OneUptime did not take the report (HTTP ${POST_STATUS}), so OneUptime Health was not told what the cluster's doctor found." \
+  "See whether an app pod runs, and why not: $(kubectl_cmd "get pods -l app=${RELEASE}-app")."

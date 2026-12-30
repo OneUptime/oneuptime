@@ -593,7 +593,7 @@ Was das für die Zahlen bedeutet:
 
 ### Preise
 
-Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Erweitert** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
+Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Weitere Felder** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
 
 Ein Preis von null heißt kein Preis, nicht eine kostenlose Cloud. Was keinen Preis hat, wird als ohne Preis ausgewiesen, und ein Projekt, das etwas Unbepreistes nutzte, wird auf der Seite gezählt, sodass eine Summe des Bepreisten nie als alles ausgegeben wird. Die heutigen Preise gelten für den gesamten gezeigten Zeitraum, auch den letzten Monat, sodass eine Preisänderung nicht wie eine Bewegung der Nutzung eines Projekts aussieht. Ein jetzt geänderter Preis erscheint innerhalb von 15 Minuten.
 
@@ -611,7 +611,7 @@ Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetz
 
 ### Budgets
 
-Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
+Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Wird ein Budget ausgeschaltet oder gelöscht, werden seine Warnungen ebenfalls aufgelöst. Ändern Sie seinen Betrag innerhalb des Monats, richtet sich die nächste Messung nach dem neuen: Eine Warnung, die nicht mehr zutrifft, wird aufgelöst, und das Überschreiten eines Anteils des neuen Betrags löst wieder eine Warnung aus. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
 
 ### Was sich zurückholen ließe
 
@@ -1536,7 +1536,11 @@ Speichern Sie Ihren [OSProfiler](#anfragen-durch-die-steuerungsebene-nachverfolg
 
 #### Ausschalten
 
-Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen. Das Löschen der Cloud in OneUptime vergisst sie sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
+Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen.
+
+Die API-Prüfungen bleiben an, mit der Credential, mit der eine Sonde die Cloud erfasst. Eine Cloud, die der Agent erfasst, hat keine auf einer Sonde, und Prüfungen, die an eine eigene Adresse oder durch eine eigene Sonde gehen, können sie nicht verwenden. Diese behalten daher die Credential der Lebenszyklusprüfung, und die Seite sagt das. Sobald sie nicht mehr sagt, dass sie aufräumt, wählen Sie **Bearbeiten** bei **API-Prüfungen** und geben eine andere Credential für sie ein. Löschen Sie das Projekt erst danach, sonst öffnet sich **Token Issue Failing** für jede Region.
+
+Das Löschen der Cloud in OneUptime vergisst die Credential und den Schlüssel sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1741,7 +1745,7 @@ Die Images sind in `docker-compose.yml` festgelegt, Sie spiegeln also genau das,
 
 | Image | Woher es kommt | Wofür |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Der mitgelieferte Exporter und der, der Projekt-Quotas liest. Nicht nötig, wenn Sie [Ihren eigenen Exporter betreiben](#den-agent-installieren-und-starten) |
 | `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | Der [KI-Agent](#ki-agent). Nicht nötig, wenn Sie seinen Dienst aus `docker-compose.yml` herausnehmen. Der Tag entspricht Ihrem OneUptime-Release, kopieren Sie beim Upgrade also den Tag des neuen Releases |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Nur der [Datenbankpfad](/docs/telemetry/openstack-very-large-clouds#der-datenbankpfad) |
@@ -1749,7 +1753,7 @@ Die Images sind in `docker-compose.yml` festgelegt, Sie spiegeln also genau das,
 Die beiden, die einen Digest nennen, werden per Digest kopiert, ein Mirror, der den Digest behält, enthält also dieselben Bytes. Auf einer Maschine, die das Internet und Ihre Registry erreicht, behält `crane copy` ihn (`skopeo copy --all --preserve-digests` ebenfalls). Oder speichern Sie sie mit `docker save` in einer Datei, tragen Sie sie hinüber und laden Sie sie auf der Maschine des Agents mit `docker load`.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```

@@ -174,7 +174,7 @@ Registrer et program og gi det en klienthemmelighet, som i [Registrer et program
 
 ### Legg til målet
 
-Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Microsoft Sentinel under **SIEM**, og klikk på **Neste**. Fyll inn **Katalog-ID (tenant)**, **Program-ID (klient)** og **Klienthemmelighet**, **Endepunkt for logginntak** fra **Overview** for datainnsamlingsendepunktet (eller regelen), og **Uforanderlig ID for datainnsamlingsregelen** fra regelens **JSON View**. **Strøm** er valgfri: står den tom, er den `Custom-OneUptimeSecurityEvents_CL`.
+Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Microsoft Sentinel under **SIEM**, og klikk på **Neste**. Fyll inn **Katalog-ID (tenant)**, **Program-ID (klient)** og **Klienthemmelighet**, **Endepunkt for logginntak** fra **Overview** for datainnsamlingsendepunktet (eller regelen), og **Uforanderlig ID for datainnsamlingsregelen** fra regelens **JSON View**. **Strøm** er valgfri: står den tom, er den `Custom-OneUptimeSecurityEvents_CL`. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Send en testhendelse og begynn å sende
 
@@ -224,7 +224,11 @@ Eksempelfilen, én rad med hver kolonne i tabellen:
 ]
 ```
 
-- Logs Ingestion API tar opptil 1 MB per kall, så rader sendes i bunter på opptil 500. En bunt Azure avviser, deles til raden den ikke vil ta, er funnet og utelatt, og struping (`429`) prøves på nytt.
+- Logs Ingestion API tar opptil 1 MB per kall, så rader sendes i bunter på opptil 500. En bunt Azure avviser, deles til raden den ikke vil ta, er funnet, og struping (`429`) prøves på nytt.
+- En hendelse Azure avviser, nevnes i **Vis feil**, og **Status** viser **Noen hendelser ikke sendt**. OneUptime sender den på nytt etter fem minutter, deretter sjeldnere, i opptil 7 dager; opptil 200 hendelser venter om gangen.
+- Når Azure ikke svarer, eller avviser innstillingene eller alle hendelser, beholder målet plassen sin og prøver igjen ved neste kjøring. **Status** viser da **Feiler**, og **Vis feil** viser hva Azure svarte. Etter en time får Sikkerhetsadministratorene dine, eller Prosjekteierne dine der det ikke finnes noen, en e-post.
+- Det som kom inn for mer enn et døgn siden og ennå ikke kunne sendes, sendes ikke lenger. **Vis feil** sier hvor mange hendelser det var, og når de kom inn.
+- En hendelse som kommer inn mer enn et døgn etter at den skjedde, for eksempel fra en bærbar PC som var offline, sendes ikke. **Vis feil** sier hvor mange det var, og når de kom inn.
 - En `403` betyr at programmet mangler **Monitoring Metrics Publisher** på regelen, og en `404` en feil uforanderlig ID eller strøm.
 - Hendelser OneUptime har importert fra Microsoft Sentinel, sendes aldri tilbake dit.
 
@@ -239,7 +243,7 @@ Eksempelfilen, én rad med hver kolonne i tabellen:
   - `AADSTS90002` eller `HTTP 404`: den leieren finnes ikke. **Katalog-ID (tenant)** er feil, eller den ligger i den andre skyen: sjekk **Sky**.
   - `HTTP 429` eller `HTTP 5xx`: Microsoft Entra ID begrenser forespørsler eller er utilgjengelig. Den neste pollen prøver igjen.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID svarte med noe ubrukelig, for eksempel et innhold som ikke er JSON, eller uten `access_token`. Det er vanligvis en proxy eller gateway imellom.
-- `Microsoft Sentinel token request failed:`, uten status, eller `Microsoft Sentinel token request timed out after ... seconds with no response`: forespørselen fikk ikke noe svar. Sjekk DNS, TLS og utgående HTTPS fra OneUptime-appen og -workerne til `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: forespørselen fikk ikke noe svar: et tidsavbrudd, et navn som ikke kan slås opp, et sertifikat OneUptime ikke stoler på, eller en avvist adresse. Sjekk DNS, TLS og utgående HTTPS fra OneUptime-appen og -workerne til `login.microsoftonline.com`.
 :::
 
 :::details Last Error starter med `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ Eksempelfilen, én rad med hver kolonne i tabellen:
   - `HTTP 429` eller `HTTP 5xx`: Azure Resource Manager begrenser forespørsler eller er utilgjengelig. Den neste pollen prøver igjen.
   - `HTTP 400`: Azure Resource Manager avviste forespørselen, som OneUptime bygger, ikke innstillingene dine. Send meldingen til OneUptimes brukerstøtte.
 - `Microsoft Sentinel incidents list returned ...`: Azure svarte `200`, men uten en lesbar side med hendelser, eller med en `nextLink` til en annen vert, som tilkoblingen avviser, slik at tokenet aldri forlater Azure Resource Manager. Det rapporteres i stedet for å bli tatt som et tomt vindu, slik at markøren aldri går forbi hendelser som ingen har lest.
-- `Microsoft Sentinel incidents list failed:`, uten status, eller `Microsoft Sentinel incidents list timed out after ... seconds with no response`: forespørselen fikk ikke noe svar. Sjekk utgående HTTPS fra OneUptime-workerne til `management.azure.com` eller `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: forespørselen fikk ikke noe svar: et tidsavbrudd, et navn som ikke kan slås opp, et sertifikat OneUptime ikke stoler på, eller en avvist adresse. Sjekk utgående HTTPS fra OneUptime-workerne til `management.azure.com` eller `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled er Never og Last Error er tom

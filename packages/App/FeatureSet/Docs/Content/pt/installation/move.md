@@ -1,6 +1,6 @@
 # Mover o OneUptime
 
-Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Os comandos são os do OneUptime 18.4, dos scripts dele e do chart do Helm dele.
+Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Antes de mover](#antes-de-mover): A ordem que toda mudança segue, e por quê.
@@ -23,7 +23,7 @@ Toda mudança segue os mesmos passos, nesta ordem:
 6. **Inicie, e verifique.** O OneUptime só inicia quando o `ENCRYPTION_SECRET` é a chave com que os dados dele foram criptografados. Entre, encontre os seus monitores, e abra **Integridade do OneUptime** no Admin Dashboard: ela não lista nada a corrigir.
 7. **Mude o DNS, e aponte as suas sondas para a nova instalação.** Mantenha a antiga parada: duas instalações com os mesmos dados acionam, ambas, a sua equipe.
 
-O Valkey guarda só caches e filas: nada nele é movido. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
+Onde um Valkey está em execução, como no Kubernetes, ele guarda caches, contadores e bloqueios, e nada nele é movido. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
 
 Na Enterprise Edition, os backups que o Admin Dashboard faz se restauram na nova instalação, no Docker Compose ou no Kubernetes, então eles também movem uma instalação do Docker Compose para o chart do Helm: veja [Mudar para um novo servidor](/docs/installation/backups#mudar-para-um-novo-servidor). O primeiro passo dele é o primeiro passo desta página: as chaves.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Iniciar os bancos de dados do novo servidor
 
-No novo servidor, inicie só o PostgreSQL, o ClickHouse e o Valkey. O PostgreSQL cria o banco de dados dele com a senha do `config.env`, e o banco de dados fica vazio:
+No novo servidor, inicie só o PostgreSQL e o ClickHouse. O PostgreSQL cria o banco de dados dele com a senha do `config.env`, e o banco de dados fica vazio:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Restaurar o ClickHouse no novo servidor
@@ -104,7 +104,7 @@ Copie o backup do ClickHouse para o volume dele, torne o ClickHouse dono dele, e
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Descubra a versão que o servidor Docker Compose roda, depois instale o chart de
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ Copie o backup do ClickHouse para o pod dele, torne o ClickHouse dono dele, rest
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ As chaves que você guarda em Secrets próprios, indicados pelos values `existin
 
 ### Instalar a mesma versão no novo cluster
 
-`helm list -n $NAMESPACE` no cluster antigo mostra o chart que a release roda, como `oneuptime-18.4.0`. Instale essa versão no novo cluster, com os pods do próprio OneUptime desativados por enquanto:
+`helm list -n $NAMESPACE` no cluster antigo mostra o chart que a release roda, como `oneuptime-19.0.0`. Instale essa versão no novo cluster, com os pods do próprio OneUptime desativados por enquanto:
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -361,7 +361,7 @@ No Docker Compose, use a versão principal que a sua instalação roda, `POSTGRE
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ O `npm run export-helm-values` dá ao chart um value para cada configuração do
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, ou `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

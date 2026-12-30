@@ -210,7 +210,9 @@ Claude Code non esporta prompt, risposte, argomenti o output degli strumenti a m
 | `OTEL_LOG_TOOL_CONTENT` | disattivato | Input e output degli strumenti, solo sugli span di traccia |
 | `OTEL_LOG_RAW_API_BODIES` | disattivato | I corpi completi delle richieste e delle risposte API (`file:<dir>` li scrive invece su disco) |
 
-Ti consigliamo di lasciarli disattivati: le metriche e gli eventi oscurati dicono già chi ha speso cosa, con quale modello e con quale tasso di accettazione. Catturare il contenuto sposta prompt, codice sorgente e output degli strumenti in un archivio di telemetria con controlli di accesso diversi da quelli dei tuoi repository. Se lo attivi per un'indagine, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` per impostazione predefinita) limita quanto viaggia per record, e le **Regole di mascheramento** e i **Filtri di scarto** delle tracce, in **Tracce → Impostazioni**, lo mascherano o lo scartano prima che venga salvato.
+Ti consigliamo di lasciarli disattivati: le metriche e gli eventi oscurati dicono già chi ha speso cosa, con quale modello e con quale tasso di accettazione. Catturare il contenuto sposta prompt, codice sorgente e output degli strumenti in un archivio di telemetria con controlli di accesso diversi da quelli dei tuoi repository. Se lo attivi per un'indagine, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` per impostazione predefinita) limita quanto viaggia per record.
+
+Per mascherarlo o scartarlo prima che venga salvato, usa le regole del posto in cui arriva. Gli eventi sono log: si applicano a loro le **Regole di mascheramento** e i **Filtri di scarto** dei log, in **Log → Impostazioni**. Gli span hanno i propri in **Tracce → Impostazioni**: `OTEL_LOG_TOOL_CONTENT` mette il suo testo solo sugli span e, quando invii le tracce, prompt e dettagli degli strumenti sono sia sugli span sia negli eventi. Una regola su uno non tocca l'altro: vedi [Mascherare i dati sensibili](/docs/telemetry/drop-filters-and-scrub-rules#mascherare-i-dati-sensibili).
 
 ## Le metriche arrivano come delta
 

@@ -21,8 +21,9 @@
  * worker, unless config.env says false. These hold the defaults to that,
  * render the config a compose install gets, and run it in a real nginx, with
  * a DNS server of their own standing in for Docker's: many requests over one
- * connection to the app, nginx up while the app's name does not resolve, and
- * the app followed to a new address.
+ * connection to the app, nginx up while the app's name does not resolve, the
+ * app followed to a new address, and the files of both releases found while an
+ * update has the two of them answer (#20787).
  */
 
 const assert = require("node:assert/strict");
@@ -34,10 +35,14 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { NGINX_DIRECTORY } = require("./NginxConfigParser");
+const {
+  NGINX_DIRECTORY,
+  resolverValidEnvironment,
+} = require("./NginxConfigParser");
 const {
   nginxSkipReason,
   renderTemplate,
+  renderTemplateWithOutput,
   scriptSkipReason,
   startNginx,
   wait,
@@ -48,10 +53,15 @@ const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 
 const KEEPALIVE = "NGINX_UPSTREAM_KEEPALIVE";
 const CONNECTIONS = "NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS";
+const RESOLVER_VALID = "NGINX_RESOLVER_VALID";
 
 const COMPOSE_FILES = ["docker-compose.base.yml", "compose.quickstart.yml"];
 
 const ONEUPTIME_HOST = "oneuptime.example.com";
+const CUSTOM_DOMAIN = "status.example.org";
+
+// What the app says of a file that is named for its content.
+const IMMUTABLE = "public, max-age=31536000, immutable";
 
 // The app's name, which the DNS server below answers as Docker's does a service's.
 const APP_NAME = "app.compose.test";
@@ -171,6 +181,28 @@ function composeDefault(composeFile, variable) {
   return match[2];
 }
 
+// The literal value `composeFile` gives the ingress's `variable`.
+function composeLiteral(composeFile, variable) {
+  const source = readRepositoryFile(composeFile);
+  const ingress = yamlBlock(source, "ingress", 2);
+  const environment = yamlBlock(ingress, "environment", 4);
+  const lines = mappingLines(source, environment);
+  const declaration = lines.find((line) => {
+    return line.startsWith(`${variable}:`);
+  });
+
+  assert.ok(
+    declaration,
+    `${composeFile}: ingress.environment does not set ${variable}`,
+  );
+
+  const match = declaration.match(new RegExp(`^${variable}:\\s*"?([^"]+)"?$`));
+
+  assert.ok(match, `${composeFile}: unexpected declaration: ${declaration}`);
+
+  return match[1];
+}
+
 // A stock compose install's ingress environment, IPv4 only.
 function installEnvironment(composeFile, overrides = {}) {
   return {
@@ -189,6 +221,7 @@ function installEnvironment(composeFile, overrides = {}) {
     ),
     [KEEPALIVE]: composeDefault(composeFile, KEEPALIVE),
     [CONNECTIONS]: composeDefault(composeFile, CONNECTIONS),
+    [RESOLVER_VALID]: composeLiteral(composeFile, RESOLVER_VALID),
     ...overrides,
   };
 }
@@ -232,9 +265,10 @@ function appTargets(rendered) {
 }
 
 for (const composeFile of COMPOSE_FILES) {
-  test(`${composeFile}: the ingress keeps its connections to the app, 16 idle ones per nginx worker, unless config.env says false`, () => {
+  test(`${composeFile}: the ingress keeps its connections to the app, 16 idle ones per nginx worker, and re-resolves app every 5s`, () => {
     assert.equal(composeDefault(composeFile, KEEPALIVE), "true");
     assert.equal(composeDefault(composeFile, CONNECTIONS), "16");
+    assert.equal(composeLiteral(composeFile, RESOLVER_VALID), "5s");
   });
 }
 
@@ -247,7 +281,7 @@ test("config.example.env names both, at the defaults compose gives them", () => 
 
 for (const composeFile of COMPOSE_FILES) {
   test(
-    `${composeFile}: a stock install's ingress sends to the app through the four pools, each looking the app's name up again every 30 seconds`,
+    `${composeFile}: a stock install's ingress sends to the app through the four pools, each looking the app's name up again every 5 seconds`,
     { skip: scriptSkipReason },
     () => {
       const rendered = renderTemplate(installEnvironment(composeFile));
@@ -273,7 +307,7 @@ for (const composeFile of COMPOSE_FILES) {
       ]) {
         for (const directive of [
           `zone ${name} ${zone};`,
-          "resolver 127.0.0.11 valid=30s;",
+          "resolver 127.0.0.11 valid=5s;",
           `server app:${port} resolve;`,
           "keepalive 16;",
         ]) {
@@ -296,6 +330,117 @@ for (const composeFile of COMPOSE_FILES) {
 }
 
 test(
+  "NGINX_RESOLVER_VALID defaults to 30s when unset, accepts valid durations, and rejects malformed values",
+  { skip: scriptSkipReason },
+  () => {
+    const defaultRendered = renderTemplate(
+      installEnvironment("docker-compose.base.yml", { [RESOLVER_VALID]: "" }),
+    );
+    assert.ok(defaultRendered.includes("resolver 127.0.0.11 valid=30s;"));
+    assert.ok(!defaultRendered.includes("valid=5s;"));
+
+    const customRendered = renderTemplate(
+      installEnvironment("docker-compose.base.yml", { [RESOLVER_VALID]: "2m" }),
+    );
+    assert.ok(customRendered.includes("resolver 127.0.0.11 valid=2m;"));
+
+    for (const invalid of ["0s", "5x", "5s; return 200", "-5s"]) {
+      const invalidRendered = renderTemplate(
+        installEnvironment("docker-compose.base.yml", {
+          [RESOLVER_VALID]: invalid,
+        }),
+      );
+      assert.ok(
+        invalidRendered.includes("resolver 127.0.0.11 valid=30s;"),
+        `expected invalid NGINX_RESOLVER_VALID="${invalid}" to fall back to 30s`,
+      );
+    }
+  },
+);
+
+/*
+ * What every resolver line's `valid=` renders as for a setting of
+ * NGINX_RESOLVER_VALID, and whether envsubst-on-templates.sh warns of it:
+ * [the setting (undefined: unset, as the Helm chart leaves it), the
+ * rendered value, a warning]. The suites that render the template without
+ * the script (NginxTemplateRender, OtlpIngestBodySize, PrimaryServerHttp2,
+ * PrimaryServerName, NginxTlsPqc) take the value from NginxConfigParser's
+ * resolverValidEnvironment, which is held to the script here: #13783 gave
+ * them no model, and their renders read `valid=dummy-nginx_resolver_valid`
+ * or `valid=${NGINX_RESOLVER_VALID}`, which nginx refuses (#13808).
+ */
+const RESOLVER_VALID_SETTINGS = [
+  [undefined, "30s", false],
+  ["", "30s", false],
+  [" \t", "30s", false],
+  ["5s", "5s", false],
+  [" 5s\n", "5s", false],
+  ["5 s", "5s", false],
+  ["05s", "5s", false],
+  ["0000001s", "1s", false],
+  ["2m", "2m", false],
+  ["1h", "1h", false],
+  ["1d", "1d", false],
+  ["999999s", "999999s", false],
+  ["30", "30s", true],
+  ["0s", "30s", true],
+  ["000s", "30s", true],
+  ["1000000s", "30s", true],
+  ["5x", "30s", true],
+  ["5S", "30s", true],
+  ["5ms", "30s", true],
+  ["1h30m", "30s", true],
+  ["-5s", "30s", true],
+  ["5s; return 200", "30s", true],
+  ["s", "30s", true],
+];
+
+test(
+  "every resolver line renders the valid= NginxConfigParser models for NGINX_RESOLVER_VALID, set or not, and the script warns of each value it does not take",
+  { skip: scriptSkipReason },
+  () => {
+    for (const [setting, expected, warns] of RESOLVER_VALID_SETTINGS) {
+      const label =
+        setting === undefined
+          ? `${RESOLVER_VALID} unset`
+          : `${RESOLVER_VALID}=${JSON.stringify(setting)}`;
+      const environment = installEnvironment("docker-compose.base.yml", {
+        [RESOLVER_VALID]: setting,
+      });
+
+      if (setting === undefined) {
+        delete environment[RESOLVER_VALID];
+      }
+
+      const { rendered, stderr } = renderTemplateWithOutput(environment);
+      const resolverLines = rendered.split("\n").filter((line) => {
+        return /^\s*resolver\s/.test(line);
+      });
+      const values = resolverLines.map((line) => {
+        const match = /^\s*resolver 127\.0\.0\.11 valid=([^;\s]*);$/.exec(line);
+
+        assert.ok(match, `${label}: unexpected resolver line: ${line}`);
+
+        return match[1];
+      });
+
+      assert.ok(values.length > 0, `${label}: no resolver line rendered`);
+      assert.deepEqual([...new Set(values)], [expected], label);
+      assert.equal(
+        /WARNING: NGINX_RESOLVER_VALID is /.test(stderr),
+        warns,
+        `${label}: ${stderr}`,
+      );
+      assert.deepEqual(
+        resolverValidEnvironment(setting),
+        { [RESOLVER_VALID]: expected },
+        `${label}: NginxConfigParser's model`,
+      );
+    }
+  },
+);
+
+test(
   "false in config.env renders no pool, and every location opens a connection of its own, as compose did before",
   { skip: scriptSkipReason },
   () => {
@@ -314,8 +459,9 @@ test(
 
 /*
  * A DNS server on a loopback port, standing in for Docker's: it answers the
- * app's name with `dns.address` (IPv4 only, as Docker's network here), and
- * with NXDOMAIN while that is null, as before the app's container exists.
+ * app's name with `dns.address` (IPv4 only, as Docker's network here), a list
+ * of them while two containers have the name, and with NXDOMAIN while that is
+ * null, as before the app's container exists.
  */
 async function startDns(address) {
   const socket = dgram.createSocket("udp4");
@@ -368,7 +514,7 @@ function dnsAnswer(query, address) {
 
   const type = query.readUInt16BE(offset + 1);
   const known = labels.join(".").toLowerCase() === APP_NAME && address !== null;
-  const answers = known && type === 1 ? 1 : 0;
+  const answers = known && type === 1 ? [address].flat() : [];
   const header = Buffer.alloc(12);
 
   query.copy(header, 0, 0, 2);
@@ -377,11 +523,11 @@ function dnsAnswer(query, address) {
   // NOERROR, or NXDOMAIN for a name it has no address for.
   header[3] = 0x80 | (known ? 0 : 3);
   header.writeUInt16BE(1, 4);
-  header.writeUInt16BE(answers, 6);
+  header.writeUInt16BE(answers.length, 6);
 
   const parts = [header, query.subarray(12, questionEnd)];
 
-  if (answers) {
+  for (const answer of answers) {
     const record = Buffer.alloc(16);
 
     // The question's name, by a pointer to it; A, IN.
@@ -391,7 +537,7 @@ function dnsAnswer(query, address) {
     // Docker's DNS answers with a TTL of 600; nginx's `valid` overrides it.
     record.writeUInt32BE(600, 6);
     record.writeUInt16BE(4, 10);
-    address.split(".").forEach((octet, index) => {
+    answer.split(".").forEach((octet, index) => {
       record[12 + index] = Number(octet);
     });
     parts.push(record);
@@ -401,18 +547,23 @@ function dnsAnswer(query, address) {
 }
 
 /*
- * The app on `address`, answering every request with its name, and counting
- * the connections it was sent them on. It keeps an idle connection as long
- * as the app's own server does (Common/Server/Utils/Express.ts).
+ * The app on `address`, answering every request with its name, but for the
+ * files it does not have, and counting the connections it was sent them on.
+ * It keeps an idle connection as long as the app's own server does
+ * (Common/Server/Utils/Express.ts).
  */
-async function startApp(address, port, name) {
+async function startApp(address, port, name, lacks = /^$/) {
   const app = { connections: 0, requests: 0 };
   const server = http.createServer((request, response) => {
     request.resume();
     request.on("end", () => {
       app.requests++;
-      response.writeHead(200, { "Content-Type": "text/plain" });
-      response.end(name);
+      const found = !lacks.test(request.url);
+      response.writeHead(found ? 200 : 404, {
+        "Content-Type": "text/plain",
+        "Cache-Control": found ? IMMUTABLE : "no-store",
+      });
+      response.end(found ? name : "Not Found");
     });
   });
 
@@ -466,10 +617,10 @@ function nginxEnvironment(dns, appPort, overrides = {}) {
 
 /*
  * One request through the ingress, on a connection of its own, as from a
- * visitor or collector of its own: a GET of the API, or a POST of a
- * telemetry batch.
+ * visitor or collector of its own: a GET of the API or of a file, or a POST
+ * of a telemetry batch.
  */
-function send(port, method, address) {
+function send(port, method, address, host = ONEUPTIME_HOST) {
   const body = method === "POST" ? JSON.stringify({ resourceLogs: [] }) : "";
 
   return new Promise((resolve, reject) => {
@@ -481,7 +632,7 @@ function send(port, method, address) {
         path: address,
         agent: false,
         headers: {
-          Host: ONEUPTIME_HOST,
+          Host: host,
           ...(body
             ? {
                 "Content-Type": "application/json",
@@ -617,7 +768,7 @@ test(
          * holds them to), so this waits for 2.
          */
         editRendered: (config) => {
-          const edited = config.replace(/ valid=30s;/g, " valid=2s;");
+          const edited = config.replace(/ valid=\d+s;/g, " valid=2s;");
 
           assert.notEqual(edited, config);
 
@@ -671,3 +822,100 @@ test(
     }
   },
 );
+
+/*
+ * Each release names its files for their content, so the page of one asks for
+ * files that the other does not have, whichever of the two nginx asks first.
+ */
+test(
+  "while an update's two releases answer together, a page of either finds its files, and one that neither has is still a 404",
+  { skip: nginxSkipReason },
+  async (context) => {
+    if (!(await canListenOn("127.0.0.2"))) {
+      context.skip("127.0.0.2 is not a loopback address on this machine");
+      return;
+    }
+
+    const files = (hash, version) => {
+      return [1, 2, 3, 4].flatMap((index) => {
+        return [
+          `/status-page/dist/part${index}-${hash}.js`,
+          `/status-page/assets/js/tailwind-${version}.${index}.js`,
+        ];
+      });
+    };
+    const dns = await startDns(["127.0.0.1", "127.0.0.2"]);
+    const [appPort] = await reservePorts(1);
+    const apps = [
+      await startApp(
+        "127.0.0.1",
+        appPort,
+        "old",
+        /-(NEW00001|2\.\d|GONE0001)\.js$/,
+      ),
+      await startApp(
+        "127.0.0.2",
+        appPort,
+        "new",
+        /-(OLD00001|1\.\d|GONE0001)\.js$/,
+      ),
+    ];
+    let nginx = null;
+
+    try {
+      nginx = await startNginx(nginxEnvironment(dns, appPort));
+      assert.equal((await askUntil(nginx.port, "old", 5000)).body, "old");
+      assert.equal((await askUntil(nginx.port, "new", 5000)).body, "new");
+
+      for (const host of [ONEUPTIME_HOST, CUSTOM_DOMAIN]) {
+        for (const [release, paths] of [
+          ["old", files("OLD00001", "1")],
+          ["new", files("NEW00001", "2")],
+        ]) {
+          for (const file of paths) {
+            assert.deepEqual(
+              await send(nginx.port, "GET", file, host),
+              { status: 200, body: release },
+              `${file} on ${host}`,
+            );
+          }
+        }
+
+        assert.equal(
+          (
+            await send(
+              nginx.port,
+              "GET",
+              "/status-page/dist/part1-GONE0001.js",
+              host,
+            )
+          ).status,
+          404,
+        );
+      }
+    } finally {
+      if (nginx) {
+        await nginx.stop();
+      }
+
+      for (const app of apps) {
+        await app.close();
+      }
+
+      await dns.close();
+    }
+  },
+);
+
+test("every place that serves a file for all time asks the next app for one that the first does not have", () => {
+  const template = readRepositoryFile("packages/Nginx/default.conf.template");
+  const places = template.split(/^ {4}location /m).filter((location) => {
+    return location.includes('proxy_cache_key "$host$uri";');
+  });
+
+  // The files named for their content and the versioned ones, in each of the three servers.
+  assert.equal(places.length, 6);
+  for (const place of places) {
+    assert.match(place, /^ {8}proxy_next_upstream error timeout http_404;$/m);
+  }
+});

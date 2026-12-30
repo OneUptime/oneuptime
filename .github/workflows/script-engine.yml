@@ -1,0 +1,65 @@
+name: Script Engine
+
+# The scripts of customers run in QuickJS, compiled to WebAssembly
+# (rust/crates/ou-js-engine). The compiled engine.wasm is checked in, so that
+# nobody needs a C compiler to build OneUptime. This builds it again from its
+# pinned sources and compares the two byte by byte. And it runs test262, the
+# tests of the JavaScript standard, in the sandbox that scripts run in.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - "rust/crates/ou-js-engine/**"
+      - "rust/crates/ou-js-values/**"
+      - "rust/crates/ou-intl/**"
+      - "rust/crates/ou-sandbox/**"
+      - ".github/workflows/script-engine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild:
+    name: Script Engine (built again from its sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build engine.wasm and compare
+        run: bash rust/crates/ou-js-engine/engine/build.sh --check
+
+  standard:
+    name: Script Engine (tests of the JavaScript standard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      # test262 has no releases: this is its state of 2026-12-20.
+      - name: Fetch test262
+        run: |
+          git init --quiet "$RUNNER_TEMP/test262"
+          git -C "$RUNNER_TEMP/test262" fetch --quiet --depth 1 https://github.com/tc39/test262 3bdf15a6e251c469fea90cc613486b84272785a7
+          git -C "$RUNNER_TEMP/test262" checkout --quiet FETCH_HEAD
+
+      # It fails when a test fails that test262.txt does not name, and when one
+      # that it names passes: the list only gets shorter.
+      - name: Run test262 and compare what fails with the list
+        working-directory: rust
+        run: cargo run -p ou-sandbox --example test262 -- "$RUNNER_TEMP/test262"

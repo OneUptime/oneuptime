@@ -150,7 +150,7 @@ Splunk のエラーで完全に失敗した実行は、カーソルと時間枠�
 
 ## Splunk にセキュリティイベントを送る
 
-OneUptime は見つけたものを Splunk の HTTP Event Collector (HEC) を通じて Splunk に送ることもでき、サーチやダッシュボードで OneUptime の検出を自分の検出と並べて見られます。各セキュリティイベントは sourcetype が `oneuptime:security` の HEC イベントひとつになり、フィールドは Splunk の Common Information Model の名前になります: `src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature`、`severity`。
+OneUptime は見つけたものを Splunk の HTTP Event Collector (HEC) を通じて Splunk に送ることもでき、サーチやダッシュボードで OneUptime の検出を自分の検出と並べて見られます。各セキュリティイベントは sourcetype が `oneuptime:security` の HEC イベントひとつになり、フィールドは Splunk の Common Information Model の名前になります: `src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature`、`severity`。`action` は、サインインでは `success` または `failure`、それ以外のイベントでは `allowed` または `blocked` になります。
 
 :::steps
 ### HEC トークンを作成する
@@ -159,7 +159,7 @@ Splunk Web で **Settings → Data inputs → HTTP Event Collector** を開き�
 
 ### 送信先を追加する
 
-**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Splunk を選んで **次へ** をクリックします。**HEC の URL** を入力し、トークンを **HEC トークン** に貼り付けます。**インデックス** と **ソースタイプ** は任意です。空のままにすると、イベントはトークンの既定のインデックスに sourcetype `oneuptime:security` で送られます。
+**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Splunk を選んで **次へ** をクリックします。**HEC の URL** を入力し、トークンを **HEC トークン** に貼り付けます。**インデックス** と **ソースタイプ** は任意です。空のままにすると、イベントはトークンの既定のインデックスに sourcetype `oneuptime:security` で送られます。保存された認証情報は、入力されたときのアドレスにのみ送信されます。アドレスを変更すると、もう一度入力を求められます。
 
 ### テストイベントを送信して送信を開始する
 
@@ -167,7 +167,11 @@ Splunk Web で **Settings → Data inputs → HTTP Event Collector** を開き�
 :::
 
 - **HEC の URL** は `https` を使い、OneUptime が信頼する証明書が必要です。証明書のチェックは決して省略されません。
-- イベントは最大 500 件ずつのバッチで送られます。Splunk が拒否したイベントは除外されて **エラーを表示** に示され、混雑したコレクター (`503`) は再試行され、トークンやインデックスが拒否されたときは修正するまで送信が止まります。
+- イベントは最大 500 件ずつのバッチで送られ、混雑したコレクター (`503`) は再試行されます。
+- Splunk が拒否したイベントは **エラーを表示** に示され、**ステータス** は **一部のイベントが未送信** になります。OneUptime は 5 分後に再送し、その後は間隔を空けながら最長 7 日間再送します。同時に待機するのは最大 200 件です。
+- Splunk が応答しない場合や、設定またはすべてのイベントを拒否した場合、送信先はその位置を保ったまま次の実行で再試行します。**ステータス** は **失敗中** になり、**エラーを表示** で Splunk の応答を確認できます。1 時間続くと、セキュリティ管理者 (いない場合はプロジェクト所有者) にメールが送られます。
+- 届いてから 1 日を過ぎてもまだ送信できていないものは、送信されなくなります。**エラーを表示** に、その件数と届いた時刻が示されます。
+- 発生から 1 日を過ぎて届いたイベント (オフラインだったノート PC からのものなど) は送信されません。**エラーを表示** に、その件数と届いた時刻が示されます。
 - OneUptime が Splunk からインポートした notable event は、決して Splunk に送り返されません。
 
 ## トラブルシューティング

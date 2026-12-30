@@ -79,23 +79,17 @@ const BUILD_NUMBER = "generate-build-number";
  * "never publish earlier" means for a job graph.
  */
 const IMAGES_BEHIND_THE_E2E_JOBS = [
+  "agent",
   "app",
   "e2e",
   "home",
-  "kubernetes-ai-agent",
   "nginx",
   "probe",
-  "resource-ai-agent",
   "runner",
   "test",
   "test-server",
 ];
-const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = [
-  "docker-agent",
-  "kubernetes-cost-agent",
-  "kubernetes-log-tailer",
-  "podman-agent",
-];
+const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = ["docker-agent", "podman-agent"];
 
 function mergeJobFor(image) {
   if (image === "home") {
@@ -473,34 +467,35 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
   const published = [
     "packages/Common",
     "packages/App/FeatureSet/MobileRecorder",
-    "packages/CLI",
   ].map((directory) => {
     return JSON.parse(read(`${directory}/package.json`)).name;
   });
 
   /*
-   * The Dockerfile templates of every image the release e2e stacks' compose
-   * files name: those they run, and the SIP Voice Gateway, which
-   * docker-compose.yml runs only under its profile (#13432).
+   * The Dockerfiles of every image the release e2e stacks' compose files
+   * name, each as a template where one renders it: those they run, and the
+   * optional profile images (SIP Voice Gateway, BrowserRunner). The App,
+   * Probe, Runner and SIP Voice Gateway images are built from their
+   * checked-in Rust Dockerfiles.
    */
   const STACK_DOCKERFILES = [
-    "packages/App/Dockerfile.tpl",
+    "rust/Dockerfile.app",
     "packages/Home/Dockerfile.tpl",
-    "packages/Probe/Dockerfile.tpl",
-    "packages/Runner/Dockerfile.tpl",
+    "rust/Dockerfile.probe",
+    "packages/BrowserRunner/Dockerfile.tpl",
+    "rust/Dockerfile.runner",
     "packages/Nginx/Dockerfile.tpl",
     "packages/E2E/Dockerfile.tpl",
-    "packages/SipVoiceGateway/Dockerfile.tpl",
+    "rust/Dockerfile.sip-voice-gateway",
   ];
 
-  test("the packages it publishes are the three it always has (the checks below are not vacuous)", () => {
+  test("the packages it publishes are @oneuptime/common and @oneuptime/react-native-replay (the checks below are not vacuous)", () => {
     expect(published).toEqual([
       "@oneuptime/common",
       "@oneuptime/react-native-replay",
-      "@oneuptime/cli",
     ]);
     expect(read("Scripts/NPM/PublishAllPackages.sh")).toContain(
-      'publish_to_npm "packages/CLI"',
+      'publish_to_npm "packages/App/FeatureSet/MobileRecorder"',
     );
   });
 
@@ -581,7 +576,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
        * in <name>-docker-image-build, from one of the Dockerfiles above: the
        * template of the Dockerfile that job's build_docker_images.sh call
        * builds. (By its own build, not by its name: sip-voice-gateway is
-       * built from packages/SipVoiceGateway.)
+       * built from rust/Dockerfile.sip-voice-gateway.)
        */
       const match = /oneuptime\/([a-z0-9-]+):\$\{APP_TAG\}$/.exec(image);
       const build = match ? jobs[`${match[1]}-docker-image-build`] : undefined;
@@ -591,7 +586,11 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
       const built = call ? flagValue(call.command, "--dockerfile") : undefined;
       const dockerfile = built
         ? STACK_DOCKERFILES.find((candidate) => {
-            return candidate === `${path.posix.normalize(built)}.tpl`;
+            const normalized = path.posix.normalize(built);
+
+            return (
+              candidate === normalized || candidate === `${normalized}.tpl`
+            );
           })
         : undefined;
 
@@ -716,7 +715,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
     ];
   }
 
-  test("is one job, for the ten images the matrix of ten jobs moved and the SIP Voice Gateway's", () => {
+  test("is one job, for the ten images the matrix of ten jobs moved, the SIP Voice Gateway's and the browser runner's", () => {
     expect(job.strategy).toBeUndefined();
     expect(String(job.name)).not.toContain("matrix");
     expect(releaseTagImages(job)).toEqual([
@@ -726,9 +725,10 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "test-server",
       "test",
       "probe",
+      "browser-runner",
       "runner",
       "sip-voice-gateway",
-      "kubernetes-ai-agent",
+      "agent",
       "resource-ai-agent",
       "app",
     ]);
@@ -874,17 +874,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       whenPublished: "skip",
       required: true,
     },
-    {
-      job: "infrastructure-agent-build",
-      artifact: "release-infrastructure-agent",
-      directory: "release-assets/infrastructure-agent",
-      attach: "Attach the infrastructure agent to release",
-      files: "release-assets/infrastructure-agent/*",
-      // What the package managers record: the published ones, or this run's.
-      whenPublished: "verify-checksums",
-      required: true,
-      alsoKeeps: ["infrastructure-agent-package-manifests"],
-    },
     /*
      * Grype's report for each SBOM: a failed scan lets the release go out
      * without them, as a failed app build does, so a vulnerability database
@@ -898,6 +887,22 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       files: "release-assets/vulnerabilities/*",
       whenPublished: "skip",
       required: false,
+    },
+    /*
+     * The native Rust infrastructure agent packages, archives, MSIs, SBOMs,
+     * and checksums (#14070): required so a release never ships without host
+     * agent artifacts, and verified byte-for-byte on re-runs so package
+     * managers never receive mismatched checksums.
+     */
+    {
+      job: "infrastructure-agent-build",
+      artifact: "release-infrastructure-agent",
+      alsoKeeps: ["infrastructure-agent-package-manifests"],
+      directory: "release-assets/infrastructure-agent",
+      attach: "Attach the infrastructure agent to release",
+      files: "release-assets/infrastructure-agent/*",
+      whenPublished: "verify-checksums",
+      required: true,
     },
     /*
      * The Android device agent's signed APK and its SHA-256: optional like
@@ -930,6 +935,19 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       files: "release-assets/ios-app/oneuptime-on-call-ios-app.ipa",
       whenPublished: "skip",
       required: false,
+    },
+    /*
+     * The native Rust CLI release archives and SHA-256 checksums: required so
+     * a release never ships without CLI binaries for @oneuptime/cli (#14071).
+     */
+    {
+      job: "oneuptime-cli-release-assets",
+      artifact: "release-oneuptime-cli",
+      directory: "release-assets/cli",
+      attach: "Attach the CLI binaries to release",
+      files: "release-assets/cli/*",
+      whenPublished: "skip",
+      required: true,
     },
   ];
 
@@ -1103,31 +1121,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
     ).toBe("${{ runner.temp }}/build/oneuptime-on-call-ios-app.ipa");
   });
 
-  /*
-   * The agent's own files at the top of dist/ - no directories, no dotfiles,
-   * and none of GoReleaser's working files (artifacts.json, metadata.json,
-   * config.yaml), which every release had carried, and of which
-   * metadata.json holds the build's time (#11466).
-   */
-  test("the infrastructure agent keeps its own files at the top of dist/, and none of GoReleaser's", () => {
-    const collect = (jobs["infrastructure-agent-build"].steps || [])
-      .map(stepCommand)
-      .join("\n");
-
-    expect(collect).toContain(
-      "find agents/InfrastructureAgent/dist -maxdepth 1 -type f \\\n",
-    );
-    expect(collect).toContain(
-      "\\( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \\)",
-    );
-    expect(
-      stepsUsing(
-        jobs["infrastructure-agent-build"],
-        "actions/upload-artifact",
-      )[0].with.path,
-    ).toBe("${{ runner.temp }}/release-infrastructure-agent/*");
-  });
-
   test("the SBOM job waits for the merge of exactly the images generate_sboms.sh scans", () => {
     const scanned = readBashArray(
       read("Scripts/GHA/generate_sboms.sh"),
@@ -1173,22 +1166,17 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
         "test-server",
         "test",
         "probe",
+        "browser-runner",
         "runner",
         "sip-voice-gateway",
-        "kubernetes-ai-agent",
-        "resource-ai-agent",
+        "agent",
         "app",
       ],
       "probe",
     ],
     [
       "merge-agent-docker-images",
-      [
-        "docker-agent",
-        "podman-agent",
-        "kubernetes-log-tailer",
-        "kubernetes-cost-agent",
-      ],
+      ["docker-agent", "podman-agent"],
       "podman-agent",
     ],
   ])(
@@ -1313,10 +1301,10 @@ describe(`${RELEASE}: the SIP Voice Gateway is built off the critical path and r
     }
   });
 
-  test("builds packages/SipVoiceGateway's Dockerfile from the repository root, for both architectures", () => {
+  test("builds rust/Dockerfile.sip-voice-gateway from the repository root, for both architectures", () => {
     expect(call).toBeDefined();
     expect(flagValue(call.command, "--dockerfile")).toBe(
-      "./packages/SipVoiceGateway/Dockerfile",
+      "./rust/Dockerfile.sip-voice-gateway",
     );
     expect(flagValue(call.command, "--context")).toBe(".");
     expect(matrixPlatforms(jobs[BUILD])).toEqual([

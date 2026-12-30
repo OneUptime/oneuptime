@@ -251,7 +251,7 @@ const RaiseLogLevel: FunctionComponent = (): ReactElement => {
   return (
     <Card
       title="Raise log level"
-      description="Log more for one kind of service for a while, without restarting it: it goes back to LOG_LEVEL by itself. DEBUG lines can hold sensitive data. Every raise is recorded in Instance Logs."
+      description="Log more for one kind of service for a while, without restarting it: it goes back to LOG_LEVEL by itself. DEBUG lines can hold sensitive data. Every raise is recorded in Health log."
     >
       <div>
         {error ? (

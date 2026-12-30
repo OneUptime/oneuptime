@@ -169,7 +169,7 @@ Per mettere in pausa un flusso di lavoro senza eliminarlo, disattiva **Abilitato
 - Trascina i blocchi per spostarli. La disposizione viene salvata.
 - Per eliminare una linea, trascina una delle sue estremità fuori dal punto e rilasciala su un'area vuota della tela.
 - Per eliminare un blocco, fai clic su di esso e usa **Elimina** in fondo alla sua finestra delle impostazioni. Anche selezionare un blocco o una linea e premere Backspace lo rimuove.
-- Non c'è modo di duplicare un singolo blocco. **Duplica: Flusso di lavoro** nella pagina **Impostazioni** del flusso di lavoro copia tutto. Il nome della copia è già compilato, numerato oltre i flussi di lavoro del progetto ("Nightly Sync" viene copiato come "Nightly Sync 2"), e la copia si apre, disabilitata.
+- Non c'è modo di duplicare un singolo blocco. **Duplica: Flusso di lavoro** nella pagina **Impostazioni** del flusso di lavoro copia il flusso di lavoro, con la sua descrizione e le sue etichette. Le variabili, **Esegui come**, il segreto del webhook e i proprietari restano nell'originale. Il nome della copia è già compilato, numerato oltre i flussi di lavoro del progetto ("Nightly Sync" viene copiato come "Nightly Sync 2"), e la copia si apre, disabilitata.
 - Impila i blocchi dall'alto verso il basso, così si leggono nella direzione in cui vengono eseguiti: gli ingressi sono sul bordo superiore e le uscite su quello inferiore, quindi il flusso scende in modo naturale.
 
 ## Annullare, ripetere e cronologia delle versioni

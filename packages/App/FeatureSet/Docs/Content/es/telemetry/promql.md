@@ -73,7 +73,7 @@ OneUptime almacena las métricas al estilo de OpenTelemetry. PromQL las lee con 
 | Un atributo de recurso `service.name` | La etiqueta `resource_service_name`, y `job` |
 | Un atributo de recurso `service.instance.id` | La etiqueta `resource_service_instance_id`, e `instance` |
 
-- **Los puntos y los guiones se convierten en guiones bajos** en los nombres de métricas y de etiquetas. Para nombrar una métrica o una etiqueta exactamente como está almacenada, pon su nombre entre comillas, como hace Prometheus 3: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Los puntos y los guiones se convierten en guiones bajos** en los nombres de métricas y de etiquetas. Para nombrar una métrica o una etiqueta exactamente como está almacenada, pon su nombre entre comillas, como hace Prometheus 3: `{"http.requests", "http.route"="/checkout"}`.
 - **La unidad forma parte del nombre**, como la escriben Prometheus 3 y el OpenTelemetry Collector: `s` añade `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` y `%` `_percent`; un gauge en `1` termina en `_ratio` y un contador en `_total`, y una unidad entre llaves, como `{request}`, no añade nada. El nombre sin su unidad también encuentra la métrica, y **Añadir un nombre de métrica** lista cada métrica con ella.
 - **Los contadores delta se suman** desde el inicio del intervalo de tiempo de la consulta, así que `rate()` e `increase()` los leen como cualquier otro contador.
 - **Los histogramas exponenciales** tienen `_count` y `_sum`, pero no buckets.
@@ -145,6 +145,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Puntos en una serie de una consulta de rango | 11 000 |
 | Muestras que una consulta puede leer y mantener en memoria | 5 000 000 |
 | Puntos de métrica que puede leer un selector | 1 000 000 |
+| Métricas, etiquetas o valores que puede contener una lista | 10 000 |
+| Puntos de métrica con los que se forma una lista de etiquetas o valores, primero los más recientes | 10 000 000 o 2 GB |
 | Tiempo que puede durar una lectura | 30 segundos |
 | Tiempo que puede durar la evaluación | 30 segundos |
 | Hasta dónde mira hacia atrás un selector para encontrar la última muestra de una serie | 5 minutos |

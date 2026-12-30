@@ -16,7 +16,7 @@ A Server / VM monitor watches one machine through the OneUptime infrastructure a
 
 The agent runs as a system service. Every 30 seconds it collects a report and sends it to your OneUptime URL, signed with the monitor's secret key. OneUptime stores the numbers as the monitor's metrics and checks the report against the monitor's criteria.
 
-Silence is checked separately. Every minute, OneUptime re-evaluates the **Is Online** criteria of every Server / VM monitor that has not reported for 3 minutes or more, and a server silent for longer than its criteria allows (3 minutes by default) counts as offline. A monitor with no **Is Online** criteria is never marked offline just because the agent went quiet. Only time OneUptime was receiving counts toward that silence: time OneUptime itself was restarting, being upgraded or catching up does not, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
+Silence is checked separately. Every minute, OneUptime re-evaluates the **Is Online** criteria of every Server / VM monitor that has not reported for 3 minutes or more, and a server silent for longer than its criteria allows (3 minutes by default) counts as offline. A monitor with no **Is Online** criteria is never marked offline just because the agent went quiet. What the other criteria opened stays open meanwhile: an incident about a full disk is resolved by a later report, not by the silence. Only time OneUptime was receiving counts toward that silence: time OneUptime itself was restarting, being upgraded or catching up does not, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
 
 ```mermaid title="How a Server / VM monitor gets its data"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - A Server / VM monitor in your project.
 - Permission to edit monitors. The secret key, and the setup commands that contain it, are only shown to people who can edit monitors.
 - Root (Linux, macOS) or Administrator (Windows) on the server. The agent installs itself as a system service.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Outbound HTTPS from the server to your OneUptime URL, directly or through an HTTP proxy.
 
 ## Connect the agent
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-When it starts, the agent checks the secret key with OneUptime and sends its first report straight away. While it cannot reach OneUptime, it keeps trying: again after 5 seconds, then twice as long each time, up to every 5 minutes.
+When it starts, the agent checks the secret key with OneUptime and sends its first report straight away. While it cannot reach OneUptime, it keeps trying: again after 5 seconds, then twice as long each time, up to about once a minute.
 
 ### Check that it reports
 
@@ -151,6 +152,12 @@ Run `sudo oneuptime-infrastructure-agent status` (no `sudo` on Windows): it prin
 :::
 
 ## Agent reference
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### Commands
 
@@ -209,6 +216,8 @@ Every report carries the server's hostname and:
 
 Values the operating system does not provide are left out, and a criteria on a value the report does not have is not met: a missing value is not 0. The monitor's **Metrics** tab charts availability, CPU, memory, disk usage and I/O, load averages, swap, network traffic and errors, connections, uptime and the process count.
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## Criteria
 
 Criteria decide when the monitor is online, degraded or offline, and when it opens an alert or incident. Each filter in a criteria has a **Filter Type**, a **Filter Condition** and, for most types, a value.
@@ -264,7 +273,7 @@ A process filter checks every process on the server, not only the 100 a report l
 
 :::details The agent is not reporting
 - Check that the service runs: `sudo oneuptime-infrastructure-agent status`.
-- Read its log: `sudo oneuptime-infrastructure-agent logs -n 50`. A line `Metrics successfully pushed to OneUptime server` means OneUptime received a report, not that it accepted it: OneUptime answers before it checks the secret key. The monitor's **Metrics** tab charting the server shows that it accepted them.
+- Read its log: `sudo oneuptime-infrastructure-agent logs -n 50`. A line `Metrics successfully pushed to OneUptime server` means OneUptime checked the secret key and took a report. The monitor's **Metrics** tab charts the server as soon as OneUptime has worked through it.
 - The agent checks the secret key when it starts and exits if OneUptime rejects it, logging `Secret key is invalid`. Compare the key with the one on the monitor's **Settings** page, under **Reset Server Monitor Secret Key**. While OneUptime cannot be reached, the agent logs `The secret key could not be verified with OneUptime yet` and tries again.
 - Make sure the server can reach your OneUptime URL over HTTPS, and that no firewall blocks outbound connections.
 :::

@@ -1,6 +1,4 @@
 import ColumnAccessControl from "../../../Types/Database/AccessControl/ColumnAccessControl";
-import ColumnLength from "../../../Types/Database/ColumnLength";
-import ColumnType from "../../../Types/Database/ColumnType";
 import SlugifyColumn from "../../../Types/Database/SlugifyColumn";
 import TableColumn from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
@@ -8,7 +6,6 @@ import MimeType from "../../../Types/File/MimeType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import BaseModel from "./DatabaseBaseModel";
-import { Column } from "typeorm";
 
 @SlugifyColumn("name", "slug")
 export default class FileModel extends BaseModel {
@@ -31,10 +28,6 @@ export default class FileModel extends BaseModel {
     canReadOnRelationQuery: true,
     description: "The file's content.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.File,
-  })
   public file?: Buffer = undefined;
 
   @ColumnAccessControl({
@@ -48,11 +41,6 @@ export default class FileModel extends BaseModel {
     title: "Name",
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -68,11 +56,6 @@ export default class FileModel extends BaseModel {
     canReadOnRelationQuery: true,
     description: "The file's media type, such as image/png.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fileType?: MimeType = undefined;
 
   @ColumnAccessControl({
@@ -86,11 +69,6 @@ export default class FileModel extends BaseModel {
     type: TableColumnType.Slug,
     canReadOnRelationQuery: true,
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -124,11 +102,6 @@ export default class FileModel extends BaseModel {
     description:
       "Whether anyone may read the file without signing in. Set by OneUptime: every upload starts private, and a file becomes public only when a record that shows it to everyone, such as a public note or a probe's icon, is published.",
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public isPublic?: boolean = undefined;
 
   /*
@@ -156,12 +129,6 @@ export default class FileModel extends BaseModel {
     computed: true,
     description:
       "Addresses the file in a link (/file/image/access-token/<token>) without its ID. Opening it still takes the right to see the file. Set by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    unique: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public imageAccessToken?: string = undefined;
 }

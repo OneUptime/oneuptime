@@ -69,17 +69,17 @@ Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per veri
 
 ### Sostituzioni per progetto
 
-I progetti possono utilizzare le proprie credenziali per i provider SMS o vocali senza influire sugli altri progetti sullo stesso server. Apri **Impostazioni del progetto > Notifiche > Canali di notifica**, aggiungi una configurazione del provider e imposta **Usa per** su **Solo SMS**, **Solo chiamate** o **Chiamate e SMS**.
+I progetti possono utilizzare le proprie credenziali per i provider SMS o vocali senza influire sugli altri progetti sullo stesso server. Apri **Impostazioni del progetto > Notifiche > Canali di notifica**, aggiungi una configurazione del provider e imposta **Usa per** su **Solo SMS**, **Solo chiamate** o **Chiamate e SMS**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ## Sostituzioni tramite variabili d'ambiente e Helm
 
-Per distribuzioni GitOps, Terraform o Kubernetes che archiviano le credenziali nei Secret anziché in PostgreSQL, imposta `GLOBAL_SMS_PROVIDER` e `GLOBAL_CALL_PROVIDER` in modo indipendente. Quando sono impostati, l'Admin Dashboard mostra il provider attivo come gestito dalla configurazione dell'ambiente.
+Per distribuzioni GitOps, Terraform o Kubernetes che archiviano le credenziali nei Secret anziché in PostgreSQL, imposta `GLOBAL_SMS_PROVIDER` e `GLOBAL_CALL_PROVIDER` in modo indipendente. Finché una delle due è impostata, l'Admin Dashboard mostra il provider che indica e ciò che non va nelle sue impostazioni. Non si modifica lì: modifica la variabile e riavvia OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ I provider cloud e locali inviano in modo asincrono lo stato di consegna e i tas
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicabile | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+L'Admin Dashboard legge questi rapporti per il provider proprio del server. Quando entro un'ora cinque SMS verso tre o più numeri non sono stati consegnati, benché il provider li avesse accettati, dice che gli SMS sono in errore, finché non ne viene consegnato uno dallo stesso numero. Le chiamate che non è stato possibile collegare contano allo stesso modo. Per Twilio conta anche il codice di errore: vedi [Verificare separatamente consegna e callback](/docs/self-hosted/twilio-integration#4-verificare-separatamente-consegna-e-callback).
 
 ## Passaggi successivi
 

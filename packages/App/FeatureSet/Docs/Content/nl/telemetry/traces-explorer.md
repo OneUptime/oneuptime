@@ -97,7 +97,7 @@ Een grote trace laadt 500 spans tegelijk. Klik op de knop onderaan de trace om m
 
 De grafiek boven de lijst toont het aantal spans in de tijd, verdeeld naar status. Kies in de kop van de grafiek een andere maat om in plaats daarvan hun gemiddelde, mediane (P50) of P95-responstijd te tonen.
 
-Wilt u meer, zet de lijst dan van **Spans** op **Analyses**. Kies een tijdreeks, een toplijst of een tabel; meet verzoekaantallen, foutaantallen of responstijden (gemiddelde, P50, P90, P95, P99, minimum of maximum); en groepeer op spannaam, service, status, spansoort of een willekeurig attribuut, en daarna op een tweede veld. Een toplijst of een tabel toont 5 tot 100 groepen.
+Wilt u meer, zet de lijst dan van **Spans** op **Analyses**. Kies een tijdreeks, een toplijst of een tabel; meet verzoekaantallen, foutaantallen of responstijden (gemiddelde, P50, P90, P95, P99, minimum of maximum); en groepeer op spannaam, service, status, spansoort of een willekeurig attribuut. Een tijdreeks of een tabel kan ook op een tweede veld worden gegroepeerd. Een toplijst of een tabel toont 5 tot 100 groepen.
 
 ## Volgen, opslaan en delen
 
@@ -113,11 +113,11 @@ Het tabblad **Inzichten** vat de verzoeken in een tijdsbereik samen:
 - een gezondheidstabel van uw services, gesorteerd op foutpercentage, zodat de services die aandacht nodig hebben bovenaan staan;
 - de meest recente mislukte verzoeken, en de traagste.
 
-Beperk het tot bepaalde services met de keuzelijst naast de tijdkiezer.
+Beperk het tot bepaalde services met de keuzelijst naast de tijdkiezer. Bevat een tijdsbereik te veel om in één keer te tellen, dan beschrijft het tabblad het nieuwste deel en vermeldt het vanaf wanneer.
 
 ## Trage en falende bewerkingen vinden en oplossen met AI
 
-Elk uur doorzoekt OneUptime de traces van het afgelopen uur van elke service op bewerkingen die traag zijn, die mislukken of waarvan de traces niet zeggen waarom, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elk uur doorzoekt OneUptime de traces van het afgelopen uur van elke service op bewerkingen die traag zijn, die mislukken of waarvan de traces niet zeggen waarom, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan dat aanhoudt en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 Een bewerking zijn de spans met dezelfde naam in een service, zoals `GET /orders`. OneUptime leest een service zodra die in het afgelopen uur minstens 100 spans heeft verstuurd, en legt drie soorten bevindingen vast:
 
@@ -127,17 +127,19 @@ Een bewerking zijn de spans met dezelfde naam in een service, zoals `GET /orders
 | **Falende bewerking** | Minstens 20 spans van de bewerking zijn mislukt, 5% of meer ervan, en de meest recente fouten zeggen waarom, met een exceptie of een foutmelding. | Lost op waarom ze mislukt. |
 | **Ontbrekende tracing** | De traces zeggen niet waarom: elk van de 500 of meer spans van een service was de wortel van zijn trace, zonder span van de service eronder, een traag verzoek bracht 60% of meer van zijn tijd (en 500 ms of meer) door in één span waaronder niets is getraceerd, of de fouten van een bewerking legden geen foutmelding en geen exceptie vast. | Voegt de ontbrekende tracing toe. |
 
+Elk uur leest OneUptime voor elk soort probleem tot drie services grondig: drie met trage bewerkingen, drie met falende bewerkingen en drie zonder spans binnen hun verzoeken. In elk daarvan bekijkt het de twee traagste bewerkingen en de twee die het vaakst falen. Hebben meer services een probleem, dan gaan de volgende uren verder met de services die het langst geleden zijn gelezen, en een service die nog niet is gelezen komt eerst.
+
 OneUptime AI opent de pull request voor een falende bewerking pas zelf als het de schuldige code vindt. Een fout die van elders komt, zoals een afhankelijkheid die plat ligt, krijgt geen pull request, tenzij iemand er een vraagt met **Oplossen met AI**.
 
 ### Inschakelen
 
 **Traces → AI → Instellingen** bevat twee schakelaars: **Trage en falende bewerkingen vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Trage en falende bewerkingen oplossen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden trage en falende bewerkingen nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elk probleem in uw traces meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elk probleem in uw traces en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |
@@ -145,7 +147,7 @@ Zonder regel onderzoekt OneUptime AI elk probleem in uw traces meteen en opent v
 | **Onderzoeken** | **Meteen**, of **Alleen als het na een wachttijd nog gevonden wordt**: een probleem dat tijdens de wachttijd verdwijnt, wordt niet onderzocht. |
 | **Herstel** | **Niet herstellen**, **Eerst om goedkeuring vragen** of **Herstellen zonder te vragen**. Eerst vragen laat de pull request aan een persoon over: de bevinding biedt **Oplossen met AI** aan. |
 
-Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project.
+Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project. De **AI-context** van de regel bevat [notities over waar hij op van toepassing is](/docs/ai/ai-context#de-eigen-notities-van-een-ai-regel), die OneUptime AI na die van het project leest.
 
 ### Zien wat het deed
 

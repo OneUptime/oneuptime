@@ -39,6 +39,8 @@ import React, {
  *     is found about it.
  *   - Healthy, green, otherwise. What is only worth knowing colours nothing.
  *
+ * A server that runs without Valkey has no such part, and no tile for it.
+ *
  * The Enterprise Edition draws the same tiles (its HealthOverview) with a
  * live figure under each status, and says Unreachable of a datastore that
  * does not answer.
@@ -189,6 +191,17 @@ const HealthTiles: FunctionComponent<ComponentProps> = (
         })
       : null;
 
+  const isWithoutValkey: boolean =
+    findingsState?.kind === "answer" && Boolean(findingsState.isWithoutValkey);
+  const components: Array<InstallationHealthComponent> =
+    INSTALLATION_HEALTH_COMPONENTS.filter(
+      (component: InstallationHealthComponent): boolean => {
+        return !(
+          isWithoutValkey && component === InstallationHealthComponent.Valkey
+        );
+      },
+    );
+
   // How a part is doing; null while what needs attention is read.
   const getStatus: (
     component: InstallationHealthComponent,
@@ -268,7 +281,7 @@ const HealthTiles: FunctionComponent<ComponentProps> = (
         {translator.translateText(HEALTH_TILES_COPY.heading)}
       </h2>
       <ul role="list" className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {INSTALLATION_HEALTH_COMPONENTS.map(
+        {components.map(
           (component: InstallationHealthComponent): ReactElement => {
             const tile: HealthTile = HEALTH_TILES[component];
             const status: HealthTileStatus | null = getStatus(component);

@@ -1020,6 +1020,8 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
              */
             title: NOTIFICATION_RULE_CONDITIONS_TITLES[eventType],
             sectionTitle: NOTIFICATION_RULE_CONDITIONS_TITLES[eventType],
+            // The column's description is the API reference's.
+            hideColumnDescription: true,
             customElementDrawsOwnLabel: true,
             hideOptionalLabel: true,
             fieldType: FormFieldSchemaType.CustomComponent,

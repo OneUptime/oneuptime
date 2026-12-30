@@ -1,6 +1,6 @@
 /*
  * What GET /api/admin/configuration answers (#12880): every setting of the
- * list (packages/Common/Server/Config/Settings.ts) with the value OneUptime
+ * list (Scripts/Settings/Config/Settings/) with the value OneUptime
  * runs with, for Admin Dashboard > Settings > Configuration. A secret is
  * only set, a placeholder or unset: its value is never in the answer.
  */
@@ -47,6 +47,8 @@ export interface ConfigurationRow {
   guide: string | null;
   // The Admin Dashboard page that holds its value, or that it overrides.
   page: string | null;
+  // Only a new server reads it, once: `page` holds the value from then on.
+  isReadOnce: boolean;
   // The exact line to write to change it on this server: in config.env, or in values.yaml.
   change: string;
   // Its value in each role, when OneUptime's processes do not all run with the same one.

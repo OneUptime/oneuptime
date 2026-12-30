@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS,
   KubernetesResourceMetric,
@@ -752,19 +753,25 @@ describe("the texts match the computations behind the lists", () => {
       compact("const METRIC_STALE_MS: number = 15 * 60 * 1000;"),
     );
 
-    const api: string = readFrom(
-      COMMON_SRC,
-      "Server/API/KubernetesResourceAPI.ts",
+    const rustNetworkInventory: string = readRustModuleSource(
+      path.join(
+        COMMON_SRC,
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-core",
+        "src",
+        "network_inventory",
+      ),
     );
 
-    expect(
-      countOf(
-        api,
-        compact(
-          "const staleAfter: Date = new Date(Date.now() - 15 * 60 * 1000);",
-        ),
-      ),
-    ).toBe(2);
+    expect(rustNetworkInventory).toContain(
+      '"/kubernetes-resource/latest-pod-metrics-by-namespace/{clusterId}"',
+    );
+    expect(rustNetworkInventory).toContain(
+      '"/kubernetes-resource/latest-pod-metrics-by-owner/{clusterId}/{ownerKind}"',
+    );
   });
 
   test("the Nodes list measures memory against the node's allocatable, then its capacity", () => {

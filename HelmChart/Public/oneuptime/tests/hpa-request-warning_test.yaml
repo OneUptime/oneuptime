@@ -68,7 +68,7 @@ tests:
           pattern: "\\nWARNING: some services autoscale on a resource their pods do not request:\\n"
       - template: templates/NOTES.txt
         matchRegexRaw:
-          pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.cpu and nginx\\.resources\\.requests\\.memory\\n"
+          pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.cpu\\n"
       - template: templates/NOTES.txt
         matchRegexRaw:
           pattern: "\\n  - app: set app\\.resources\\.requests\\.cpu and app\\.resources\\.requests\\.memory\\n"
@@ -133,11 +133,42 @@ tests:
   - it: names only the request that is missing
     set:
       autoscaling.enabled: true
+      app.resources.requests.cpu: 100m
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app: set app\\.resources\\.requests\\.memory\\n"
+
+  - it: asks for no memory request of nginx, which scales on CPU alone
+    set:
+      autoscaling.enabled: true
+      nginx.resources.requests.cpu: 100m
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "nginx\\.resources\\.requests"
+
+  - it: asks for nginx's memory request once it scales on memory
+    set:
+      autoscaling.enabled: true
+      nginx.autoscaling.targetMemoryUtilizationPercentage: 200
       nginx.resources.requests.cpu: 100m
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
           pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.memory\\n"
+
+  - it: names the request a probe's browser runner is missing, which its HPA needs of every container
+    set:
+      autoscaling.enabled: true
+      probes.one.browserRunner.resources.limits.memory: 6Gi
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - probes\\.one\\.browserRunner: set probes\\.one\\.browserRunner\\.resources\\.requests\\.cpu\\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - probes\\.one: set"
 
   - it: checks only what the HPA targets
     set:

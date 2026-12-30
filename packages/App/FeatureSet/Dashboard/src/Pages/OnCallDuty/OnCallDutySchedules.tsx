@@ -25,20 +25,19 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import OnCallDutySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleOwnerTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleOwnerTeam";
 import OnCallDutyPolicyScheduleOwnerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
-import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
+import { canAddScheduleLayers } from "../../Components/OnCallPolicy/OnCallScheduleLayer/CanAddScheduleLayers";
 import {
   addScheduleFirstLayerMiscData,
   getOnCallScheduleCreateFormFields,
 } from "../../Components/OnCallPolicy/OnCallScheduleCreateForm";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import OnCallDutyScheduleDuplicatePlan from "../../Utils/DuplicatePlans/OnCallDutyScheduleDuplicatePlan";
 import Route from "Common/Types/API/Route";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import React, {
@@ -57,23 +56,6 @@ import useSharedNames, {
   SharedNamesOfList,
 } from "../../Components/SharedName/UseSharedNames";
 import { SharedNameKind } from "Common/Types/Database/SharedNames";
-
-/*
- * Whether the user may add layers and people to them, which "Who takes
- * turns?" does for them: the schedule's first layer is created as the user.
- */
-const canAddScheduleLayers: () => boolean = (): boolean => {
-  return (
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayer(),
-      ModelAction.Create,
-    ).isAllowed &&
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayerUser(),
-      ModelAction.Create,
-    ).isAllowed
-  );
-};
 
 const OnCallDutyPage: FunctionComponent<
   PageComponentProps
@@ -201,7 +183,7 @@ const OnCallDutyPage: FunctionComponent<
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={OnCallDutyScheduleDuplicatePlan}
         isViewable={true}
         bulkActions={{
           buttons: [...labelBulkActions, ...ownerBulkActions],

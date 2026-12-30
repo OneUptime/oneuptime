@@ -100,7 +100,7 @@ Haz clic en **Depurar**. Un diálogo dice qué haría la regla antes de crear na
 
 ### Corrige también el código
 
-La regla oculta los datos nuevos antes de guardarlos. Los datos ya guardados se quedan hasta que termina su retención, así que corrige el código que los escribe: el hallazgo nombra el servicio y el atributo. **Corregir con IA** en el problema abre una sola pull request para todas las fugas del servicio: consulta [Corregirlo en el código](#corregirlo-en-el-código).
+La regla oculta los datos nuevos antes de guardarlos. Los datos ya guardados se quedan hasta que termina su retención, así que corrige el código que los escribe: el hallazgo nombra el servicio y el atributo, y en la página del problema **Mostrar las entradas en las que se vieron** muestra las líneas de log, los spans, las excepciones, las sesiones o los puntos de datos de métricas en los que se encontró, con los datos resaltados en cada uno (consulta [Dónde se encontraron los datos de un problema de telemetría](/docs/data-security/checks-and-issues#dónde-se-encontraron-los-datos-de-un-problema-de-telemetría)). **Corregir con IA** en el problema abre una sola pull request para todas las fugas del servicio: consulta [Corregirlo en el código](#corregirlo-en-el-código).
 :::
 
 La regla se nombra por lo que oculta, como «Data Security: Email address in log attributes of checkout», o «Data Security: Password or secret in db.password of checkout» para una regla que nombra su atributo, y aparece junto a tus demás reglas de depuración (consulta [Filtros de descarte y reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles)). Es la regla más estrecha que oculta los datos del hallazgo, la primera de estas que encaja:

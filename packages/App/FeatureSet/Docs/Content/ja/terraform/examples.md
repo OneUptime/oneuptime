@@ -1,6 +1,6 @@
 # 例
 
-多くのプロジェクトが最初に作るリソースの、すぐに使える構成です。どのブロックも、下のプロバイダー設定の上にそのまま適用できます。ほとんどはプロバイダーのエンドツーエンドテストから取ったもので、変更のたびに本物の OneUptime に適用されています。
+多くのプロジェクトが最初に作るリソースの、すぐに使える構成です。どのブロックも、下のプロバイダー設定の上にそのまま適用できます。ただし「カスタムドメイン」では、2 回の適用の間に TXT レコードを追加します。ほとんどはプロバイダーのエンドツーエンドテストから取ったもので、変更のたびに本物の OneUptime に適用されています。
 
 :::cards
 - [モニター](#モニター): ウェブサイト、API、ping、ポート、SSL 証明書、heartbeat、手動のモニター。
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### カスタムドメイン
 
-3 つのリソースが連携します。プロジェクトのドメイン、ステータスページ、そして両者を結ぶステータスページのドメインです。`full_domain` と CNAME 検証トークンはサーバーが入れるので、設定しないでください。エンドツーエンドテスト `12-status-page-domain` と `25-status-page-with-domain` がこの構成を適用します。
+3 つのリソースが連携します。プロジェクトのドメイン、ステータスページ、そして両者を結ぶステータスページのドメインです。`full_domain` と CNAME 検証トークンはサーバーが入れるので、設定しないでください。ステータスページには確認済みのドメインしか追加できないため、適用は 2 回に分けます。1 回目でドメインを作成し、確認に使うテキストを出力します。
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+DNS プロバイダーで、このテキストを入れた TXT レコードをドメインに追加します。次に `is_verified = true` を設定し、ステータスページのドメインを追加して、もう一度 `terraform apply` を実行します。
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-新しいドメインは、ステータスページがそのドメインで応答する前に DNS 検証を通る必要があります。
+OneUptime は、この実行中に TXT レコードを探します。まだなければ実行は止まり、どのレコードがないかを示します。DNS プロバイダーがレコードを公開したら、もう一度実行してください。一度確認されたドメインは、設定に何と書かれていても確認済みのままです。
+
+ステータスページは、CNAME レコードも追加されると、そのアドレスで応答します。[ステータス ページのブランディングとドメイン](/docs/status-pages/branding-and-domains) を参照してください。
 
 ## チームとオンコール
 

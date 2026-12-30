@@ -1,7 +1,7 @@
 /*
  * Inter as the pages ask for it (#12399): split by script, each subset named
  * for its content, at /oneuptime-assets/fonts/inter/<file> on every host.
- * Common/Server/Views/Partials/InterFontFaces.ejs declares them, one
+ * Common/Views/Partials/InterFontFaces.ejs declares them, one
  * @font-face a subset, and InterFontPreload.ejs preloads latin; every page
  * template includes the two. Its Arabic and Persian letters are Vazirmatn's
  * (#12653): one file, named for its content too, at
@@ -29,12 +29,12 @@ const INTER_SUBSETS_ROUTE = "/oneuptime-assets/fonts/inter/";
 
 const INTER_SUBSETS_DIRECTORY = path.resolve(
   __dirname,
-  "../../Common/Server/Static/Vendor/fonts/inter",
+  "../../Common/Static/Vendor/fonts/inter",
 );
 
 const INTER_FACES_PARTIAL = path.resolve(
   __dirname,
-  "../../Common/Server/Views/Partials/InterFontFaces.ejs",
+  "../../Common/Views/Partials/InterFontFaces.ejs",
 );
 
 // A subset's name, and nothing else: no other file, no other folder.
@@ -44,12 +44,12 @@ const ARABIC_SCRIPT_FONT_ROUTE = "/oneuptime-assets/fonts/vazirmatn/";
 
 const ARABIC_SCRIPT_FONT_DIRECTORY = path.resolve(
   __dirname,
-  "../../Common/Server/Static/Vendor/fonts/vazirmatn",
+  "../../Common/Static/Vendor/fonts/vazirmatn",
 );
 
 const ARABIC_SCRIPT_FACE_PARTIAL = path.resolve(
   __dirname,
-  "../../Common/Server/Views/Partials/ArabicScriptFontFace.ejs",
+  "../../Common/Views/Partials/ArabicScriptFontFace.ejs",
 );
 
 // Vazirmatn's name, and nothing else.

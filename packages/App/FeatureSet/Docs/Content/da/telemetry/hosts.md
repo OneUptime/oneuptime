@@ -33,7 +33,7 @@ Hver vært kører én konfiguration, valgt i denne rækkefølge:
 | Den første af **Collector-konfigurationer**, der gælder for den | En konfiguration gælder, når den er til værtens system og, hvis den nævner etiketter, værten har en af dem. |
 | OneUptimes standard for dens system | Ingen konfiguration gælder. |
 
-OneUptimes standard læser CPU, hukommelse, diske, filsystemer, netværk og processer på alle systemer; journalen og systemd-enheder på Linux, hvor værten har dem; hændelseslogfilerne System, Application og Security, logfilerne fra Sysmon, Microsoft Defender og PowerShell, hvor værten har dem, og Windows-tjenester på Windows; og installations- og Wi-Fi-logfilerne i `/var/log` på macOS. Den udelader de filsystemer, der er fulde med vilje, som snap-pakker og `/dev` på macOS, så de aldrig får skabelonen High Filesystem Usage til at blive ved med at udløses. Den følger OneUptimes udgivelser, så en vært på standarden får OneUptimes forbedringer af den.
+OneUptimes standard læser CPU, hukommelse, diske, filsystemer, netværk og processer på alle systemer; journalen og systemd-enheder på Linux, hvor værten har dem; hændelseslogfilerne System, Application og Security, logfilerne fra Sysmon, Microsoft Defender og PowerShell, hvor værten har dem, og Windows-tjenester på Windows; og installations- og Wi-Fi-logfilerne i `/var/log` på macOS. På en domænecontroller læser den også katalogets hændelseslogfiler og tal. Den udelader de filsystemer, der er fulde med vilje, som snap-pakker og `/dev` på macOS, så de aldrig får skabelonen High Filesystem Usage til at blive ved med at udløses. Den følger OneUptimes udgivelser, så en vært på standarden får OneUptimes forbedringer af den.
 
 ## Før du starter
 
@@ -100,7 +100,7 @@ Nedenunder siger hver værts **Status** med ét ord, hvordan den har det, med å
 | **Sund** | Den rapporterer, og intet på den bør ses på. |
 | **Forringet** | Noget bør ses på: et filsystem eller dets inodes mere end 85 % fuldt, hukommelse mere end 90 % brugt, swap mere end 80 % brugt, et 15-minutters belastningsgennemsnit over det dobbelte af dens kerner, en mislykket systemd-unit eller en collector-konfiguration, der ikke startede. |
 | **Usund** | Noget er kritisk: et filsystem eller dets inodes mere end 95 % fuldt, eller hukommelse mere end 95 % brugt. |
-| **Rapporterer ikke** | Der er ikke kommet noget fra den i 15 minutter. Dens seneste målinger er ikke længere sande, så dens række viser ingen tal og siger, hvornår den sidst rapporterede. |
+| **Rapporterer ikke** | Der er ikke kommet noget fra den i 15 minutter, eller to målinger i træk mangler, hvis en sonde læser den sjældnere end hvert 5. minut. Dens seneste målinger er ikke længere sande, så dens række viser ingen tal og siger, hvornår den sidst rapporterede. |
 | **Starter** | Dens collector registrerede sig inden for de seneste ti minutter, og dens første metrikker er på vej. En vært, der ikke har sendt noget derefter, viser **Ingen data endnu**. |
 | **Rapporterer** | Den rapporterer, men sender ingen af de målinger, disse regler bedømmer, som en vært, hvis collector er konfigureret uden `hostmetrics`. |
 
@@ -149,7 +149,9 @@ Hver gemt ændring er en ny version, og de værter, den gælder for, får den in
 
 En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Hver række viser, hvor mange værter der kører konfigurationen, og på hvor mange den fejlede. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder, og hvor mange værter der kører det. For at ændre det for et system skal du vælge **Vis konfiguration** ved dets standard og derefter **Opret en konfiguration ud fra den**.
 
-OneUptimes standard for Windows læser kun de hændelser fra hændelsesloggen Security, som [Sikkerhedsbegivenheder](/docs/telemetry/security-events) læser: logins, startede processer, ændringer af konti, grupper, tjenester, planlagte opgaver og overvågningspolitikken, og ryddet log. Netværks- og tjenestelogins, logoffs og Kerberos-billetter, som er det meste af en domænecontrollers eller en filservers log, bliver på værten. For at sende hele loggen skal du oprette en konfiguration ud fra Windows-standarden og i dens modtager `windows_event_log/security` sætte `channel: Security` i stedet for `query`: modtageren tager det ene eller det andet, ikke begge.
+OneUptimes standard for Windows læser kun de hændelser fra hændelsesloggen Security, som [Sikkerhedsbegivenheder](/docs/telemetry/security-events) læser: logins og logoffs, startede processer, ændringer af konti, grupper, tjenester, planlagte opgaver og overvågningspolitikken, og ryddet log. Fra en domænecontroller læser den også ændringer af gruppepolitikker, tillidsforhold og adgangskodepolitikken, kopier af domænets adgangskodehashes og Kerberos-billetter i RC4, som kan knækkes. Netværks- og tjenestelogins og alle andre Kerberos-billetter, som er det meste af en domænecontrollers eller en filservers log, bliver på værten. For at sende hele loggen skal du oprette en konfiguration ud fra Windows-standarden og i dens modtager `windows_event_log/security` sætte `channel: Security` i stedet for `query` og `operators`: modtageren tager en kanal eller en forespørgsel, ikke begge.
+
+Fra en domænecontroller sender OneUptimes standard for Windows også fejl og advarsler fra hændelseslogfilerne Directory Service, DFS Replication og DNS Server, hver med sin log og sit hændelses-id i attributterne `winlog.channel` og `winlog.event_id`, og fem tal fra kataloget: LDAP-sessioner, bindinger og søgninger pr. sekund, hvor lang tid den seneste vellykkede binding tog, og de replikeringshandlinger, der venter. Andre Windows-værter sender dem af de tre logfiler, de har, f.eks. en DNS-servers. En vært uden nogen af dem sender ikke mere, og dens collectors log nævner de manglende, når den starter. Din egen Collector-konfiguration forbliver, som den er: for at føje dem til den skal du kopiere de fire modtagere fra Windows-standardens **Vis konfiguration** og nævne dem i konfigurationens pipelines. Guiden [Active Directory](/docs/telemetry/active-directory) gør dem til et dashboard, advarsler og sikkerhedsregler.
 
 ### Versioner og gendannelse
 
@@ -215,9 +217,10 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Hvor OneUptime er. |
 | `--key KEY` | `-Key KEY` | En telemetri-indtagelsesnøgle fra dit projekt. |
+| `--host-name NAME` | `-HostName NAME` | Hvilken vært i OneUptime maskinen er, angivet med den værts **Værtsnavn (host.name)**, uanset hvad maskinen kalder sig selv. Kommandoen på en værts egen side **Collector** har den med. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Sætter en etiket på værten. Gentag den for flere etiketter; på Windows angives de med kommaer. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Giver collectoren en miljøvariabel til konfigurationer, der læser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.166.0. |
+| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.167.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Henter udgivelserne fra et spejl med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender overførslerne og al collectorens trafik gennem en HTTP-proxy. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor meget hukommelse collectoren højst må bruge, i MiB: 1024 som standard, mindst 512, eller 0 for ingen grænse. På Linux genstartes collectoren, hvis den bruger mere. |
@@ -270,7 +273,7 @@ OneUptime har ikke hørt fra værtens supervisor i mere end 15 minutter. Tjek, a
 :::
 
 :::details En værts CPU, hukommelse eller disk viser en streg
-OneUptime viser hellere intet tal end et gammelt: værten har ikke rapporteret i 15 minutter, eller dens collector sender ingen `hostmetrics`. En collector, du selv har konfigureret, skal have receiveren `hostmetrics` med dens scrapers `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime viser hellere intet tal end et gammelt: værten har status **Rapporterer ikke**, eller dens collector sender ingen `hostmetrics`. En collector, du selv har konfigureret, skal have receiveren `hostmetrics` med dens scrapers `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Næste trin

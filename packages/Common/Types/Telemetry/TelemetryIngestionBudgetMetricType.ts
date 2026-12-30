@@ -23,8 +23,8 @@
  */
 enum TelemetryIngestionBudgetMetricType {
   /*
-   * Bytes counted against the budget since the budget day started,
-   * decompressed, as they arrived. Unit "By".
+   * Bytes counted against the budget since the budget day started, at the
+   * size the telemetry is stored in. Unit "By".
    */
   UsedBytes = "oneuptime.telemetry.budget.used.bytes",
 

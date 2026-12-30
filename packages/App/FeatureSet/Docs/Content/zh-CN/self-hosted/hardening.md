@@ -13,7 +13,7 @@ OneUptime 没有 DISA STIG。本指南遵循 STIG 和 SRG 审查通常对 Kubern
 
 ## 以最小权限运行容器
 
-应用、worker 和遥测写入器以镜像中的 `node` 用户（UID 1000）运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
+应用、worker 和遥测写入器以 UID 1000 运行，探测器以 UID 65532 运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 运行 `worker` 和 `telemetryWriter` 时，也在它们下面设置同样的内容。每个服务都接受自己的 `podSecurityContext` 和 `containerSecurityContext`；顶层的设置适用于没有设置这些值的每个服务。请先在预发布集群上结合你自己的准入策略试用这些设置。
 
-有两个容器有意以 root 身份启动：
+有一个容器有意以 root 身份启动：
 
 | 容器 | 原因 | 限制它的是什么 |
 | --- | --- | --- |
-| 探测器 | 它以不同的低权限用户运行每个合成浏览器检查，而只有 root 才能切换到这些用户。 | 默认的 `probeContainerSecurityContext`：不允许权限提升，除它需要的六项能力外丢弃所有能力，并使用 `RuntimeDefault` seccomp 配置文件。 |
 | 入口网关（nginx） | 它是为安装提供服务的唯一入口。 | 你的网络策略，以及你在它的命名空间上强制执行的 Kubernetes Pod 安全级别。 |
 
 ## 让流量留在你的边界之内
@@ -65,11 +64,32 @@ app:
 - **强制使用。** 在 **Admin Dashboard > 设置 > 单点登录** 中为整个服务器开启 **登录时要求使用 SSO**：此后每个项目都会要求除主管理员以外的所有人使用 SSO，登录页面也只提供 SSO。
 - **登录链接。** 登录页面会提供通过电子邮件向用户发送链接，无需密码即可登录；双因素身份验证仍然适用。在 **Admin Dashboard > 设置 > 认证** 中关闭 **允许使用电子邮件链接登录**，即可将其从页面上移除，并使已发送的链接失效。请参阅 [使用电子邮件链接登录](/docs/introduction/your-account#使用电子邮件链接登录)。
 - **双因素身份验证。** 使用密码登录的人可以添加身份验证器应用或安全密钥作为第二重验证。
-- **主管理员的双因素身份验证。** 在 **Admin Dashboard > 设置 > 认证** 中开启 **要求每位主管理员使用双因素身份验证** 后，每位用密码或邮件中的链接登录的主管理员也要完成第二步，之后才成为主管理员的人也一样。开启时，没有第二重验证的主管理员会被登出（开启它的会话除外），他们每个人会在下次登录时设置身份验证器应用或安全密钥。开启期间，任何主管理员都不能关闭自己的双因素身份验证。账户由单点登录创建的主管理员不在此列：他们的身份提供商会要求第二重验证。
+- **主管理员的双因素身份验证。** 在 **Admin Dashboard > 设置 > 认证** 中开启 **要求每位主管理员使用双因素身份验证** 后，每位用密码或邮件中的链接登录的主管理员也要完成第二步，之后才成为主管理员的人也一样。开启时，没有第二重验证的主管理员会被登出（开启它的会话除外），他们每个人会在下次登录时设置身份验证器应用或安全密钥。开启期间，任何主管理员都不能关闭自己的双因素身份验证。账户由单点登录创建的主管理员不在此列：他们的身份提供商会要求第二重验证。只有用邮件中的链接登录时，他们才也要完成第二步。
 - **账户。** 通过 [SCIM](/docs/identity/scim)（Enterprise Edition）从你的身份提供商创建和删除账户，这样离开的人会在其账户被删除时失去访问权限。
 - **邀请建议。** 当人们输入要邀请的地址时，OneUptime 会建议他们自己项目中的人员，而只向主管理员提供服务器上的每个账户。如果服务器托管多个组织，请在 **Admin Dashboard > 设置 > 认证** 中保持 **建议此服务器上的所有帐户** 关闭：开启后，任何可以邀请人员加入项目的人都能看到服务器上每个账户的姓名和电子邮件。
 - **会话。** 使用[会话时长](/docs/self-hosted/session-length)（Enterprise Edition）限制一次登录能持续多久，以及它可以闲置多久。
 - **最小权限。** 只给每个人、团队和 API 密钥它所需要的权限，并为每个 API 密钥设置到期日期。请参阅[权限](/docs/permissions/index)。
+
+### 让主管理员重新登录
+
+丢失第二步或密码的主管理员，可以请另一位主管理员为其重置。如果只有一位主管理员，在 OneUptime 运行的地方执行一条命令，就能让其重新登录：
+
+:::tabs
+@tab Docker Compose
+在安装 OneUptime 的文件夹中：
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+该命令会移除该账户的身份验证器应用、通行密钥、安全密钥和备用代码，结束其会话，并输出一个用于选择新密码的链接。链接在一天内有效，只能使用一次，任何拿到它的人都能使用。如果之前需要第二步，之后仍然需要：该账户会在下次登录时设置新的第二步。该命令仅对主管理员有效，并会记录在其项目的 [审计日志](/docs/configuration/audit-logs)（Enterprise Edition）中。
+
+在独立快速开始上，运行 `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`。
 
 ## 记录发生的事情
 
@@ -86,7 +106,7 @@ app:
 以下每个设置都可以改为从文件读取。把 `NAME_FILE` 设为文件的路径，例如 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`，OneUptime 就会从该文件读取 `NAME`，并去掉其前后的空格和换行：
 
 - `ENCRYPTION_SECRET`、`ENCRYPTION_SECRET_PREVIOUS`、`ONEUPTIME_SECRET` 和 `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`，以及 Valkey 的密码：`VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`、`VALKEY_QUEUE_PASSWORD` 和 `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`，以及 Valkey 的密码：`VALKEY_PASSWORD` 和 `VALKEY_SENTINEL_PASSWORD`
 - 服务器的电子邮件密钥：`GLOBAL_EMAIL_SMTP_PASSWORD`、`GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`、`GLOBAL_EMAIL_SENDGRID_API_KEY`、`GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`、`GLOBAL_EMAIL_MAILGUN_API_KEY`、`GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` 和 `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`、`VAPID_PRIVATE_KEY` 和 `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`，与以前一样
@@ -211,7 +231,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ## 保护静态数据
 
-OneUptime 把配置保存在 PostgreSQL 中，把遥测保存在 ClickHouse 中，把缓存和队列保存在 Valkey 中。请用你的存储平台加密它们使用的卷。备份它们，并测试恢复：Enterprise Edition 会把 PostgreSQL 和 ClickHouse 备份到你运行的 S3 兼容存储中，详见[备份](/docs/installation/backups)。
+OneUptime 把配置和任务队列保存在 PostgreSQL 中，把遥测保存在 ClickHouse 中，把缓存保存在 Valkey 中。请用你的存储平台加密它们使用的卷。备份它们，并测试恢复：Enterprise Edition 会把 PostgreSQL 和 ClickHouse 备份到你运行的 S3 兼容存储中，详见[备份](/docs/installation/backups)。
 
 ClickHouse 自己也会保留记录。它会把运行的每个查询连同填入的值写入 `system.query_log`，并在 `debug` 和 `trace` 日志级别下，把它规划的条件写入服务器日志和 `system.text_log`。安全扫描发送它们要查找的词语的方式，使这些记录在任何日志级别下都不会包含这些词语。比较某个人的值的读取也以同样的方式发送这些值，并且在集群上，这些值也不会出现在发给每个分片并由其记录下来的查询中：某人搜索的地址以及清理规则用来隐藏它的令牌、安全案例的电子邮件、地址、URL 和哈希、在威胁情报中查找的值、监视列表的条目、读取其网络流量的地址、包含某个值的指标名称，以及数据类型的模式（包括你自己的）。如果你把 ClickHouse 设置为使用旧版分析器（`enable_analyzer = 0`），某些版本（包括 24.8）的 `trace` 行仍可能显示这些读取之一通过索引查找的值。其他读取会按原样发送它们的值，例如日志搜索的文本或在筛选器中输入的地址。OneUptime 自带的 ClickHouse 以 `warning` 级别记录日志，并且只把系统日志保留有限的时间。如果你运行自己的 ClickHouse，也请这样做：像 [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) 中的文件那样，设置 `<logger><level>warning</level></logger>`，并为 `system.query_log` 和 `system.text_log` 设置 TTL。
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 加密与 FIPS 140
 
-OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务运行在 Node.js 上，而 Node.js 的密码功能来自构建它时所用的 OpenSSL：只有在针对经过 FIPS 140 验证的模块构建并以 FIPS 模式启动时，Node.js 才会使用这样的模块，而 OneUptime 的镜像并不是这样构建的。PostgreSQL、ClickHouse 和 Valkey 使用它们自己的密码库。以 FIPS 模式运行你的节点，并不会改变容器内运行的内容。
+OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务在构建时就带有所用的密码库，例如 OpenSSL 和 AWS-LC，而其中没有一个是经过 FIPS 140 验证的模块。PostgreSQL、ClickHouse 和 Valkey 使用它们自己的密码库。以 FIPS 模式运行你的节点，并不会改变容器内运行的内容。
 
 在要求使用经过 FIPS 140 验证的密码功能的地方：
 
@@ -287,7 +307,7 @@ OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务运行在
 当 OneUptime 的 nginx 入口终止 TLS 时（用于自定义域名状态页，或通过 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 为你的安装地址提供 HTTPS），它默认使用 `TLSv1.2 TLSv1.3`，并将后量子混合 ML-KEM 密钥交换组置于经典 ECDHE 回退之前：
 
 - **默认混合组：** `X25519MLKEM768`、`SecP256r1MLKEM768` 和 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 与经典 X25519 / NIST P-256 / P-384 结合），对未通告混合组的客户端自动回退到 `X25519`、`prime256v1`、`secp384r1` 和 `secp521r1`。
-- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。
+- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **可观测性与验证：** 入口访问日志中的每条 HTTPS 记录都会写入 `tls_proto`、`tls_cipher` 和 `tls_group`（`$ssl_curve`），便于审计使用混合 ML-KEM 与经典 ECDHE 的流量占比。你也可以使用 OpenSSL 3.5+ 测试实时端点：
 
 ```bash

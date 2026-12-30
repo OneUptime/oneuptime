@@ -324,6 +324,7 @@ const LABEL_COLONS: ReadonlyArray<string> = [":", "\uFF1A"];
 const BRAND_HEADING_MARKERS: ReadonlyArray<string> = [
   "automated root cause analysis",
   "security case triage",
+  "insight triage",
 ];
 const FOOTER_PREFIX: string = "Investigated automatically by OneUptime AI";
 

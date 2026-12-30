@@ -45,7 +45,7 @@ El enlace de una plantilla es el enlace del formulario: funciona mientras el for
 
 ### Desactivar un formulario
 
-Para dejar de aceptar envíos sin eliminar el formulario, desactiva **Acepta envíos**. El enlace muestra entonces "Este formulario no está disponible. Es posible que se haya desactivado o que el enlace esté desactualizado.", y la tarjeta **Enlace para compartir** te recuerda que el formulario está desactivado. Vuelve a activarlo y el mismo enlace funciona de nuevo. Los dominios personalizados del formulario muestran el mismo mensaje mientras está desactivado.
+Para dejar de aceptar envíos sin eliminar el formulario, desactiva **Acepta envíos**. El enlace muestra entonces "Este formulario no está disponible. Es posible que se haya desactivado o que el enlace esté desactualizado.", y la tarjeta **Enlace para compartir** te recuerda que el formulario está desactivado. Vuelve a activarlo y el mismo enlace funciona de nuevo. Los dominios personalizados del formulario muestran el mismo mensaje mientras está desactivado. Las solicitudes que ya recibió siguen abiertas para [las personas que las siguen](/docs/forms/follow-ups).
 
 ### El mensaje de agradecimiento
 
@@ -162,7 +162,7 @@ Cada línea es una de estas:
 | --- | --- | --- |
 | Una dirección IPv4 | `203.0.113.7` | |
 | Una dirección IPv6 | `2001:db8::7` | Coincide se escriba como se escriba, en mayúsculas o con sus ceros escritos. |
-| Un rango IPv4, en notación CIDR | `10.0.0.0/8` | Los rangos IPv6 no se admiten — lista cada dirección IPv6 en una línea propia. |
+| Un rango IPv4 o IPv6, en notación CIDR | `10.0.0.0/8`, `2001:db8::/32` | Los rangos `/0` se rechazan — deja la lista vacía para permitir todas las redes. |
 
 Una dirección IPv4 debe escribirse como tal: escrita al modo IPv6, como `::ffff:203.0.113.7`, se rechaza. La lista se comprueba cada vez que se guarda — desde el panel, la API, Terraform o un flujo de trabajo —, y una línea que nunca podría coincidir se rechaza con un mensaje que la nombra. Deja la lista vacía para permitir todas las redes. En cuanto tiene una entrada, se rechaza una solicitud cuya dirección no puede determinarse.
 
@@ -210,7 +210,7 @@ Cuando tu instancia de OneUptime tiene hCaptcha activado, el formulario muestra 
 
 Una instalación autoalojada puede hacer que ClamAV analice en busca de malware cada archivo que envían las personas antes de guardarlo: los archivos de un formulario y los que las personas suben con la sesión iniciada o con una clave de API. Configura `CLAMAV_HOST` (y `CLAMAV_PORT`, `3310` de forma predeterminada) con un daemon de ClamAV. Con Docker Compose, `COMPOSE_PROFILES=clamav` y `CLAMAV_HOST=clamav` en `config.env` inician el ClamAV incluido con OneUptime; con Helm, activa `clamav.enabled`. Un archivo que ClamAV marca se rechaza, indicando cuál, y no se guarda nada del envío. Mientras ClamAV no responde, todos los archivos se rechazan con "Ahora mismo no se pueden analizar los archivos en busca de virus, así que no se aceptaron. Vuelve a intentarlo en unos minutos." (503), así que ningún archivo se guarda sin revisar. Sin `CLAMAV_HOST`, los archivos no se analizan, como hasta ahora.
 
-El ClamAV incluido con OneUptime descarga sus firmas de `database.clamav.net` al arrancar y las mantiene al día: una conexión hacia fuera de tu red. En una red sin acceso a internet, apunta `CLAMAV_HOST` (`clamav.host` en el chart de Helm) a un daemon de ClamAV propio, que mantengas al día desde un espejo dentro de esa red: consulta [Instalación aislada (air-gapped)](/docs/installation/air-gapped#lo-que-aún-sale-de-la-red). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+El ClamAV incluido con OneUptime descarga sus firmas de `database.clamav.net` al arrancar y las mantiene al día: una conexión hacia fuera de tu red. En una red sin acceso a internet, define `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` en Docker Compose) para obtenerlas de un espejo interno de firmas CVD (con `ssl.trustedCaBundle` o `TRUSTED_CA_CERTIFICATES_FILE` para espejos HTTPS con una CA interna), define `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) con firmas cargadas de antemano en `clamav.existingSignaturesPvc`, o apunta `CLAMAV_HOST` (`clamav.host` en el chart de Helm) a un daemon de ClamAV propio: consulta [Instalación aislada (air-gapped)](/docs/installation/air-gapped#lo-que-aún-sale-de-la-red).
 
 ## Solución de problemas
 
@@ -265,7 +265,7 @@ Es así a propósito: los incidentes de un formulario se declaran ocultos, y los
 :::
 
 :::details No se avisó a nadie
-El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes y su plantilla, y lo que añadan tus reglas de guardia, como cualquier otro incidente; la alerta de un formulario, las políticas que nombran sus ajustes y lo que añadan tus reglas de guardia de alertas. Sin ninguna de ellas, no se avisa a nadie. Una alerta que empieza en un estado posterior, como **Reconocido**, no avisa a nadie, a propósito. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes o sus alertas — por una etiqueta que el formulario siempre añade, por ejemplo.
+El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes, o las de su plantilla cuando estos no nombran ninguna, y lo que añadan tus reglas de guardia, como cualquier otro incidente; la alerta de un formulario, las políticas que nombran sus ajustes y lo que añadan tus reglas de guardia de alertas. Sin ninguna de ellas, no se avisa a nadie. Una alerta que empieza en un estado posterior, como **Reconocido**, no avisa a nadie, a propósito. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes o sus alertas — por una etiqueta que el formulario siempre añade, por ejemplo.
 :::
 
 ## Próximos pasos

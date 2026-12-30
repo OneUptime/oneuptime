@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En selvhostet installation har sin egen vært i stedet for `oneuptime.com`.
 :::
 
-Hver advarsel i en notifikation åbner sin egen hændelse, op til **Maks. hændelser pr. anmodning** (`100`, medmindre du ændrer det), og hver advarsels egen `status` afgør, hvornår dens hændelse løses. Grafanas `fingerprint` identificerer en advarsel ud fra dens etiketter, så det er den værdi, du skal gruppere efter. Se [Modtagelse af advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør.
+Hver advarsel i en notifikation åbner sin egen hændelse, og hver advarsels egen `status` afgør, hvornår dens hændelse løses. Der læses højst **Maks. hændelser pr. anmodning** advarsler fra én notifikation (`100`, medmindre du ændrer det). Når mere end 50 af dem skal have en ny hændelse på én gang, får de første 50 deres egen, og der åbnes én hændelse mere for resten: beskrivelsen nævner dem, og den løses sammen med den sidste af dem. Grafanas `fingerprint` identificerer en advarsel ud fra dens etiketter, så det er den værdi, du skal gruppere efter. Se [Modtagelse af advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør.
 
 > [!WARNING]
 > Gruppér ikke efter en etiket, som alle advarsler i en notifikation deler. Grafanas standardnotifikationspolitik grupperer advarsler efter `grafana_folder` og `alertname`, så alle advarsler i én notifikation har samme `alertname`: gruppering efter `requestBody.alerts[*].labels.alertname` folder hele notifikationen sammen til én hændelse.

@@ -1,6 +1,7 @@
 import OverviewCustomFields from "../../../Components/CustomFields/OverviewCustomFields";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import DependencySuppressionWarning from "../../../Components/Monitor/DependencySuppressionWarning";
+import MonitorConditionWithoutQueryNotice from "../../../Components/Monitor/MonitorConditionWithoutQueryNotice";
 import VMwareLegacySwapMonitorNotice from "../../../Components/Monitor/VMwareLegacySwapMonitorNotice";
 import MonitorActivityCard from "../../../Components/Monitor/Overview/MonitorActivityCard";
 import MonitorConnectionCard from "../../../Components/Monitor/Overview/MonitorConnectionCard";
@@ -396,6 +397,12 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       ) : (
         <></>
       )}
+
+      <MonitorConditionWithoutQueryNotice
+        monitorId={modelId}
+        monitorType={monitorType}
+        monitorSteps={monitor.monitorSteps}
+      />
 
       <div className="mb-5">
         <MonitorOverviewHero

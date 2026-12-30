@@ -265,7 +265,10 @@ function getSyntheticChecksFix(
   }
 
   if (helm) {
-    // Fitted to its memory limit, below what it runs while nothing holds it.
+    /*
+     * Fitted to the memory limit of the browser runner in its pod, below
+     * what it runs while nothing holds it.
+     */
     const isHeldByMemory: boolean =
       replica !== undefined &&
       replica.syntheticSlotsTotal > 0 &&
@@ -274,7 +277,9 @@ function getSyntheticChecksFix(
     return isHeldByMemory
       ? {
           fix: PROBE_REPLICA_DEGRADED_FIX.helmSyntheticChecksMemory,
-          values: { setting: `${helm.valuesPath}.resources.limits.memory` },
+          values: {
+            setting: `${helm.valuesPath}.browserRunner.resources.limits.memory`,
+          },
         }
       : {
           fix: PROBE_REPLICA_DEGRADED_FIX.helmSyntheticChecks,

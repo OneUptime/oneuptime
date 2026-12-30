@@ -35,6 +35,10 @@ import {
   ToolImportCategory,
 } from "../../../Types/ToolImport/ToolImportCatalog";
 import {
+  makeToolImportNote,
+  ToolImportNoteCode,
+} from "../../../Types/ToolImport/ToolImportNote";
+import {
   ToolImportAction,
   ToolImportOutcome,
   ToolImportPlan,
@@ -70,6 +74,7 @@ const RUN_ID: string = "6c1f8a52-0d43-4e7b-9a55-2f0c3b9d7e10";
 const OTHER_RUN_ID: string = "b7d2e9f4-1a3c-4b6d-8e0f-5a7c9b1d3e2f";
 const MEMBERS_TEAM_ID: string = "1d9e8c7b-6a5f-4e3d-9c2b-0a1f2e3d4c5b";
 const TEAM_RECORD_ID: string = "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d";
+const SCHEDULE_RECORD_ID: string = "9e8d7c6b-5a4f-4b3c-8d2e-1f0a9b8c7d6e";
 const API_KEY: string = "og-5c1e0d7f-key";
 
 const ALICE: ToolImportPlanItem = planItem(
@@ -776,6 +781,114 @@ describe("a run from read to report", () => {
       }).length,
     ).toBeGreaterThan(runListsBefore);
   }, 40000);
+
+  test("what an earlier import could not finish starts ticked and says so, and a failed item links to what was made of it", async () => {
+    const ready: ToolImportRunView = runView({
+      status: ToolImportRunStatus.ReadyToReview,
+    });
+    server.runs = [ready];
+    answerRun(
+      RUN_ID,
+      details(ready, {
+        plan: {
+          ...PLAN,
+          items: [
+            ALICE,
+            BOB,
+            PLATFORM,
+            {
+              ...PRIMARY,
+              existingRecordId: SCHEDULE_RECORD_ID,
+              notes: [
+                makeToolImportNote(ToolImportNoteCode.UnfinishedIsCompleted),
+              ],
+            },
+          ],
+        } as unknown as JSONObject,
+      }),
+    );
+
+    await renderPage();
+
+    const schedule: HTMLElement = await screen.findByTestId(
+      `tool-import-item-${PRIMARY.key}`,
+      {},
+      WAIT,
+    );
+    expect(within(schedule).getByText("Unfinished")).toBeVisible();
+    expect(ticked(PRIMARY)).toBe(true);
+    expect(
+      within(screen.getByTestId(`tool-import-item-${PLATFORM.key}`)).getByText(
+        "New",
+      ),
+    ).toBeVisible();
+
+    answerRun(
+      RUN_ID,
+      details(runView({ status: ToolImportRunStatus.Completed }), {
+        report: {
+          items: [
+            reportItem(PRIMARY, ToolImportOutcome.Failed, [SCHEDULE_RECORD_ID]),
+          ],
+        } as unknown as JSONObject,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("tool-import-start"));
+
+    const failed: HTMLElement = await screen.findByTestId(
+      `tool-import-report-item-${PRIMARY.key}`,
+      {},
+      { timeout: TOOL_IMPORT_POLL_INTERVAL_MS + WAIT.timeout },
+    );
+    expect(
+      within(failed).getByRole("link", { name: "Primary rota" }),
+    ).toHaveAttribute("href", expect.stringContaining(SCHEDULE_RECORD_ID));
+  }, 40000);
+
+  test("a status page that gets what was added to it since is marked, and says what it gets", async () => {
+    const page: ToolImportPlanItem = planItem(
+      ToolImportResourceKind.StatusPage,
+      "acme",
+      "Acme Status",
+      {
+        existingRecordId: "7d1c1b1e-6f0a-4a53-9d5e-0c8f6f1f2a11",
+        notes: [
+          makeToolImportNote(ToolImportNoteCode.StatusPagePartAdded, {
+            name: "Checkout",
+          }),
+          makeToolImportNote(ToolImportNoteCode.StatusPagePartByHand, {
+            name: "Search",
+          }),
+        ],
+      },
+    );
+    const ready: ToolImportRunView = runView({
+      status: ToolImportRunStatus.ReadyToReview,
+    });
+    server.runs = [ready];
+    answerRun(
+      RUN_ID,
+      details(ready, {
+        plan: { ...PLAN, items: [page] } as unknown as JSONObject,
+      }),
+    );
+
+    await renderPage();
+
+    const shown: HTMLElement = await screen.findByTestId(
+      `tool-import-item-${page.key}`,
+      {},
+      WAIT,
+    );
+    expect(within(shown).getByText("New parts")).toBeVisible();
+    expect(ticked(page)).toBe(true);
+    expect(shown).toHaveTextContent(
+      "Checkout is not on this page yet, so this import adds it.",
+    );
+    expect(shown).toHaveTextContent(
+      "Search is not on this page. Add it in OneUptime if the page should show it.",
+    );
+  });
 
   test("a ticked item that uses something left unticked says so, and Tick them too ticks it", async () => {
     server.runs = [runView({ status: ToolImportRunStatus.ReadyToReview })];

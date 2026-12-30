@@ -49,17 +49,30 @@ describe("OwnedThrough", () => {
     class MonitorLogRow {}
 
     @OwnedThrough("serviceId", FakeService, { includeUnattributed: true })
-    class InsightRow {}
+    class UnattributedRow {}
 
     @OwnedThrough("serviceId", FakeService, {})
     class DefaultRow {}
 
     expect(metadataOf(MonitorLogRow).onlyParentModels).toBe(true);
     expect(metadataOf(MonitorLogRow).includeUnattributed).toBe(false);
-    expect(metadataOf(InsightRow).includeUnattributed).toBe(true);
-    expect(metadataOf(InsightRow).onlyParentModels).toBe(false);
+    expect(metadataOf(UnattributedRow).includeUnattributed).toBe(true);
+    expect(metadataOf(UnattributedRow).onlyParentModels).toBe(false);
     expect(metadataOf(DefaultRow).onlyParentModels).toBe(false);
     expect(metadataOf(DefaultRow).includeUnattributed).toBe(false);
+  });
+
+  test("keeps the column that says which kind the key names", () => {
+    @OwnedThrough("resourceId", [FakeService, FakeHost], {
+      kindColumn: "resourceType",
+    })
+    class InsightRow {}
+
+    expect(metadataOf(InsightRow).kindColumn).toBe("resourceType");
+    expect(metadataOf(InsightRow).parentModels).toEqual([
+      FakeService,
+      FakeHost,
+    ]);
   });
 
   /*
@@ -85,6 +98,19 @@ describe("OwnedThrough", () => {
       FakeHost,
       FakeMonitor,
     ]);
+  });
+
+  // A link between two network devices belongs to both of them.
+  test("records the second column of a row that belongs to two parents alike", () => {
+    @OwnedThrough("fromHostId", FakeHost, { orFkColumn: "toHostId" })
+    class LinkRow {}
+
+    @OwnedThrough("hostId", FakeHost)
+    class HostRow {}
+
+    expect(metadataOf(LinkRow).fkColumn).toBe("fromHostId");
+    expect(metadataOf(LinkRow).orFkColumn).toBe("toHostId");
+    expect(metadataOf(HostRow).orFkColumn).toBeUndefined();
   });
 
   /*

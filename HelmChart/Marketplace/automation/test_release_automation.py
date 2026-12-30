@@ -393,7 +393,7 @@ class AwsCatalogTest(unittest.TestCase):
     def test_the_runbook_shows_the_usage_instructions_the_workflow_sends(self) -> None:
         # Wrapped for reading there, word for word the same.
         runbook: str = (
-            HERE.parents[2] / "packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md"
+            HERE.parents[2] / "Docs/releasing/self-hosted-marketplace.md"
         ).read_text(encoding="utf-8")
         copy: str = runbook.split("**Usage instructions (AWS delivery option):**\n\n```text\n", 1)[1]
         copy = copy.split("\n```", 1)[0]
@@ -405,7 +405,7 @@ class AwsCatalogTest(unittest.TestCase):
         # none. Two of its links redirected then (/docs/... to /docs/en/...), and the support
         # description's last link, the docs, was the listing's Get support button.
         runbook: str = (
-            HERE.parents[2] / "packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md"
+            HERE.parents[2] / "Docs/releasing/self-hosted-marketplace.md"
         ).read_text(encoding="utf-8")
         support: str = runbook.split("**Support description (AWS):**", 1)[1].split("```text\n", 1)[1]
         support = support.split("\n```", 1)[0]
@@ -953,7 +953,11 @@ class AwsCatalogEksAddonTest(unittest.TestCase):
             aws_catalog.load_json(aws_catalog.EKS_ADDON_IMAGES_FILE), aws_catalog.EKS_ADDON_CHART_REPOSITORY
         )
         self.assertEqual(names[0], "kubernetes-agent")
-        self.assertIn("kubernetes-ai-agent", names)
+        # The agent (oneuptime/agent), which runs the log tailer, the cost poller and the AI
+        # agent, has one repository; the chart refuses the removed Node images' names.
+        self.assertIn("agent", names)
+        for removed in ("kubernetes-log-tailer", "kubernetes-cost-agent", "kubernetes-ai-agent"):
+            self.assertNotIn(removed, names)
         self.assertEqual(len(names), len(set(names)))
 
         catalog = FakeCatalog(addon_product())

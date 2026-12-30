@@ -19,7 +19,6 @@ import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
-import Accordion from "../../../UI/Components/Accordion/Accordion";
 import Breadcrumbs from "../../../UI/Components/Breadcrumbs/Breadcrumbs";
 import Button, { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import IconDropdownMenu from "../../../UI/Components/Header/IconDropdown/IconDropdownMenu";
@@ -284,7 +283,7 @@ describe("Header dropdowns and NavBar transitions", () => {
   });
 });
 
-describe("Tabs, Accordion, Page, ViewSwitch, Breadcrumbs, Button, and NewVersionNotice motion", () => {
+describe("Tabs, Page, ViewSwitch, Breadcrumbs, Button, and NewVersionNotice motion", () => {
   test("Tabs omits panel entrance on initial mount and plays ou-animate-panel-in on tab switches", () => {
     const tabs: Array<Tab> = [
       { name: "Overview", children: <div>Overview body</div> },
@@ -320,29 +319,6 @@ describe("Tabs, Accordion, Page, ViewSwitch, Breadcrumbs, Button, and NewVersion
     fireEvent.click(screen.getByRole("tab", { name: "Second" }));
 
     expect(screen.getByRole("tabpanel")).toHaveClass("ou-animate-panel-in");
-  });
-
-  test("Accordion animates its expanded body with ou-animate-panel-in and respects reduced motion on its chevron", () => {
-    render(
-      <Accordion title="Advanced options">
-        <div>Inner details</div>
-      </Accordion>,
-    );
-
-    const toggle: HTMLElement = screen.getByRole("button", {
-      name: "Advanced options",
-    });
-    const chevron: SVGElement | null = toggle.querySelector("svg");
-    expect(chevron?.getAttribute("class") || "").toContain(
-      "motion-reduce:transition-none",
-    );
-
-    fireEvent.click(toggle);
-
-    const contentId: string | null = toggle.getAttribute("aria-controls");
-    expect(document.getElementById(contentId!)).toHaveClass(
-      "ou-animate-panel-in",
-    );
   });
 
   test("Page applies opacity-only ou-animate-fade-in to loaded side-menu content", () => {

@@ -66,17 +66,16 @@ import {
   describeLostQueueJobs,
 } from "../Telemetry/TelemetryIngestLossReason";
 import TelemetryRefusalsUtil, {
-  TELEMETRY_REFUSED_BATCHES,
-  TELEMETRY_REFUSED_LIMIT,
   TELEMETRY_REFUSED_MORE_PROJECTS,
   TELEMETRY_REFUSED_PROJECTS_PATH,
   TelemetryRefusedAllVerdict,
+  TelemetryRefusedBufferVerdict,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
   getTelemetryRefusedProjectPath,
 } from "./TelemetryRefusals";
 import {
   TelemetryIngestRefusals,
-  TelemetryIngestRefusedProject,
+  TelemetryIngestWalRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
 import ClockSkewUtil, {
   CLOCK_SKEW_BEHIND_WORDS,
@@ -153,8 +152,8 @@ import MigrationStepsHealthUtil, {
 import ProcessHealthUtil, {
   PROCESS_EVENT_LOOP_BLOCKED_FIX,
   PROCESS_EVENT_LOOP_BLOCKED_WORDS,
-  PROCESS_HEAP_PRESSURE_WORDS,
   PROCESS_MEMORY_FIX,
+  PROCESS_MEMORY_PRESSURE_WORDS,
   PROCESS_MIXED_VERSIONS_FIXES,
   PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_FIX,
@@ -308,7 +307,6 @@ import DatastoreErrorsUtil, {
 } from "./DatastoreErrors";
 import PostgresFindingsUtil, {
   INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
-  INSTALLATION_HEALTH_POSTGRES_QUERIES,
   InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
   InstallationHealthPostgresVacuumHolders,
@@ -478,7 +476,7 @@ export enum InstallationHealthFindingId {
   ValkeyEvictions = "valkey-evictions",
   ValkeyRejectedConnections = "valkey-rejected-connections",
   ValkeyPersistenceFailed = "valkey-persistence-failed",
-  // The Valkey that holds the queues restarted in the last day (#12773).
+  // Valkey restarted in the last day (#12773).
   ValkeyRestarted = "valkey-restarted",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
@@ -537,6 +535,11 @@ export enum InstallationHealthFindingId {
   // A ClickHouse disk forecast to fill within two weeks (#12799).
   ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
+  /*
+   * Jobs the release before an update kept in Valkey, which no server has
+   * read since (#16933): said for three days after the update.
+   */
+  EarlierReleaseJobsNotRead = "earlier-release-jobs-not-read",
   // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
   BackgroundJobsFailing = "background-jobs-failing",
   /*
@@ -599,17 +602,22 @@ export enum InstallationHealthFindingId {
   // The record of both could not be read, so neither was checked.
   ReceivingUnchecked = "receiving-unchecked",
   /*
-   * Telemetry OneUptime refuses now for the telemetry queue's sake (#12764,
-   * TelemetryRefusals): every project's while the Valkey that holds the
-   * queue is too full; one project's signal while too much of it waits -
-   * "telemetry-refused-project-<project id>-<signal>", one finding a
-   * refused signal - and how many more projects are refused than are named.
+   * Telemetry OneUptime refuses now (#12764, TelemetryRefusals): every
+   * project's while Valkey is too full.
    */
   TelemetryRefusedAll = "telemetry-refused-all",
-  TelemetryRefusedProject = "telemetry-refused-project",
-  TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
   // What the processes that take telemetry refuse could not be read.
   TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
+  /*
+   * Telemetry this release refuses for a reason the Node release never had
+   * (#15526): every project's on the processes whose telemetry buffer on
+   * disk is nearly full; a project holding most of a half-full buffer -
+   * "telemetry-refused-buffer-project-<project id>", one finding a project -
+   * and how many more are refused than are named.
+   */
+  TelemetryRefusedBuffer = "telemetry-refused-buffer",
+  TelemetryRefusedBufferProject = "telemetry-refused-buffer-project",
+  TelemetryRefusedBufferMoreProjects = "telemetry-refused-buffer-more-projects",
   /*
    * The clock of the app that checked and a datastore's, apart by more than
    * CLOCK_SKEW_WARN_MS (#12781, ClockSkew): the pair furthest apart.
@@ -770,6 +778,11 @@ export enum InstallationHealthFindingId {
    * balancer, cert-manager.
    */
   TlsServedCertificate = "tls-served-certificate",
+  /*
+   * Custom domains whose certificates do not renew for a cause on this
+   * server (#13225): counted, never named, as a domain is its project's.
+   */
+  CustomDomainCertificatesNotRenewed = "custom-domain-certificates-not-renewed",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   /*
@@ -875,6 +888,12 @@ export enum InstallationHealthCheck {
   CustomChannels = "custom-channels",
   // How every project's on-call pages went in the last hour (#12948): listed only when read.
   NotificationDelivery = "notification-delivery",
+  /*
+   * The Slack and Microsoft Teams apps the server runs with (#12944): each
+   * one's problems. A server that keeps no server setup checklist of its
+   * own reads them on their own; this one reads them with the checklist.
+   */
+  WorkspaceApps = "workspace-apps",
   Version = "version",
   ServerSetup = "server-setup",
 }
@@ -940,6 +959,7 @@ export const INSTALLATION_HEALTH_CHECK_TITLES: Readonly<
   [InstallationHealthCheck.NotificationDelivery]: translationKey(
     "Notification delivery",
   ),
+  [InstallationHealthCheck.WorkspaceApps]: WORKSPACE_APPS_TITLE,
   [InstallationHealthCheck.Version]: translationKey("Version"),
   [InstallationHealthCheck.ServerSetup]: translationKey("Server setup"),
 };
@@ -1128,7 +1148,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 };
 
 // Where each check is looked into, for its finding when it could not run (#12759).
-const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
+export const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
   Partial<Record<InstallationHealthCheck, string>>
 > = {
   [InstallationHealthCheck.ValkeyHealth]: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
@@ -1302,6 +1322,12 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES: InstallationHealth
 export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS: string =
   translationKey(
     "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+  );
+
+// Refused inserts whose rows OneUptime keeps until ClickHouse takes them. Only the Rust server keeps them.
+export const INSTALLATION_HEALTH_CLICKHOUSE_INSERTS_KEPT_WORDS: string =
+  translationKey(
+    "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. OneUptime has kept that telemetry since {{since}}, and saves it once ClickHouse takes it.",
   );
 
 // The files ClickHouse holds for its shards ("{{files}}").
@@ -1511,7 +1537,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("ClickHouse"),
     guide: ONEUPTIME_HEALTH_GUIDES.clickhouse,
     words: translationKey(
-      "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved.",
+      "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved. Checks, incidents and paging go on without it.",
     ),
     fix: translationKey(
       "Check that ClickHouse is running, and read its log for the reason.",
@@ -1521,7 +1547,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
-      "Valkey does not answer, so background jobs and live updates stop.",
+      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
     ),
     fix: translationKey(
       "Check that Valkey is running, and read its log for the reason.",
@@ -1531,10 +1557,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Queue Valkey"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
-      "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
+      "Queue Valkey does not answer. OneUptime keeps its background jobs in PostgreSQL now, so nothing waits for it.",
     ),
     fix: translationKey(
-      "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
+      "Take VALKEY_QUEUE_HOST and the other VALKEY_QUEUE settings out of your configuration: OneUptime does not read them any more.",
     ),
   },
   // A datastore's version (#12893): DatastoreVersionHealth has the words.
@@ -1568,27 +1594,25 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey eviction policy"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictionPolicy,
     words: translationKey(
-      "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
+      "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so when its memory fills it silently evicts OneUptime's locks, counts and caches.",
     ),
     fix: translationKey(
-      "Set maxmemory-policy noeviction in your Valkey configuration so background jobs and locks are never evicted.",
+      "Set maxmemory-policy noeviction in your Valkey configuration so locks and counts are never evicted.",
     ),
   },
   [InstallationHealthFindingId.ValkeyMemory]: {
     title: translationKey("Valkey memory"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyMemory,
     words: translationKey(
-      "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
+      "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and nobody can sign in.",
     ),
-    fix: translationKey(
-      "Raise Valkey maxmemory, or isolate background queues onto a dedicated VALKEY_QUEUE_HOST instance.",
-    ),
+    fix: translationKey("Give Valkey more memory: raise its maxmemory."),
   },
   [InstallationHealthFindingId.ValkeyEvictions]: {
     title: translationKey("Valkey key evictions"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictions,
     words: translationKey(
-      "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
+      "{{instance}} has evicted {{count}} keys, dropping rate-limit counters, distributed locks or cached data.",
     ),
     fix: translationKey(
       "Set maxmemory-policy noeviction and raise Valkey maxmemory so keys are never evicted.",
@@ -1615,32 +1639,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
   },
   /*
-   * The Valkey that holds the queues restarted, and came back empty
-   * (ValkeyRestart, #12773); INSTALLATION_HEALTH_VALKEY_RESTARTED says it
-   * kept them. Never that the schedules stopped: they come back by
-   * themselves.
+   * Valkey restarted, and came back empty (ValkeyRestart, #12773). The
+   * background jobs are in PostgreSQL, so none of them is lost with it.
+   * INSTALLATION_HEALTH_VALKEY_RESTARTED says it kept what it held.
    */
   [InstallationHealthFindingId.ValkeyRestarted]: {
     title: translationKey("Valkey restarted"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyRestarted,
     words: translationKey(
-      "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
+      "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
     ),
     fix: translationKey(
-      "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+      "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
     ),
-    fixOn: {
-      [ServerInstallKind.DockerCompose]: translationKey(
-        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs -- valkey) for why it restarted.",
-      ),
-      [ServerInstallKind.Kubernetes]: translationKey(
-        "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
-      ),
-      // The quickstart's Valkey reads VALKEY_APPEND_ONLY too, and keeps its file in the valkey volume (#13059).
-      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (docker compose -f compose.quickstart.yml logs valkey) for why it restarted.",
-      ),
-    },
   },
   [InstallationHealthFindingId.PostgresConnections]: {
     title: translationKey("PostgreSQL connections"),
@@ -1707,7 +1718,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("PostgreSQL connection pool"),
     guide: ONEUPTIME_HEALTH_GUIDES.postgresConnectionPool,
     words: translationKey(
-      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and a new query waited up to {{waited}} for one.",
     ),
     fix: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.both,
     fixOn: INSTALLATION_HEALTH_POSTGRES_POOL_FIX.byInstallKind,
@@ -1987,6 +1998,27 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
     ),
   },
+  [InstallationHealthFindingId.EarlierReleaseJobsNotRead]: {
+    title: translationKey("Jobs queued before the update"),
+    guide: INSTALLATION_HEALTH_GUIDES.upgrading,
+    words: translationKey(
+      "OneUptime was updated on {{time}} from a release that kept its queued jobs in Valkey, and this release has not read them. Workflow runs, telemetry and messages that were still queued then are missing. What was left to do for new incidents, alerts, episodes and maintenance events, such as paging, it does by itself.",
+    ),
+    fix: translationKey(
+      "If no jobs were queued when you updated, nothing is missing, and this goes away three days after the update. Otherwise, if that Valkey still runs, set VALKEY_HOST to it and start OneUptime again: it goes on with the workflow runs and telemetry it finds there.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "If npm run update said that OneUptime had no queued jobs left to do, nothing is missing, and this goes away three days after the update. Otherwise, if that Valkey still runs or config.env has VALKEY_APPEND_ONLY=yes, add ha to COMPOSE_PROFILES and set VALKEY_HOST=valkey in config.env, then run npm start: OneUptime goes on with the workflow runs and telemetry it finds there.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "If no jobs were queued when you ran helm upgrade, nothing is missing, and this goes away three days after the update. Otherwise they were in the queue Valkey, which this release does not use, or in a Valkey that has restarted since: run again the workflows that did not finish then.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set VALKEY_HOST=valkey in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d valkey app: while the Valkey of the release before still runs, OneUptime goes on with the workflow runs and telemetry it finds there. You can take the setting out again afterwards. If no jobs were queued when you updated, nothing is missing, and this goes away three days after the update.",
+      ),
+    },
+  },
   /*
    * A queue whose jobs keep failing (#12932). These are the words for one
    * queue; those for several are QueueJobFailuresHealth's.
@@ -2161,7 +2193,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   [InstallationHealthFindingId.ProcessHeapPressure]: {
     title: translationKey("Process memory"),
     guide: INSTALLATION_HEALTH_GUIDES.processes,
-    words: PROCESS_HEAP_PRESSURE_WORDS,
+    words: PROCESS_MEMORY_PRESSURE_WORDS,
     fix: PROCESS_MEMORY_FIX,
   },
   [InstallationHealthFindingId.ProcessEventLoopBlocked]: {
@@ -2262,40 +2294,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
     ),
     fix: translationKey(
-      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
-    ),
-    // The quickstart's app works the queues itself: it runs no workers (#13059).
-    fixOn: {
-      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. Then find why the queue holds so much: the app, which works the queues, being behind, or ClickHouse refusing what it stores.",
-      ),
-    },
-  },
-  // One a refused project's signal, naming the project and the signal.
-  [InstallationHealthFindingId.TelemetryRefusedProject]: {
-    title: translationKey("A project's telemetry refused"),
-    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
-    words: translationKey(
-      "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
-    ),
-    fix: translationKey(
-      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
+      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes, or the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
     ),
     fixOn: {
       [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the app, which works the queues, is behind: give its server more CPU and memory. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+        "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
       ),
     },
-  },
-  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
-    title: translationKey("A project's telemetry refused"),
-    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
-    words: translationKey(
-      "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
-    ),
-    fix: translationKey(
-      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
-    ),
   },
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
     title: translationKey("Telemetry refusals"),
@@ -2305,6 +2310,47 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fix: translationKey(
       "Read the app's log for the AdminHealth error, then check again.",
+    ),
+  },
+  /*
+   * Every project's refused on the hosts whose processes' telemetry buffer
+   * on disk is nearly full (#15526): how full the fullest is, the share it
+   * refuses from and the share under which it takes telemetry again.
+   */
+  [InstallationHealthFindingId.TelemetryRefusedBuffer]: {
+    title: translationKey("Telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is refusing every project's logs, traces, metrics and other telemetry on {{hosts}}: the buffer on disk there, where telemetry waits to be stored in ClickHouse, is {{percent}}% full, and OneUptime refuses telemetry from {{limit}}% until it is under {{release}}% again. Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+    ),
+    fix: translationKey(
+      "Find why ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health. To let the buffer hold more meanwhile, raise TELEMETRY_FANIN_MAX_PENDING_BYTES in config.env on Docker Compose, or app.telemetryFanInMaxPendingBytes on Kubernetes.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Find why ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health. To let the buffer hold more meanwhile, raise TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
+    },
+  },
+  // One a project holding most of a half-full buffer, naming its share.
+  [InstallationHealthFindingId.TelemetryRefusedBufferProject]: {
+    title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is refusing telemetry from {{project}}: it holds {{share}}% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds {{limit}}% of it or more. Its senders are told to retry later, and every other project is taken as before.",
+    ),
+    fix: translationKey(
+      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. The buffer fills while ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running under Mutations and merges, on the ClickHouse page of OneUptime Health.",
+    ),
+  },
+  [InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects]: {
+    title: translationKey("A project's telemetry refused"),
+    guide: ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull,
+    words: translationKey(
+      "OneUptime is also refusing telemetry from {{projects}}, each because it holds most of the telemetry waiting in a buffer on disk to be stored in ClickHouse.",
+    ),
+    fix: translationKey(
+      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
     ),
   },
   // Its words say the app's clock is ahead; CLOCK_SKEW_BEHIND_WORDS, behind.
@@ -2433,8 +2479,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}",
     ),
     fix: translationKey(
-      "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+      "Synthetic checks run in the oneuptime/browser-runner container beside the probe: start it, set PROBE_BROWSER_RUNNER_URL on the probe to its address, and read its log if it does not answer. A probe older than 18.8 runs the browsers itself and needs at least 512 MiB of /dev/shm.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Synthetic checks run in the browser-runner container, which npm start starts beside probe-1. Run npm start, and read its log with npm run logs -- browser-runner. A probe you run yourself needs a browser-runner container of its own, at the address in its PROBE_BROWSER_RUNNER_URL.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Synthetic checks run in the browser-runner container of the probe's pod. Keep browserRunner.enabled true under the probe in the Helm values, and read its log with kubectl logs <pod> -c browser-runner. A probe you run yourself needs a browser-runner container of its own, at the address in its PROBE_BROWSER_RUNNER_URL.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Synthetic checks run in the browser-runner container, which compose.quickstart.yml starts beside the probe. If your copy of the file has none, download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml up -d. Read its log with docker compose -f compose.quickstart.yml logs browser-runner.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ProbeReplicaDegraded]: {
     title: translationKey("Probe replica health"),
@@ -3063,6 +3120,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
     ),
   },
+  [InstallationHealthFindingId.CustomDomainCertificatesNotRenewed]: {
+    title: translationKey("Custom domain certificates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.customDomainCertificates,
+    words: translationKey(
+      "OneUptime cannot renew the certificates of {{customDomains}}, for a cause on this server. From {{expiresAt}} on, browsers refuse the first of them.",
+    ),
+    fix: translationKey(
+      "Open port 80 of this server to the internet and have it reach OneUptime, so Let's Encrypt can check the custom domains. Look for CoreSSL in the app or worker logs for each attempt.",
+    ),
+  },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
     title: translationKey("Enterprise license"),
     guide: ONEUPTIME_HEALTH_GUIDES.enterpriseLicense,
@@ -3195,7 +3262,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
     ),
     fix: translationKey(
-      "Sign in to the OneUptime app as a master admin, or give a number to text under Outage Notifications on the Emails page in the Admin Dashboard, under Settings. Send Test there says what each way did.",
+      "Sign in to the OneUptime app as a master admin, or, on the Outage Notifications page, give a number to text or add a destination under Alert Destinations. Send Test there says what each way did.",
     ),
   },
   [InstallationHealthFindingId.UpdateAvailable]: {
@@ -3753,7 +3820,7 @@ export const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS: Readonly<
 };
 
 // An issuer that does not name itself, as a TLS finding names it.
-const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
+export const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
 
 /*
  * HOST's TLS fix by what its last order failed on (#12969), each naming the
@@ -3794,8 +3861,17 @@ export const INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE: Readonly<
   ),
 };
 
+// How many custom domains, in the reader's language.
+export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: Readonly<{
+  one: string;
+  other: string;
+}> = {
+  one: translationKey("{{count}} custom domain"),
+  other: translationKey("{{count}} custom domains"),
+};
+
 // How much of an order's reason a TLS finding shows.
-const TLS_REASON_LENGTH: number = 400;
+export const TLS_REASON_LENGTH: number = 400;
 
 // Variant wording for an Enterprise license currently in its grace period.
 export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
@@ -4398,8 +4474,7 @@ export interface InstallationHealthFacts {
    */
   queueWaits?: Array<QueueWaitReading> | null | undefined;
   /*
-   * How long a telemetry batch's body waits in Valkey for its job
-   * (TELEMETRY_BODY_TTL_SECONDS, readTelemetryBodyLifetimeSeconds): a
+   * How long a telemetry batch's body waits in Valkey for its job: a
    * Telemetry queue whose oldest batch waited longer is losing telemetry,
    * and its finding says so (#12768). Left out:
    * TELEMETRY_BODY_LIFETIME_SECONDS.
@@ -4690,6 +4765,11 @@ export interface InstallationHealthAnswer {
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
   /*
+   * The server runs without Valkey (its answer's `valkey.configured` is
+   * false) and keeps its cache itself: no check of a Valkey is listed.
+   */
+  isWithoutValkey?: boolean | undefined;
+  /*
    * The scheduled doctor's last report from the host and from the cluster
    * (#12820), for the card's line above what each saw: when it came, how
    * often it is due, and whether reports stopped. Left out where no doctor
@@ -4702,6 +4782,13 @@ export interface InstallationHealthAnswer {
    * are. Null when it could not be read; left out by an older server.
    */
   areScheduledBackupsOn?: boolean | null | undefined;
+  /*
+   * What only the Valkey of the release before this server may still hold,
+   * "values" and "queues" (#18704): `npm run update` and `npm start` turn it
+   * off once that is nothing. Null when it could not be read; left out by an
+   * older server.
+   */
+  leftInValkey?: Array<string> | null | undefined;
   /*
    * A proof this installation answers at its custom-domain-readiness
    * address (CustomDomainServerReadiness): `npm run doctor` asks HOST for
@@ -5096,8 +5183,6 @@ export default class InstallationHealthUtil {
         InstallationHealthPingedDatastore.Clickhouse,
       [InstallationHealthCheck.Valkey]:
         InstallationHealthPingedDatastore.Valkey,
-      [InstallationHealthCheck.QueueValkey]:
-        InstallationHealthPingedDatastore.QueueValkey,
     };
     const error: InstallationHealthDatastoreError | undefined = (
       facts.datastoreErrors || []
@@ -5137,9 +5222,12 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * Queries waited for a connection of OneUptime's pool as the check began
-   * and as it ended, while PostgreSQL answers (#12767): worth a look, at
-   * what holds them. A pool full while the ping waits is PostgreSQL's own
+   * OneUptime's pool was full as the check began and as it ended, while
+   * PostgreSQL answers (#12767): worth a look, at what holds its
+   * connections. Said with how long a new query, the check's own, waited for
+   * one, in whole seconds as long as it may have been ("up to"): Node said
+   * how many queries waited, which the server's pool does not count (#15684).
+   * A pool full while the ping waits past its deadline is PostgreSQL's own
    * finding (datastoreErrorFinding).
    */
   private static postgresPoolFinding(
@@ -5161,9 +5249,9 @@ export default class InstallationHealthUtil {
         ),
       },
       plurals: {
-        waiting: {
-          count: pool.waiting,
-          ...INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        waited: {
+          count: Math.max(1, Math.ceil(Math.max(0, pool.waitedInMs) / 1000)),
+          ...INSTALLATION_HEALTH_SECONDS,
         },
       },
       adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.postgres,
@@ -5538,125 +5626,45 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * A Valkey restarted in the last day (ValkeyRestart, #12773): when, and
+   * Valkey restarted in the last day (ValkeyRestart, #12773): when, and
    * whether it kept what it held. Worth a look either way: a restart no
    * one made has a reason, such as running out of memory.
-   *
-   * Each Valkey under its own id (#13097): valkey-restarted for the main
-   * one, and valkey-restarted-queue for a queue Valkey of its own. The one
-   * that holds the queues says whether the jobs queued in it were kept.
-   * With a queue Valkey of its own, the main one holds no queued job: it
-   * says what it lost instead - push notifications whose delivery is not
-   * checked yet, locks, counts and caches - and to read its log, with no
-   * append-only advice, which keeps queued jobs.
    */
   private static valkeyRestartFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
-    const isSeparate: boolean = Boolean(facts.isQueueValkeySeparate);
-    const findings: Array<InstallationHealthFinding> = [];
-
-    const main: InstallationHealthFinding | null =
-      InstallationHealthUtil.valkeyRestartFinding({
-        facts: facts,
-        snapshot: facts.valkeyHealth,
-        id: InstallationHealthFindingId.ValkeyRestarted,
-        instance: "Valkey",
-        holds: isSeparate ? "cache" : "queues",
-      });
-
-    if (main) {
-      findings.push(main);
-    }
-
-    if (isSeparate) {
-      const queue: InstallationHealthFinding | null =
-        InstallationHealthUtil.valkeyRestartFinding({
-          facts: facts,
-          snapshot: facts.queueValkeyHealth,
-          id: `${InstallationHealthFindingId.ValkeyRestarted}-queue`,
-          instance: "Queue Valkey",
-          holds: "queues-of-its-own",
-        });
-
-      if (queue) {
-        findings.push(queue);
-      }
-    }
-
-    return findings;
-  }
-
-  /*
-   * One Valkey's restart, in the words of what it holds: the queues
-   * ("queues"), the queues on a Valkey of their own ("queues-of-its-own",
-   * whose append-only file is its own configuration's, not
-   * VALKEY_APPEND_ONLY's), or no queued job ("cache"). Null when it did not
-   * restart in the last day, or that cannot be told.
-   */
-  private static valkeyRestartFinding(data: {
-    facts: InstallationHealthFacts;
-    snapshot: InstallationHealthValkeySnapshot | null | undefined;
-    id: string;
-    instance: string;
-    holds: "queues" | "queues-of-its-own" | "cache";
-  }): InstallationHealthFinding | null {
-    const snapshot: InstallationHealthValkeySnapshot | null | undefined =
-      data.snapshot;
     const restart: ValkeyRestart | null = ValkeyRestartUtil.getRestart({
-      uptimeInSeconds: snapshot?.uptimeInSeconds,
-      isAofEnabled: snapshot?.isAofEnabled,
-      history: data.facts.receivingHistory,
-      holdsQueues: data.holds !== "cache",
+      uptimeInSeconds: facts.valkeyHealth?.uptimeInSeconds,
+      isAofEnabled: facts.valkeyHealth?.isAofEnabled,
+      history: facts.receivingHistory,
     });
 
     if (!restart) {
-      return null;
+      return [];
     }
 
+    const id: InstallationHealthFindingId =
+      InstallationHealthFindingId.ValkeyRestarted;
     const words: { title: string; words: string; fix: string } =
-      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted];
-    let sentence: string = words.words;
-    let fix: string = INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix;
+      INSTALLATION_HEALTH_WORDS[id];
 
-    if (data.holds === "cache") {
-      sentence = restart.isKept
-        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept
-        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cache;
-      fix = restart.isKept
-        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
-        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix;
-    } else if (restart.isKept) {
-      sentence = INSTALLATION_HEALTH_VALKEY_RESTARTED.kept;
-    } else if (snapshot?.isAofEnabled) {
-      fix = INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix;
-    } else if (data.holds === "queues-of-its-own") {
-      fix = getInstallKindWords({
-        installKind: data.facts.installKind,
-        both: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFix,
-        byInstallKind: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn,
-      });
-    } else {
-      fix = InstallationHealthUtil.getFix(
-        InstallationHealthFindingId.ValkeyRestarted,
-        data.facts.installKind,
-      );
-    }
-
-    return InstallationHealthUtil.finding({
-      id: data.id,
-      level: InstallationHealthLevel.Warn,
-      title: words.title,
-      words: sentence,
-      fix: fix,
-      values: { instance: data.instance },
-      times: { restartedAt: restart.restartedAt.toISOString() },
-      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
-      guidePath: InstallationHealthUtil.getGuide(
-        data.id,
-        data.facts.installKind,
-      ),
-    });
+    return [
+      InstallationHealthUtil.finding({
+        id: id,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.kept
+          : words.words,
+        fix: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
+          : words.fix,
+        values: { instance: "Valkey" },
+        times: { restartedAt: restart.restartedAt.toISOString() },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        guidePath: InstallationHealthUtil.getGuide(id, facts.installKind),
+      }),
+    ];
   }
 
   /*
@@ -6421,7 +6429,7 @@ export default class InstallationHealthUtil {
           affected.devShmFreeBytes < 128 * 1024 * 1024
             ? `/dev/shm has only ${InstallationHealthUtil.formatBytes(affected.devShmFreeBytes)} free.`
             : "Playwright Chromium browser runtime is not ready.");
-        const words: { title: string; words: string; fix: string } =
+        const words: { title: string; words: string } =
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.ProbePlaywrightUnavailable
           ];
@@ -6432,7 +6440,10 @@ export default class InstallationHealthUtil {
             level: InstallationHealthLevel.Warn,
             title: words.title,
             words: words.words,
-            fix: words.fix,
+            fix: InstallationHealthUtil.getFix(
+              InstallationHealthFindingId.ProbePlaywrightUnavailable,
+              facts.installKind,
+            ),
             values: {
               probe: probeName,
               reason: reason,
@@ -9625,16 +9636,16 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * The telemetry OneUptime refuses now for the telemetry queue's sake
-   * (#12764). Every project's, while the Valkey that holds the queue is at
-   * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory or above:
-   * something to fix, from what the processes that take telemetry say or
-   * from Health's own reading of that Valkey. Then each refused project's
-   * signal, worth a look, naming the project, the signal, about how many of
-   * its batches wait and the limit - one finding however many processes
-   * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
-   * most waiting, and one more counting the rest. What the processes say
-   * that could not be read is said, never "nothing refused".
+   * The telemetry OneUptime refuses now (#12764). Every project's, while
+   * Valkey is at TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory
+   * or above: something to fix, from what the processes that take telemetry
+   * say or from Health's own reading of that Valkey. This release's own
+   * (#15526): every project's on the hosts whose processes' buffer on disk
+   * is nearly full, something to fix; each project holding most of a
+   * half-full buffer, worth a look, the largest share first, for the
+   * TELEMETRY_REFUSED_LISTED_PROJECTS with the most, and one more counting
+   * the rest. What the processes say that could not be read is said, never
+   * "nothing refused".
    */
   public static telemetryRefusedFindings(
     facts: InstallationHealthFacts,
@@ -9691,50 +9702,62 @@ export default class InstallationHealthUtil {
       return findings;
     }
 
-    const projects: {
-      listed: Array<TelemetryIngestRefusedProject>;
+    const buffer: TelemetryRefusedBufferVerdict | null =
+      TelemetryRefusalsUtil.getRefusingAllForBuffer(refusals);
+
+    if (buffer) {
+      findings.push(
+        InstallationHealthUtil.ofCatalogue({
+          id: InstallationHealthFindingId.TelemetryRefusedBuffer,
+          level: InstallationHealthLevel.Fix,
+          values: {
+            hosts: buffer.hosts,
+            percent: String(buffer.percent),
+            limit: String(buffer.limitPercent),
+            release: String(buffer.releasePercent),
+          },
+          adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
+          // The standalone quickstart's own fix (#13059).
+          installKind: facts.installKind,
+        }),
+      );
+    }
+
+    const bufferProjects: {
+      listed: Array<TelemetryIngestWalRefusedProject>;
       moreProjects: number;
-    } = TelemetryRefusalsUtil.getListedProjects(refusals);
-    const projectWords: { title: string; words: string; fix: string } =
+    } = TelemetryRefusalsUtil.getListedBufferProjects(refusals);
+    const bufferProjectWords: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[
-        InstallationHealthFindingId.TelemetryRefusedProject
+        InstallationHealthFindingId.TelemetryRefusedBufferProject
       ];
 
-    for (const project of projects.listed) {
+    for (const project of bufferProjects.listed) {
       findings.push(
         InstallationHealthUtil.finding({
-          id: `${InstallationHealthFindingId.TelemetryRefusedProject}-${project.projectId}-${project.signal}`,
+          id: `${InstallationHealthFindingId.TelemetryRefusedBufferProject}-${project.projectId}`,
           level: InstallationHealthLevel.Warn,
-          title: projectWords.title,
-          words: projectWords.words,
-          fix: InstallationHealthUtil.getFix(
-            InstallationHealthFindingId.TelemetryRefusedProject,
-            facts.installKind,
-          ),
-          values: { project: project.projectName || project.projectId },
-          plurals: {
-            batches: {
-              count: project.estimatedQueuedBatches,
-              ...TELEMETRY_REFUSED_BATCHES[project.signal],
-            },
-            limit: {
-              count: project.projectQueueLimit,
-              ...TELEMETRY_REFUSED_LIMIT,
-            },
+          title: bufferProjectWords.title,
+          words: bufferProjectWords.words,
+          fix: bufferProjectWords.fix,
+          values: {
+            project: project.projectName || project.projectId,
+            share: String(project.sharePercent),
+            limit: String(project.shareLimitPercent),
           },
           adminPath: getTelemetryRefusedProjectPath(project.projectId),
         }),
       );
     }
 
-    if (projects.moreProjects > 0) {
+    if (bufferProjects.moreProjects > 0) {
       findings.push(
         InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.TelemetryRefusedMoreProjects,
+          id: InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects,
           level: InstallationHealthLevel.Warn,
           plurals: {
             projects: {
-              count: projects.moreProjects,
+              count: bufferProjects.moreProjects,
               ...TELEMETRY_REFUSED_MORE_PROJECTS,
             },
           },
@@ -10168,7 +10191,7 @@ export default class InstallationHealthUtil {
    * them did, since a probe's requests reach more than one. On 27 November
    * 2026 every replica did for twelve hours, and nothing here said so. A
    * replica that has stopped is not one: the master admins hear when the
-   * episode is over (ServerAlerts).
+   * episode is over (server_alert_subjects in Rust).
    */
   public static probeWorkFindings(
     facts: InstallationHealthFacts,
@@ -10437,7 +10460,7 @@ export default class InstallationHealthUtil {
             InstallationHealthUtil.ofCatalogue({
               id: InstallationHealthFindingId.OutageNotificationsReachNobody,
               level: InstallationHealthLevel.Warn,
-              adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+              adminPath: SERVER_SETUP_ADMIN_PATHS.outageNotifications,
             }),
           );
         }
@@ -11046,6 +11069,9 @@ export default class InstallationHealthUtil {
         : {}),
       ...(HostChecksUtil.readLines(value["hostChecks"]).length > 0
         ? { hostChecks: HostChecksUtil.readLines(value["hostChecks"]) }
+        : {}),
+      ...(isObject(value["valkey"]) && value["valkey"]["configured"] === false
+        ? { isWithoutValkey: true }
         : {}),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",

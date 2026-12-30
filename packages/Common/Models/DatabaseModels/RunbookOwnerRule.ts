@@ -6,8 +6,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,15 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -58,9 +47,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/runbook-owner-rule"))
-@Entity({
-  name: "RunbookOwnerRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -101,18 +87,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -133,18 +107,12 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -170,18 +138,12 @@ export default class RunbookOwnerRule extends RuleBaseModel {
       Permission.EditRunbookOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this runbook owner rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -213,11 +175,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this runbook owner rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -242,7 +199,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
       Permission.EditRunbookOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -250,11 +206,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -289,11 +240,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyOwners?: boolean = undefined;
 
   // Match Criteria
@@ -326,24 +272,7 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Runbook Labels",
     description:
-      "Only trigger for runbooks that have at least one of these labels. Leave empty to match regardless of labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookOwnerRuleRunbookLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookOwnerRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for runbooks that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookLabels?: Array<Label> = undefined;
 
@@ -374,12 +303,7 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Runbook Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the runbook name. Leave empty to match any name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regex (case-insensitive) matched against the runbook name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookNamePattern?: string = undefined;
 
@@ -410,12 +334,7 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Runbook Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the runbook description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regex (case-insensitive) matched against the runbook description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookDescriptionPattern?: string = undefined;
 
@@ -451,23 +370,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     description:
       "Users to add as owners on the runbook when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookOwnerRuleOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -500,23 +402,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     description:
       "Teams to add as owners on the runbook when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookOwnerRuleOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -545,17 +430,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -581,11 +455,6 @@ export default class RunbookOwnerRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

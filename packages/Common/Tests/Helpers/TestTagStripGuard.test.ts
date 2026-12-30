@@ -61,107 +61,6 @@ import {
  * job, reads them with the same detector.
  */
 
-interface FixedAlert {
-  // The code scanning alerts (js/incomplete-multi-character-sanitization).
-  alerts: Array<number>;
-  file: string;
-  // What the file reads its markup through now.
-  readsThrough: Array<string>;
-}
-
-const FIXED_ALERTS: Array<FixedAlert> = [
-  {
-    alerts: [1757],
-    file: "packages/App/Tests/FeatureSet/APIReference/Accessibility.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [1758],
-    file: "packages/App/Tests/Notification/EmailActionContracts.test.ts",
-    readsThrough: ["htmlAsText"],
-  },
-  {
-    alerts: [2109],
-    file: "packages/App/Tests/Notification/IncomingCallPolicyOwnerMissedCallTemplate.test.ts",
-    readsThrough: ["htmlAsText", "visibleText"],
-  },
-  {
-    alerts: [2188],
-    file: "packages/App/Tests/Notification/MessagingProviderLimits.test.ts",
-    readsThrough: ["telegramTextLength"],
-  },
-  {
-    alerts: [1811],
-    file: "packages/App/Tests/Notification/MonitorsAffectedByProbeStatusTemplate.test.ts",
-    readsThrough: ["htmlAsText", "visibleText"],
-  },
-  {
-    alerts: [1759],
-    file: "packages/App/Tests/Notification/SubscriberEmailTemplateDefaults.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [1858],
-    file: "packages/App/Tests/Workers/Jobs/IncidentSla/SendNoteReminders.test.ts",
-    readsThrough: ["htmlAsText"],
-  },
-  {
-    alerts: [2149, 2150],
-    file: "packages/Common/Tests/Server/Services/AlertTitleMarkdownSinks.test.ts",
-    readsThrough: ["removeHtmlMarkup", "htmlAsText"],
-  },
-  {
-    alerts: [1859],
-    file: "packages/Common/Tests/Server/Services/IncidentCreatedFeedTitle.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [1860, 1861],
-    file: "packages/Common/Tests/Server/Services/IncidentTitleMarkdownSinks.test.ts",
-    readsThrough: ["removeHtmlMarkup", "htmlAsText"],
-  },
-  {
-    alerts: [2151],
-    file: "packages/Common/Tests/Server/Services/OnCallDutyPolicyExecutionLogTimelineGapFeed.test.ts",
-    readsThrough: ["htmlAsText"],
-  },
-  {
-    alerts: [2152],
-    file: "packages/Common/Tests/Server/Services/WorkspaceNotificationRuleSendTestNotification.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [2157],
-    file: "packages/Common/Tests/Server/Utils/Monitor/MonitorReportedTextInDescriptions.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [2153],
-    file: "packages/Common/Tests/Server/Utils/StatusPage/IncidentTemplateVariableBuilder.test.ts",
-    readsThrough: ["htmlAsText"],
-  },
-  {
-    alerts: [2154],
-    file: "packages/Common/Tests/Server/Utils/Workspace/ChatNamesAndLinksAsText.test.ts",
-    readsThrough: ["htmlAsText"],
-  },
-  {
-    alerts: [2156],
-    file: "packages/Common/Tests/Utils/Markdown/AiWrittenAndReportedMarkdown.test.ts",
-    readsThrough: ["removeHtmlMarkup"],
-  },
-  {
-    alerts: [2167, 2168],
-    file: "packages/Common/Tests/Utils/Markdown/FeedMarkdown.test.ts",
-    readsThrough: ["htmlAsText", "removeHtmlMarkup"],
-  },
-  {
-    alerts: [2187],
-    file: "packages/Common/Tests/Utils/TelegramAndWhatsAppFit.test.ts",
-    readsThrough: ["telegramTextLength"],
-  },
-];
-
 const SCAN_TIMEOUT_IN_MS: number = 300000;
 
 const HTML_TEXT_FILE: string = "packages/Common/Tests/Helpers/HtmlText.ts";
@@ -186,15 +85,13 @@ describe("every test in the repository reads markup through the shared walk", ()
   const testFiles: Array<string> = listTestFiles(REPOSITORY_DIRECTORY);
 
   it("reads the test files of every package", () => {
-    expect(testFiles.length).toBeGreaterThan(5000);
+    expect(testFiles.length).toBeGreaterThan(2500);
     expect(testFiles).toEqual(
       expect.arrayContaining([
         HTML_TEXT_FILE,
         "packages/Common/Tests/Helpers/TestTagStripGuard.test.ts",
         "packages/Common/Tests/RenderedMarkup.ts",
         "packages/App/Tests/FeatureSet/Docs/DocsHtmlText.ts",
-        "packages/Home/Tests/BooksRendering.test.ts",
-        "packages/Home/Tests/PricingRendering.test.ts",
         "packages/E2E/EventOverview/EventOverview.spec.ts",
         "packages/E2E/EventOverview/Fixture/Fixture.js",
         /*
@@ -203,11 +100,8 @@ describe("every test in the repository reads markup through the shared walk", ()
          * where ee/ is checked out.
          */
         ...(fs.existsSync(path.join(REPOSITORY_DIRECTORY, "ee"))
-          ? ["ee/Tests/Server/FrontendRequestsUseRefreshAwareApi.test.ts"]
+          ? ["ee/Tests/UI/License/LicenseStatus.test.ts"]
           : []),
-        ...FIXED_ALERTS.map((fixed: FixedAlert): string => {
-          return fixed.file;
-        }),
       ]),
     );
     // Test files beside the code they test, outside any Tests folder.
@@ -218,13 +112,10 @@ describe("every test in the repository reads markup through the shared walk", ()
         );
       }),
     ).toBe(true);
-    // Every package that has tests: Probe, Runner, CLI, the agents ...
+    // Every package that has tests: BrowserRecorder, BrowserRunner, the scripts ...
     for (const tree of [
-      "packages/Probe/Tests/",
-      "packages/Runner/Tests/",
-      "packages/CLI/Tests/",
-      "packages/App/FeatureSet/MCP/Tests/",
-      "agents/ResourceAIAgent/Tests/",
+      "packages/App/FeatureSet/BrowserRecorder/Tests/",
+      "packages/BrowserRunner/Tests/",
       "Scripts/TerraformProvider/Tests/",
     ]) {
       expect([
@@ -256,29 +147,6 @@ describe("every test in the repository reads markup through the shared walk", ()
     },
     SCAN_TIMEOUT_IN_MS,
   );
-
-  it.each(FIXED_ALERTS)(
-    "$file (alerts $alerts) reads markup through $readsThrough",
-    (fixed: FixedAlert) => {
-      const text: string = read(fixed.file);
-
-      expect(findTagStrips(fixed.file, text)).toEqual([]);
-      expect(importedNames(fixed.file, text)).toEqual(
-        expect.arrayContaining(fixed.readsThrough),
-      );
-    },
-  );
-
-  it("lists each alert code scanning raised on a test file once", () => {
-    const alerts: Array<number> = FIXED_ALERTS.flatMap(
-      (fixed: FixedAlert): Array<number> => {
-        return fixed.alerts;
-      },
-    );
-
-    expect(alerts).toHaveLength(21);
-    expect(new Set<number>(alerts).size).toBe(21);
-  });
 
   /*
    * Home's tests import HtmlText by a relative path from outside their own

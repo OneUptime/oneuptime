@@ -138,7 +138,7 @@ Med denne tidsplanen tas det sikkerhetskopi av PostgreSQL hver dag kl. 03:00. Cl
 OneUptime kan ikke se øyeblikksbildene dine med mindre de sier fra. La sikkerhetskopieringsverktøyet ditt kjøre denne kommandoen hver gang en sikkerhetskopi blir ferdig, med `failed` i stedet for `succeeded` for en som feilet:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Kommandoen kjører i OneUptimes app-pod, som har klyngenøkkelen, og forteller OneUptime at en sikkerhetskopi ble ferdig akkurat da. Kjør den der `kubectl` når klyngen din.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Med et hvilket som helst annet verktøy avslutter du skriptet som kjører sikker
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Hvis sikkerhetskopiene dine ikke kan kjøre kommandoen, klikker du i stedet på **Denne serveren sikkerhetskopieres** på punktet Sikkerhetskopier, og OneUptime tar deg på ordet.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** ingen node har CPU-en eller minnet poden ber om, eller volumkravet er ikke bundet. `kubectl describe pod` sier hvilket.
-- **Running, men ikke klar:** når den starter, venter hver pod for appen, workerne, telemetriskriveren og ingest til PostgreSQL, Valkey og ClickHouse svarer, så Kubernetes ikke starter den på nytt. Loggen sier hvilken den venter på og hvorfor, for eksempel et passord databasen avviser. Rett det linjen nevner i Helm-verdiene dine, og kjør deretter `helm upgrade`. Etter en oppgradering venter de nye podene også på utgivelsens migreringer: se [Migrate-jobben feilet](#migrate-jobben-feilet).
+- **Running, men ikke klar:** når den starter, venter hver pod for appen, workerne, telemetriskriveren og ingest til PostgreSQL svarer, så Kubernetes ikke starter den på nytt. Loggen sier hvorfor den venter, for eksempel et passord databasen avviser. Rett det linjen nevner i Helm-verdiene dine, og kjør deretter `helm upgrade`. Ingen pod venter på ClickHouse eller Valkey: Når en av dem ikke svarer, sier loggen til poden og **OneUptime Health** det. Etter en oppgradering venter de nye podene også på utgivelsens migreringer: se [Migrate-jobben feilet](#migrate-jobben-feilet).
 - **CrashLoopBackOff:** loggen fra kjøringen før den siste omstarten sier hvorfor den stoppet, og `diagnose.sh` nevner containeren, hvordan den siste kjøringen endte og den første feillinjen i loggen fra den kjøringen. `OOMKilled` i `kubectl describe pod` betyr at den trenger mer minne: Øk `resources.limits.memory` i dens del av Helm-verdiene dine, og kjør deretter `helm upgrade`.
 - **ImagePullBackOff:** klyngen kan ikke hente imaget. Sjekk at nodene når registeret.
 

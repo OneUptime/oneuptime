@@ -25,7 +25,8 @@ flowchart TB
 - **Kontrollerad.** Innan en säkerhetskopia räknas måste dumpen i målet ha den storlek som skrevs, `pg_restore` måste kunna läsa tillbaka dumpens innehållsförteckning från målet, och ClickHouses post om sin säkerhetskopia måste finnas där. Det visar att dumpen är ett helt `pg_dump`-arkiv, inte att dess data går att återställa: det visar en [återställningsövning](#återställningsövningar). Dumpens SHA-256 sparas med säkerhetskopian, och en återställning kontrollerar den innan den ersätter något. En säkerhetskopiering som misslyckas eller avbryts tar bort det den skrev, så målet innehåller bara hela säkerhetskopior.
 - **Krypterad.** Säkerhetskopior skickas till lagringen över HTTPS, om du inte anger en `http://`-slutpunkt. Amazon S3, Google Cloud Storage, Azure Blob Storage och Cloudflare R2 krypterar allt de lagrar; på annan lagring slår du på bucketens kryptering i vila. Målets inloggningsuppgifter lagras krypterade och visas aldrig igen.
 - **En i taget.** En säkerhetskopiering, återställning eller återställningsövning körs i taget på hela installationen. De andra väntar på sin tur: en schemalagd säkerhetskopiering som blir dags medan en annan körs startar när den är klar.
-- **Körs igen efter en omstart.** När OneUptime startar om under en schemalagd säkerhetskopiering, som vid en uppgradering, tas det som säkerhetskopieringen hade skrivit bort, och säkerhetskopieringen körs igen 10 minuter senare. Den körs igen en gång: om även den körningen avbryts körs nästa säkerhetskopiering enligt schemat.
+- **Körs igen efter en omstart.** När OneUptime startar om under en schemalagd säkerhetskopiering, som vid en uppgradering, körs säkerhetskopieringen igen 10 minuter senare. Den körs igen en gång: om även den körningen avbryts körs nästa säkerhetskopiering enligt schemat. Det som den avbrutna säkerhetskopieringen skrev tas bort när inget har tillkommit på 6 timmar, eftersom ClickHouse fortfarande kan hålla på att skriva det.
+- **Ett mål för varje installation.** En server som körs på en kopia av den här installationens databas, till exempel för att prova en uppgradering, har samma säkerhetskopieringsinställningar: den säkerhetskopierar till samma mål och tar bort gamla säkerhetskopior där. Stäng av dess schemalagda säkerhetskopior, eller ge den ett eget mål.
 
 Varje säkerhetskopia är en egen mapp i målets mapp (`oneuptime/backups/` om du inte väljer en annan), namngiven efter tiden den startade, i UTC:
 
@@ -124,6 +125,8 @@ En nyckel för Amazon S3 eller annan S3-kompatibel lagring behöver `s3:PutObjec
 | **Mapp** | Under **Fler fält**. Lämnas den tom hamnar säkerhetskopior i `oneuptime/backups/`. |
 
 Amazon S3 krypterar varje fil det lagrar, och OneUptime begär det (SSE-S3) för varje fil det skriver.
+
+En bucket med Object Lock och en standardlagringstid fungerar också: med behörigheterna ovan kan OneUptimes nyckel inte ändra eller ta bort en fil innan den tiden har gått ut, så dina säkerhetskopior är säkra även från någon som tar över den här servern. **Spara säkerhetskopior i (dagar)** tar fortfarande bort gamla säkerhetskopior från listan, men i en sådan bucket döljs bara deras filer. Amazon S3 behåller dem, och tar betalt för dem, tills bucketens lagringstid har gått ut och en livscykelregel för bucketen tar bort icke-aktuella versioner. För att få tillbaka en säkerhetskopia tar du bort borttagningsmarkörerna för dess filer i Amazon S3 och väljer sedan **Hitta säkerhetskopior**.
 
 ### Cloudflare R2
 

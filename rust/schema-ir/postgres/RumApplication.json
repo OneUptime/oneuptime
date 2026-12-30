@@ -1,0 +1,3541 @@
+{
+  "className": "RumApplication",
+  "sourceFile": "packages/Common/Models/DatabaseModels/RumApplication.ts",
+  "tableName": "RumApplication",
+  "singularName": "RUM Application",
+  "pluralName": "RUM Applications",
+  "crudApiPath": "/rum-application",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateRumApplication",
+      "RumAdmin",
+      "RumMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadRumApplication",
+      "RumAdmin",
+      "RumMember",
+      "RumViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditRumApplication",
+      "RumAdmin",
+      "RumMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteRumApplication",
+      "RumAdmin",
+      "RumMember"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "agentVersion",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Version of the OpenTelemetry SDK reporting this application.",
+      "title": "Agent Version"
+    },
+    {
+      "name": "appIdentifier",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Stable identifier for this application from the service.name OpenTelemetry resource attribute. Identity key for this RUM application.",
+      "title": "App Identifier"
+    },
+    {
+      "name": "archivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When was this RUM application archived?",
+      "title": "Archived At"
+    },
+    {
+      "name": "archivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who archived this object (if this object was archived by a User)",
+      "title": "Archived by User ID"
+    },
+    {
+      "name": "clientType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether this application's clients are browsers or mobile devices (browser / mobile), derived from browser.* / device.* attributes.",
+      "title": "Client Type"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description that will help you remember",
+      "title": "Description"
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this RUM application archived? Archived RUM applications are hidden from lists but keep collecting telemetry.",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isProductAnalyticsEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, the browser recorder sends product analytics events (session starts, page views and track() calls) and metric() points from every session, whether or not Session Replay records it, for the Events, Funnels and User Retention pages. On for applications created from now on; off for existing ones until it is switched on. Session Replay must be enabled for the application.",
+      "title": "Enable Product Analytics Events",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isSessionReplayEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, the browser recorder may record and upload session replays for this application. On by default; Project.isSessionReplayAllowed must also be on. Turn it off here to stop recording for one application without affecting the rest of the project.",
+      "title": "Enable Session Replay",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When telemetry was last received for this application",
+      "title": "Last Seen At",
+      "volatile": true
+    },
+    {
+      "name": "logsLastReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When log records last arrived from this application.",
+      "title": "Logs Last Received At",
+      "volatile": true
+    },
+    {
+      "name": "metricsLastReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When metrics, such as Core Web Vitals, last arrived from this application.",
+      "title": "Metrics Last Received At",
+      "volatile": true
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly name for this application",
+      "title": "Name",
+      "defaultOnCreate": true,
+      "example": "storefront-web"
+    },
+    {
+      "name": "otelCollectorStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "connected while data has arrived in the last 15 minutes, disconnected once nothing has for 15 minutes (normal while nobody uses the app), and empty until the first data arrives. The Dashboard shows these as Receiving data, No recent traffic and Waiting for data.",
+      "title": "OTel Collector Status",
+      "volatile": true
+    },
+    {
+      "name": "productAnalyticsRetentionInMonths",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "13",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How long product analytics keeps this application's numbers and events: 3, 6, 13 or 25 months, 13 by default. Separate from how long recordings are kept.",
+      "title": "Product Analytics Retention (months)",
+      "defaultOnCreate": true,
+      "documentedDefault": "13"
+    },
+    {
+      "name": "productAnalyticsUserPropertyKeys",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "CreateRumApplication",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "EditRumApplication",
+          "RumAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The identify() trait keys product analytics keeps on each event, for breakdowns and segments (at most 20). Matched as written. Only kept while user-identity capture is on; every other trait is dropped before it leaves the page.",
+      "title": "Product Analytics User Properties"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "retainTelemetryDataForDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Number of days to retain telemetry data for this application. Leave blank to use the project-wide default.",
+      "title": "Retain Telemetry Data For Days"
+    },
+    {
+      "name": "sdkLanguage",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Last-seen telemetry.sdk.language resource attribute (e.g. webjs, swift, android). Used to scope this application's client telemetry apart from a same-named backend service.",
+      "title": "SDK Language"
+    },
+    {
+      "name": "sessionReplayAllowedOrigins",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Browser origins (scheme + host + port) and exact React Native app identities (app:// followed by the Android package or iOS bundle id) allowed to upload replays for this application. Empty (the default) accepts any sender. Web origins may use one leading host wildcard; app:// identities never allow wildcards. Once populated, browsers must send a listed Origin and native recorders without Origin must send a listed app identity.",
+      "title": "Session Replay Allowed Origins"
+    },
+    {
+      "name": "sessionReplayBlockSelectors",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "CSS selectors the recorder excludes from the DOM snapshot entirely, so the subtree is never captured rather than captured and masked.",
+      "title": "Session Replay Block Selectors"
+    },
+    {
+      "name": "sessionReplayBudgetExceededAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the session replay byte budget was last hit for this application. Non-null means recorders are currently being told to stop.",
+      "title": "Session Replay Budget Exceeded At"
+    },
+    {
+      "name": "sessionReplayCaptureGeo",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "CreateRumApplication",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "EditRumApplication",
+          "RumAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, a country code is derived from the request and stored on the session. On by default. The end user's IP address is never stored either way - the country is the only geographic fact this keeps.",
+      "title": "Capture Session Replay Country",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "sessionReplayCaptureTrigger",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Always",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Always (default) uploads every sampled session from its first event, so an ordinary session is just as watchable as a broken one. OnErrorOrFrustration keeps a rolling in-memory buffer and uploads only when something actually went wrong, which costs roughly 15x less and stores far less end-user data.",
+      "title": "Session Replay Capture Trigger",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Always\"",
+      "allowedValues": [
+        "Always",
+        "OnErrorOrFrustration"
+      ]
+    },
+    {
+      "name": "sessionReplayCaptureUserIdentity",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "CreateRumApplication",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "EditRumApplication",
+          "RumAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, the end-user reference supplied by the host page is stored alongside the recording - as a one-way per-project HMAC for lookup and erasure, plus the raw reference behind its own narrower column ACL - so a support engineer can find the session a named customer is complaining about. When off, the reference is never attached to a recording and neither column is stored. (It is still sent once on the policy request, which is how targeted capture matches a named user; it is not persisted.) The reference must be supplied at load time - identify() called later reaches the server only on the session's final chunk, which the header is not rebuilt from. On by default. Narrower create/update ACL than the other replay settings: this is the switch that turns a pseudonymous recording into an identified one.",
+      "title": "Capture Session Replay User Identity",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "sessionReplayConsentMode",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "NotRequired",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "NotRequired (default) uploads immediately, asserting a lawful basis that does not need a per-session grant. RequireExplicit buffers in memory and uploads nothing until the host page calls grantConsent(); set it if you need a per-session consent handshake, which most EU deployments will.",
+      "title": "Session Replay Consent Mode",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"NotRequired\"",
+      "allowedValues": [
+        "RequireExplicit",
+        "NotRequired"
+      ]
+    },
+    {
+      "name": "sessionReplayFrustrationSignals",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What counts as frustration in this application's recordings: the rules for rage clicks, dead clicks, error clicks and refresh rage (each can be changed or switched off), and up to 20 signals of the application's own (a click on an element, a page, an event from track() or an error's text), each counted as frustration or shown as a marker. Empty means the built-in rules: 3 clicks within 1 second in a 30 px radius, 3 seconds with nothing happening after a click, an error within 1 second of a click, and the same page loaded 3 times within 60 seconds.",
+      "title": "Session Replay Frustration Signals"
+    },
+    {
+      "name": "sessionReplayIgnoreErrorPatterns",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Regex patterns matched against an uncaught error's message and source URL. Matching errors are still recorded in the session but no longer trigger an upload — the remedy for a chronically-throwing third-party tag that would otherwise convert error-triggered capture into always-on recording.",
+      "title": "Session Replay Ignored Error Patterns"
+    },
+    {
+      "name": "sessionReplayLastChunkReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a session replay chunk was last accepted for this application.",
+      "title": "Session Replay Last Chunk Received At",
+      "volatile": true
+    },
+    {
+      "name": "sessionReplayLcpBudgetMs",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Largest Contentful Paint budget in milliseconds. A session whose LCP exceeds it uploads with the Performance trigger. 0 disables the trigger.",
+      "title": "Session Replay LCP Budget (ms)",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "sessionReplayLongTaskBudgetMs",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Main-thread long-task budget in milliseconds. A single task blocking longer than this uploads the session with the Performance trigger. 0 disables the trigger.",
+      "title": "Session Replay Long Task Budget (ms)",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "sessionReplayMaskingMode",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "MaskSensitiveInputsOnly",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How aggressively the recorder masks page content before it leaves the end user's device. MaskSensitiveInputsOnly (default) masks passwords and card / one-time-code fields and records everything else verbatim. MaskInputsOnly additionally masks every other input value. MaskAllText masks static page text too, producing a wireframe.",
+      "title": "Session Replay Masking Mode",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"MaskSensitiveInputsOnly\"",
+      "allowedValues": [
+        "MaskSensitiveInputsOnly",
+        "MaskInputsOnly",
+        "MaskAllText"
+      ]
+    },
+    {
+      "name": "sessionReplayMaskSelectors",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "CSS selectors whose text content the recorder masks, in addition to whatever the masking mode already covers.",
+      "title": "Session Replay Mask Selectors"
+    },
+    {
+      "name": "sessionReplayMonthlyBudgetInGB",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Optional ceiling on replay bytes ingested per calendar month for this application. Once exceeded, live recorders are told to stop. Leave blank for no application-level ceiling.",
+      "title": "Session Replay Monthly Budget (GB)"
+    },
+    {
+      "name": "sessionReplayNeverRecordPages",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Page paths the browser recorder never records, even when the record-only list names them, a star standing for any characters, such as /admin*.",
+      "title": "Session Replay Never Record Pages"
+    },
+    {
+      "name": "sessionReplayReadableEventProperties",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Event property keys whose values stay as written under every masking mode, but only while a value is a short token (letters, digits and _ . : / -, at most 32 characters). Matched as written. Any other value is masked.",
+      "title": "Session Replay Readable Event Properties"
+    },
+    {
+      "name": "sessionReplayRecordCanvas",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, canvas contents are recorded. Off by default because canvas capture is expensive on the end user's device and canvases routinely render content the text masking cannot reach.",
+      "title": "Record Canvas In Session Replay",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "sessionReplayRecordOnlyPages",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Page paths the browser recorder records, a star standing for any characters, such as /checkout*. Empty records every page. Any other page is not recorded at all.",
+      "title": "Session Replay Record Only Pages"
+    },
+    {
+      "name": "sessionReplayRetentionInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "7",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How long session recordings are kept for this application. Clamped to 1, 7, 14, 30 or 90 days. Defaults to 7 rather than the 15 the other telemetry pillars use, because a short retention is itself a privacy control.",
+      "title": "Session Replay Retention (days)",
+      "defaultOnCreate": true,
+      "documentedDefault": "7"
+    },
+    {
+      "name": "sessionReplaySameOriginTracePropagation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "CreateRumApplication",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "EditRumApplication",
+          "RumAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, the recorder adds a W3C traceparent and a tracestate member carrying the replay session id (oneuptime=sid:<session id>) to the fetch and XHR requests the page makes to its own origin while a session is uploading, so the backend spans, logs and exceptions those requests cause link to the recording automatically, with no code in your frontend or backend. Nothing is added before consent, after consent is revoked, or before an on-error trigger fires, and a request that already carries a traceparent or tracestate keeps its own. A traceparent the recorder generates is marked sampled, so ParentBased samplers in your backend keep every browser-originated trace (to keep ratio sampling, set a remoteParentSampled ratio delegate only on the service(s) your pages call directly, never on the services they call: ratio decisions differ between language SDKs; for one rate across services, use tail sampling in an OpenTelemetry Collector). Your backend's OpenTelemetry forwards the tracestate, and with it the session id, to every service it calls, third parties included; the visitor id is never sent. On by default. Narrower create/update ACL than the other replay settings: it links recordings to backend telemetry that may name the user.",
+      "title": "Same-origin trace propagation",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "sessionReplaySamplePercentage",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "100",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Percentage of sessions (0 to 100) eligible for recording. 100 by default, so with the default Always trigger every session is recorded. Lower it to cut storage and end-user data at rest; the decision is made once per session from a hash of the session id, so a session is never half-recorded.",
+      "title": "Session Replay Sample Percentage",
+      "defaultOnCreate": true,
+      "documentedDefault": "100"
+    },
+    {
+      "name": "sessionReplaySlowRequestBudgetMs",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Request duration budget in milliseconds. An instrumented request slower than this uploads the session with the Performance trigger. 0 disables the trigger.",
+      "title": "Session Replay Slow Request Budget (ms)",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "sessionReplayTracePropagationOrigins",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "APIs on OTHER origins than the page (for example https://api.example.com) that the recorder may inject a W3C traceparent header into, linking recordings to the backend traces of their requests without any OpenTelemetry browser setup. Requests to the page's own origin need no entry here: Same-origin trace propagation covers them. Empty (the default) injects nothing cross-origin: adding a header makes a cross-origin request preflighted, so each listed origin is an explicit statement that its API allows traceparent in Access-Control-Allow-Headers. Listed origins get traceparent only, never the session id.",
+      "title": "Session Replay Trace Propagation Origins"
+    },
+    {
+      "name": "signalArrivalsTrackedSince",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Since when OneUptime has recorded when traces, logs and metrics last arrived from this application.",
+      "title": "Signal Arrivals Tracked Since"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "telemetryRetentionConfig",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Per-pillar retention overrides for this application. Unset fields fall back to the application default, then the project's retention settings.",
+      "title": "Telemetry Data Retention Overrides"
+    },
+    {
+      "name": "tracesLastReceivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When page loads, requests or other spans last arrived from this application.",
+      "title": "Traces Last Received At",
+      "volatile": true
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId",
+          "appIdentifier": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "archivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "archivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who archived this object (if this object was archived by a User)",
+      "title": "Archived by User",
+      "manyToOneRelationColumn": "archivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "RumApplicationLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateRumApplication",
+          "RumAdmin",
+          "RumMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadRumApplication",
+          "RumAdmin",
+          "RumMember",
+          "RumViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "appIdentifier"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isArchived"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Browser & mobile applications auto-discovered from OpenTelemetry RUM telemetry (browser.* / device.* resource attributes). One row per application, aggregating all end-user clients.",
+  "recordsInSentence": "RUM applications",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "slug",
+    "description",
+    "appIdentifier",
+    "clientType",
+    "sdkLanguage",
+    "otelCollectorStatus",
+    "agentVersion",
+    "lastSeenAt",
+    "tracesLastReceivedAt",
+    "logsLastReceivedAt",
+    "metricsLastReceivedAt",
+    "signalArrivalsTrackedSince",
+    "labels",
+    "retainTelemetryDataForDays",
+    "telemetryRetentionConfig",
+    "isSessionReplayEnabled",
+    "sessionReplayMaskingMode",
+    "sessionReplayMaskSelectors",
+    "sessionReplayBlockSelectors",
+    "sessionReplayRecordOnlyPages",
+    "sessionReplayNeverRecordPages",
+    "sessionReplayReadableEventProperties",
+    "sessionReplayIgnoreErrorPatterns",
+    "sessionReplayTracePropagationOrigins",
+    "sessionReplaySameOriginTracePropagation",
+    "sessionReplayLcpBudgetMs",
+    "sessionReplayLongTaskBudgetMs",
+    "sessionReplaySlowRequestBudgetMs",
+    "sessionReplayFrustrationSignals",
+    "sessionReplayAllowedOrigins",
+    "sessionReplayConsentMode",
+    "sessionReplayCaptureTrigger",
+    "sessionReplaySamplePercentage",
+    "sessionReplayCaptureUserIdentity",
+    "sessionReplayCaptureGeo",
+    "sessionReplayRecordCanvas",
+    "sessionReplayRetentionInDays",
+    "sessionReplayMonthlyBudgetInGB",
+    "isProductAnalyticsEnabled",
+    "productAnalyticsUserPropertyKeys",
+    "productAnalyticsRetentionInMonths",
+    "sessionReplayLastChunkReceivedAt",
+    "sessionReplayBudgetExceededAt",
+    "createdByUser",
+    "createdByUserId",
+    "isArchived",
+    "archivedAt",
+    "archivedByUser",
+    "archivedByUserId"
+  ]
+}

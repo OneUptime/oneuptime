@@ -193,6 +193,80 @@ export function isOnCallFallbackFailedStatusMessage(
 }
 
 /*
+ * A person whose every rule for the severity goes through a channel that is
+ * switched off, and what became of the page (#18293): "Every notification
+ * rule for Sev1 goes through a channel that is switched off (SMS, Push);
+ * notified via fallback (Email)." Or a rule names a method that cannot be
+ * used, such as a phone that no longer receives notifications (#17996):
+ * "Every notification rule for Sev1 names a method that cannot be used
+ * (Push); ...".
+ */
+const CHANNELS_OFF_PREFIX: string = "Every notification rule for ";
+const CHANNELS_OFF_MIDDLE: string =
+  " goes through a channel that is switched off (";
+const UNUSABLE_METHODS_MIDDLE: string = " names a method that cannot be used (";
+
+export enum OnCallChannelsOffEnding {
+  // It went to their other verified methods.
+  FellBack = "FellBack",
+  // The project does not fall back to verified methods.
+  NoFallback = "NoFallback",
+  // They have no verified method on a channel that is on.
+  NothingToFallBackTo = "NothingToFallBackTo",
+}
+
+export interface OnCallChannelsOffLine {
+  // The channels of their rules, as the line names them.
+  channels: Array<string>;
+  // A rule names a method that cannot be used. Else its channels are off.
+  hasUnusableMethod: boolean;
+  ending: OnCallChannelsOffEnding;
+}
+
+// What such a line says. Null for any other line.
+export function readOnCallChannelsOffStatusMessage(
+  statusMessage: string | null | undefined,
+): OnCallChannelsOffLine | null {
+  const message: string = (statusMessage || "").trim();
+  const isOffAt: number = message.lastIndexOf(CHANNELS_OFF_MIDDLE);
+  const isUnusableAt: number = message.lastIndexOf(UNUSABLE_METHODS_MIDDLE);
+  const hasUnusableMethod: boolean = isUnusableAt > isOffAt;
+  const middle: number = Math.max(isOffAt, isUnusableAt);
+
+  if (!message.startsWith(CHANNELS_OFF_PREFIX) || middle < 0) {
+    return null;
+  }
+
+  const said: string = message.substring(
+    middle +
+      (hasUnusableMethod ? UNUSABLE_METHODS_MIDDLE : CHANNELS_OFF_MIDDLE)
+        .length,
+  );
+  const end: number = said.indexOf(")");
+  const became: string = said.substring(end + 1);
+  let ending: OnCallChannelsOffEnding | null = null;
+
+  if (became.startsWith("; notified via fallback (")) {
+    ending = OnCallChannelsOffEnding.FellBack;
+  } else if (became.startsWith(", and this project does not fall back ")) {
+    ending = OnCallChannelsOffEnding.NoFallback;
+  } else if (
+    became.startsWith(", and ") &&
+    became.includes(" has no verified notification method on a channel ")
+  ) {
+    ending = OnCallChannelsOffEnding.NothingToFallBackTo;
+  }
+
+  return end > 0 && ending
+    ? {
+        channels: said.substring(0, end).split(", "),
+        hasUnusableMethod: hasUnusableMethod,
+        ending: ending,
+      }
+    : null;
+}
+
+/*
  * A push that is not sent to a device, or a browser, that no longer
  * receives push notifications (its method is not verified any more).
  */

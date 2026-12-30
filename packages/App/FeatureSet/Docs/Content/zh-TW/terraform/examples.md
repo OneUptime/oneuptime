@@ -1,6 +1,6 @@
 # 範例
 
-適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
+適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，但「自訂網域」除外：它需要在兩次套用之間新增 TXT 記錄。其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
 
 :::cards
 - [監測器](#監測器): 網站、API、ping、連接埠、SSL 憑證、heartbeat 和手動監測器。
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### 自訂網域
 
-三個資源協同工作：專案的網域、狀態頁面，以及把兩者連接起來的狀態頁面網域。`full_domain` 和 CNAME 驗證權杖由伺服器填寫：不要設定它們。端到端測試 `12-status-page-domain` 和 `25-status-page-with-domain` 會套用這套設定：
+三個資源協同工作：專案的網域、狀態頁面，以及把兩者連接起來的狀態頁面網域。`full_domain` 和 CNAME 驗證權杖由伺服器填寫：不要設定它們。狀態頁面只接受已驗證的網域，因此這套設定分兩次套用。第一次建立網域，並輸出用來驗證它的文字：
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+在你的 DNS 供應商處，為該網域加上一筆包含這段文字的 TXT 記錄。然後設定 `is_verified = true`，加上狀態頁面網域，並再次執行 `terraform apply`：
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-新網域必須先通過 DNS 驗證，狀態頁面才會在該網域上回應。
+OneUptime 會在這次執行期間查找 TXT 記錄。如果記錄還不存在，執行會停止，並說明缺少哪筆記錄：等 DNS 供應商發布該記錄後再執行一次。網域一旦通過驗證就保持已驗證狀態，無論設定怎麼寫。
+
+新增 CNAME 記錄後，狀態頁面才會在該位址上回應：請參閱[狀態頁品牌與網域](/docs/status-pages/branding-and-domains)。
 
 ## 團隊和待命
 

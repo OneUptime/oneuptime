@@ -112,7 +112,7 @@ Gespeicherte Ansichten gehören zum Projekt, alle darin sehen also dieselben Ans
 
 ## Ihre Protokolle in Diagrammen darstellen
 
-Schalten Sie die Liste auf **Analysen** um, um Protokolle in Diagrammen darzustellen statt sie zu lesen. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle und was sie misst: jedes Protokoll gezählt, die eindeutigen Werte eines Felds oder die Summe, den Durchschnitt, den Median, P90, P95, P99, das Minimum oder das Maximum eines numerischen Attributs, etwa das P95 von `duration_ms`. Gruppieren Sie nach Schweregrad, Dienst, Trace, Span oder einem beliebigen Attribut, dann nach einem zweiten Feld. Eine Top-Liste oder eine Tabelle zeigt die obersten 5, 10, 25 oder 50 Gruppen.
+Schalten Sie die Liste auf **Analysen** um, um Protokolle in Diagrammen darzustellen statt sie zu lesen. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle und was sie misst: jedes Protokoll gezählt, die eindeutigen Werte eines Felds oder die Summe, den Durchschnitt, den Median, P90, P95, P99, das Minimum oder das Maximum eines numerischen Attributs, etwa das P95 von `duration_ms`. Gruppieren Sie nach Schweregrad, Dienst, Trace, Span oder einem beliebigen Attribut. Eine Zeitreihe oder eine Tabelle lässt sich zusätzlich nach einem zweiten Feld gruppieren. Eine Top-Liste oder eine Tabelle zeigt die obersten 5, 10, 25 oder 50 Gruppen.
 
 Ein numerisches Attribut wird nur gelesen, wo sein Wert eine Zahl ist: eine ganze Zahl oder eine Dezimalzahl, mit oder ohne Vorzeichen, in wissenschaftlicher Schreibweise oder nicht, etwa `42`, `-7`, `3.14` oder `1e3`. Ein Protokoll ohne das Attribut oder mit etwas anderem darin, etwa `12ms` oder `n/a`, wird ausgelassen, statt als 0 gelesen zu werden. Ein Perzentil wird aus bis zu 8.192 Werten pro Punkt ermittelt, sodass ein Punkt mit mehr Protokollen eine nahe Schätzung statt des exakten Werts hat.
 
@@ -137,7 +137,7 @@ Wählen Sie einen der häufigsten Fehler, um zu sehen, was um ihn herum geschah:
 
 ## Fehlerprotokolle, fehlende und übermäßige Protokolle mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Protokolle jedes Dienstes aus der letzten Stunde nach Fehlern, die er immer wieder protokolliert, nach Fehlschlägen, die er nicht protokolliert, und nach Zeilen, die seine Protokolle überfluten, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Protokolle jedes Dienstes aus der letzten Stunde nach Fehlern, die er immer wieder protokolliert, nach Fehlschlägen, die er nicht protokolliert, und nach Zeilen, die seine Protokolle überfluten, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund, der anhält, und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 OneUptime legt drei Arten von Befunden an:
 
@@ -146,6 +146,8 @@ OneUptime legt drei Arten von Befunden an:
 | **Fehlerprotokoll** | Ein Dienst hat in der Stunde eine Meldung 20-mal oder öfter mit Error oder Fatal protokolliert, eine Meldung mit eigenen Wörtern und ohne Ausnahme. Eine Meldung, die mit einer Ausnahme oder mit einem Stacktrace darin protokolliert wird, wird stattdessen in der [Ausnahmen](/docs/telemetry/exceptions) erfasst. | Behebt, warum der Fehler protokolliert wird, oder protokolliert ihn mit dem Schweregrad, den er verdient. |
 | **Fehlende Protokollierung** | Mindestens 20 Spans eines Vorgangs sind in der Stunde fehlgeschlagen, 5 % oder mehr davon, während mindestens 100 Protokolle des Dienstes eine Trace-ID tragen, und keine der 20 jüngsten fehlgeschlagenen Anfragen des Vorgangs hat eine Protokollzeile geschrieben. Oder ein Dienst hat in der Stunde 500 oder mehr Protokolle und 100 oder mehr Spans gesendet, und weniger als 1 % seiner Protokolle tragen eine Trace-ID. | Protokolliert den Fehlschlag dort, wo er passiert, oder sorgt dafür, dass die Protokolle des Dienstes die Trace-ID tragen. |
 | **Übermäßiges Protokoll** | Eine Meldung, die unterhalb von Error protokolliert wird, macht in der Stunde 25 % oder mehr der Zeilen eines Dienstes aus, etwa 10.000 Zeilen oder mehr. | Protokolliert die Zeile seltener: mit Debug, einmal pro Stapel oder gar nicht. |
+
+Jede Stunde liest OneUptime für jede Art von Problem bis zu drei Dienste genau: drei mit Fehlerprotokollen, drei mit Fehlschlägen, drei, deren Protokolle keine Trace-ID tragen, und drei mit vielen Protokollen. In jedem betrachtet es die zwei häufigsten Fehler und die zwei Vorgänge, die am häufigsten fehlschlagen. Haben mehr Dienste ein Problem, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und ein noch nicht gelesener Dienst kommt zuerst.
 
 Ein Befund hält eine Meldung als ihr Muster fest: Die Teile, die sich von Zeile zu Zeile ändern, etwa Zahlen und IDs, werden maskiert. Der Pull Request wird mit diesem Muster angefordert, nie mit einer Zeile, wie sie protokolliert wurde, und OneUptime AI wird angewiesen, nie Geheimnisse oder personenbezogene Daten zu protokollieren oder Protokollzeilen in den Pull Request zu kopieren.
 
@@ -159,7 +161,7 @@ OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Protokollen sofort und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Protokollen und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -167,7 +169,7 @@ Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Protokollen sofort und
 | **Untersuchen** | **Sofort** oder **Nur falls nach einer Wartezeit noch gefunden**: Ein Problem, das während der Wartezeit verschwindet, wird nicht untersucht. |
 | **Behebung** | **Nicht beheben**, **Vor dem Beheben fragen** oder **Ohne Nachfrage beheben**. Wer zuerst fragt, überlässt den Pull Request einer Person: Der Befund bietet **Mit KI beheben** an. |
 
-Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts.
+Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts. Ihr **KI-Kontext** enthält [Notizen zu dem, was sie erfasst](/docs/ai/ai-context#die-eigenen-notizen-einer-ki-regel), die OneUptime AI nach denen des Projekts liest.
 
 ### Sehen, was es getan hat
 

@@ -272,7 +272,11 @@ const POWERSCALE_ALERT_TEMPLATES: Array<StorageArrayAlertTemplateSpec> = [
     metricName: "powerscale_quota_used_percent",
     groupByAttributeKey: "quota",
     aggregationType: MetricsAggregationType.Max,
-    rollingTime: RollingTime.Past5Minutes,
+    /*
+     * snmp/quotas scrapes every 300s (5 minutes), so Past15Minutes holds three
+     * polls — matching powerscale-quota-near-limit above.
+     */
+    rollingTime: RollingTime.Past15Minutes,
     fire: { filterType: FilterType.GreaterThanOrEqualTo, value: 100 },
     recover: { filterType: FilterType.LessThan, value: 100 },
     incidentTitle: "[Storage Array] CRITICAL: PowerScale Quota Full",

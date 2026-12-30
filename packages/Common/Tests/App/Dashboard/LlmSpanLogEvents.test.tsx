@@ -41,7 +41,10 @@ import {
   readSpanLogEventContent,
   toLogEventRecord,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/LlmSpanLogEvents";
-import { LlmMessage } from "../../../../App/FeatureSet/Dashboard/src/Utils/LlmSpanDisplay";
+import {
+  LlmMessage,
+  LlmSpanDisplay,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/LlmSpanDisplay";
 import Log from "../../../Models/AnalyticsModels/Log";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
@@ -250,6 +253,38 @@ describe("the span's time, its log read and its errors", () => {
   });
 });
 
+function spanWith(data: {
+  promptMessages?: Array<LlmMessage> | undefined;
+  completionMessages?: Array<LlmMessage> | undefined;
+  instructions?: Array<LlmMessage> | undefined;
+}): LlmSpanDisplay {
+  return {
+    isLlmSpan: true,
+    system: "openai",
+    operation: "chat",
+    requestModel: "gpt-4o",
+    responseModel: "gpt-4o",
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cost: 0,
+    hasCost: false,
+    agentName: "",
+    toolName: "",
+    userId: "",
+    userEmail: "",
+    team: "",
+    endUser: "",
+    temperature: "",
+    maxTokens: "",
+    topP: "",
+    finishReasons: "",
+    instructions: data.instructions || [],
+    promptMessages: data.promptMessages || [],
+    completionMessages: data.completionMessages || [],
+  };
+}
+
 describe("the panel's prompt and completion", () => {
   const logContent: LlmCallContent = readSpanLogEventContent(
     logsOf(
@@ -260,8 +295,7 @@ describe("the panel's prompt and completion", () => {
 
   test("all from the log events when the span holds neither", () => {
     const messages: LlmSpanMessages = mergeSpanMessages({
-      spanPrompt: [],
-      spanCompletion: [],
+      span: spanWith({}),
       logContent: logContent,
     });
 
@@ -280,8 +314,7 @@ describe("the panel's prompt and completion", () => {
 
     expect(
       mergeSpanMessages({
-        spanPrompt: spanPrompt,
-        spanCompletion: [],
+        span: spanWith({ promptMessages: spanPrompt }),
         logContent: logContent,
       }),
     ).toEqual({
@@ -294,8 +327,10 @@ describe("the panel's prompt and completion", () => {
 
     expect(
       mergeSpanMessages({
-        spanPrompt: spanPrompt,
-        spanCompletion: spanCompletion,
+        span: spanWith({
+          promptMessages: spanPrompt,
+          completionMessages: spanCompletion,
+        }),
         logContent: logContent,
       }),
     ).toEqual({
@@ -309,8 +344,7 @@ describe("the panel's prompt and completion", () => {
     for (const content of [null, emptyContent()]) {
       expect(
         mergeSpanMessages({
-          spanPrompt: [],
-          spanCompletion: [],
+          span: spanWith({}),
           logContent: content,
         }),
       ).toEqual({
@@ -330,8 +364,7 @@ describe("the panel's prompt and completion", () => {
 
     expect(
       mergeSpanMessages({
-        spanPrompt: [],
-        spanCompletion: [],
+        span: spanWith({}),
         logContent: withInstructions,
       }).promptMessages,
     ).toEqual([
@@ -342,8 +375,7 @@ describe("the panel's prompt and completion", () => {
     // A history with its own system message is not given a second one.
     expect(
       mergeSpanMessages({
-        spanPrompt: [],
-        spanCompletion: [],
+        span: spanWith({}),
         logContent: { ...logContent, systemInstructions: "Again." },
       }).promptMessages[0],
     ).toEqual(message("system", "You are a helpful assistant."));
@@ -355,8 +387,7 @@ describe("the panel's prompt and completion", () => {
     [GenAiLogEventFixture.PythonOpenAiV2EventOnly],
   ])("%s reads the same", (fixture: GenAiLogEventFixture) => {
     const messages: LlmSpanMessages = mergeSpanMessages({
-      spanPrompt: [],
-      spanCompletion: [],
+      span: spanWith({}),
       logContent: readSpanLogEventContent(
         logsOf(fixture, firstSpan(fixture)).map(toLogEventRecord),
       ),

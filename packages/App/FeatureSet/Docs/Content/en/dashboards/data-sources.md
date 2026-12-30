@@ -25,7 +25,7 @@ flowchart TB
 
 - **A plan that includes it.** On OneUptime Cloud, creating and changing data sources needs the **Growth** plan. Deleting one works on every plan.
 - **A permission to add them.** Project Owners and Project Admins can add data sources; anyone else needs `CreateDataSource`, with `EditDataSource` and `DeleteDataSource` to change and remove them. Everyone who can read the project's data sources, members and viewers included, sees their widgets' data.
-- **A read-only account.** Dashboards only ever read. Connect databases with an account that can only read, and HTTP sources with a token that can only query.
+- **A read-only account.** Dashboards only ever read. Connect databases with an account that can only read, and HTTP sources with a token that can only query. On ClickHouse, make the login with `readonly = 2`, so that the server keeps the [limits](#limits) below too. One with `readonly = 1` works as well, but OneUptime can then only stop waiting for a query, not end it: give that login a `max_execution_time` of its own.
 - **A way in.** OneUptime's API server connects to your system, so it must be able to reach it: see [Keeping it safe](#keeping-it-safe) for the addresses that are refused.
 
 ## Supported systems
@@ -58,7 +58,7 @@ Under **Basic Info**, give it a **Name**, such as "Production Prometheus", and a
 
 ### Say where it is
 
-Under **Connection**, an HTTP source takes the **URL** it answers at. A database takes its **Database Host**, its **Database Port** (leave it empty for 5432, 3306, 1433 or 8123), and its **Database Name**.
+Under **Connection**, an HTTP source takes the **URL** it answers at. A database takes its **Database Host**, its **Database Port** (leave it empty for 5432, 3306, 1433 or 8123), and its **Database Name** (PostgreSQL reads `postgres` without one).
 
 ### Say how to sign in
 
@@ -69,7 +69,7 @@ Under **Authentication**, enter a **Username** and **Password**, or, for an HTTP
 Click **Create Data Source**, then **Test** on its row. OneUptime connects with the details you gave, and says whether it worked or what went wrong.
 :::
 
-To change a data source later, open it from the list. **Edit** on **Data Source Details** changes everything but its secrets; **Update Credentials** replaces the password, the token or the headers, and leaves the fields you keep empty as they were; **Test** checks it again.
+To change a data source later, open it from the list. **Edit** on **Data Source Details** changes everything but its secrets; **Update Credentials** replaces the password, the token or the headers, and leaves the fields you keep empty as they were; **Test** checks it again. A saved credential is only ever sent to the address it was entered for: changing the type, the URL, or the database's host or port asks for it again.
 
 ## Use it in a widget
 

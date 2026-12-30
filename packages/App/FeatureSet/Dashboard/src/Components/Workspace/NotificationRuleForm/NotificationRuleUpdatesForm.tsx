@@ -3,6 +3,7 @@ import NotificationRuleUpdates, {
   NotificationRuleUpdateKind,
   NotificationRuleUpdatesChoice,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import Checkbox from "Common/UI/Components/Checkbox/Checkbox";
 import ChoiceRows from "Common/UI/Components/ChoiceRows/ChoiceRows";
 import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
@@ -11,6 +12,8 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import {
+  BROADCAST_KEY_UPDATES_DESCRIPTION,
+  BROADCAST_KEY_UPDATES_TITLE,
   CHOOSE_UPDATES_DESCRIPTION,
   CHOOSE_UPDATES_TITLE,
   EVERY_UPDATE_TITLE,
@@ -18,6 +21,8 @@ import {
   KEY_UPDATES_TITLE,
   MENTION_WHO_IS_ON_CALL_DESCRIPTION,
   MENTION_WHO_IS_ON_CALL_TITLE,
+  POST_UPDATES_IN_THREAD_DESCRIPTION,
+  POST_UPDATES_IN_THREAD_TITLE,
   UPDATES_COPY,
   UPDATES_SECTION_TITLE,
   UpdateKindCopy,
@@ -73,6 +78,7 @@ export interface ComponentProps {
   value: IncidentNotificationRule | undefined;
   onChange: (value: IncidentNotificationRule) => void;
   eventType: UpdatesEventType;
+  workspaceType?: WorkspaceType | undefined;
   error?: string | undefined;
 }
 
@@ -199,6 +205,26 @@ const NotificationRuleUpdatesForm: FunctionComponent<ComponentProps> = (
     NotificationRuleUpdates.canMentionWhoIsOnCall(props.eventType) &&
     posted.includes(NotificationRuleUpdateKind.OnCallNow);
 
+  /*
+   * Existing-channel threading (issue #12997): offered for lifecycle records
+   * whenever the rule posts to existing channels. Never applies to dedicated
+   * per-record channels created by the rule.
+   */
+  const canThreadInExistingChannels: boolean =
+    NotificationRuleUpdates.canPostUpdatesInThread(props.eventType) &&
+    rule?.shouldPostToExistingChannel === true;
+
+  const isThreaded: boolean =
+    canThreadInExistingChannels &&
+    NotificationRuleUpdates.isPostingUpdatesInThread(rule);
+
+  const canBroadcastKeyUpdates: boolean =
+    isThreaded &&
+    NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+      eventType: props.eventType,
+      workspaceType: props.workspaceType,
+    });
+
   return (
     <div data-testid="notification-rule-updates-form" className="space-y-3">
       <div className="overflow-hidden rounded-lg border border-gray-200">
@@ -255,6 +281,57 @@ const NotificationRuleUpdatesForm: FunctionComponent<ComponentProps> = (
               );
             }}
           />
+        </div>
+      ) : (
+        <></>
+      )}
+
+      {canThreadInExistingChannels ? (
+        <div
+          className="rounded-lg border border-gray-200 px-4 py-3 space-y-3"
+          data-testid="notification-rule-updates-thread"
+        >
+          <Toggle
+            title={POST_UPDATES_IN_THREAD_TITLE}
+            description={POST_UPDATES_IN_THREAD_DESCRIPTION}
+            value={isThreaded}
+            dataTestId="notification-rule-updates-thread-toggle"
+            onChange={(isOn: boolean) => {
+              props.onChange(
+                NotificationRuleUpdates.withPostUpdatesInThread<IncidentNotificationRule>(
+                  {
+                    rule: rule,
+                    isOn: isOn,
+                  },
+                ),
+              );
+            }}
+          />
+          {canBroadcastKeyUpdates ? (
+            <div
+              className="border-t border-gray-100 pt-3"
+              data-testid="notification-rule-updates-broadcast"
+            >
+              <Toggle
+                title={BROADCAST_KEY_UPDATES_TITLE}
+                description={BROADCAST_KEY_UPDATES_DESCRIPTION}
+                value={rule?.shouldBroadcastKeyUpdatesInChannel === true}
+                dataTestId="notification-rule-updates-broadcast-toggle"
+                onChange={(isOn: boolean) => {
+                  props.onChange(
+                    NotificationRuleUpdates.withBroadcastKeyUpdatesInChannel<IncidentNotificationRule>(
+                      {
+                        rule: rule,
+                        isOn: isOn,
+                      },
+                    ),
+                  );
+                }}
+              />
+            </div>
+          ) : (
+            <></>
+          )}
         </div>
       ) : (
         <></>

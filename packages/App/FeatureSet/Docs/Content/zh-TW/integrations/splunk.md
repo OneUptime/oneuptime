@@ -150,7 +150,7 @@ Stopped after collecting 10000 records; the window holds more. Records are read 
 
 ## 將安全性事件傳送到 Splunk
 
-OneUptime 也可以透過 Splunk 的 HTTP Event Collector（HEC）把它發現的內容傳送到 Splunk，讓你的搜尋和儀表板在你自己的偵測結果旁邊看到 OneUptime 的偵測結果。每個安全性事件都是一個 sourcetype 為 `oneuptime:security` 的 HEC 事件，其欄位依 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。
+OneUptime 也可以透過 Splunk 的 HTTP Event Collector（HEC）把它發現的內容傳送到 Splunk，讓你的搜尋和儀表板在你自己的偵測結果旁邊看到 OneUptime 的偵測結果。每個安全性事件都是一個 sourcetype 為 `oneuptime:security` 的 HEC 事件，其欄位依 Splunk 的 Common Information Model 命名：`src`、`src_ip`、`src_user`、`dest`、`dest_ip`、`dest_port`、`user`、`signature` 和 `severity`。登入事件的 `action` 為 `success` 或 `failure`，其他所有事件的 `action` 為 `allowed` 或 `blocked`。
 
 :::steps
 ### 建立 HEC 權杖
@@ -159,7 +159,7 @@ OneUptime 也可以透過 Splunk 的 HTTP Event Collector（HEC）把它發現�
 
 ### 新增目的地
 
-開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Splunk，然後按一下 **下一步**。填寫 **HEC URL**，並把權杖貼到 **HEC 權杖** 中。**索引** 和 **來源類型** 是選用的：留空時，事件會以 sourcetype `oneuptime:security` 進入權杖的預設索引。
+開啟 **產品 → 安全事件 → 連線**。在 **傳送到你的 SIEM** 下按一下 **新增目的地**，在 **SIEM** 下選擇 Splunk，然後按一下 **下一步**。填寫 **HEC URL**，並把權杖貼到 **HEC 權杖** 中。**索引** 和 **來源類型** 是選用的：留空時，事件會以 sourcetype `oneuptime:security` 進入權杖的預設索引。已儲存的憑證只會傳送到輸入時指定的位址：變更位址時會要求再次輸入。
 
 ### 傳送測試事件並開始傳送
 
@@ -167,7 +167,11 @@ OneUptime 也可以透過 Splunk 的 HTTP Event Collector（HEC）把它發現�
 :::
 
 - **HEC URL** 必須使用 `https`，並帶有 OneUptime 信任的憑證：憑證檢查從不略過。
-- 事件以每批最多 500 個傳送。Splunk 拒絕的事件會被略去並在 **檢視錯誤** 中列出，忙碌的收集器（`503`）會重試，權杖或索引被拒絕時會停止傳送，直到你修正它。
+- 事件以每批最多 500 個傳送，忙碌的收集器（`503`）會重試。
+- Splunk 拒絕的事件會在 **檢視錯誤** 中列出，**狀態** 會顯示 **部分事件未傳送**。OneUptime 會在五分鐘後重新傳送，之後間隔逐漸拉長，最長持續 7 天；同時最多有 200 個事件在等待。
+- 當 Splunk 沒有回應，或者拒絕設定或所有事件時，目標會保留其位置，並在下一次執行時重試。其 **狀態** 會顯示 **失敗**，**檢視錯誤** 會顯示 Splunk 的回覆。一小時後，你的安全性管理員（沒有安全性管理員時為專案擁有者）會收到一封電子郵件。
+- 到達已超過一天但仍未能傳送的事件不再傳送。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
+- 發生超過一天後才到達的事件不傳送，例如來自曾處於離線狀態的筆記型電腦的事件。**檢視錯誤** 會顯示有多少個這樣的事件以及它們何時到達。
 - OneUptime 從 Splunk 匯入的 notable event 永遠不會被傳回 Splunk。
 
 ## 疑難排解

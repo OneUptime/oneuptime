@@ -109,7 +109,7 @@ Connect **Success** to the blocks that use the response, and **Error** to a fall
 
 ## Slack
 
-Post a message to a Slack channel through an incoming webhook.
+Post a message to a Slack channel, through your project's Slack connection or an incoming webhook.
 
 | Setting                        | What it does                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Post a message to a Slack channel through an incoming webhook.
 | **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
 | **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
-**Success** fires when Slack took the message and **Error** when it refused it, with Slack's reason in **Error**. These blocks post through the webhook in their settings, not through your project's Slack connection.
+**Success** fires when Slack took the message and **Error** when it refused it, with Slack's reason in **Error**. With a **Connected Slack Channel**, the block posts through your project's Slack connection; without one, through the webhook in its settings.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Post a message to a Microsoft Teams channel. The block is called **Send Message 
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Connected Teams Team** | Optional. A team from your connected Microsoft Teams workspace, or a team ID, used with a connected Teams channel. |
 | **Connected Teams Channel** | Optional. A channel from your connected Microsoft Teams workspace, or a channel name or ID. Leave blank to use a Teams Incoming Webhook URL below. |
-| **Teams Incoming Webhook URL** | The channel webhook to post to, an `https` URL on `office.com`, `office365.com`, `logic.azure.com` or `environment.api.powerplatform.com`. Microsoft's guide shows how to [create one with Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams Incoming Webhook URL** | The channel webhook to post to, an `https` URL on `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` or `environment.api.powerplatform.com`. Microsoft's guide shows how to [create one with Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Message Text**               | The text to send. A message bigger than an incoming webhook takes (about 12,000 characters, measured as it is sent) is cut and ends with "… (truncated — see OneUptime for the full text)".                                                  |
 | **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
 | **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
@@ -295,7 +295,7 @@ return {
 
 A later block reads the short title as `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-The code runs in a sandbox with `args`, `console.log` (written to the run's log), `axios` for HTTP requests, `crypto` and `sleep`. It has no file system or process, and its requests are held to the same address rules as the API block. It has 5 seconds by default; a self-hosted install changes that with `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+The code runs in a sandbox with `args`, `console.log` (written to the run's log), `axios` for HTTP requests, `crypto` and `sleep`. It has no file system or process, and its requests are held to the same address rules as the API block. It has 5 seconds by default; a self-hosted install changes that with `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. The language itself is complete, apart from [what is left out on purpose](/docs/monitor/custom-code-monitor#modules-available-in-the-script).
 
 **Success** fires with the returned **Value**, and **Error** when the code throws or runs out of time, with the message in **Error**. For heavier scripting, use a [Runbook](/docs/runbooks/index) instead.
 
@@ -725,7 +725,7 @@ A query is always scoped to the project the workflow runs in. You can't reach an
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-A key that isn't a column is ignored rather than rejected — the run log names the ones it dropped, so check there when a field doesn't land. **Fields to pass on**, on the Find components and the triggers, is picked from a list; its **Edit as JSON** shows the same column keys with `true` values: `{"_id": true, "name": true}`. A related record's fields go under its key, as in `{"monitor": {"name": true}}`: `{"monitor": true}` passes on only its ID.
+On the Create components, a key that isn't a column is left out and the run log names it, so check there when a field doesn't land. An Update with such a key is refused, and the run log names the key. **Fields to pass on**, on the Find components and the triggers, is picked from a list; its **Edit as JSON** shows the same column keys with `true` values: `{"_id": true, "name": true}`. A related record's fields go under its key, as in `{"monitor": {"name": true}}`: `{"monitor": true}` passes on only its ID.
 
 **Custom fields** are one column, `customFields`, holding each custom field's value under the field's name. The Update components change only the custom fields you name, and every other one keeps its value:
 

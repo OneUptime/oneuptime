@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | 網站、API、Ping、IP、連接埠、SSL 憑證、NTP | 要檢查的 URL、主機名稱或 IP 位址。需要 `monitor_destination_type`。 |
 | `monitor_destination_type` | string | 同上 | `URL`、`Hostname` 或 `IP`，取決於監測器類型接受什麼：網站、API 和 SSL 憑證監測器用 URL；Ping、IP、連接埠和 NTP 監測器用主機名稱或 IP 位址。 |
 | `port` | number | 連接埠、NTP | 要檢查的 TCP 連接埠，例如 `443`。對於 NTP，是時間伺服器回應的 UDP 連接埠：未設定時為 `123`。 |
+| `require_ldap_answer` | bool | 連接埠 | 連接埠接受連線後，還要求 [LDAP 回應](/docs/monitor/port-monitor#目錄伺服器)。 |
 | `request_type` | string | 網站、API | HTTP 方法：`GET`、`POST`、`PUT`、`DELETE`、`HEAD` 或 `PATCH`。未設定時伺服器使用 `GET`。 |
 | `request_headers` | map(string) | 網站、API | 要傳送的標頭：`{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | 文字形式的請求內文。 |

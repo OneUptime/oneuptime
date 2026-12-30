@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 그러면 로그 테일러가 Windows 노드의 파드만을 대상으로 노드 컬렉터 옆에서 실행됩니다. Linux 파드는 계속 더 저렴한 파일 읽기를 쓰고, 둘은 노드 OS에 따라 파드를 나누므로 어떤 로그 줄도 두 번 전송되지 않습니다.
 
-- **테일러 이미지 버전.** Windows 전용 분할은 `kubernetes-log-tailer` 이미지에 들어 있습니다. 이전 이미지는 이를 무시하고 *모든* 파드를 읽어 Linux 파드의 로그를 두 번 보냅니다. `logs.api.image.tag` 를 차트 릴리스보다 오래된 버전으로 고정하지 마세요. 노드에 이전 `release` 이미지가 캐시되어 있을 수 있다면 업그레이드에 `--set logs.api.image.pullPolicy=Always` 를 추가하세요.
+- **테일러 이미지 버전.** Windows 전용 분할은 로그 테일러에 들어 있으며, 로그 테일러는 `oneuptime/agent` 이미지로 실행됩니다. 차트는 이 이미지가 대체한 `kubernetes-log-tailer` 이미지를 여전히 지정하는 값을 거부합니다. `logs.api.image.repository` 를 `oneuptime/agent` 또는 그 미러로 설정하세요. `logs.api.image.tag` 를 차트 릴리스보다 오래된 버전으로 고정하지 마세요. 노드에 이전 `release` 이미지가 캐시되어 있을 수 있다면 업그레이드에 `--set logs.api.image.pullPolicy=Always` 를 추가하세요.
 - **심각도 필터링.** `filters.logs.minSeverity` 가 설정되어 있으면, 알아볼 수 있는 심각도가 없는 줄은 노드 컬렉터 경로에서는 버려지지만 로그 테일러 경로에서는 유지됩니다. [로그 심각도로 필터링](/docs/telemetry/kubernetes-agent#로그-심각도로-필터링)을 참고하세요. 그래서 Windows 파드는 Linux 파드보다 수준 없는 줄을 더 많이 보낼 수 있습니다.
 
 ## eBPF로 수집하는 애플리케이션 트레이스
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | OBI의 로그 보강기와 노드 컬렉터의 `trace_id` 옮기기를 켭니다. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | 보강기가 건드리는 프로세스. 각 항목은 OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) 선택기이며, `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports`, `cmd_args` 같은 필드를 씁니다. |
 | `ebpf.logEnricher.plainText` | `false` | 일반 텍스트(JSON이 아닌) 로그 줄도 연결합니다. 컨테이너 로그 파일에 남는 줄이 바뀝니다. |
+
+> [!NOTE]
+> 그러면 선택된 프로세스가 쓰는 각 줄이 노드의 컨테이너 로그 파일에 두 번 남고, 그중 한 번은 NUL 바이트로만 된 줄입니다. OBI는 쓰기를 막을 수 없으므로, JSON이든 아니든 그리고 연결할 트레이스가 있든 없든 줄을 NUL 바이트로 덮어쓴 뒤 직접 다시 씁니다. 노드 컬렉터는 NUL 바이트로 된 줄을 버립니다. 그래도 파일은 약 두 배 빠르게 차고 로테이션되며, `grep` 은 이 파일을 바이너리 파일로 여기고, 노드의 다른 로그 수집기도 `^[\x00\s]*$` 와 일치하는 줄을 버려야 합니다. 1.0.1까지의 OBI 릴리스에는 이를 막는 옵션이 없으므로, `ebpf.logEnricher.services` 에는 로그를 연결할 서비스만 지정하세요.
 
 #### 함께 쓰면 충돌하는 APM 에이전트
 
@@ -339,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **프로파일링은 기본적으로 꺼져 있습니다.** 노드당 CPU와 메모리 비용이 eBPF 계측보다 크기 때문입니다. `--set profiling.enabled=true` 로 켜세요.
 
-eBPF 계측도 켜져 있으면(기본값), 각 샘플이 속한 트레이스를 함께 담으므로 스팬마다 자체 플레임 그래프가 생깁니다. 이를 위해 차트는 OBI가 실행 중인 트레이스 컨텍스트를 사용할 수 있게 유지하도록 요청하며(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), 이 때문에 계측된 앱은 비동기 컨텍스트 전환마다 약간의 비용을 치릅니다. 스팬과 연결되지 않은 플레임 그래프를 원하면 `profiling.obiProcessContext=false` 를 설정하세요.
+eBPF 계측도 켜져 있으면(기본적으로 꺼져 있음), 각 샘플이 속한 트레이스를 함께 담으므로 스팬마다 자체 플레임 그래프가 생깁니다. 이를 위해 차트는 OBI가 실행 중인 트레이스 컨텍스트를 사용할 수 있게 유지하도록 요청하며(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), 이 때문에 계측된 앱은 비동기 컨텍스트 전환마다 약간의 비용을 치릅니다. 스팬과 연결되지 않은 플레임 그래프를 원하면 `profiling.obiProcessContext=false` 를 설정하세요.
 
 프로파일링에는 **Linux 5.10** 이상과, 노드의 프로세스 ID를 가진 특권 파드가 필요합니다. 그래서 GKE Autopilot이나 EKS Fargate에서는 실행할 수 없고, 각 프리셋은 이를 꺼 둡니다. kind나 k3d처럼 노드 자체가 컨테이너인 환경에서는 프로세스를 구분하지 못해, 스팬에 연결되는 샘플이 거의 없습니다.
 
@@ -487,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 로그 테일러 하나로는 클러스터에 부족함(api 모드)
-네임스페이스를 여러 릴리스로 나누고, 각 릴리스를 자체 네임스페이스 규칙으로 설치하세요.
+로그 테일러 수를 늘리세요. 테일러들이 파드를 나누어 맡으므로 각 파드의 로그는 그중 하나만 읽어서 보냅니다.
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` 를 늘리면 테일러가 늘어나지만, 각 테일러가 허용된 모든 네임스페이스를 읽으므로 중복을 피하려면 여전히 네임스페이스를 나눠야 합니다.
+로그 테일러 하나는 수천 개의 컨테이너를 읽습니다. 수는 `kubectl scale` 이 아니라 이 설정으로 변경하세요. 테일러마다 별도의 Deployment 이며, 한 Deployment 의 파드는 모두 같은 로그를 읽습니다.
 :::
 
 ## 다음 단계

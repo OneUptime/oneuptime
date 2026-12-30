@@ -28,8 +28,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -47,15 +45,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import Recurring from "../../Types/Events/Recurring";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 
@@ -109,13 +98,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "ScheduledMaintenance",
-})
-@Index(["projectId", "createdAt"])
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -177,18 +159,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -220,11 +190,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -255,7 +220,6 @@ export default class ScheduledMaintenance extends BaseModel {
       Permission.EditProjectScheduledMaintenance,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -263,11 +227,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Title",
     description: "Title of this scheduled event.",
     example: "Database Migration and Server Upgrade",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public title?: string = undefined;
 
@@ -308,10 +267,6 @@ export default class ScheduledMaintenance extends BaseModel {
     example:
       "We will be performing routine database maintenance and upgrading our servers to improve performance. Services may experience brief interruptions during this window.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -342,12 +297,6 @@ export default class ScheduledMaintenance extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -380,17 +329,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -420,11 +358,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -463,23 +396,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Monitors",
     description: "List of monitors attached to this event",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined; // monitors affected by this scheduledMaintenance.
 
   @ColumnAccessControl({
@@ -516,23 +432,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: Host,
     title: "Hosts",
     description: "List of hosts affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return Host;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceHost",
-    inverseJoinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public hosts?: Array<Host> = undefined;
 
@@ -571,23 +470,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Kubernetes Clusters",
     description: "List of Kubernetes clusters affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return KubernetesCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceKubernetesCluster",
-    inverseJoinColumn: {
-      name: "kubernetesClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public kubernetesClusters?: Array<KubernetesCluster> = undefined;
 
   @ColumnAccessControl({
@@ -624,23 +506,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: DockerHost,
     title: "Docker Hosts",
     description: "List of Docker hosts affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return DockerHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceDockerHost",
-    inverseJoinColumn: {
-      name: "dockerHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public dockerHosts?: Array<DockerHost> = undefined;
 
@@ -679,23 +544,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Podman Hosts",
     description: "List of Podman hosts affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return PodmanHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenancePodmanHost",
-    inverseJoinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public podmanHosts?: Array<PodmanHost> = undefined;
 
   @ColumnAccessControl({
@@ -732,23 +580,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: ProxmoxCluster,
     title: "Proxmox Clusters",
     description: "List of Proxmox clusters affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return ProxmoxCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceProxmoxCluster",
-    inverseJoinColumn: {
-      name: "proxmoxClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
 
@@ -787,23 +618,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "XCP-ng Pools",
     description: "List of XCP-ng pools affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return XcpNgPool;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceXcpNgPool",
-    inverseJoinColumn: {
-      name: "xcpNgPoolId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public xcpNgPools?: Array<XcpNgPool> = undefined;
 
   @ColumnAccessControl({
@@ -840,23 +654,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: OpenStackCloud,
     title: "OpenStack Clouds",
     description: "List of OpenStack clouds affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return OpenStackCloud;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceOpenStackCloud",
-    inverseJoinColumn: {
-      name: "openStackCloudId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public openStackClouds?: Array<OpenStackCloud> = undefined;
 
@@ -895,23 +692,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "vCenters",
     description: "List of vCenters affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return VMwareVCenter;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceVMwareVCenter",
-    inverseJoinColumn: {
-      name: "vmwareVCenterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public vmwareVCenters?: Array<VMwareVCenter> = undefined;
 
   @ColumnAccessControl({
@@ -948,23 +728,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: IoTFleet,
     title: "IoT Fleets",
     description: "List of IoT fleets affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return IoTFleet;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceIoTFleet",
-    inverseJoinColumn: {
-      name: "iotFleetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public iotFleets?: Array<IoTFleet> = undefined;
 
@@ -1015,23 +778,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "List of network sites affected by this event. Their descendants are covered too.",
   })
-  @ManyToMany(
-    () => {
-      return NetworkSite;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceNetworkSite",
-    inverseJoinColumn: {
-      name: "networkSiteId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public networkSites?: Array<NetworkSite> = undefined;
 
   @ColumnAccessControl({
@@ -1068,23 +814,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: DockerSwarmCluster,
     title: "Docker Swarm Clusters",
     description: "List of Docker Swarm clusters affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return DockerSwarmCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceDockerSwarmCluster",
-    inverseJoinColumn: {
-      name: "dockerSwarmClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public dockerSwarmClusters?: Array<DockerSwarmCluster> = undefined;
 
@@ -1123,23 +852,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Ceph Clusters",
     description: "List of Ceph clusters affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return CephCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceCephCluster",
-    inverseJoinColumn: {
-      name: "cephClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public cephClusters?: Array<CephCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1177,23 +889,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Storage Arrays",
     description: "List of storage arrays affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return StorageArray;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceStorageArray",
-    inverseJoinColumn: {
-      name: "storageArrayId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public storageArrays?: Array<StorageArray> = undefined;
 
   @ColumnAccessControl({
@@ -1230,23 +925,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: DatabaseServer,
     title: "Databases",
     description: "List of databases affected by this event.",
-  })
-  @ManyToMany(
-    () => {
-      return DatabaseServer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceDatabaseServer",
-    inverseJoinColumn: {
-      name: "databaseServerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public databaseServers?: Array<DatabaseServer> = undefined;
 
@@ -1295,23 +973,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "List of cloud resources affected by this event. Their monitors open no incident or alert while it is in progress.",
   })
-  @ManyToMany(
-    () => {
-      return CloudResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceCloudResource",
-    inverseJoinColumn: {
-      name: "cloudResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public cloudResources?: Array<CloudResource> = undefined;
 
   @ColumnAccessControl({
@@ -1348,10 +1009,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Data Observability Databases",
     description:
       "The databases Data Observability watches that this maintenance affects: their data alerts stay quiet while it is on.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataStoreIds?: Array<string> = undefined;
 
@@ -1390,10 +1047,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "The hypervisors and availability zones of an OpenStack cloud this maintenance is on. Only what those parts say stays quiet while it is on, and the cloud's other parts go on paging. Without any, an event linked to a cloud is about the whole of it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public openStackParts?: Array<OpenStackMaintenancePart> = undefined;
 
   @ColumnAccessControl({
@@ -1431,23 +1084,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Services",
     description: "List of services affected by this event.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -1484,23 +1120,6 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: StatusPage,
     title: "Status Pages",
     description: "List of status pages to show this event on",
-  })
-  @ManyToMany(
-    () => {
-      return StatusPage;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceStatusPage",
-    inverseJoinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
   })
   public statusPages?: Array<StatusPage> = undefined; // visible on which status page?
 
@@ -1540,23 +1159,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1595,17 +1197,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Relation to Scheduled Maintenance State. The state the event currently is in.",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "currentScheduledMaintenanceStateId" })
   public currentScheduledMaintenanceState?: ScheduledMaintenanceState =
     undefined;
 
@@ -1637,7 +1228,6 @@ export default class ScheduledMaintenance extends BaseModel {
       Permission.EditProjectScheduledMaintenance,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -1647,11 +1237,6 @@ export default class ScheduledMaintenance extends BaseModel {
       "Scheduled Maintenance State ID. The state the event currently is in.",
     example: "c3d4e5f6-a7b8-9012-cdef-3456789012ab",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public currentScheduledMaintenanceStateId?: ObjectID = undefined;
 
@@ -1697,17 +1282,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Relation to Monitor Status Object. The monitors attached to this event change to this status when the event starts, and back to operational when it ends. It can be changed until the event starts.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "changeMonitorStatusToId" })
   public changeMonitorStatusTo?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -1738,7 +1312,6 @@ export default class ScheduledMaintenance extends BaseModel {
       Permission.EditProjectScheduledMaintenance,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1746,11 +1319,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Relation to Monitor Status Object ID. The monitors attached to this event change to this status when the event starts, and back to operational when it ends. It can be changed until the event starts.",
     example: "d4e5f6a7-b8c9-0123-def4-56789012abcd",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public changeMonitorStatusToId?: ObjectID = undefined;
 
@@ -1788,10 +1356,6 @@ export default class ScheduledMaintenance extends BaseModel {
       Permission.EditProjectScheduledMaintenance,
     ],
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public startsAt?: Date = undefined;
 
   @TableColumn({
@@ -1827,10 +1391,6 @@ export default class ScheduledMaintenance extends BaseModel {
       Permission.ScheduledMaintenanceMember,
       Permission.EditProjectScheduledMaintenance,
     ],
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public endsAt?: Date = undefined;
 
@@ -1875,11 +1435,6 @@ export default class ScheduledMaintenance extends BaseModel {
       "Status of notification sent to subscribers when event was scheduled",
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatusOnEventScheduled?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -1912,10 +1467,6 @@ export default class ScheduledMaintenance extends BaseModel {
       "Status message for subscriber notifications when event is scheduled - includes success messages, failure reasons, or skip reasons",
     required: false,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -1945,10 +1496,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Should subscribers be notified when event is created?",
     description: "Should subscribers be notified about this event creation?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean =
     undefined;
@@ -1982,10 +1529,6 @@ export default class ScheduledMaintenance extends BaseModel {
       "Should subscribers be notified about this event event is changed to ongoing?",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean =
     undefined;
 
@@ -2017,10 +1560,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Should subscribers be notified about this event event is changed to ended?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean =
     undefined;
@@ -2061,10 +1600,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "Custom Fields on this resource.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -2090,11 +1625,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Are Owners Notified Of Resource Creation?",
     description: "Are owners notified of when this resource is created?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotifiedOfResourceCreation?: boolean = undefined;
 
@@ -2133,15 +1663,9 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Subscriber notifications before the event",
     description: "Should subscribers be notified before the event?",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    transformer: Recurring.getDatabaseTransformer(),
-  })
   public sendSubscriberNotificationsOnBeforeTheEvent?: Array<Recurring> =
     undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -2179,10 +1703,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "When will the next notification to subscribers be sent out?",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public nextSubscriberNotificationBeforeTheEventAt?: Date = undefined;
 
   /*
@@ -2204,7 +1724,6 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: false,
     required: false,
@@ -2213,10 +1732,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Scheduled Maintenance Number",
     description: "Scheduled Maintenance Number",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public scheduledMaintenanceNumber?: number = undefined;
 
@@ -2244,11 +1759,6 @@ export default class ScheduledMaintenance extends BaseModel {
     computed: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public scheduledMaintenanceNumberWithPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -2262,10 +1772,6 @@ export default class ScheduledMaintenance extends BaseModel {
     type: TableColumnType.JSON,
     title: "Post Updates To Workspace Channel Name",
     description: "Post Updates To Workspace Channel Name",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public postUpdatesToWorkspaceChannels?: Array<NotificationRuleWorkspaceChannel> =
     undefined;
@@ -2304,11 +1810,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Should be visible on status page?",
     description: "Should this incident be visible on the status page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: true,
   })
   public isVisibleOnStatusPage?: boolean = undefined;
 
@@ -2355,10 +1856,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "When this event first shows on its status pages and their subscribers hear about it. Left empty, it shows as soon as it is created.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public publishOnStatusPageAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -2397,11 +1894,6 @@ export default class ScheduledMaintenance extends BaseModel {
       "Should reminder notifications be sent to owners while this maintenance event is still not complete? Reminders are sent based on the reminder rules configured for this project.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: true,
-  })
   public enableReminders?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2418,7 +1910,6 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -2427,10 +1918,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Next Reminder Notification At",
     description:
       "When will the next reminder notification be sent to owners of this maintenance event? This is set automatically based on the reminder rules configured for this project.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextReminderNotificationAt?: Date = undefined;
 
@@ -2456,10 +1943,6 @@ export default class ScheduledMaintenance extends BaseModel {
     title: "Reminder Notifications Sent Count",
     description:
       "How many reminder notifications have been sent to owners of this maintenance event so far.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public reminderNotificationSentCount?: number = undefined;
 }

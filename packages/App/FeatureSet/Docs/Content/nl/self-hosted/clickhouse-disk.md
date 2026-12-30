@@ -22,7 +22,7 @@ De volste schijf telt: op een cluster is dat de volste schijf van welke shard of
 | 80%, de meldingsdrempel | **OneUptime-gezondheid > Capaciteit** toont **ClickHouse-schijf** als bijna aan de limiet, met de instelling die hem meer ruimte geeft. Elke hoofdbeheerder krijgt een e-mail. |
 | Naar verwachting vol binnen 14 dagen | Hetzelfde als bij de drempel. De e-mail zegt wanneer de schijf volloopt. |
 | Naar verwachting vol binnen 3 dagen | Elke hoofdbeheerder krijgt de tweede e-mail, gemarkeerd als kritiek. |
-| 90% | Elke hoofdbeheerder krijgt de tweede e-mail, gemarkeerd als kritiek, en een storingsmelding per push en sms, via de kanalen die zijn gekozen onder **Instellingen > Meldingen > E-mails** in het Admin Dashboard. |
+| 90% | Elke hoofdbeheerder krijgt de tweede e-mail, gemarkeerd als kritiek, en een storingsmelding per push en sms, via de kanalen die zijn gekozen onder **OneUptime-gezondheid > Storingsmeldingen** in het Admin Dashboard. |
 | 5 punten onder de drempel (75%) | Weer gezond. De volgende keer dat de schijf volloopt, krijgt u het opnieuw te horen. |
 | Onder 85% na een storingsmelding | Een storingsmelding zegt dat de schijf weer ruimte heeft. |
 
@@ -32,9 +32,9 @@ Dit staat aan op elke server, nieuw of geüpgraded. Een server die is geüpgrade
 
 ## Wanneer de schijf volloopt
 
-OneUptime voorspelt wanneer elke ClickHouse-schijf volloopt op basis van wat ClickHouse al weet: wat een dag telemetrie op de schijf inneemt, over de laatste zeven volledige dagen, en hoe lang een dag ervan blijft staan voordat de bewaartermijn hem verwijdert. Van een schijf die nog volloopt tot wat de bewaartermijn bewaart, wordt dus niet gezegd dat hij volloopt: telemetrie die 15 dagen wordt bewaard, laat de schijf niet verder groeien zodra de eerste dag ervan is verwijderd.
+OneUptime voorspelt wanneer elke ClickHouse-schijf volloopt op basis van wat ClickHouse al weet: wat een dag telemetrie op de schijf inneemt, over de laatste zeven volledige dagen, en hoe lang een dag ervan blijft staan voordat de bewaartermijn hem verwijdert. Van een schijf die nog volloopt tot wat de bewaartermijn bewaart, wordt dus niet gezegd dat hij volloopt: telemetrie die 15 dagen wordt bewaard, laat de schijf niet verder groeien zodra de eerste dag ervan is verwijderd. De voorspelling gaat alleen over telemetrie. Wat er verder op de schijf groeit, zoals PostgreSQL, images en back-ups bij Docker Compose, telt mee in hoe vol de schijf is, en dus in de e-mails bij 80% en 90%.
 
-- **OneUptime-gezondheid > Capaciteit** en **OneUptime-gezondheid > ClickHouse** tonen de laatste 30 dagen van elke schijf, en zeggen wanneer hij volloopt, zoals "Bij 40 GB per dag is de schijf over ongeveer 5 dagen vol", of waar de bewaartermijn hem op houdt, zoals "Met de bewaartermijn stabiliseert het gebruik rond 480 GB van 500 GB".
+- **OneUptime-gezondheid > Capaciteit** en **OneUptime-gezondheid > ClickHouse** tonen de laatste 30 dagen van elke schijf, en zeggen wanneer hij volloopt, zoals "Bij 40 GB per dag is de schijf over ongeveer 5 dagen vol", of waar de telemetrie erop niet meer groeit, zoals "De telemetrie groeit niet meer zodra de bewaartermijn is bereikt. Van de schijf is dan ongeveer 480 GB van 500 GB in gebruik, als er verder niets op groeit".
 - **OneUptime-gezondheid > Capaciteit**, onder **Capaciteitsplan**, zegt of de schijf ruimte heeft voor de helft meer dan waar zijn gegevens stabiliseren, en welke grootte dat wel doet: met de `helm upgrade` die die grootte instelt op Kubernetes, of als de grootte waarnaar u de schijf van de server vergroot op Docker Compose.
 - Een schijf die naar verwachting binnen 14 dagen volloopt, is bijna aan de limiet, hoe vol hij ook is: elke hoofdbeheerder krijgt de e-mail, die zegt wanneer hij volloopt, en OneUptime-gezondheid toont een bevinding **ClickHouse-schijf** met de dag. Binnen 3 dagen krijgen ze de tweede e-mail, gemarkeerd als kritiek, en is de bevinding iets om op te lossen. De storingsmelding via push en sms gaat nog steeds uit bij 90% gebruikt.
 - Een nieuwe server zegt dat er nog niet genoeg geschiedenis is: de voorspelling heeft drie dagen telemetrie op de schijf nodig.
@@ -72,6 +72,8 @@ Automatisch opschonen staat uit, tenzij u het aanzet op de ClickHouse-pagina.
 
 Staat het aan, dan verwijdert OneUptime definitief de oudste telemetriepartities in het hele cluster zodra een schijf de opschoontrigger bereikt (90% tenzij gewijzigd), totdat elke schijf weer op het opschoondoel zit (80% tenzij gewijzigd). Verwijderde telemetrie kan niet worden teruggehaald, tenzij u een back-up hebt.
 
+Elke keer staat in **OneUptime-gezondheid > Gezondheidslogboek**, met hoeveel van de gebruikte ruimte op de volste schijf telemetrie was. Was het meeste iets anders, zoals bij Docker Compose met PostgreSQL, images en back-ups op dezelfde schijf, dan haalt het opschonen zijn doel misschien nooit: [zet de gegevens van OneUptime op een eigen schijf](/docs/installation/docker-compose#de-gegevens-van-oneuptime-op-een-eigen-schijf-zetten), of verwijder de images van eerdere versies met `npm run cleanup`.
+
 ## Ze instellen vanuit uw configuratie
 
 Een server die met Helm of Docker Compose is geïnstalleerd, kan starten met deze instellingen al gemaakt. Stel ze in met de `clickhouseCapacity`-waarden van de Helm-chart, of in `config.env` bij Docker Compose:
@@ -105,7 +107,7 @@ Elke ClickHouse-tabel waarin OneUptime telemetrie bewaart, is gerepliceerd, en C
 
 | Bevinding | Wat het betekent |
 | --- | --- |
-| **Door ClickHouse geweigerde inserts** | In de laatste 10 minuten weigerde ClickHouse telemetrie, en het zegt waarom: `NOT_ENOUGH_SPACE` (een volle schijf), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` of `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (het neemt het ClickHouse-wachtwoord van OneUptime niet meer aan). Die telemetrie is niet opgeslagen. |
+| **Door ClickHouse geweigerde inserts** | In de laatste 10 minuten weigerde ClickHouse telemetrie, en het zegt waarom: `NOT_ENOUGH_SPACE` (een volle schijf), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` of `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (het neemt het ClickHouse-wachtwoord van OneUptime niet meer aan). Er staat ook bij of OneUptime die telemetrie bewaart en opslaat zodra ClickHouse die aanneemt, of dat die niet is opgeslagen. |
 | **Alleen-lezen ClickHouse-tabellen** | De tabellen die ClickHouse alleen-lezen houdt, op naam. |
 | **ClickHouse Keeper** | ClickHouse kan Keeper niet bereiken. |
 | **Gedistribueerde inserts van ClickHouse** | Telemetrie die ClickHouse voor zijn shards vasthoudt en niet kon doorsturen, met de tabel. |

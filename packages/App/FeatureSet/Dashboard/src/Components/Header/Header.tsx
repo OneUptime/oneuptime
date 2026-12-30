@@ -602,10 +602,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           modelType: AIInsight,
           query: {
             projectId: projectId,
-            status: new Includes([
-              AIInsightStatus.ActionRequired,
-              AIInsightStatus.Detected,
-            ]),
+            status: AIInsightStatus.ActionRequired,
           },
         })
           .then((count: number): void => {

@@ -161,6 +161,20 @@ Alle fünf Minuten liefert die Web API die Definition jeder Tabelle, ihre Zeilen
 Prüfungen laufen als schreibgeschütztes SQL auf dem TDS-Endpunkt der Umgebung, auf Port 1433 oder 5558, angemeldet als dieselbe App. Der Endpunkt ist eingeschaltet, es sei denn, ein Administrator hat ihn ausgeschaltet. Wo dafür die Zugriffssteuerung auf Benutzerebene eingeschaltet ist, braucht die Rolle der App die Berechtigung **Allow user to access TDS endpoint**. Sein SQL kennt keine regulären Ausdrücke, kein `WITH` und keine Stichproben, sodass eine Prüfung dort jede Zeile liest.
 :::
 
+## TLS zu PostgreSQL, Redshift und MySQL
+
+Die Verbindungszeichenfolge sagt, ob OneUptime TLS verwendet und was es dabei prüft. Überall, wo eine Zeichenfolge für PostgreSQL oder Redshift TLS verlangt, prüft OneUptime das Zertifikat und den darin genannten Host, `sslmode=require` ist also so streng wie `sslmode=verify-full`, anders als in `psql`.
+
+| PostgreSQL und Redshift | MySQL und MariaDB | Was es bewirkt |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` oder `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Verbindet über TLS und nur mit einer Datenbank, deren Zertifikat vertrauenswürdig ist und den Host der Verbindungszeichenfolge nennt. |
+| | `ssl-mode=VERIFY_CA` mit `ssl-ca` | Verbindet über TLS und nur mit einer Datenbank, deren Zertifikat die Zertifizierungsstelle in `ssl-ca` signiert hat, gleich welchen Host es nennt. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Verbindet über TLS und nimmt jedes Zertifikat an. Jemand zwischen OneUptime und der Datenbank könnte das Passwort und die Daten lesen, verwenden Sie es also nur in einem Netzwerk, dem Sie vertrauen. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Verbindet ohne TLS. |
+| Keines davon | Keines davon | Verwendet TLS, wo die Datenbank es anbietet, mit jedem Zertifikat, und verbindet sonst ohne TLS. |
+
+Ein Zertifikat ist vertrauenswürdig, wenn eine öffentliche Zertifizierungsstelle es signiert hat. Für eines, das Ihre eigene Zertifizierungsstelle signiert hat, verbinden Sie über eine Sonde und nennen die Datei mit dem Zertifikat dieser Stelle mit ihrem Pfad auf der Sonde: Fügen Sie einer Zeichenfolge für PostgreSQL oder Redshift `sslrootcert=/path/to/ca.pem` hinzu, einer für MySQL `ssl-ca=/path/to/ca.pem`. Wenn Sie OneUptime selbst betreiben, können Sie stattdessen für alle Verbindungen auf einmal [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen).
+
 ## Was gelesen wird, und wie oft
 
 | Was | Wann |
@@ -177,7 +191,7 @@ Jede Datenbank hat eine Seite **Einstellungen**: Wählen Sie **Einstellungen** i
 
 - **Details bearbeiten** benennt sie um. Datensicherheit zeigt denselben Namen.
 - **Verbindung ändern** gibt ihr ein neues Login, eine andere Sonde oder einen Database Agent. Eine gespeicherte Verbindungszeichenfolge wird nie wieder angezeigt: Lassen Sie das Feld leer, um sie zu behalten. Wechselt eine Datenbank zu einem Database Agent, wird ihre gespeicherte Verbindungszeichenfolge gelöscht, es sei denn, Datensicherheit entnimmt damit Stichproben des Inhalts der Datenbank.
-- **Überwachung beenden** in ihrer **Übersicht** liest sie eine Weile nicht mehr und behält ihre Tabellen und deren Verlauf. **Wieder überwachen** startet erneut.
+- **Überwachung beenden** in ihrer **Übersicht** liest sie eine Weile nicht mehr und behält ihre Tabellen und deren Verlauf. **Wieder überwachen** startet erneut. Bis sie wieder gelesen wird, zeigen ihre Tabellen **Nicht überwacht** statt ihrer Aktualität: Keine von ihnen gilt als verspätet, und ein Datenprodukt wird nach seinen anderen Tabellen beurteilt.
 - **Aus Data Observability entfernen** liest sie nicht mehr und verwirft ihre Tabellen, deren Prüfungen und deren Verlauf. Datensicherheit behält die Datenbank, ihre Verbindung und das, was ihre Scans gefunden haben, und sie wird wieder unter **Datenbanken, die Sie verbinden könnten** angeboten.
 - **Datenbank löschen** löscht sie aus OneUptime, mitsamt dem, was Data Observability und Datensicherheit von ihr speichern. Die Bestätigung listet vorher auf, was dabei wegfällt.
 

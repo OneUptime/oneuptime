@@ -1,0 +1,1469 @@
+{
+  "className": "SecurityHunt",
+  "sourceFile": "packages/Common/Models/DatabaseModels/SecurityHunt.ts",
+  "tableName": "SecurityHunt",
+  "singularName": "Hunt",
+  "pluralName": "Hunts",
+  "crudApiPath": "/security-hunt",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "CreateProjectDetectionRule"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "SecurityViewer",
+      "ReadProjectDetectionRule"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "EditProjectDetectionRule"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "DeleteProjectDetectionRule"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Free",
+    "read": "Free",
+    "update": "Free",
+    "delete": "Free",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who saved the hunt.",
+      "title": "Created By User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Why the hunt matters and what to do when it finds something, for whoever opens it later.",
+      "title": "Description"
+    },
+    {
+      "name": "filters",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The Events sidebar's filters kept beside the search: each field's values, or with ! before the field the values it leaves out. At most 50 values.",
+      "title": "Filters"
+    },
+    {
+      "name": "lastFoundAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The end of the events the last run that found something searched: what it found arrived before this.",
+      "title": "Last Found At",
+      "volatile": true
+    },
+    {
+      "name": "lastFoundEventCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many events the last run that found something found.",
+      "title": "Last Found Event Count",
+      "volatile": true
+    },
+    {
+      "name": "lastFoundSinceAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The start of the events the last run that found something searched: what it found arrived after this.",
+      "title": "Last Found Since",
+      "volatile": true
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastRunAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the hunt last ran on its schedule, whether it found anything or not.",
+      "title": "Last Run At",
+      "volatile": true
+    },
+    {
+      "name": "lastRunError",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Why the hunt's last scheduled run could not be made. Empty when it ran.",
+      "title": "Last Run Error",
+      "volatile": true
+    },
+    {
+      "name": "lastRunEventCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many events the hunt's last scheduled run found.",
+      "title": "Last Run Event Count",
+      "volatile": true
+    },
+    {
+      "name": "libraryHuntId",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The Hunt Library starter this hunt was added from, such as encoded-powershell. Empty for a hunt saved from a search of your own.",
+      "title": "Library Hunt ID",
+      "example": "encoded-powershell"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What the hunt looks for, in a few words. At most 100 characters.",
+      "title": "Name",
+      "example": "Encoded PowerShell"
+    },
+    {
+      "name": "nextRunAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the hunt next runs on its schedule. Empty for a hunt that is not scheduled.",
+      "title": "Next Run At",
+      "volatile": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the project this hunt belongs to.",
+      "title": "Project ID"
+    },
+    {
+      "name": "schedule",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Not Scheduled",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often the hunt runs on its own and tells people what it found: Not Scheduled, Every Hour, Every 6 Hours, Every Day or Every Week. Each run searches the events that arrived since the run before.",
+      "title": "Schedule",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Not Scheduled\"",
+      "allowedValues": [
+        "Not Scheduled",
+        "Every Hour",
+        "Every 6 Hours",
+        "Every Day",
+        "Every Week"
+      ],
+      "example": "Every Day"
+    },
+    {
+      "name": "scheduledByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person the hunt's scheduled runs run as.",
+      "title": "Scheduled By User ID"
+    },
+    {
+      "name": "searchedUpToAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How far the scheduled runs have searched: the next run reads the events from here on. Set to the moment the schedule is set or the search changes.",
+      "title": "Searched Up To"
+    },
+    {
+      "name": "searchQuery",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What the hunt searches for, in the Events search bar's language: words a message contains, fields such as severity:High or user:alice, and source attributes such as @threat.matched:true. At most 2,000 characters.",
+      "title": "Search",
+      "example": "processname:powershell.exe commandline:-enc"
+    },
+    {
+      "name": "timeRange",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Past 1 Week",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How far back the hunt searches when it is opened, as the Events time picker names it: Past 5 Mins, Past 15 Mins, Past 30 Mins, Past 1 Hour, Past 2 Hours, Past 3 Hours, Past 1 Day, Past 2 Days, Past 1 Week, Past 2 Weeks, Past 1 Month or Past 3 Months.",
+      "title": "Time Range",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Past 1 Week\"",
+      "allowedValues": [
+        "Past 5 Mins",
+        "Past 15 Mins",
+        "Past 30 Mins",
+        "Past 1 Hour",
+        "Past 2 Hours",
+        "Past 3 Hours",
+        "Past 1 Day",
+        "Past 2 Days",
+        "Past 1 Week",
+        "Past 2 Weeks",
+        "Past 1 Month",
+        "Past 3 Months"
+      ],
+      "example": "Past 1 Week"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "The person who saved the hunt.",
+      "title": "Created By User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "notifyTeams",
+      "relationType": "many-to-many",
+      "targetTable": "Team",
+      "joinColumn": null,
+      "joinTable": "SecurityHuntNotifyTeam",
+      "nullable": true,
+      "onDelete": null,
+      "description": "The teams whose members are told when a scheduled run finds events, each as their notification settings say. Only members who can read security events are told.",
+      "title": "Notify Teams",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "notifyUsers",
+      "relationType": "many-to-many",
+      "targetTable": "User",
+      "joinColumn": null,
+      "joinTable": "SecurityHuntNotifyUser",
+      "nullable": true,
+      "onDelete": null,
+      "description": "The people told when a scheduled run finds events, each as their notification settings say. Only people who can read security events are told.",
+      "title": "Notify Users",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "EditProjectDetectionRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the project this hunt belongs to.",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "CreateProjectDetectionRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "scheduledByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "scheduledByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "The person the hunt's scheduled runs run as, and read what they can read: whoever last set its schedule, changed its search or saved its schedule as it was.",
+      "title": "Scheduled By User",
+      "manyToOneRelationColumn": "scheduledByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectDetectionRule"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "nextRunAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_SECURITYHUNT_PROJECT_NAME_KEY",
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "Searches over security events saved with a name, to open again or to run on a schedule that tells people when it finds something.",
+  "recordsInSentence": "hunts",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "searchQuery",
+    "filters",
+    "timeRange",
+    "schedule",
+    "notifyUsers",
+    "notifyTeams",
+    "libraryHuntId",
+    "scheduledByUser",
+    "scheduledByUserId",
+    "searchedUpToAt",
+    "nextRunAt",
+    "lastRunAt",
+    "lastRunEventCount",
+    "lastRunError",
+    "lastFoundAt",
+    "lastFoundSinceAt",
+    "lastFoundEventCount",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

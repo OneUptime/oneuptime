@@ -26,7 +26,6 @@ and how to tell when to move up.
 | Postgres `max_connections` (built-in) | 500 | 500 | 1000 | 1500 |
 | CloudNativePG instances, when on | 1 | 3 | 3 | 3 |
 | Altinity ClickHouse shards x replicas, when on | 1 x 1 | 1 x 2 | 2 x 2 | 4 x 2 |
-| Dedicated queue Valkey (`valkey.queue`), new installs | no | yes | yes | yes |
 | Queue-driven tiers on KEDA, with `keda.enabled: true` | yes | yes | yes | yes |
 
 On `small`, the worker writes to ClickHouse itself. It runs as one pod that
@@ -66,7 +65,7 @@ operators that the chart installs only when told to:
   install, PostgreSQL on CloudNativePG (a primary and two standbys, with
   automatic failover) and ClickHouse on the Altinity operator (two replicas
   per shard and a three-node ClickHouse Keeper), each with a
-  PodDisruptionBudget, and the queue Valkey, in the same `helm install`
+  PodDisruptionBudget, in the same `helm install`
   ([Databases](databases.md#high-availability)). The profile sizes them, and
   for `large` and `petabyte` plans ClickHouse's shards up front: a shard added
   later starts empty and takes only new rows, so a new install that expects to
@@ -123,14 +122,14 @@ page has the same table, with what makes each database grow.
 
 | Telemetry a day, before compression | Kept for | `scale` | ClickHouse volume | PostgreSQL volume | Pods request, at least | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
-| Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 1.9 CPUs, 3.9 GiB | `docker-compose.yml` |
-| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 10.2 CPUs, 20.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
-| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
-| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 45.3 CPUs, 147.3 GiB | None |
-| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 121.0 CPUs, 380.0 GiB | None |
+| Up to 7 GB | 15 days | `small` | 50Gi, the profile's | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
+| Up to 7 GB | 30 days | `small` | 100Gi | 25Gi, the profile's | 2.0 CPUs, 4.1 GiB | `docker-compose.yml` |
+| Up to 30 GB | 15 days | `medium` | 200Gi, the profile's | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 30 days | `medium` | 400Gi | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 30 GB | 90 days | `medium` | 1200Gi | 100Gi, the profile's | 9.9 CPUs, 19.8 GiB | `docker-compose.yml` and `docker-compose.scale.yml` |
+| Up to 100 GB | 30 days | `large` | 1Ti on each of 2 shards, the profile's | 500Gi, the profile's | 44.3 CPUs, 131.3 GiB | None |
+| Up to 100 GB | 90 days | `large` | 2Ti on each of 2 shards | 500Gi, the profile's | 44.3 CPUs, 131.3 GiB | None |
+| Up to 400 GB | 90 days | `petabyte` | 4Ti on each of 4 shards, the profile's | 2Ti, the profile's | 119.0 CPUs, 348.0 GiB | None |
 
 ClickHouse's volume is the telemetry a day ÷ 3 (logs compress about 5:1 and
 metrics about 2:1) × (the days kept + 1, for the day on disk before each
@@ -150,12 +149,6 @@ operators run the databases in more pods, each requesting its own: three
 PostgreSQL instances, two replicas of each ClickHouse shard, and three
 ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it
 goes up to `medium`, with the files the row names.
-
-These are a new install's requests, with the queue Valkey (`valkey.queue`)
-from `medium` up. `helm upgrade` to a profile adds none to an install that
-runs without one, unless `valkey.queue.enabled` says so, and such an install
-requests 9.9 CPUs, 19.8 GiB on `medium`, 44.3 CPUs, 131.3 GiB on `large` and
-119.0 CPUs, 348.0 GiB on `petabyte`.
 
 A profile sizes new volumes only. For an install that has its volumes, set
 the bigger size and run `helm upgrade`: the chart grows each volume in place,
@@ -217,8 +210,7 @@ helm template oneuptime oneuptime/oneuptime -f values.yaml \
 #
 #  Postgres: CloudNativePG, 3 instance(s), a 500Gi volume each.
 #  ClickHouse: Altinity operator, 2 shard(s) x 2 replica(s) = 4 pods, a 1Ti volume each.
-#  Valkey (cache): built in, 1 pod, in memory only.
-#  Valkey (queues): built in, 1 pod, persisted to a volume (valkey.queue).
+#  Valkey: built in, 1 pod, in memory only.
 ```
 
 That is `large` with KEDA and both operators on. With `sizing.report: true`
@@ -245,15 +237,16 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Queues fall behind.** The oldest waiting job in a queue keeps getting
   older (Health > Queues). Workers at their most pods with a growing backlog
   need a bigger profile, or KEDA to add pods sooner.
-- **Telemetry is refused.** The ingest endpoints answer 429 while Valkey is
-  near its memory cap, or ClickHouse holds inserts (Health > Telemetry,
-  Health > ClickHouse).
+- **Telemetry is refused.** The ingest endpoints answer 429 while the buffer
+  on the pods' disks is nearly full, as when ClickHouse holds inserts back, or
+  while Valkey is near its memory cap (Health > Telemetry, Health >
+  ClickHouse).
 - **Postgres connections run short.** Connections in use stay near
   `max_connections` (Health > Postgres). Behind PgBouncer (`medium` and up),
   statements wait in its pool for one instead: raise `pgbouncer.defaultPoolSize`
   with `max_connections` (Health > Capacity).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
-  rather than evict queued work (Health > Redis).
+  rather than evict a lock or a count (Health > Valkey).
 - **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
   and so is one forecast to fill within 14 days at the telemetry it takes a
   day and keeps (Health > Capacity shows each limit's last 30 days and when
@@ -263,13 +256,20 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 
-Health > Capacity also says which profile fits, under Plan. It holds the
-telemetry of the last 30 days and what ClickHouse's disk settles at to the
-[starting tiers](#starting-tiers), with the limits above, and prints the
-`helm upgrade` that moves to that profile: your release, namespace and chart
-version, `--reset-then-reuse-values`, `--set scale=<profile>`, and, when
-ClickHouse's volume has no room for half again as much as its data settles
-at, `--set clickhouse.persistence.size=<size>`
+Health > Capacity also says when to move up, under Plan. It names the next
+profile once a limit above is nearly reached, or telemetry is refused because
+it comes in faster than ClickHouse stores it. The
+[starting tiers](#starting-tiers) are where to start, not the most a profile
+takes: a release that takes more telemetry a day than its tier, with nothing
+short, stays as it is. On 2 CPUs and 4 GiB of memory, with its databases
+elsewhere, OneUptime 18.8 took logs, spans and metrics at 30 GB a day for 15
+minutes with 0.03 CPUs and 520 MiB.
+
+The plan prints the `helm upgrade` that moves to the profile: your release,
+namespace and chart version, `--reset-then-reuse-values`,
+`--set scale=<profile>`, and, when ClickHouse's volume has no room for half
+again as much as its data settles at,
+`--set clickhouse.persistence.size=<size>`
 (`clickhouseOperator.altinity.persistence.size` on the Altinity operator).
 The chart tells the app which profile runs and the size of ClickHouse's
 volume ([_capacity-plan.tpl](../charts/oneuptime-partials/templates/_capacity-plan.tpl)).

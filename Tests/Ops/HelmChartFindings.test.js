@@ -72,6 +72,10 @@ const NOTES_WARNINGS = [
     "unknown-extra-env",
   ],
   [
+    /^WARNING -- the values set what OneUptime no longer reads/m,
+    "setting-no-longer-read",
+  ],
+  [
     /^ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel/m,
     "log-level-in-extra-env",
   ],
@@ -94,12 +98,8 @@ const NOTES_WARNINGS = [
     "autoscaler-unmeasurable",
   ],
   [
-    /^WARNING: some Node\.js services run without a memory limit/m,
+    /^WARNING: some services run without a memory limit/m,
     "node-memory-unlimited",
-  ],
-  [
-    /^WARNING: some services autoscale on a CPU target their pods cannot reach/m,
-    "cpu-target-unreachable",
   ],
   [
     /^WARNING: migrate\.runtimeWaitTimeoutSeconds/m,
@@ -164,6 +164,11 @@ const CASES = [
     "unknown-extra-env",
   ],
   [
+    "a setting in extraEnv OneUptime no longer reads (#14400)",
+    { extraEnv: [{ name: "FLUENT_LOGS_CONCURRENCY", value: "100" }] },
+    "setting-no-longer-read",
+  ],
+  [
     "a LOG_LEVEL in a service's extraEnv beside its own logLevel (#13019)",
     {
       worker: {
@@ -218,20 +223,9 @@ const CASES = [
     "autoscaler-unmeasurable",
   ],
   [
-    "a Node.js service without a memory limit",
+    "a service without a memory limit",
     { app: { resources: { requests: { cpu: "500m", memory: "1Gi" } } } },
     "node-memory-unlimited",
-  ],
-  [
-    "a CPU target a pod cannot reach",
-    {
-      keda: { enabled: true },
-      app: {
-        keda: { enabled: true, targetCPUUtilizationPercentage: 65 },
-        resources: { requests: { cpu: 2 } },
-      },
-    },
-    "cpu-target-unreachable",
   ],
   [
     "a migration wait past the startup probe",

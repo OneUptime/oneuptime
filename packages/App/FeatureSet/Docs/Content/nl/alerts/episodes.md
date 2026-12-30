@@ -123,10 +123,10 @@ Een variabele waarvoor de eerste waarschuwing geen waarde heeft, of een die niet
 
 Een episode doorloopt je waarschuwingsstatussen, dezelfde lijst die waarschuwingen gebruiken, en heeft haar eigen eigenaren, notities, hoofdoorzaak en herstelnotities.
 
-- **Haar ernst stijgt met haar waarschuwingen.** Ze begint met de ernst van haar eerste waarschuwing, en neemt de ernst over van elke ernstigere waarschuwing die zich erbij voegt, waarbij "ernstiger" betekent: hoger in **Waarschuwingen → Instellingen → Ernst van waarschuwing**.
+- **Haar ernst stijgt met haar waarschuwingen.** Ze begint met de ernst van haar eerste waarschuwing, en neemt de ernst over van elke ernstigere waarschuwing die zich erbij voegt, waarbij "ernstiger" betekent: hoger in **Waarschuwingen → Instellingen → Statussen en ernst → Ernst van waarschuwing**.
 - **Haar status beweegt haar waarschuwingen.** Bevestig of los een episode op, of zet haar in een eigen status, en elke waarschuwing erin beweegt mee, behalve een waarschuwing die al in die status of erna staat. De verplaatsing van elke waarschuwing staat in haar eigen tijdlijn en feed. In Slack en Microsoft Teams zegt de statuswijziging van de episode zelf hoeveel van haar waarschuwingen meebewogen: één bericht, niet één per waarschuwing. Een waarschuwing met een eigen kanaal hoort daar ook van haar verplaatsing, zoals wanneer ze op zichzelf beweegt. Een kanaal waarin je waarschuwingsregels plaatsen en dat niets van de episode hoort, hoort één keer van de waarschuwingen die ze verplaatste, in één bericht dat ze noemt.
 - **Ze lost zichzelf op** zodra elke waarschuwing erin is opgelost. **Wachten voordat een episode wordt opgelost** houdt haar eerst zoveel minuten open, voor het geval een waarschuwing terugkomt. Ze bevestigt zichzelf ook zodra elke waarschuwing erin is bevestigd of opgelost, waardoor het oproepbeleid stopt.
-- **Ze kan heropenen.** Met **Recent opgeloste episodes heropenen** aan heropent een overeenkomende waarschuwing die binnen de minuten na het oplossen van de episode binnenkomt die episode, in plaats van een nieuwe te openen. Dit is de enige stap terug omhoog in de lijst van statussen, en de waarschuwingen van de episode worden niet heropend.
+- **Ze kan heropenen.** Met **Recent opgeloste episodes heropenen** aan heropent een overeenkomende waarschuwing die binnen de minuten na het oplossen van de episode binnenkomt die episode, in plaats van een nieuwe te openen. Dit is de enige stap terug omhoog in de lijst van statussen, en de waarschuwingen van de episode worden niet heropend. Haar bereikbaarheidsbeleid wordt dan opnieuw uitgevoerd, zoals bij een nieuwe episode, tenzij ze flappert.
 - **Waarschuwingen die erbij komen, worden samen gemeld.** De waarschuwingen die een groeperingsregel in de 10 seconden nadat er een bij is gekomen aan de episode toevoegt, worden genoemd in één item in haar feed, gedateerd op het moment dat de eerste ervan erbij kwam, en dat item wordt één keer in het Slack- of Microsoft Teams-kanaal van de episode geplaatst. Een storm van duizend waarschuwingen is één bericht, geen duizend. Waarschuwingen die je zelf toevoegt, of via de API of een workflow, worden geplaatst zodra je ze toevoegt.
 - **Haar oproepen gaan voor.** De regels en oproepen van een nieuwe episode worden meteen uitgevoerd, op de server die haar opende. Haar Slack- en Microsoft Teams-kanalen en haar bericht **Episode aangemaakt** worden daarna uitgevoerd in een achtergrondtaak, en elke worker voert een vast aantal van deze taken tegelijk uit (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, standaard 20): in een storm van waarschuwingen wachten ze op hun beurt in de wachtrij, en oproepen wachten daar nooit. Een episode die is opgelost voordat haar taak wordt uitgevoerd, krijgt geen eigen kanaal; haar bericht **Episode aangemaakt** gaat nog steeds naar de kanalen die je regels noemen. Stopt die server halverwege (een deploy of een crash), dan neemt de taak het ongeveer een minuut later over. Die voert elke stap uit die niet af was, en een beleid dat al heeft opgeroepen, roept niet opnieuw op.
 
@@ -135,18 +135,18 @@ Een episode doorloopt je waarschuwingsstatussen, dezelfde lijst die waarschuwing
 
 ## Wie een episode oproept
 
-Het eigen bereikbaarheidsbeleid van een waarschuwing draait wanneer ze wordt aangemaakt, vóór het groeperen, of ze zich nu bij een episode voegt of niet. Een episode voegt haar eigen beleid toe:
+Een nieuwe waarschuwing wordt eerst gegroepeerd. Haar eigen bereikbaarheidsbeleid draait direct daarna, of ze zich nu bij een episode voegt of niet. Een episode voegt haar eigen beleid toe:
 
 ```mermaid title="Een waarschuwing die een episode opent, roept twee keer op; een die zich aansluit, één keer"
 flowchart TB
-    alert["Nieuwe waarschuwing"] --> own["Het eigen beleid van<br/>de waarschuwing draait"]
-    own --> grouped{"Groepering"}
-    grouped -->|"Opent een episode"| ep["Ook het beleid van<br/>de episode draait"]
-    grouped -->|"Sluit aan bij een episode"| none["Verder draait er niets"]
+    alert["Nieuwe waarschuwing"] --> grouped{"Groepering"}
+    grouped -->|"Opent een episode"| ep["Het beleid van<br/>de episode draait"]
+    grouped -->|"Sluit aan bij een episode"| own["Het eigen beleid van<br/>de waarschuwing draait"]
+    ep --> own
 ```
 
 - **Een nieuwe episode** voert het **Bereikbaarheidsbeleid** van de regel uit, plus dat van elke overeenkomende regel op het tabblad **Episoderegels** van **Waarschuwingen → Regels → Bereikbaarheidsregels**.
-- **Een waarschuwing die zich bij een open episode voegt,** voert alleen haar eigen beleid uit. Dat van de episode draait niet opnieuw.
+- **Een waarschuwing die zich bij een open episode voegt,** voert alleen haar eigen beleid uit. Dat van de episode draait niet opnieuw. Staat **Meld op de episode in plaats van elke waarschuwing** aan, dan voeren noch deze waarschuwing noch de waarschuwing die de episode opende hun eigen beleid uit: alleen de episode roept op.
 - **Een waarschuwing die op meer waarschuwingen wacht,** voert ook alleen haar eigen beleid uit. Staat **Wachten op meer waarschuwingen** aan en is het beleid van de regel het enige dat oproept, dan roept een losse waarschuwing niemand op tot er genoeg van lopen.
 - **Wie de oproep van een episode beantwoordt,** bevestigt de episode, en daarmee elke waarschuwing erin.
 

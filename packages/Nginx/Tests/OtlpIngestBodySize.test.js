@@ -52,6 +52,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   resolveLocation,
@@ -123,13 +124,16 @@ const OTLP_LOCATIONS = [
 const OTLP_HTTP_SPECS = [OTLP_HTTP_LOCATION, TELEMETRY_LOCATION];
 
 /*
- * The other locations the status-page servers raise: a form's submission
- * on its own domain, with its files (FormCustomDomainBodySize.test.js holds
- * it to its own limit), and what a probe that calls the ingress by its
- * address sends, at the primary's limit for the same paths
- * (ProbeIngestUnderAnyHost.test.js, #10024).
+ * The other locations the status-page servers raise: what is sent to a form
+ * on its own domain and on a status page, with its files
+ * (FormCustomDomainBodySize.test.js holds them to their own limit), and what
+ * a probe that calls the ingress by its address sends, at the primary's
+ * limit for the same paths (ProbeIngestUnderAnyHost.test.js, #10024).
  */
-const FORM_CUSTOM_DOMAIN_SUBMIT_LOCATION = "/api/form/custom-domain/submit";
+const FORM_SPECS = [
+  "~ ^/api/form/custom-domain/(submit|follow-up/reply)$",
+  "~ ^/status-page-api/forms/[^/]+/[^/]+/(submit|follow-up/reply)$",
+];
 const PROBE_SPECS = ["/probe-ingest", "/ingestor", "/incoming-request-ingest"];
 
 const INGRESS_PORT = "7849";
@@ -149,10 +153,10 @@ const FORWARDING_HEADERS = [
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const TELEMETRY_SOURCE_DIRECTORY = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "App",
-  "FeatureSet",
-  "Telemetry",
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
 );
 
 // ---------------------------------------------------------------------------
@@ -388,49 +392,47 @@ function readByteConstant(relativePath, pattern) {
 /** The byte cap the App's OTLP/HTTP middleware enforces on the wire. */
 function appOtlpHttpCapBytes() {
   return readByteConstant(
-    path.join("Middleware", "OtelRequestMiddleware.ts"),
-    /export const MAX_OTLP_REQUEST_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_OTLP_REQUEST_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** grpc.max_receive_message_length the App's OTLP gRPC server is built with. */
+/** Maximum gRPC receive message size the App's OTLP gRPC server enforces. */
 function appGrpcMaxReceiveBytes() {
   return readByteConstant(
-    "GrpcServer.ts",
-    /new grpc\.Server\(\{\s*"grpc\.max_receive_message_length":\s*([^,}\n]+)/,
+    "otlp_grpc.rs",
+    /pub const MAX_GRPC_MESSAGE_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
 /**
- * The worker's cap on one OTLP body AFTER gunzip: OtelPayloadDecoder
- * inflates with OtelPayloadDecompression, which holds it (#12278).
+ * The worker's cap on one OTLP body AFTER gunzip: ou-telemetry's decompress.rs
+ * enforces MAX_DECOMPRESSED_OTLP_BODY_BYTES (#12278).
  */
 function appPostGunzipCapBytes() {
   return readByteConstant(
-    path.join("Utils", "OtelPayloadDecompression.ts"),
-    /export const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** The port the App's OTLP gRPC server binds. */
+/** The port the App's OTLP gRPC server binds by default. */
 function appGrpcPort() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const match = /const GRPC_PORT:\s*number\s*=\s*(\d+);/.exec(source);
-
-  assert.ok(match, "GRPC_PORT not found in GrpcServer.ts");
-  assert.ok(
-    /bindAsync\(\s*`0\.0\.0\.0:\$\{GRPC_PORT\}`/.test(source),
-    "GrpcServer.ts no longer binds GRPC_PORT",
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const match = /pub const DEFAULT_OTLP_GRPC_PORT:\s*u16\s*=\s*(\d+);/.exec(
+    source,
   );
+
+  assert.ok(match, "DEFAULT_OTLP_GRPC_PORT not found in otlp_grpc.rs");
 
   return match[1];
 }
 
 /** Every OTLP/HTTP POST route the App's OTLP router serves. */
 function appOtlpHttpRoutes() {
-  const source = readTelemetrySource(path.join("API", "OTelIngest.ts"));
+  const source = readTelemetrySource("otlp_http.rs");
 
-  return [...source.matchAll(/router\.post\(\s*"(\/otlp\/[^"]+)"/g)].map(
+  return [...source.matchAll(/\.route\(\s*"(\/otlp\/[^"]+)",\s*post\(/g)].map(
     (match) => {
       return match[1];
     },
@@ -439,39 +441,42 @@ function appOtlpHttpRoutes() {
 
 /** "/<package>.<Service>/Export" for every OTLP gRPC service the App serves. */
 function appGrpcExportPaths() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const pattern = /getServiceDefinition\(\s*\w+,((?:\s*"[^"]+",?)+)\s*\)/g;
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const pattern =
+    /pub const GRPC_PATH_[A-Z_]+:\s*&str\s*=\s*"(\/opentelemetry\.proto\.[^"]+)"/g;
 
   return [...source.matchAll(pattern)].map((match) => {
-    const parts = [...match[1].matchAll(/"([^"]+)"/g)].map((part) => {
-      return part[1];
-    });
-
-    return `/${parts.join(".")}/Export`;
+    return match[1];
   });
 }
 
 /** The path prefixes the App mounts its OTLP router under. */
 function appOtlpRouterPrefixes() {
-  const source = readTelemetrySource("Index.ts");
+  const source = readTelemetrySource("otlp_http.rs");
+  const routerFn = source.indexOf("pub fn build_otlp_http_router");
 
   assert.ok(
-    /import OTelIngestAPI from "\.\/API\/OTelIngest";/.test(source),
-    "Index.ts no longer imports the OTLP router as OTelIngestAPI",
-  );
-  assert.ok(
-    /app\.use\(TELEMETRY_PREFIXES,\s*OTelIngestAPI\)/.test(source),
-    "Index.ts no longer mounts OTelIngestAPI under TELEMETRY_PREFIXES",
+    routerFn !== -1,
+    "build_otlp_http_router not found in otlp_http.rs",
   );
 
-  const match =
-    /const TELEMETRY_PREFIXES:\s*Array<string>\s*=\s*\[([^\]]*)\]/.exec(source);
+  const body = source.slice(routerFn, source.indexOf("\n}", routerFn));
+  const prefixes = [];
 
-  assert.ok(match, "TELEMETRY_PREFIXES not found in Index.ts");
+  if (/\.nest\(\s*"\/telemetry"\s*,\s*sub\s*\)/.test(body)) {
+    prefixes.push("/telemetry");
+  }
+  if (/\.merge\(\s*sub\.clone\(\)\s*\)/.test(body)) {
+    prefixes.push("/");
+  }
 
-  return [...match[1].matchAll(/"([^"]*)"/g)].map((prefix) => {
-    return prefix[1];
-  });
+  assert.equal(
+    prefixes.length,
+    2,
+    "build_otlp_http_router no longer mounts under both /telemetry and /",
+  );
+
+  return prefixes;
 }
 
 // ---------------------------------------------------------------------------
@@ -696,7 +701,9 @@ const INGRESS_HOST = "oneuptime.example.com";
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -715,6 +722,7 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
@@ -745,6 +753,7 @@ function baseEnvironment(overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -1387,8 +1396,8 @@ test("the status-page servers raise only their two OTLP prefixes", () => {
    * They exist to serve status pages to anonymous visitors on custom
    * domains. The raise is scoped to /otlp and /telemetry rather than put on
    * the server or its `location /`, so everything else there keeps nginx's
-   * 1M default - but for a form's submission on its own domain, which
-   * carries its files, and a probe's reports, each with a test of its own.
+   * 1M default - but for what is sent to a form, which carries its files,
+   * and a probe's reports, each with a test of its own.
    */
   for (const serverBlock of statusPageServers()) {
     assert.deepEqual(
@@ -1400,7 +1409,7 @@ test("the status-page servers raise only their two OTLP prefixes", () => {
     for (const location of getLocationBlocks(serverBlock.body)) {
       if (
         OTLP_HTTP_SPECS.includes(location.spec) ||
-        location.spec === FORM_CUSTOM_DOMAIN_SUBMIT_LOCATION ||
+        FORM_SPECS.includes(location.spec) ||
         PROBE_SPECS.includes(location.spec)
       ) {
         continue;

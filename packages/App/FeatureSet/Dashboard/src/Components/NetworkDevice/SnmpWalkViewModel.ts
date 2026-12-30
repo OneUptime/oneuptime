@@ -392,10 +392,10 @@ export function describeSnmpWalkFailure(
         detail:
           snmpVersion === SnmpVersion.V3
             ? translator.translateText(
-                "Check that SNMP is enabled on the device and that UDP port 161 is open from the probe to it.",
+                "Check that SNMP is enabled on the device and that its SNMP port is open from the probe to it: UDP 161, unless it has another.",
               )!
             : translator.translateText(
-                "A wrong community string looks exactly like this: an agent ignores a request whose community it does not know. Check the community, that SNMP is enabled on the device, and that UDP port 161 is open from the probe to it.",
+                "A wrong community string looks exactly like this: an agent ignores a request whose community it does not know. Check the community, that SNMP is enabled on the device, and that its SNMP port is open from the probe to it: UDP 161, unless it has another.",
               )!,
         isFixedInSettings: true,
       };

@@ -641,21 +641,22 @@ describe("the words", () => {
     }
   });
 
-  test("the queue's says what was lost and what keeps it", () => {
+  test("the queue's says what was lost, and that nothing is left to do", () => {
     expect(
       TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.QueueLost].words,
-    ).toContain("the queue's Valkey lost what it held");
+    ).toContain("kept it in Valkey, which lost what it held");
     expect(
       TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.QueueLost].fix,
-    ).toContain("VALKEY_APPEND_ONLY=yes");
+    ).toContain("a restart of Valkey loses neither");
   });
 
   test("the queue's, naming the queues, says when, which, and that telemetry went too (#12773)", () => {
     expect(getTemplatePlaceholders(TELEMETRY_LOST_QUEUES_WORDS).sort()).toEqual(
       ["from", "queues", "to"],
     );
+    expect(TELEMETRY_LOST_QUEUES_WORDS).toContain("Valkey lost what it held");
     expect(TELEMETRY_LOST_QUEUES_WORDS).toContain(
-      "The queue's Valkey lost what it held",
+      "The release that ran then kept its queues there",
     );
     expect(TELEMETRY_LOST_QUEUES_WORDS).toContain("telemetry");
   });

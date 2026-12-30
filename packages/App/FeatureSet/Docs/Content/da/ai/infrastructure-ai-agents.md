@@ -466,6 +466,8 @@ Units navngives med deres fulde navn: `systemctl restart nginx` genstarter `ngin
 
 ### Rettelser på cloudkonti
 
+**Miljø** i en kontos **Indstillinger** afgør ikke, hvordan rettelser kører: det holder kun [tidsplaner uden for arbejdstid](/docs/telemetry/cloud-costs#tidsplaner-uden-for-arbejdstid) og [AI-regler for besparelser](/docs/telemetry/cloud-costs#ai-regler-for-besparelser) tilbage. En konto, der er markeret som **Produktion**, får sine rettelser, som dens side **AI-agent** siger. Skal en person godkende hver af dem, så vælg **Bed om godkendelse** dér.
+
 En ændring navngiver én ressource ved dens id, som en læsning gør, og kører kun på en ressource, som kontoens inventar viser, så OneUptime AI aldrig ændrer noget, som OneUptime ikke ved er der. Før agenten foretager en ændring, læser den den værdi, ændringen erstatter, for eksempel antallet før en skalering eller versionen før en tilbagerulning, og OneUptime skriver ændringens fortrydelse ud fra den værdi, så en rettelse, der ikke hjalp, sættes præcist tilbage. En ressource, hvis tags siger, at kode erklærer den (en CloudFormation-stak, Terraform, Pulumi og lignende), får kun sin rettelse foreslået til godkendelse, i alle tilstande, fordi den næste apply ville sætte den gamle værdi tilbage; planen nævner den kode, der ejer den. En ændrings niveau afhænger af, hvilken slags ressource den ændrer:
 
 | Ændring | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ En manglende indstilling får ikke agenten til at gå ned: den forbliver kørend
 | En rettelse, der blev afvist som `outside the targets`, eller fordi agenten beskytter et mål (`protects`) | Justér `ONEUPTIME_AI_WRITE_TARGETS` eller `ONEUPTIME_AI_PROTECTED_TARGETS`, eller overlad den ændring til et menneske. |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | Agenten og OneUptime kører forskellige versioner: kør den version af agentens image, der passer til din server. |
 | `pipes and redirects are not supported; run one command` | Forventet: kommandoer kører aldrig gennem en shell. Afvisningen beder OneUptime AI køre én kommando ad gangen. |
-| `Killed (timeout …)` | Ressourcen svarede ikke i tide; uden noget output overhovedet kan agenten ikke nå den: tjek netværket imellem dem. |
+| `Killed (timeout …)` | Ressourcen svarede ikke i tide; uden noget output overhovedet kan agenten ikke nå den: tjek netværket imellem dem. En ændring kan stadig blive udført: beskeden siger, hvordan du tjekker det. |
 | En fejl fra Proxmox, vCenter, Ceph eller databasen om, at en rettighed, rolle eller cap mangler | Loginoplysningerne er den hårde grænse: tildel det, beskeden nævner (se [Loginoplysninger og mindste rettighed](#loginoplysninger-og-mindste-rettighed)), eller overlad den ændring til et menneske. |
 | En XCP-ng-pools agent kører intet, fordi dens læsetoken tilhører en Xen Orchestra-administrator (`belongs to a Xen Orchestra administrator`) eller en bruger, hvis roller tillader ændringer | Giv tokenets bruger en kopi af den indbyggede rolle **Read only** og intet andet. Rettelser bruger `ONEUPTIME_AI_XO_WRITE_TOKEN`, et token fra en anden bruger. |
 | En XCP-ng-pools agent kan ikke nå Xen Orchestra, fordi certifikatet ikke nævner nogen adresse (`the certificate names no address`) | Xen Orchestra bruger det certifikat, det selv har lavet, og som ingen TLS-klient kan kontrollere, fastlåst eller ej: giv det et, der nævner dets adresse ([Xen Orchestras certifikat](/docs/telemetry/xcp-ng#xen-orchestras-certifikat)), og kør XCP-ng-agentens `install.sh` igen. |

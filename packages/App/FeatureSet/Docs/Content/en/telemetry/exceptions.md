@@ -169,12 +169,12 @@ AI needs three things first: an LLM provider, a connected repository (on GitHub,
 
 ## Find and fix new and rising exceptions with AI
 
-Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request for the ones it can fix when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request for the ones it can fix when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
-| **New Exception** | An exception first seen in the last 24 hours that already happened 3 or more times. | Fixes the exception, or handles it better. |
-| **Exception Spike** | An exception that happened 10 or more times in the last hour, at 5 or more times its hourly rate over the 24 hours before. | Fixes the exception, or handles it better. |
+| **New Exception** | An exception first seen in the last 48 hours that happened 3 or more times and still happens. In a service's first 24 hours, when nobody can tell yet which of its errors are new, it takes 50 or more. An exception that comes back after OneUptime closed its finding gets a new one. | Fixes the exception, or handles it better. |
+| **Exception Spike** | An exception first seen more than 48 hours ago that happened 10 or more times in the last hour, at 5 or more times its hourly rate over the 24 hours before. | Fixes the exception, or handles it better. |
 | **Missing Stack Trace** | The exceptions a service recorded in the last day carry no stack trace, and together happened 20 or more times. | Makes the service record a stack trace with each exception. |
 
 A new or rising exception's pull request is the exception's own AI task, the one its **Fix with AI** page starts, and it waits for OneUptime AI to look into the finding. When it finds the code at fault (`code-fault`), the pull request fixes it, as **Fix the code** does. When it finds an expected error (`user-error` or `expected-denial`), the pull request handles the error better, as **Handle the error better** does. Any other verdict opens no pull request on its own. With **Archive exceptions that are expected** on, an expected denial is archived instead, and gets no pull request.
@@ -185,11 +185,11 @@ OneUptime AI opens one on its own only for an exception raised in your own code:
 
 **Exceptions → AI → Settings** holds two switches: **Find new and rising exceptions**, on by default for every project (read-only; changes no code), and **Fix new and rising exceptions with pull requests**, off until you turn it on. While **Find new and rising exceptions** is off, new and rising exceptions are AI Insights' as before: see [AI SRE](/docs/ai/ai-sre#insights-proactive-detection). With **Enable AI** off, they are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every exception it finds, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -197,7 +197,7 @@ With no rule, OneUptime AI looks into every exception it finds right away, and o
 | **Investigate** | **Right away**, or **Only if still found after a wait**: an exception that goes away during the wait is not looked into. |
 | **Fix** | **Don't fix**, **Ask before fixing** or **Fix without asking**. Asking first leaves the pull request to a person: the finding offers **Fix with AI**. |
 
-Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider.
+Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider. Its **AI context** holds [notes about what it matches](/docs/ai/ai-context#an-ai-rules-own-notes), which OneUptime AI reads after the project's.
 
 ### See what it did
 
@@ -226,7 +226,7 @@ When OneUptime can't read which exception an occurrence belongs to, it tries aga
 :::
 
 :::details An exception's fingerprint changed
-When a scrub rule hides part of what an exception's fingerprint was made from, such as a card number in its message, anyone who reads the exception could hash guesses at the hidden value and compare them with the fingerprint. So on its next occurrence the rule changes, OneUptime moves the exception to a fingerprint keyed to your project. It stays the same exception, with its status, assignee, history and counts. The occurrences recorded before keep the old fingerprint until their retention ends, and the exception's page still shows them; then the old fingerprint is deleted. A value OneUptime takes out before it makes the fingerprint, such as an email address, changes nothing.
+When a scrub rule hides part of what an exception's fingerprint was made from, such as a card number in its message, anyone who reads the exception could hash guesses at the hidden value and compare them with the fingerprint. So on its next occurrence the rule changes, OneUptime moves the exception to a fingerprint keyed to your project. It stays the same exception, with its status, assignee, history and counts. The occurrences recorded before keep the old fingerprint until their retention ends, and the exception's page still shows them; then the old fingerprint is deleted. A value OneUptime takes out before it makes the fingerprint, such as an email address, changes nothing. An exception of a Java program that an earlier version of OneUptime grouped by a class the JVM makes while it runs, such as `$Proxy45`, moves the same way on its next occurrence: these names differ after every restart, so they no longer count.
 :::
 
 :::details A resolved exception keeps coming back

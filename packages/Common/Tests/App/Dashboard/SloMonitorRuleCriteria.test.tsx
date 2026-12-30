@@ -22,7 +22,6 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import RuleCriteria, {
-  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
@@ -372,12 +371,11 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
           },
         ],
       });
-      expect(rule.monitorType).toBeNull();
-      expect(rule.monitorNamePattern).toBe(
-        RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
-      );
-      expect(rule.monitorDescriptionPattern).toBeNull();
-      expect(rule.monitorLabels).toEqual([]);
+      // The conditions alone: the server keeps the settings in step.
+      expect(rule.monitorType).toBeUndefined();
+      expect(rule.monitorNamePattern).toBeUndefined();
+      expect(rule.monitorDescriptionPattern).toBeUndefined();
+      expect(rule.monitorLabels).toBeUndefined();
     },
   );
 
@@ -472,7 +470,7 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
     [RuleCriteriaOperator.Equals, MonitorType.DockerSwarm],
     [RuleCriteriaOperator.NotEquals, MonitorType.SSLCertificate],
   ])(
-    "loads and saves a stored type condition using %s without changing it",
+    "shows a stored type condition using %s, and sends none that nobody changed",
     async (operator: RuleCriteriaOperator, monitorType: MonitorType) => {
       const criteria: RuleCriteria = criteriaWith(
         "monitorType",
@@ -480,7 +478,6 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
         monitorType,
       );
       savedRule = existingRule(criteria);
-      savedRule.monitorNamePattern = RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN;
       await renderForm(FormType.Update);
 
       expect(selectedFields).toMatchObject({
@@ -504,7 +501,8 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
       ).not.toBeNull();
       const rule: ServiceLevelObjectiveMonitorRule = await submitForm();
       expect(rule._id).toBe(RULE_ID);
-      expect(rule.criteria).toEqual(criteria);
+      expect(rule.name).toBe("Production API monitors");
+      expect(rule.criteria).toBeUndefined();
     },
   );
 
@@ -525,7 +523,7 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
     );
   });
 
-  test("hydrates legacy name and description patterns under their new labels", async () => {
+  test("shows the settings of a rule made through the API, and leaves them to it", async () => {
     savedRule = existingRule();
     savedRule.monitorNamePattern = "^api-";
     savedRule.monitorDescriptionPattern = "*customer*";
@@ -539,9 +537,21 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
       screen.getAllByText("Matches pattern", { exact: true }),
     ).toHaveLength(2);
     expect(screen.getByDisplayValue("^api-")).not.toBeNull();
-    expect(screen.getByDisplayValue("*customer*")).not.toBeNull();
+    const description: HTMLElement = screen.getByDisplayValue("*customer*");
     const rule: ServiceLevelObjectiveMonitorRule = await submitForm();
-    expect(rule.criteria).toEqual({
+    expect(rule.name).toBe("Production API monitors");
+    expect(rule.criteria).toBeUndefined();
+    expect(rule.monitorNamePattern).toBeUndefined();
+    expect(rule.monitorDescriptionPattern).toBeUndefined();
+
+    // One of them is changed here: the rule goes by conditions, all of them.
+    submittedRule = null;
+    const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
+    await user.clear(description);
+    await user.type(description, "*payments*");
+    const changed: ServiceLevelObjectiveMonitorRule = await submitForm();
+    expect(changed.monitorNamePattern).toBeUndefined();
+    expect(changed.criteria).toEqual({
       schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
       filterCondition: FilterCondition.All,
       filters: [
@@ -553,13 +563,13 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
         {
           field: "monitorDescriptionPattern",
           operator: RuleCriteriaOperator.MatchesPattern,
-          value: "*customer*",
+          value: "*payments*",
         },
       ],
     });
   });
 
-  test("hydrates a legacy monitor type using Equals", async () => {
+  test("shows a monitor type set through the API using Equals", async () => {
     savedRule = existingRule();
     savedRule.monitorType = MonitorType.Server;
     await renderForm(FormType.Update);
@@ -569,12 +579,13 @@ describe("SLO monitor rule criteria in the create and edit forms", () => {
     expect(
       screen.getByText(MonitorType.Server, { exact: true }),
     ).not.toBeNull();
+    await selectOption("Value for condition 1", MonitorType.Website);
     const rule: ServiceLevelObjectiveMonitorRule = await submitForm();
     expect(rule.criteria).toEqual(
       criteriaWith(
         "monitorType",
         RuleCriteriaOperator.Equals,
-        MonitorType.Server,
+        MonitorType.Website,
       ),
     );
   });

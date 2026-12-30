@@ -29,7 +29,7 @@ Hver melding teller i `notification.send.count`, på hver kanal, ikke bare vaktt
 
 ## Slå dem på
 
-Ingenting registreres før OneUptime har en OpenTelemetry-eksportør: uten en koster målingene ingenting og lagres ingen steder. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime trenger både endepunktet og headerne: uten en header sender det ingen
 
 ### Send deltaer til et OneUptime-prosjekt
 
-OneUptime sender tellere og histogrammer slik OpenTelemetry gjør som standard: hvert punkt inneholder den løpende summen siden den serverprosessen startet. Målingsutforskeren legger sammen punktene i hvert trinn av et diagram, så den leser antall og persentiler for et tidsrom nøyaktig bare fra deltaer, punkter som inneholder det som har skjedd siden det forrige. Når målingene går til et OneUptime-prosjekt, send deltaer:
+OneUptime sender tellere og histogrammer slik OpenTelemetry gjør som standard: hvert punkt inneholder den løpende summen siden den serverprosessen startet. Målingsutforskeren legger sammen punktene til en teller i hvert trinn av et diagram, så det som skjedde i et tidsrom, teller den bare fra deltaer, punkter som inneholder det som har skjedd siden det forrige. Når målingene går til et OneUptime-prosjekt, send deltaer:
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ En melding til en statussideabonnents egen webhook telles én gang, uansett hvor
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Til SIP Voice Gateway melder statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering sier om Apple eller Google tok imot pushen, ikke når |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Til Meta melder statusen |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Til e-posttjenesten melder det |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Til e-posttjenesten melder det |
 
-Et anrop som ringte ut, var opptatt eller ble avvist, er `not_answered`. En push til en app som ikke finnes lenger, er `undelivered`, en lest WhatsApp-melding teller som levert, og en e-post som ble returnert for godt, er `undelivered`. En e-post som er merket som spam, telles bare med i klageandelen: Den kom frem. `notification.provider.config` er bare `project` for SMS og anrop hos et prosjekts egen SMS- og anropsleverandør.
+Et anrop som ringte ut, var opptatt eller ble avvist, er `not_answered`. En push til en app som ikke finnes lenger, er `undelivered`, en lest WhatsApp-melding teller som levert, og en e-post som ble returnert for godt, er `undelivered`. En e-post som e-posttjenesten ikke sendte, eller sluttet å prøve å levere, er `failed`. En e-post som er merket som spam, telles bare med i klageandelen: Den kom frem. `notification.provider.config` er bare `project` for SMS og anrop hos et prosjekts egen SMS- og anropsleverandør.
 
 Statuser kommer bare der leverandøren kan melde dem:
 
@@ -272,7 +272,7 @@ Formelen `$b / $a * 100` er andelen som ikke ble levert. Teleoperatører og avsl
 Kontroller at `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` og `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` begge er angitt, og i Docker Compose at `DISABLE_TELEMETRY_FOR_APP` er `false`, og start deretter OneUptime på nytt. Når OneUptime starter, logger det en advarsling hvis det ikke kan lese en header, eller hvis det ikke sender noe. En måling dukker først opp når noe er registrert, så send en varsling først.
 :::
 
-:::details Et antall bare vokser, eller en persentil rører seg knapt
+:::details Et antall bare vokser
 Målingene kommer som løpende summer. Send deltaer: se [Send deltaer til et OneUptime-prosjekt](#send-deltaer-til-et-oneuptime-prosjekt).
 :::
 

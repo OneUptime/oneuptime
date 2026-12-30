@@ -347,7 +347,7 @@ OneUptime legge le convenzioni GenAI di OpenTelemetry, e le varianti usate da Op
 | Motivo di fine | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Errore | `error.type` |
 
-Uno span conta come chiamata di IA quando porta uno di questi valori, o un attributo che inizia con `gen_ai.`, `llm.` o `traceloop.`. I token totali sono input più output quando non viene riportato un totale. Le chiavi `gen_ai.usage.total_tokens` e `gen_ai.usage.cost` non fanno parte delle convenzioni, che non definiscono né l'una né l'altra; OneUptime le legge perché le strumentazioni più comuni le inviano.
+Uno span conta come chiamata di IA quando nomina un provider, un modello, un'operazione, un agente o uno strumento con una di queste chiavi, o porta un attributo che inizia con `gen_ai.`, `llm.`, `openinference.` o `traceloop.`. Un `session.id` o un `error.type` da solo non basta, perché li portano anche gli span comuni. I token totali sono input più output quando non viene riportato un totale. Le chiavi `gen_ai.usage.total_tokens` e `gen_ai.usage.cost` non fanno parte delle convenzioni, che non definiscono né l'una né l'altra; OneUptime le legge perché le strumentazioni più comuni le inviano.
 
 Il provider viene salvato con il nome delle convenzioni, qualunque grafia arrivi: `az.ai.openai` e `azure_openai` come `azure.ai.openai`, `az.ai.inference` come `azure.ai.inference`, `OpenAI` come `openai`. Una chiamata che un SDK OpenAI chiama `openai` ma invia a un endpoint di Azure OpenAI o Microsoft Foundry, in base al suo `server.address` o al `gen_ai.openai.api_base` di OpenLLMetry, viene salvata come `azure.ai.openai`. **Chiamate** mostra il provider per nome, e la chiamata di un deployment Azure mostra il deployment richiesto con, sotto, il modello che l'ha servita e che ne fa il prezzo.
 
@@ -366,6 +366,8 @@ La vista della conversazione legge i messaggi di una chiamata da, in quest'ordin
 - gli array di messaggi in `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` e `output.value`.
 
 Quando lo span di una chiamata non contiene il prompt o la risposta, vengono letti dai record di log che portano gli id di traccia e di span della chiamata: gli stessi eventi, inviati sul segnale dei log, con il nome nell'attributo `event.name` del record o nel suo campo del nome dell'evento. Un record con l'id della traccia e senza id di span va all'unica chiamata al modello della traccia, o alla chiamata durante la quale è stato inviato, e resta fuori quando non è una sola chiamata. Ciò che registra lo span ha la precedenza, quindi una chiamata registrata in entrambi i modi mostra ogni messaggio una volta.
+
+I messaggi del modello in `gen_ai.output.messages` che non dicono perché sono terminati sono i pezzi di una sola risposta e compaiono come una sola. Quando un client ha tagliato un prompt o una risposta, come fa Gemini CLI dopo 10.000 caratteri, la conversazione mostra i messaggi prima del taglio e dice che il resto manca.
 
 ## Risoluzione dei problemi
 

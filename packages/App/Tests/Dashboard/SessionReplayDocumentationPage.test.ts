@@ -1,7 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 
 /*
  * Session Replay > Documentation: a side menu item, a page that renders the

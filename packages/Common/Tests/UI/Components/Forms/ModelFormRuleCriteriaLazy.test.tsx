@@ -23,7 +23,10 @@ import ModelAPI from "../../../../UI/Utils/ModelAPI/ModelAPI";
 import ruleCriteriaModelForm, {
   RuleCriteriaModelFormLibrary,
 } from "../../../../UI/Components/RuleCriteria/LazyRuleCriteriaModelForm";
-import { replaceLegacyRuleCriteriaFields } from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelForm";
+import {
+  keepRuleCriteriaToSend,
+  replaceLegacyRuleCriteriaFields,
+} from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelForm";
 import { LazyLibrary } from "../../../../UI/Utils/LazyLibrary";
 import TabMemory from "../../../../UI/Utils/NewVersion/TabMemory";
 import { CHUNK_LOAD_RELOAD_STORAGE_KEY } from "../../../../UI/Utils/NewVersion/ChunkLoadError";
@@ -66,6 +69,7 @@ let asked: number = 0;
 let alreadyLoaded: RuleCriteriaModelFormLibrary | null = null;
 
 const LOADED: RuleCriteriaModelFormLibrary = {
+  keepRuleCriteriaToSend: keepRuleCriteriaToSend,
   replaceLegacyRuleCriteriaFields: replaceLegacyRuleCriteriaFields,
 };
 
@@ -386,9 +390,8 @@ describe("the imports that keep the condition builder out of every other form's 
       return match[0];
     });
 
-    expect(staticImports).toEqual([
-      'import type { replaceLegacyRuleCriteriaFields } from "./RuleCriteriaModelForm";',
-    ]);
+    expect(staticImports).toHaveLength(1);
+    expect(staticImports[0]).toMatch(/^import type \{/);
     expect(source).toContain('import("./RuleCriteriaModelForm")');
   });
 

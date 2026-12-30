@@ -451,7 +451,7 @@ Sus propias variables, en el mismo `.env` (el archivo compose solo se las pasa a
 | `ONEUPTIME_AI_DATABASE_USERNAME` | el login de monitorización | Un login propio del agente de IA, que se usa en lugar de `DATABASE_USERNAME` / `DATABASE_PASSWORD` cuando cualquiera de estas dos variables está definida. Se escribe tal cual: a diferencia del login del colector, sus `$` no se duplican |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | La contraseña de ese login; ponla entre comillas simples |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: la base de datos a la que se conecta el agente. MongoDB: la base de datos de autenticación del login |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Un paquete de CA en PEM, montado en el contenedor (consulta los `volumes` comentados de `oneuptime-database-ai-agent`), con el que verificar el certificado del servidor cuando `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Un paquete de CA en PEM, montado en el contenedor (consulta los `volumes` comentados de `oneuptime-database-ai-agent`), con el que verificar el certificado del servidor cuando `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | la identidad del colector | Registra el agente de IA como una base de datos distinta de la del colector: su id en OneUptime o `<engine>\|<address>:<port>`. Déjalo vacío |
 | `LOG_LEVEL` | `info` | El nivel de registro del agente de IA: `debug`, `info`, `warn` o `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` permite que el agente lea las bases de datos de este servidor para Observabilidad de datos; cualquier otro valor lo deja desactivado |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Añádelo al pipeline `logs`, antes de `batch`.
+Añádelo al pipeline `logs`.
 
 ## Endpoints y la regla del propietario único
 
@@ -651,7 +651,7 @@ La **Vista general** de una base de datos dice lo mismo: su salud en su cabecera
 
 ## Alertas sobre una base de datos
 
-Las pestañas **Alertas** e **Incidentes** de una base de datos muestran lo que abrieron los monitores que la nombran. Mientras la base de datos está en una ventana de mantenimiento programado en curso, esos monitores no abren incidentes ni alertas nuevos, salvo que también nombren un recurso que está fuera de la ventana. Su estado se sigue actualizando, y lo que abrieron antes de la ventana se sigue resolviendo. Las bases de datos también se pueden vincular a mano a incidentes, alertas y mantenimientos programados, como cualquier otro recurso: crear uno desde la propia pestaña **Incidentes**, **Alertas** o **Mantenimiento programado** de la base de datos empieza con la base de datos ya seleccionada.
+Las pestañas **Alertas** e **Incidentes** de una base de datos muestran lo que abrieron los monitores que la nombran. Mientras la base de datos está en una ventana de mantenimiento programado en curso, esos monitores no abren incidentes ni alertas nuevos, salvo que también vigilen algo que está fuera de la ventana. Su estado se sigue actualizando, y lo que abrieron antes de la ventana se sigue resolviendo. Las bases de datos también se pueden vincular a mano a incidentes, alertas y mantenimientos programados, como cualquier otro recurso: crear uno desde la propia pestaña **Incidentes**, **Alertas** o **Mantenimiento programado** de la base de datos empieza con la base de datos ya seleccionada.
 
 ### Monitores recomendados
 
@@ -672,7 +672,7 @@ Agrupar por `server.address` no vincula nada: agrupa por `oneuptime.database.ser
 
 ### Sobre qué alertar
 
-Gauges con umbral (conexiones frente a su límite, memoria, retraso de replicación, tasa de aciertos de caché, sesiones bloqueadas) o una proporción entre dos gauges del mismo scrape. Un contador acumulativo (consultas lentas, interbloqueos, conexiones rechazadas, desalojos) solo crece y los monitores no tienen función de tasa, así que un umbral sobre su valor en bruto se dispara una vez y nunca se recupera; la pestaña **Métricas** lo representa igualmente como tasa. Para alertar sobre uno, conviértelo en deltas en el colector con un procesador `cumulativetodelta`: cada punto pasa a ser el aumento desde el anterior, y una suma sobre la ventana del monitor le aplica el umbral. En el `otel-collector-config.yaml` del agente, añade el procesador y ponlo en el pipeline `metrics` antes de `batch`:
+Gauges con umbral (conexiones frente a su límite, memoria, retraso de replicación, tasa de aciertos de caché, sesiones bloqueadas) o una proporción entre dos gauges del mismo scrape. Un contador acumulativo (consultas lentas, interbloqueos, conexiones rechazadas, desalojos) solo crece y los monitores no tienen función de tasa, así que un umbral sobre su valor en bruto se dispara una vez y nunca se recupera; la pestaña **Métricas** lo representa igualmente como tasa. Para alertar sobre uno, conviértelo en deltas en el colector con un procesador `cumulativetodelta`: cada punto pasa a ser el aumento desde el anterior, y una suma sobre la ventana del monitor le aplica el umbral. En el `otel-collector-config.yaml` del agente, añade el procesador y ponlo en el pipeline `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Enumera solo los contadores sobre los que alertas: a partir de entonces, los gráficos de la base de datos muestran esas métricas por intervalo. Una actualización sustituye la configuración y conserva tu copia editada junto a ella (consulta [Actualizar y desinstalar](#actualizar-y-desinstalar)), así que vuelve a aplicar el cambio después.
@@ -711,7 +711,6 @@ Las instalaciones autoalojadas pueden ajustar el descubrimiento con estas variab
 
 | Variable | Predeterminado | Qué controla |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Las consultas que necesita un endpoint dentro de la ventana de 15 minutos que examina cada ejecución de 10 minutos antes de que las trazas creen una base de datos para él (los spans de conexión como `pg.connect` no cuentan) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Las bases de datos descubiertas activas y no archivadas que puede tener un proyecto antes de que las trazas, Kubernetes, Docker, Podman y los colectores dejen de crear otras nuevas. Solo están exentas las bases de datos creadas a mano; `0` desactiva la creación automática |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Días sin verse antes de que una base de datos descubierta intacta se archive (mínimo 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutos de silencio del colector antes de que Métricas del motor indique Desconectado (mínimo 10): al menos este tiempo después de los últimos datos, y hasta unos 12 minutos más (consulta [Ciclo de vida](#ciclo-de-vida-archivado-y-retención)) |

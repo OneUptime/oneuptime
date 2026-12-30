@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,7 +20,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("service")
 @EnableDocumentation()
@@ -76,10 +74,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Signal,
   tableDescription: "Add teams as owners to your Service.",
 })
-@Entity({
-  name: "ServiceOwnerTeam",
-})
-@Index(["serviceId", "teamId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["serviceId", "teamId", "projectId"],
   "This team is already an owner of this service.",
@@ -114,18 +108,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -149,7 +131,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -157,11 +138,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -195,18 +171,6 @@ export default class ServiceOwnerTeam extends BaseModel {
       "Team that is the owner. All users in this team will receive notifications. ",
     example: "a1b2c3d4-e5f6-7890-ab12-cd34ef567890",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -230,7 +194,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -238,11 +201,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     title: "Team ID",
     description: "ID of the team that owns the service",
     example: "a1b2c3d4-e5f6-7890-ab12-cd34ef567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -275,18 +233,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     description: "Relation to Service Resource in which this object belongs",
     example: "f6a7b8c9-d0e1-2345-fa67-bc89de012345",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -317,11 +263,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     title: "Service ID",
     description: "ID of the service the team owns",
     example: "f6a7b8c9-d0e1-2345-fa67-bc89de012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -355,17 +296,6 @@ export default class ServiceOwnerTeam extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cd34-ef56ab789012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -396,11 +326,6 @@ export default class ServiceOwnerTeam extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cd34-ef56ab789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   /*
@@ -423,7 +348,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -433,11 +357,6 @@ export default class ServiceOwnerTeam extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

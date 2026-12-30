@@ -3588,7 +3588,6 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "closed loop",
               "command center",
               "earned autonomy",
-              "auto merge",
               "pending approvals",
               "lessons learned",
               "self improving",
@@ -5178,7 +5177,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.Call,
             // The section it sat in alone until #9134.
             keywords: ["incoming call policy"],
-            settings: ["Phone Numbers for Incoming Call Routing"],
+            settings: ["Phone Number for Incoming Calls"],
           },
         ],
       },

@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 日誌追蹤器接著會與節點收集器並行執行，只處理 Windows 節點上的 Pod。Linux Pod 繼續使用負擔較低的檔案追蹤，兩者依節點的作業系統劃分 Pod，因此不會有日誌行被傳送兩次。
 
-- **追蹤器映像檔的版本。** 僅針對 Windows 的劃分內建在 `kubernetes-log-tailer` 映像檔中。舊映像檔會忽略它並追蹤 *每個* Pod，把每個 Linux Pod 的日誌傳送兩次。不要把 `logs.api.image.tag` 固定到比 Chart 發行版本更舊的版本；如果某個節點可能快取了舊的 `release` 映像檔，請在升級時加入 `--set logs.api.image.pullPolicy=Always`。
+- **追蹤器映像檔的版本。** 僅針對 Windows 的劃分內建在日誌追蹤器中，它從 `oneuptime/agent` 映像檔執行。Chart 會拒絕仍然指定已被取代的 `kubernetes-log-tailer` 映像檔的值：請把 `logs.api.image.repository` 設為 `oneuptime/agent` 或你對它的鏡像。不要把 `logs.api.image.tag` 固定到比 Chart 發行版本更舊的版本；如果某個節點可能快取了舊的 `release` 映像檔，請在升級時加入 `--set logs.api.image.pullPolicy=Always`。
 - **依嚴重性篩選。** 設定了 `filters.logs.minSeverity` 時，沒有可辨識嚴重性的行在節點收集器的路徑上會被捨棄，但在日誌追蹤器的路徑上會被保留——請參閱 [依日誌嚴重性篩選](/docs/telemetry/kubernetes-agent#依日誌嚴重性篩選)。因此，Windows Pod 傳送的無層級行可能比 Linux Pod 多。
 
 ## 使用 eBPF 的應用程式追蹤
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | 開啟 OBI 的日誌擴充器以及節點收集器對 `trace_id` 的提取。 |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | 擴充器會處理哪些處理程序。每個項目都是一個 OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) 選取器，帶有 `exe_path`、`languages`、`k8s_pod_labels`、`k8s_pod_annotations`、`open_ports` 和 `cmd_args` 等欄位。 |
 | `ebpf.logEnricher.plainText` | `false` | 同時關聯純文字(非 JSON)日誌行。會改變容器日誌檔案所保留的那一行。 |
+
+> [!NOTE]
+> 此時，被選中的處理程序寫出的每一行都會在節點上的容器日誌檔案中出現兩次，其中一次全是 NUL 位元組：OBI 無法阻止寫入，因此無論該行是不是 JSON、有沒有可關聯的追蹤，它都會先覆寫該行，再自己重新寫一遍。節點收集器會丟棄這些 NUL 位元組。但檔案寫滿和輪替的速度仍約為原來的兩倍，`grep` 會把它當作二進位檔案，節點上的其他日誌收集器也必須丟棄符合 `^[\x00\s]*$` 的行。到 1.0.1 為止，OBI 的任何版本都沒有避免這一點的選項，因此請讓 `ebpf.logEnricher.services` 只指向需要關聯日誌的服務。
 
 #### 與它一起使用會當機的 APM 代理程式
 
@@ -339,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **剖析預設關閉：** 它每個節點耗用的 CPU 和記憶體比 eBPF 檢測更多。用 `--set profiling.enabled=true` 開啟它。
 
-如果同時開啟了 eBPF 檢測(預設)，每個樣本都會帶有它所屬的追蹤，因此每個 Span 都有自己的火焰圖。為此，Chart 會要求 OBI 讓目前的追蹤內容保持可用(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)，這會讓被檢測的應用程式在每次非同步內容切換時付出少許代價。設定 `profiling.obiProcessContext=false` 可得到不連結 Span 的火焰圖。
+如果同時開啟了 eBPF 檢測(預設關閉)，每個樣本都會帶有它所屬的追蹤，因此每個 Span 都有自己的火焰圖。為此，Chart 會要求 OBI 讓目前的追蹤內容保持可用(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)，這會讓被檢測的應用程式在每次非同步內容切換時付出少許代價。設定 `profiling.obiProcessContext=false` 可得到不連結 Span 的火焰圖。
 
 剖析需要 **Linux 5.10** 或更新版本，以及一個擁有節點處理程序 ID 的特權 Pod：它無法在 GKE Autopilot 或 EKS Fargate 上執行，它們的預設組合會讓它保持關閉。在本身就是容器的節點上(例如 kind 或 k3d)，它無法區分處理程序，幾乎沒有樣本能連結到 Span。
 
@@ -487,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 一個日誌追蹤器不足以應付叢集(api 模式)
-把命名空間分配到多個發行版本中，每個發行版本都用自己的命名空間規則安裝：
+增加日誌追蹤器的數量。它們之間會分攤 Pod，因此每個 Pod 的日誌只由其中一個讀取並傳送：
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-增加 `logs.api.replicas` 會增加追蹤器，但每個追蹤器都會讀取所有允許的命名空間，因此仍需要拆分命名空間以避免重複。
+一個日誌追蹤器可以讀取幾千個容器。請用此設定更改數量，而不要用 `kubectl scale`：每個追蹤器都是單獨的 Deployment，同一個 Deployment 的所有 Pod 讀取的內容相同。
 :::
 
 ## 後續步驟

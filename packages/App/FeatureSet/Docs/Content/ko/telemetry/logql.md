@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 지원하는 LogQL 기능
 
-- **로그 쿼리**: `=`, `!=`, `=~`, `!~`를 쓰는 스트림 선택기, `or`를 쓸 수 있는 줄 필터 `|=`, `!=`, `|~`, `!~`, 파서 `json`과 `logfmt`, 텍스트, 숫자, 기간, 크기에 대한 레이블 필터(`and`, `or`, `__error__` 포함), `{{.label}}`을 쓰는 `line_format`, `drop`, `keep`, `decolorize`.
+- **로그 쿼리**: `=`, `!=`, `=~`, `!~`를 쓰는 스트림 선택기, `or`를 쓸 수 있는 줄 필터 `|=`, `!=`, `|~`, `!~`, 파서 `json`과 `logfmt`, 텍스트, 숫자, 기간, 크기에 대한 레이블 필터(`and`, `or`, `__error__` 포함), `{{.label}}`과 `{{__line__}}`을 쓰는 `line_format`, `drop`, `keep`, `decolorize`.
 - **메트릭 쿼리**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate`, `absent_over_time`, `unwrap`(`duration()` 또는 `bytes()` 포함)으로 꺼낸 레이블에 대한 `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time`, `quantile_over_time`, 그리고 `offset`.
 - **그 주변**: `by` 또는 `without`을 붙인 `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk`, `bottomk`, 산술 연산, 비교(`bool` 포함), `and`, `or`, `unless`와 `on`, `ignoring`, `group_left`, `group_right`, `sort`, `sort_desc`, `label_replace`, `vector()`.
 
-파서 `pattern`, `regexp`, `unpack`, `label_format`, 이름 있는 필드를 쓰는 `json`, `ip()` 필터, `{{.label}}`을 넘어서는 `line_format` 템플릿은 아직 지원하지 않습니다. 이를 쓰는 쿼리는 그 이름을 알려 주는 메시지와 함께 거부됩니다.
+파서 `pattern`, `regexp`, `unpack`, `label_format`, 이름 있는 필드나 플래그를 쓰는 `json`과 `logfmt`, 값을 지정하는 `drop`과 `keep`, `ip()` 필터, `{{.label}}`과 `{{__line__}}`을 넘어서는 `line_format` 템플릿은 아직 지원하지 않습니다. 이를 쓰는 쿼리는 그 이름을 알려 주는 메시지와 함께 거부됩니다.
 
 ## API
 
@@ -122,6 +122,8 @@ API는 `/api/loki` 아래에서 Loki HTTP API의 경로에 `GET` 또는 `POST`�
 | 파서 뒤의 필터가 일부를 버릴 때 로그 쿼리가 읽는 로그 | 20,000 |
 | ClickHouse가 셀 수 없을 때 메트릭 쿼리가 직접 읽는 로그 | 100,000 |
 | 메트릭 쿼리가 응답하는 시리즈 | 500 |
+| 목록 하나에 담을 수 있는 레이블 또는 값 | 10,000 |
+| 레이블, 값, 시리즈 목록을 만드는 데 쓰는 로그(최신순) | 10,000,000 또는 2GB |
 | 범위 쿼리의 시리즈 하나에 담기는 점 | 11,000 |
 | 읽기 한 번이 돌려주는 로그 | 64MB |
 | 읽기 한 번에 걸릴 수 있는 시간 | 30초 |

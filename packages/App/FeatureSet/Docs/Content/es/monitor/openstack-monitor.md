@@ -84,7 +84,7 @@ Haz clic en **Crear monitor**. OneUptime abre la página del monitor y lo evalú
 
 Un filtro solo acota una serie que lleva su etiqueta: `openstack_nova_up` no tiene proyecto, así que un filtro por proyecto la deja como está.
 
-Mantén la ventana en tres recopilaciones o más de lo que lees: 6 minutos para compute, network, volume y placement, 15 para identity e image. Una ventana más corta no contiene suficientes recopilaciones para que la opción **Todos los valores** signifique una duración.
+Mantén la ventana en tres recopilaciones o más de lo que lees: 6 minutos para compute, network, volume y placement, 15 para identity e image. Una ventana más corta no contiene suficientes recopilaciones para que la opción **Todos los valores** signifique una duración. Cuando una [sonda recopila la nube](/docs/telemetry/openstack-agentless) con menos frecuencia que cada 5 minutos, una comprobación entre dos recopilaciones no cambia nada, y **Cloud Stopped Reporting** se dispara cuando faltan dos recopilaciones seguidas.
 
 ## Atributos de identidad
 
@@ -308,7 +308,10 @@ Un incidente que abre una plantilla indica qué ejecutar para la pieza que nombr
 | Un router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Una red | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Un proyecto | `openstack limits show --absolute --project <project>` |
-| Un nodo bare metal | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` cuando se haya terminado con él |
+| Un clúster de Kubernetes | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Un nodo bare metal | `openstack baremetal node show <node>` |
+
+Cuando termina el trabajo en un nodo, `openstack baremetal node maintenance unset <node>` lo saca del mantenimiento. Eso cambia el nodo, así que ningún incidente lo sugiere.
 
 ## Métricas recopiladas
 
@@ -735,7 +738,9 @@ Todos los servicios pueden informar de que están sanos mientras nadie puede arr
 
 Una ejecución del ciclo de vida informa una vez cada 30 minutos, y una plantilla lee varias recopilaciones. Por eso lo que encontró la última ejecución se repite con la comprobación de API de cada minuto, mientras siga siendo la última. Un incidente se abre a los pocos minutos de una ejecución fallida, y se cierra a los pocos minutos de la siguiente ejecución que pasa, sea cual sea el intervalo. El incidente de una ejecución fallida nombra el paso y el fallo que dio Nova o Cinder, leído de lo que informó la ejecución. Un fallo es texto libre, así que no es una etiqueta: un arranque que falla de otra manera la próxima vez sigue siendo el mismo incidente.
 
-El silencio no es recuperación. Un veredicto más antiguo que dos intervalos y medio ya no se repite, ni tampoco nada una vez que la sonda se detiene, así que un incidente abierto sigue abierto en lugar de aparecer como resuelto.
+El silencio no es recuperación. Un veredicto más antiguo que dos intervalos y medio ya no se repite, ni tampoco nada una vez que la sonda se detiene, así que un incidente abierto sigue abierto en lugar de aparecer como resuelto. Un intervalo nuevo cuenta desde la última ejecución, y lo que esta encontró se repite hasta que la siguiente haya tenido tiempo de terminar.
+
+Mientras Keystone no emite un token, una comprobación no puede leer el catálogo, que es lo que nombra las regiones y los servicios de la nube. `openstack_check_token_success` es entonces 0 para cada región que el catálogo nombró por última vez o, si ninguna comprobación ha tenido aún un token, para cada región del inventario de la nube. Mientras no se conoce ninguna región, es una sola serie sin `openstack.region.name` y abre un incidente. Un servicio que no respondió sigue en 0 y un certificado sigue contando hacia atrás, así que lo que está abierto por ellos sigue abierto hasta que una comprobación vuelve a tener un token.
 
 ### Construir sobre estas series
 
@@ -778,7 +783,7 @@ Un monitor que no creas a partir de una plantilla empieza con dos criterios:
 | 2 | Comprobar si _nombre del monitor_ está en línea | La primera consulta tiene datos | Marca el monitor como **Operativo**. |
 
 > [!IMPORTANT]
-> Un valor de `0` es un dato, así que una métrica que suele ser cero, como los reinicios o los errores, no deja el monitor sin conexión. Para alertar sobre un valor, parte de una plantilla o añade un criterio con un umbral. Cuando no llega ningún dato y ningún criterio coincide, el monitor mantiene su estado y los incidentes abiertos siguen abiertos: el silencio no es recuperación. El tiempo en que el propio OneUptime no estaba recibiendo nunca cuenta como falta de datos: una comprobación cuya ventana lo contiene espera en su lugar, como explica [Cuando OneUptime no está recibiendo datos](/docs/monitor/when-oneuptime-is-not-receiving).
+> Un valor de `0` es un dato, así que una métrica que suele ser cero, como los reinicios o los errores, no deja el monitor sin conexión. Para alertar sobre un valor, parte de una plantilla o añade un criterio con un umbral. Cuando no llega ningún dato y ningún criterio coincide, el monitor mantiene su estado y los incidentes abiertos siguen abiertos: el silencio no es recuperación. Lo mismo vale para un recurso que queda en silencio mientras otros informan, hasta que vuelve a informar, se archiva o lleva 24 horas en silencio. El tiempo en que el propio OneUptime no estaba recibiendo nunca cuenta como falta de datos: una comprobación cuya ventana lo contiene espera en su lugar, como explica [Cuando OneUptime no está recibiendo datos](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 

@@ -1,0 +1,34 @@
+[package]
+name = "ou-rustls"
+description = "The TLS of the agent and the command line: rustls, taking the certificates Node took"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# For the key exchange of MySQL 5.7.
+crypto-bigint.workspace = true
+# Whether a certificate names a host.
+ou-connect.workspace = true
+rustls.workspace = true
+# What this machine trusts, for a program that trusts that as well.
+rustls-native-certs.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+# The warning Node prints for a file of extra certificates it cannot read.
+tracing.workspace = true
+# The check rustls itself makes, with what it does not tell: which authority was trusted.
+webpki.workspace = true
+webpki-roots.workspace = true
+# What a certificate says that rustls does not read: its dates, its Common Name.
+x509-parser.workspace = true
+
+[dev-dependencies]
+openssl.workspace = true
+# Certificates and servers of every kind.
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

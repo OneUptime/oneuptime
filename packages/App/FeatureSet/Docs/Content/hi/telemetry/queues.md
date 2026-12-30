@@ -90,7 +90,7 @@ OpenTelemetry का हर मैसेजिंग एट्रिब्यू
 - **डेस्टिनेशन**: `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` और `message_bus.destination` में से पहला जो स्पैन में हो। जिस स्पैन में इनमें से कोई नहीं, वह अपने सिस्टम की अपनी कुंजियों पर लौटता है: SQS क्यू URL (`aws.sqs.queue.url`, `aws.queue_url`, या `messaging.url`, `server.address` या `net.peer.name` में क्यू URL), SNS टॉपिक ARN (`aws.sns.topic.arn`), और RabbitMQ के लिए राउटिंग की (`messaging.rabbitmq.destination.routing_key` या `messaging.rabbitmq.routing_key`), जो डिफ़ॉल्ट एक्सचेंज से गुज़रने वाले संदेश के लिए क्यू का नाम होती है।
 - **दिशा**: पहले `messaging.operation.type`, फिर स्पैन का प्रकार — PRODUCER पब्लिश करता है, CONSUMER कंज़्यूम करता है — फिर पुराना `messaging.operation`, फिर `messaging.operation.name`, और SQS और SNS के लिए `rpc.method` में AWS SDK का ऑपरेशन (`SendMessage`, `ReceiveMessage`, …)। प्रकार पुरानी कुंजियों से ऊपर है क्योंकि कुछ इंस्ट्रूमेंटेशन ने उन्हें गलत भरा: Python के लिए confluent-kafka ने अपने प्रोड्यूसर स्पैन पर `receive` लिखा।
 
-कोई क्यू ट्रेस से तब **बनाई जाती** है जब एक रन जिस 15 मिनट की विंडो को देखता है, उसमें उसके स्पैन कम से कम 3 हों (`MESSAGE_QUEUE_MIN_SPANS`), ताकि कोई एक बार चलने वाली स्क्रिप्ट क्यू न बनाए, और सिर्फ़ तब जब प्रोजेक्ट अपने [ऑटो-क्रिएट बजट](#ऑटो-क्रिएट-बजट) के भीतर हो। जो स्पैन क्यू नहीं बनाते, वे भी किसी मौजूदा क्यू में गिने जाते हैं।
+कोई क्यू ट्रेस से तब **बनाई जाती** है जब एक रन जिस 15 मिनट की विंडो को देखता है, उसमें उसके स्पैन कम से कम 3 हों, ताकि कोई एक बार चलने वाली स्क्रिप्ट क्यू न बनाए, और सिर्फ़ तब जब प्रोजेक्ट अपने [ऑटो-क्रिएट बजट](#ऑटो-क्रिएट-बजट) के भीतर हो। जो स्पैन क्यू नहीं बनाते, वे भी किसी मौजूदा क्यू में गिने जाते हैं।
 
 हर मैसेजिंग स्पैन इंजेस्ट होते समय अपनी क्यू से टैग भी किया जाता है, इसलिए क्यू का **ट्रेस** टैब उसका नाम देने वाला हर स्पैन दिखाता है — उन स्पैन समेत जो क्यू बनने से पहले भेजे गए थे।
 
@@ -156,7 +156,7 @@ OneUptime क्यू न बनाने की तरफ़ झुकता �
 
 ### ऑटो-क्रिएट बजट
 
-ट्रेस और ब्रोकर मेट्रिक्स अपने आप क्यू सिर्फ़ तब तक बनाते हैं जब तक प्रोजेक्ट में 500 से कम सक्रिय, बिना आर्काइव की गई खोजी गई क्यू हों (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, [सेल्फ़-होस्टेड ट्यूनिंग](#सेल्फ़-होस्टेड-ट्यूनिंग) देखें)। आपकी हाथ से बनाई क्यू कभी नहीं गिनी जातीं और कभी रोकी नहीं जातीं; आर्काइव की गई क्यू नहीं गिनी जातीं, इसलिए [अपने आप आर्काइव होना](#लाइफ़साइकल-और-आर्काइविंग) बजट खाली करता है; और जो क्यू पहले से मौजूद हैं, वे मिलाई और अपडेट होती रहती हैं।
+ट्रेस और ब्रोकर मेट्रिक्स अपने आप क्यू सिर्फ़ तब तक बनाते हैं जब तक प्रोजेक्ट में 500 से कम सक्रिय, बिना आर्काइव की गई खोजी गई क्यू हों। आपकी हाथ से बनाई क्यू कभी नहीं गिनी जातीं और कभी रोकी नहीं जातीं; आर्काइव की गई क्यू नहीं गिनी जातीं, इसलिए [अपने आप आर्काइव होना](#लाइफ़साइकल-और-आर्काइविंग) बजट खाली करता है; और जो क्यू पहले से मौजूद हैं, वे मिलाई और अपडेट होती रहती हैं।
 
 ### लाइफ़साइकल और आर्काइविंग
 
@@ -239,20 +239,20 @@ receivers:
           namespace: AWS/SNS
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sns]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -287,20 +287,20 @@ receivers:
         # Metrics per scrape: about nine per queue. Must be set.
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sqs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -327,21 +327,21 @@ receivers:
       cert_file: /etc/otelcol/tls/server.crt
       key_file: /etc/otelcol/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -419,20 +419,20 @@ receivers:
     # tls:
     #   ca_file: /etc/kafka/ca.pem
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [kafka_metrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -466,20 +466,20 @@ receivers:
               regex: "pulsar_(msg_backlog|subscription_back_log|storage_backlog_age_seconds|in_messages_total|out_messages_total)"
               action: keep
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -521,20 +521,20 @@ receivers:
           static_configs:
             - targets: ["rocketmq-broker-a:5557", "rocketmq-broker-b:5557"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -573,21 +573,21 @@ receivers:
       - Microsoft.EventGrid/domains
     maximum_number_of_records_per_resource: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventgrid]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -627,21 +627,21 @@ receivers:
         ThrottledRequests: [Total]
         Size: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventhubs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -700,21 +700,21 @@ receivers:
         ThrottledRequests: [Total]
         ServerSendLatency: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/servicebus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -770,23 +770,26 @@ processors:
     metric_statements:
       - set(datapoint.attributes["messaging.system"], "bullmq") where datapoint.attributes["bullmq.queue.name"] != nil and datapoint.attributes["messaging.system"] == nil
       - set(datapoint.attributes["messaging.destination.name"], datapoint.attributes["bullmq.queue.name"]) where datapoint.attributes["messaging.system"] == "bullmq" and datapoint.attributes["messaging.destination.name"] == nil
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
 ```
 
@@ -834,20 +837,20 @@ receivers:
       - metric_name: pubsub.googleapis.com/subscription/ack_message_count
       - metric_name: pubsub.googleapis.com/topic/send_request_count
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -892,20 +895,20 @@ receivers:
           static_configs:
             - targets: ["nats-exporter:7777"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -933,20 +936,20 @@ receivers:
     password: ${env:RABBITMQ_PASSWORD}
     collection_interval: 30s
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -998,19 +1001,22 @@ processors:
       metrics:
         - rabbitmq.message.published.delta
       match_type: strict
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [transform/alerting, cumulative_to_delta/alerting, batch]
+      processors: [transform/alerting, cumulative_to_delta/alerting]
       exporters: [otlphttp]
 ```
 
@@ -1047,8 +1053,6 @@ service:
 
 | वेरिएबल | डिफ़ॉल्ट | यह क्या नियंत्रित करता है |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | हर 10 मिनट वाला रन जिस 15 मिनट की विंडो को देखता है, उसमें किसी डेस्टिनेशन को कितने स्पैन चाहिए ताकि ट्रेस उसके लिए क्यू बनाएँ |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | सक्रिय, बिना आर्काइव की गई खोजी गई क्यू जो किसी प्रोजेक्ट में हो सकती हैं, इससे पहले कि ट्रेस और ब्रोकर मेट्रिक्स नई क्यू बनाना बंद करें। हाथ से बनाई गई क्यू इससे बाहर हैं; `0` अपने आप बनाना बंद कर देता है |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | बिना छेड़ी गई खोजी गई क्यू के आर्काइव होने से पहले न दिखने के दिन (कम से कम 1) |
 
 ## समस्या निवारण

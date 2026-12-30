@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **De naam is de identiteit van de service.** Hoofdletters en kleine letters tellen niet mee bij de vergelijking, dus `Checkout-API` en `checkout-api` zijn één service. Een nieuwe `service.name` begint een nieuwe service.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Containers geven zichzelf een naam.** Telemetrie van de Docker- en Podman-agents geeft een service de naam van zijn container als er geen `service.name` is.
 - **Een ingestiesleutel kan de service vastleggen.** OpenTelemetry-gegevens die worden verzonden met een sleutel met een **Vastgezette servicenaam** komen onder die naam terecht, wat hun `service.name` ook zegt. Zie [Ingestiesleutels](/docs/telemetry/ingestion-keys#een-browsersleutel-afschermen).
 - **Browsers en telefoons zijn geen services.** Telemetrie uit een browser of een mobiele app, en alles wat met een Browser- of Mobiel-sleutel wordt verstuurd, hoort in plaats daarvan bij een [RUM-applicatie](/docs/rum/applications).
@@ -105,7 +106,7 @@ Regels geven nieuwe services hun labels en eigenaren bij het aanmaken, ook ontde
 Archiveer een service die u niet meer volgt maar waarvan u de geschiedenis wilt bewaren. Een gearchiveerde service is verborgen in **Alle services**, maar blijft telemetrie verzamelen. Archiveer hem vanaf zijn pagina **Instellingen**, of selecteer er meerdere in de lijst. Om er een terug te halen, opent u **Services → Geavanceerd → Gearchiveerd**.
 
 > [!WARNING]
-> Een service verwijderen verwijdert ook de source maps ervan, en de pipelineregels voor metrieken en de LLM-kostenbudgetten die ervoor zijn ingesteld. Als OneUptime de telemetrie ervan nog ontvangt, wordt de service opnieuw aangemaakt, zonder de labels, eigenaren en instellingen die u hem gaf. Om hem van de lijst te halen en alles te bewaren, archiveert u hem in plaats daarvan.
+> Een service verwijderen verwijdert ook de source maps ervan, en de pipelineregels voor metrieken en de LLM-kostenbudgetten die ervoor zijn ingesteld. Als OneUptime de telemetrie ervan nog ontvangt, wordt de service opnieuw aangemaakt, zonder de labels, eigenaren en instellingen die u hem gaf. De [scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules#gevoelige-gegevens-opschonen) ervoor blijven en schonen die telemetrie op zoals voorheen. Om hem van de lijst te halen en alles te bewaren, archiveert u hem in plaats daarvan.
 
 ## Problemen oplossen
 

@@ -14,10 +14,10 @@
 # When something does not work, run its doctor beside this file. It runs on
 # OneUptime's own image, so it needs neither the repository nor Node.js:
 #   docker compose -f compose.quickstart.yml run --rm doctor
-# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
-# it sees of itself, and gives the fix for each thing it finds (--json and
-# --quiet for a script). To have it read the containers' states too, hand
-# it the Docker socket, read-only, for that run:
+# It checks PostgreSQL, ClickHouse, the app, and Valkey when .env names one,
+# asks OneUptime what it sees of itself, and gives the fix for each thing it
+# finds (--json and --quiet for a script). To have it read the containers'
+# states too, hand it the Docker socket, read-only, for that run:
 #   docker compose -f compose.quickstart.yml run --rm -u root \
 #     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 #
@@ -44,17 +44,14 @@
 # as a variable and a comment:
 #   GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'
 #
-# On a server with less than 16 GB of memory, give each service a memory
-# ceiling of its own in the same .env, so that a busy moment in one cannot
-# run the whole server out of memory. An 8 GB server's (the repository's
-# npm start sizes these to the server and writes them into config.env):
-#   APP_NODE_MAX_HEAP_MB=1920
+# On a server with less than 16 GB of memory, give ClickHouse, Valkey and
+# probe-1 a memory ceiling of their own in the same .env, so that a busy
+# moment in one cannot run the whole server out of memory. An 8 GB server's
+# (the repository's npm start sizes these to the server and writes them into
+# config.env, and leaves the rest of the memory to OneUptime's own services):
 #   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560
 #   VALKEY_MAX_MEMORY=448mb
-#   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448
 #   GLOBAL_PROBE_1_MEMORY_LIMIT=2048m
-#   INGRESS_NODE_MAX_HEAP_MB=384
-#   GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384
 #
 # How it works:
 #   - `init-secrets` runs once on first boot, generating random 256-bit hex
@@ -63,12 +60,12 @@
 #     reuse the persisted secrets automatically.
 #   - ClickHouse drop-in configs are embedded directly via Compose `configs:`
 #     `content:`, so no host config files need to be downloaded or mounted.
-#   - The probe runs customers' synthetic browser checks hardened as in the
-#     full install: every capability it does not need dropped, no new
-#     privileges, and the seccomp profile in compose.quickstart.seccomp.json,
-#     which lets Chromium keep its sandbox. Docker reads that profile from
-#     the folder this file is in: a start without it stops before any
-#     container is replaced.
+#   - `browser-runner` runs customers' synthetic browser checks for the probe,
+#     both hardened as in the full install: every capability they do not need
+#     dropped, no new privileges, and the seccomp profile in
+#     compose.quickstart.seccomp.json, which lets Chromium keep its sandbox.
+#     Docker reads that profile from the folder this file is in: a start
+#     without it stops before any container is replaced.
 #   - No datastore port is published on the host; only the ingress publishes
 #     ports 80 and 443 (configurable via ONEUPTIME_HTTP_PORT / STATUS_PAGE_HTTPS_PORT).
 
@@ -80,10 +77,10 @@ x-logging: &default-logging
 
 # >>> Written by Scripts/Install/GenerateQuickstart.js: do not change by hand.
 #
-# The settings of app, ingress, probe-1 and global-runner, as the full
-# install gives them (docker-compose.base.yml), each with the default it
-# gets from config.example.env, so a setting the guides name works in .env
-# here too. Change those files, then run
+# The settings of app, ingress, probe-1, browser-runner and global-runner,
+# as the full install gives them (docker-compose.base.yml), each with the
+# default it gets from config.example.env, so a setting the guides name
+# works in .env here too. Change those files, then run
 # `node ./Scripts/Install/GenerateQuickstart.js`.
 
 x-common-env: &common-env
@@ -93,10 +90,6 @@ x-common-env: &common-env
   ANALYTICS_HOST: "${ANALYTICS_HOST:-}"
   ANALYTICS_KEY: "${ANALYTICS_KEY:-}"
   APP_PORT: "${APP_PORT:-3002}"
-  AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES: "${AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES:-1024}"
-  AVERAGE_LOG_ROW_SIZE_IN_BYTES: "${AVERAGE_LOG_ROW_SIZE_IN_BYTES:-1024}"
-  AVERAGE_METRIC_ROW_SIZE_IN_BYTES: "${AVERAGE_METRIC_ROW_SIZE_IN_BYTES:-1024}"
-  AVERAGE_SPAN_ROW_SIZE_IN_BYTES: "${AVERAGE_SPAN_ROW_SIZE_IN_BYTES:-1024}"
   AWS_MARKETPLACE_ACCESS_KEY_ID: "${AWS_MARKETPLACE_ACCESS_KEY_ID:-}"
   AWS_MARKETPLACE_EVENTS_SECRET: "${AWS_MARKETPLACE_EVENTS_SECRET:-}"
   AWS_MARKETPLACE_PRODUCT_CODE: "${AWS_MARKETPLACE_PRODUCT_CODE:-}"
@@ -154,8 +147,6 @@ x-common-env: &common-env
   ENABLE_QUEUE_DASHBOARD: "${ENABLE_QUEUE_DASHBOARD:-false}"
   ENCRYPTION_SECRET_PREVIOUS: "${ENCRYPTION_SECRET_PREVIOUS:-}"
   ENVIRONMENT: "${ENVIRONMENT:-production}"
-  EXIT_ON_UNCAUGHT_EXCEPTION: "${EXIT_ON_UNCAUGHT_EXCEPTION:-}"
-  EXIT_ON_UNHANDLED_REJECTION: "${EXIT_ON_UNHANDLED_REJECTION:-}"
   EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E: "${EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E:-}"
   EXPO_ACCESS_TOKEN: "${EXPO_ACCESS_TOKEN:-}"
   EXTERNAL_MCP_CONNECT_TIMEOUT_MS: "${EXTERNAL_MCP_CONNECT_TIMEOUT_MS:-20000}"
@@ -241,7 +232,6 @@ x-common-env: &common-env
   HSTS_MAX_AGE_SECONDS: "${HSTS_MAX_AGE_SECONDS:-31536000}"
   HTTP_PROTOCOL: "${HTTP_PROTOCOL:-http}"
   INBOUND_EMAIL_DOMAIN: "${INBOUND_EMAIL_DOMAIN:-}"
-  INBOUND_EMAIL_PROVIDER: "${INBOUND_EMAIL_PROVIDER:-SendGrid}"
   INBOUND_EMAIL_WEBHOOK_SECRET: "${INBOUND_EMAIL_WEBHOOK_SECRET:-}"
   IS_ENTERPRISE_EDITION: "${IS_ENTERPRISE_EDITION:-false}"
   LATEST_RELEASE_CHECK_URL: "${LATEST_RELEASE_CHECK_URL:-}"
@@ -278,6 +268,8 @@ x-common-env: &common-env
   OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: "${OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL:-}"
   OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}"
   OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-false}"
+  OTEL_TRACES_SAMPLER: "${OTEL_TRACES_SAMPLER:-}"
+  OTEL_TRACES_SAMPLER_ARG: "${OTEL_TRACES_SAMPLER_ARG:-}"
   PRIVATE_NETWORK_WEBHOOK_ALLOWLIST: "${PRIVATE_NETWORK_WEBHOOK_ALLOWLIST:-}"
   PROVISION_SSL: "${PROVISION_SSL:-false}"
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY: "${PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY:-}"
@@ -286,8 +278,7 @@ x-common-env: &common-env
   PUSH_NOTIFICATION_RELAY_URL: "${PUSH_NOTIFICATION_RELAY_URL:-https://oneuptime.com/api/notification/push-relay/send}"
   QUEUE_DASHBOARD_SECRET: "${QUEUE_DASHBOARD_SECRET:-}"
   REDIS_DB: "${VALKEY_DB:-0}"
-  REDIS_HOST: "${VALKEY_HOST:-valkey}"
-  REDIS_IP_FAMILY: "${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}"
+  REDIS_HOST: "${VALKEY_HOST:-${REDIS_HOST:-}}"
   REDIS_PORT: "${VALKEY_PORT:-6379}"
   REDIS_TLS_CA: "${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}"
   REDIS_TLS_SENTINEL_MODE: "${VALKEY_TLS_SENTINEL_MODE:-false}"
@@ -313,7 +304,6 @@ x-common-env: &common-env
   SUBSCRIPTION_PLAN_ENTERPRISE: "${SUBSCRIPTION_PLAN_ENTERPRISE:-Enterprise,priceMonthlyId,priceYearlyId,-1,-1,4,14}"
   SUBSCRIPTION_PLAN_GROWTH: "${SUBSCRIPTION_PLAN_GROWTH:-Growth,priceMonthlyId,priceYearlyId,0,0,2,14}"
   SUBSCRIPTION_PLAN_SCALE: "${SUBSCRIPTION_PLAN_SCALE:-Scale,priceMonthlyId,priceYearlyId,0,0,3,0}"
-  TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT: "${TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT:-10000}"
   TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: "${TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT:-85}"
   TRUSTED_GEO_CITY_HEADER: "${TRUSTED_GEO_CITY_HEADER:-}"
   TRUSTED_GEO_COUNTRY_HEADER: "${TRUSTED_GEO_COUNTRY_HEADER:-}"
@@ -321,8 +311,7 @@ x-common-env: &common-env
   TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-1}"
   UPDATE_CHANNEL: "${APP_TAG:-release}"
   VALKEY_DB: "${VALKEY_DB:-0}"
-  VALKEY_HOST: "${VALKEY_HOST:-valkey}"
-  VALKEY_IP_FAMILY: "${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}"
+  VALKEY_HOST: "${VALKEY_HOST:-${REDIS_HOST:-}}"
   VALKEY_PORT: "${VALKEY_PORT:-6379}"
   VALKEY_TLS_CA: "${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}"
   VALKEY_TLS_ENABLED: "${VALKEY_TLS_ENABLED:-}"
@@ -354,19 +343,12 @@ x-app-env: &app-env
   ACME_DNS_ROUTE53_SECRET_ACCESS_KEY: "${ACME_DNS_ROUTE53_SECRET_ACCESS_KEY:-}"
   ACME_EAB_HMAC_KEY: "${ACME_EAB_HMAC_KEY:-}"
   ACME_EAB_KID: "${ACME_EAB_KID:-}"
-  AIRTABLE_API_KEY: null
-  AIRTABLE_BASE_ID: null
   AI_INVESTIGATION_CONCURRENCY: "${AI_INVESTIGATION_CONCURRENCY:-10}"
   AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: "${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-0}"
   ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: null
   ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN: null
   ALLOW_BILLING_WITHOUT_ENTERPRISE: null
   AUDIT_LOG_WRITE_CONCURRENCY: "${AUDIT_LOG_WRITE_CONCURRENCY:-50}"
-  AUDIT_LOG_WRITE_IN_QUEUE: "${AUDIT_LOG_WRITE_IN_QUEUE:-true}"
-  AVERAGE_PROFILE_ROW_SIZE_IN_BYTES: null
-  AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES: null
-  AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES: null
-  AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES: null
   BILLING_METERED_REPORT_CONCURRENCY: null
   BILLING_STRIPE_MIN_INTERVAL_MS: null
   CACHE_GENERATIONS_PUBSUB_ENABLED: null
@@ -374,19 +356,15 @@ x-app-env: &app-env
   CACHE_GENERATIONS_SHARED_READ_TTL_MS: null
   CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE: "${CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE:-}"
   CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE: "${CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE:-}"
-  CALL_PROVIDER: null
   CEPH_INVENTORY_STALE_MINUTES: null
   CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ: null
   CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS: null
   CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ: null
   CLICKHOUSE_CLUSTER_NAME: null
-  CLICKHOUSE_COMPRESSION_RESPONSE: null
-  CLICKHOUSE_CONNECT_NON_FATAL: null
   CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS: null
   CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ: null
   CLICKHOUSE_EXPORT_MAX_RESULT_ROWS: null
   CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ: null
-  CLICKHOUSE_INSERT_JSON_COMPACT: null
   CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ: null
   CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS: null
   CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ: null
@@ -416,6 +394,8 @@ x-app-env: &app-env
   COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE: null
   DATABASE_CONNECTION_MAX_LIFETIME_MS: null
   DATABASE_CONNECTION_TIMEOUT_MS: null
+  DATABASE_DIRECT_HOST: null
+  DATABASE_DIRECT_PORT: null
   DATABASE_DISABLE_JIT: null
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: null
   DATABASE_IDLE_SESSION_TIMEOUT_MS: null
@@ -430,7 +410,6 @@ x-app-env: &app-env
   DATABASE_MIGRATION_WAIT_TIMEOUT_MS: null
   DATABASE_PASSWORD_FILE: null
   DATABASE_QUERY_TIMEOUT_MS: null
-  DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS: null
   DATABASE_READ_REPLICA_HOST: null
   DATABASE_READ_REPLICA_PASSWORD: null
   DATABASE_READ_REPLICA_PORT: null
@@ -445,14 +424,12 @@ x-app-env: &app-env
   DISABLE_TELEMETRY: "${DISABLE_TELEMETRY_FOR_APP:-true}"
   DOCKER_INVENTORY_STALE_MINUTES: null
   DOCKER_SWARM_INVENTORY_STALE_MINUTES: null
-  ENABLE_PROFILING: "${ENABLE_PROFILING_FOR_APP:-false}"
   ENCRYPTION_SECRET_FILE: null
   ENCRYPTION_SECRET_PREVIOUS_FILE: null
   ENTERPRISE_LICENSE_SERVER_URL: null
   ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY: null
   ENTERPRISE_LICENSE_TOKEN: null
   ENTERPRISE_LICENSE_TOKEN_FILE: null
-  ERROR_STACK_TRACE_LIMIT: null
   FORM_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW: null
   FORM_RATE_LIMIT_PER_IP_PER_WINDOW: null
   FORM_RATE_LIMIT_WINDOW_SECONDS: null
@@ -548,14 +525,10 @@ x-app-env: &app-env
   MONITOR_INGEST_CONCURRENCY: null
   MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS: null
   MONITOR_SWEEP_INLINE_ONLY: null
-  MQTT_BATCH_MAX_PENDING_MIB: null
-  MQTT_BATCH_MAX_WAIT_MS: null
   MQTT_INGEST_ENABLED: "${MQTT_INGEST_ENABLED:-true}"
   MQTT_INGEST_PORT: "${MQTT_INGEST_PORT:-1883}"
   MQTT_MAX_CONNECTIONS: null
   NETWORK_DEVICE_POLL_FETCH_LIMIT: "${NETWORK_DEVICE_POLL_FETCH_LIMIT:-}"
-  NODE_MAX_HEAP_MB: "${APP_NODE_MAX_HEAP_MB:-}"
-  NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS: null
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW: null
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW: null
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW: null
@@ -596,6 +569,8 @@ x-app-env: &app-env
   PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW: null
   PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW: null
   PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS: null
+  PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT: null
+  PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP: null
   PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT: null
   PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP: null
   PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT: null
@@ -621,24 +596,13 @@ x-app-env: &app-env
   PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP: null
   PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP: null
   PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS: null
-  PUBSUB_BATCH_MAX_PENDING_MIB: null
   PVE_INVENTORY_STALE_MINUTES: null
   PVE_NATIVE_NODE_SILENCE_DETECTION: null
   PVE_SILENT_NODE_RETENTION_HOURS: null
   RECORDING_RULE_CONCURRENCY: null
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: "${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-20}"
-  RECORD_CREATED_FOLLOW_UP_IN_QUEUE: "${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-true}"
   REDIS_COMMAND_TIMEOUT_MS: null
   REDIS_CONNECT_TIMEOUT_MS: null
-  REDIS_QUEUE_DB: null
-  REDIS_QUEUE_HOST: null
-  REDIS_QUEUE_PASSWORD: null
-  REDIS_QUEUE_PORT: null
-  REDIS_QUEUE_SENTINELS: null
-  REDIS_QUEUE_SENTINEL_NAME: null
-  REDIS_QUEUE_SENTINEL_PASSWORD: null
-  REDIS_QUEUE_SENTINEL_USERNAME: null
-  REDIS_QUEUE_USERNAME: null
   REDIS_SENTINELS: null
   REDIS_SENTINEL_NAME: null
   REDIS_SENTINEL_PASSWORD: null
@@ -653,11 +617,9 @@ x-app-env: &app-env
   SESSION_REPLAY_DEBUG: "${SESSION_REPLAY_DEBUG:-false}"
   SESSION_REPLAY_ENABLED_BY_DEFAULT: "${SESSION_REPLAY_ENABLED_BY_DEFAULT:-false}"
   SESSION_REPLAY_INGEST_ENABLED: "${SESSION_REPLAY_INGEST_ENABLED:-true}"
-  SESSION_REPLAY_INLINE_STAGING_MAX_BYTES: "${SESSION_REPLAY_INLINE_STAGING_MAX_BYTES:-65536}"
   SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: "${SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY:-1073741824}"
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE: "${SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE:-20000}"
   SESSION_REPLAY_TRUSTED_GEO_HEADER: "${SESSION_REPLAY_TRUSTED_GEO_HEADER:-}"
-  SESSION_REPLAY_WORKER_CONCURRENCY: "${SESSION_REPLAY_WORKER_CONCURRENCY:-20}"
   SKIP_PRE_UPGRADE_BACKUP: null
   SLO_EVALUATION_CONCURRENCY: null
   SMS_DEFAULT_COST_IN_CENTS: "${SMS_DEFAULT_COST_IN_CENTS:-}"
@@ -667,7 +629,6 @@ x-app-env: &app-env
   SMTP_FROM_NAME: null
   SMTP_HOST: null
   SMTP_IS_SECURE: null
-  SMTP_MAX_TRANSPORTER_POOLS: null
   SMTP_PASSWORD: null
   SMTP_PORT: null
   SMTP_USERNAME: null
@@ -675,44 +636,25 @@ x-app-env: &app-env
   STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW: null
   STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_WINDOW_SECONDS: null
   STORAGE_ARRAY_INVENTORY_STALE_MINUTES: null
-  SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB: null
   SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT: null
   SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY: null
   TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS: null
   TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS: null
   TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: null
-  TELEMETRY_BODY_STORE_COMPRESS: null
-  TELEMETRY_BODY_TTL_SECONDS: null
-  TELEMETRY_COMPATIBLE_INGEST_THREADS: null
   TELEMETRY_CONCURRENCY: "${TELEMETRY_CONCURRENCY:-100}"
   TELEMETRY_DECODE_MAX_INFLIGHT_BYTES: null
-  TELEMETRY_ERROR_CLASS_ENABLED: null
-  TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE: null
-  TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS: null
-  TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING: null
-  TELEMETRY_FANIN_HOLD_MAX_MS: null
-  TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS: null
   TELEMETRY_FANIN_MAX_BATCH_BYTES: "${TELEMETRY_FANIN_MAX_BATCH_BYTES:-}"
   TELEMETRY_FANIN_MAX_BATCH_ROWS: "${TELEMETRY_FANIN_MAX_BATCH_ROWS:-100000}"
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "${TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY:-2000}"
   TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS: "${TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS:-4}"
   TELEMETRY_FANIN_MAX_PENDING_BYTES: "${TELEMETRY_FANIN_MAX_PENDING_BYTES:-}"
-  TELEMETRY_FANIN_MAX_PENDING_ROWS: "${TELEMETRY_FANIN_MAX_PENDING_ROWS:-200000}"
   TELEMETRY_FANIN_MAX_WAIT_MS: "${TELEMETRY_FANIN_MAX_WAIT_MS:-5000}"
   TELEMETRY_FANIN_RETRY_BASE_DELAY_MS: "${TELEMETRY_FANIN_RETRY_BASE_DELAY_MS:-250}"
-  TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: "${TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS:-6}"
   TELEMETRY_FANIN_RETRY_MAX_DELAY_MS: "${TELEMETRY_FANIN_RETRY_MAX_DELAY_MS:-10000}"
   TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED: null
-  TELEMETRY_LOG_FLUSH_BATCH_SIZE: null
   TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT: null
-  TELEMETRY_METRIC_FLUSH_BATCH_SIZE: null
   TELEMETRY_MONITOR_EVALUATION_CONCURRENCY: null
-  TELEMETRY_PROFILE_FLUSH_BATCH_SIZE: null
-  TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE: null
-  TELEMETRY_TRACE_FLUSH_BATCH_SIZE: null
-  TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN: null
-  TELEMETRY_USAGE_TRACKER_FLUSH_MS: null
   TELEMETRY_WAIT_FOR_ASYNC_INSERT: "${TELEMETRY_WAIT_FOR_ASYNC_INSERT:-true}"
+  TELEMETRY_WAL_DIR: "${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}"
   TELEMETRY_WRITER_COMPRESS: null
   TELEMETRY_WRITER_MAX_BODY_BYTES: "${TELEMETRY_WRITER_MAX_BODY_BYTES:-30000000}"
   TELEMETRY_WRITER_MAX_INFLIGHT_BYTES: null
@@ -728,17 +670,6 @@ x-app-env: &app-env
   VALKEY_COMMAND_TIMEOUT_MS: null
   VALKEY_CONNECT_TIMEOUT_MS: null
   VALKEY_PASSWORD_FILE: null
-  VALKEY_QUEUE_DB: null
-  VALKEY_QUEUE_HOST: null
-  VALKEY_QUEUE_PASSWORD: null
-  VALKEY_QUEUE_PASSWORD_FILE: null
-  VALKEY_QUEUE_PORT: null
-  VALKEY_QUEUE_SENTINELS: null
-  VALKEY_QUEUE_SENTINEL_NAME: null
-  VALKEY_QUEUE_SENTINEL_PASSWORD: null
-  VALKEY_QUEUE_SENTINEL_PASSWORD_FILE: null
-  VALKEY_QUEUE_SENTINEL_USERNAME: null
-  VALKEY_QUEUE_USERNAME: null
   VALKEY_SENTINELS: null
   VALKEY_SENTINEL_NAME: null
   VALKEY_SENTINEL_PASSWORD: null
@@ -776,13 +707,13 @@ x-ingress-env: &ingress-env
   NGINX_OTLP_GRPC: "${ONEUPTIME_OTLP_GRPC_PORT:+true}"
   NGINX_PROXY_PROTOCOL: "${INGRESS_PROXY_PROTOCOL:-false}"
   NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES: "${INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES:-}"
+  NGINX_RESOLVER_VALID: "5s"
   NGINX_SSL_ECDH_CURVE: "${NGINX_SSL_ECDH_CURVE:-X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1}"
   NGINX_SSL_PROTOCOLS: "${NGINX_SSL_PROTOCOLS:-TLSv1.2 TLSv1.3}"
   NGINX_STATUS_PAGE_PROXY_CACHE: "${NGINX_STATUS_PAGE_PROXY_CACHE:-true}"
   NGINX_UPSTREAM_KEEPALIVE: "${NGINX_UPSTREAM_KEEPALIVE:-true}"
   NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: "${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}"
   NGINX_WORKER_PROCESSES: "${NGINX_WORKER_PROCESSES:-}"
-  NODE_MAX_HEAP_MB: "${INGRESS_NODE_MAX_HEAP_MB:-}"
   ONEUPTIME_HTTP_PORT: "${ONEUPTIME_HTTP_PORT:-80}"
   PORT: "7851"
   RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
@@ -791,7 +722,6 @@ x-ingress-env: &ingress-env
 x-probe-1-env: &probe-1-env
   BILLING_ENABLED: "${BILLING_ENABLED:-false}"
   DISABLE_TELEMETRY: "${DISABLE_TELEMETRY_FOR_PROBE:-true}"
-  ENABLE_PROFILING: "${ENABLE_PROFILING_FOR_PROBE:-false}"
   GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
   HTTPS_PROXY_URL: "${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
   HTTP_PROXY_URL: "${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
@@ -799,7 +729,6 @@ x-probe-1-env: &probe-1-env
   LOG_LEVEL: "${GLOBAL_PROBE_1_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
   NODE_ENV: "${ENVIRONMENT:-production}"
   NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
-  NODE_MAX_HEAP_MB: "${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}"
   NO_PROXY: "${GLOBAL_PROBE_1_NO_PROXY:-}"
   ONEUPTIME_URL: "${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://localhost}"
   OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: "${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT:-}"
@@ -809,8 +738,12 @@ x-probe-1-env: &probe-1-env
   OPENTELEMETRY_TRACES_SAMPLE_RATIO: "${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}"
   OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}"
   OTEL_EXPORTER_PROMETHEUS_HOST: "127.0.0.1"
+  OTEL_TRACES_SAMPLER: "${OTEL_TRACES_SAMPLER:-}"
+  OTEL_TRACES_SAMPLER_ARG: "${OTEL_TRACES_SAMPLER_ARG:-}"
   PORT: "${GLOBAL_PROBE_1_PORT:-3874}"
   PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}"
+  PROBE_BROWSER_RUNNER_KEY_FILE: "/run/oneuptime-browser-runner/key"
+  PROBE_BROWSER_RUNNER_URL: "http://127.0.0.1:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}"
   PROBE_CONFIG_ENV_PREFIX: "GLOBAL_PROBE_1"
   PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: "${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}"
   PROBE_DESCRIPTION: "${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}"
@@ -835,9 +768,21 @@ x-probe-1-env: &probe-1-env
   PROBE_SYSLOG_RECEIVER_ENABLED: "${GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED:-}"
   PROBE_SYSLOG_RECEIVER_PORT: "${GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT:-}"
 
+x-browser-runner-env: &browser-runner-env
+  BIND_HOST: "127.0.0.1"
+  HTTPS_PROXY_URL: "${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
+  HTTP_PROXY_URL: "${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
+  NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
+  NO_PROXY: "${GLOBAL_PROBE_1_NO_PROXY:-}"
+  PORT: "${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}"
+  PROBE_BROWSER_RUNNER_KEY_FILE: "/run/oneuptime-browser-runner/key"
+  PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+  PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}"
+  PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}"
+  PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}"
+
 x-global-runner-env: &global-runner-env
   DISABLE_TELEMETRY: "${DISABLE_TELEMETRY_FOR_RUNNER:-true}"
-  ENABLE_PROFILING: "${ENABLE_PROFILING_FOR_RUNNER:-false}"
   GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
   HTTPS_PROXY: "${HTTPS_PROXY:-}"
   HTTP_PROXY: "${HTTP_PROXY:-}"
@@ -845,7 +790,6 @@ x-global-runner-env: &global-runner-env
   LOG_LEVEL: "${GLOBAL_RUNNER_LOG_LEVEL:-${LOG_LEVEL:-INFO}}"
   NODE_ENV: "${ENVIRONMENT:-production}"
   NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
-  NODE_MAX_HEAP_MB: "${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}"
   NO_PROXY: "${NO_PROXY:-}${NO_PROXY:+,}localhost,127.0.0.1,::1,app,home,ingress,worker,critical-worker,telemetry-writer,postgres,pgbouncer,clickhouse,valkey,redis,clamav,sip-voice-gateway"
   ONEUPTIME_RUNNER_CONCURRENCY: "${GLOBAL_RUNNER_CONCURRENCY:-4}"
   ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS: "false"
@@ -856,14 +800,16 @@ x-global-runner-env: &global-runner-env
   OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: "${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}"
   OPENTELEMETRY_TRACES_SAMPLE_RATIO: "${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}"
   OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}"
+  OTEL_TRACES_SAMPLER: "${OTEL_TRACES_SAMPLER:-}"
+  OTEL_TRACES_SAMPLER_ARG: "${OTEL_TRACES_SAMPLER_ARG:-}"
   PORT: "${GLOBAL_RUNNER_PORT:-3877}"
 # <<< Written by Scripts/Install/GenerateQuickstart.js.
 
 # >>> Mounts, written by Scripts/Install/GenerateQuickstart.js: do not change by hand.
 #
-# What the full install mounts from the server in app, ingress, probe-1
-# and global-runner (docker-compose.base.yml), from the folder this file
-# is in. Each service lists the ones it takes.
+# What the full install mounts from the server in app, ingress, probe-1,
+# browser-runner and global-runner (docker-compose.base.yml), from the
+# folder this file is in. Each service lists the ones it takes.
 
 # The file TRUSTED_CA_CERTIFICATES_FILE in .env names, read-only, where
 # NODE_EXTRA_CA_CERTS points (#12974): your own certificate authorities,
@@ -966,10 +912,13 @@ services:
   # >>> Services written by Scripts/Install/GenerateQuickstart.js from the full install's: do not change by hand.
   # Valkey as the full install runs it (docker-compose.base.yml), with its
   # password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env
-  # keeps the jobs waiting to run and the telemetry already accepted across
-  # a restart of Valkey, in an append-only file in the valkey volume.
+  # keeps what it holds - caches, locks and counts - across a restart of it,
+  # in an append-only file in the valkey volume. The jobs waiting to run, and
+  # all else that must not be lost, are in PostgreSQL.
   valkey:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
+    profiles:
+      - ha
     restart: always
     stop_grace_period: 60s
     networks:
@@ -1085,10 +1034,11 @@ services:
         target: /etc/clickhouse-server/config.d/memory-and-concurrency.xml
       - source: clickhouse_distributed_insert_tuning
         target: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
-    # The server's own /ping over HTTP, which needs no password: no
-    # clickhouse-client start, login or query every 10 s (#12143).
+    # The server's own /ping over HTTP plus the embedded Keeper's /ready
+    # endpoint: no clickhouse-client start, login or query every 10 s (#12143),
+    # and the App does not start before embedded Keeper has elected its leader.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping", "http://127.0.0.1:9182/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -1187,42 +1137,33 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
+      # The app starts without ClickHouse: checks, incidents and paging need
+      # only PostgreSQL.
       clickhouse:
-        condition: service_healthy
+        condition: service_started
     environment:
       <<: *app-env
       # How OneUptime tells this install from the full one, whose app says
       # docker-compose: Server Setup sends its admin to the quickstart's own
       # backup steps, as it has no npm run backup.
       INSTALLED_WITH: docker-compose-quickstart
+      # Distroless Rust app reads secrets directly from *_FILE paths (ou-config).
+      ONEUPTIME_SECRET_FILE: /run/oneuptime-secrets/ONEUPTIME_SECRET
+      ENCRYPTION_SECRET_FILE: /run/oneuptime-secrets/ENCRYPTION_SECRET
+      DATABASE_PASSWORD_FILE: /run/oneuptime-secrets/DATABASE_PASSWORD
+      CLICKHOUSE_PASSWORD_FILE: /run/oneuptime-secrets/CLICKHOUSE_PASSWORD
+      VALKEY_PASSWORD_FILE: /run/oneuptime-secrets/VALKEY_PASSWORD
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-secrets/REGISTER_PROBE_KEY
+      GLOBAL_RUNNER_KEY_FILE: /run/oneuptime-secrets/GLOBAL_RUNNER_KEY
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
+      # The telemetry the app has accepted and not yet written to ClickHouse
+      # (TELEMETRY_WAL_DIR), so a container replaced while ClickHouse is away
+      # loses none of it, as in docker-compose.base.yml (#14872).
+      - telemetry-wal:${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
-        export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
-        export DATABASE_PASSWORD="$$(cat /run/oneuptime-secrets/DATABASE_PASSWORD)"
-        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
-        export VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)"
-        export REDIS_PASSWORD="$$VALKEY_PASSWORD"
-        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
-        export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
-        export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -1249,10 +1190,6 @@ services:
       init-secrets:
         condition: service_completed_successfully
       postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      clickhouse:
         condition: service_healthy
       app:
         condition: service_healthy
@@ -1295,28 +1232,20 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/probe:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
-    # All the memory the probe may take, its synthetic checks' browsers too,
-    # which it fits to this limit. 0, when empty: no limit.
+    # The most memory the probe may take, and browser-runner below, which fits
+    # its checks' browsers to it. 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
-    # As the full install's probe (docker-compose.base.yml): root, so its
-    # supervisor can give every synthetic check a user of its own, with every
-    # capability dropped but those it needs for them (and NET_RAW for ping),
-    # and no new privileges for the checks. The seccomp profile is the full
-    # install's (packages/Probe/seccomp_profile.json): it allows the user
-    # namespace and the chroot inside it that Chromium's and Firefox's
-    # sandboxes need, so the Chromium sandbox stays on.
+    # As the full install's probe (docker-compose.base.yml): nonroot 65532:65532
+    # (synthetic browsers run in browser-runner), with every capability dropped
+    # except NET_RAW for its pings, traceroutes and packet captures, and
+    # NET_BIND_SERVICE for receivers on ports below 1024.
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
+      - NET_BIND_SERVICE
     security_opt:
-      - no-new-privileges:true
       - seccomp=./compose.quickstart.seccomp.json
     networks:
       - oneuptime
@@ -1333,34 +1262,58 @@ services:
       # the ingress, by its name. The full install's probe uses the server's
       # network, and localhost.
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
+      # browser-runner by its name, too.
+      PROBE_BROWSER_RUNNER_URL: http://browser-runner:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
+      # Rust probe reads secrets directly from *_FILE paths.
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
+      PROBE_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - browser-runner-key:/run/oneuptime-browser-runner
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY)"
-        export PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY)"
-        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
-        # sizes its heap to the server itself, as it did here before the rule.
-        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
-          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        fi
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 45s
+    logging: *default-logging
+
+  # The browser runner: where probe-1's synthetic monitors run their scripts
+  # in Chromium and Firefox, as in the full install (docker-compose.base.yml).
+  # On this file's own network, where the probe reaches it by its name: in
+  # the probe's network namespace, a restart of the probe cut it off for good.
+  # No port of it is published, and it takes a check only with the key it
+  # writes at each start to the volume the two share.
+  browser-runner:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG:-release}
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    user: "65532:65532"
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
+    shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./compose.quickstart.seccomp.json
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+    environment:
+      <<: *browser-runner-env
+      BIND_HOST: 0.0.0.0
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+      - *trusted-ca-certificates-file
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4100) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     logging: *default-logging
 
   global-runner:
@@ -1378,27 +1331,11 @@ services:
         condition: service_healthy
     environment:
       <<: *global-runner-env
+      # Rust runner reads ONEUPTIME_RUNNER_KEY directly from *_FILE (ou-config).
+      ONEUPTIME_RUNNER_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export ONEUPTIME_RUNNER_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY)"
-        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
-        # sizes its heap to the server itself, as it did here before the rule.
-        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
-          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        fi
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1407,17 +1344,17 @@ services:
       start_period: 30s
     logging: *default-logging
 
-  # The doctor (#12818), on the app's image, which has Node.js; its own
-  # profile keeps `up` from starting it. It reaches each service by name on
-  # this network, reads the key init-secrets wrote (read-only), and gets the
-  # Docker socket only when the command hands it over. See the header, and
-  # Scripts/Install/QuickstartDoctor.js in the repository.
+  # The doctor (#12818), built into the app image's Rust binary
+  # (`oneuptime doctor --quickstart`); its own profile keeps `up` from
+  # starting it. It reaches each service by name on this network, reads the
+  # key init-secrets wrote (read-only), and gets the Docker socket only when
+  # the command hands it over. See the header.
   doctor:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG:-release}
     profiles:
       - doctor
     restart: "no"
-    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    # Ctrl+C stops it cleanly when run as PID 1.
     init: true
     networks:
       - oneuptime
@@ -1426,7 +1363,7 @@ services:
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
-    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
+    entrypoint: ["/usr/local/bin/oneuptime", "doctor", "--quickstart"]
     logging: *default-logging
 
 configs:
@@ -1451,6 +1388,19 @@ configs:
                       <port>9234</port>
                   </server>
               </raft_configuration>
+              <http_control>
+                  <port>9182</port>
+                  <readiness>
+                      <endpoint>/ready</endpoint>
+                  </readiness>
+                  <handlers>
+                      <rule>
+                          <handler>
+                              <type>ready</type>
+                          </handler>
+                      </rule>
+                  </handlers>
+              </http_control>
           </keeper_server>
           <zookeeper>
               <node>
@@ -1570,6 +1520,10 @@ volumes:
   agent-secrets:
   valkey:
   clamav:
+  browser-runner-key:
+  # The telemetry the app has accepted and not yet written to ClickHouse
+  # (TELEMETRY_WAL_DIR, #14872).
+  telemetry-wal:
 
 networks:
   oneuptime:

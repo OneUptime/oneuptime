@@ -33,7 +33,7 @@ Hvilken du skal bruke:
 | [Ping](/docs/monitor/ping-monitor) | Et vertsnavn eller en IP-adresse | Du kjenner verten ved navn; navnet slås opp ved hver sjekk, så monitoren følger DNS-endringer. |
 
 > [!NOTE]
-> Noen vertsleverandører blokkerer ICMP på maskinene en sonde kjører på. En sonde som ikke kan sende ping i det hele tatt, sjekker i stedet TCP-port `80` på adressen, så monitoren fortsatt sier om den kan nås. Pakketap og jitter måles da ikke.
+> Noen vertsleverandører blokkerer ICMP på maskinene en sonde kjører på. En sonde som ikke kan sende ping i det hele tatt, kobler i stedet til TCP-port `80` på adressen. En adresse som godtar eller avviser tilkoblingen, er online, og en som slutter å svare der, er offline. Pakketap og jitter måles da ikke.
 
 En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke adressen din som offline.
 
@@ -90,7 +90,7 @@ Kriterier avgjør når adressen regnes som tilkoblet, redusert eller offline, og
 | **Svartid (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Gjennomsnittlig tur-retur-tid for svarene. |
 | **Pakketap (i %)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Andelen av de fem ekkoforespørslene som ikke fikk svar. |
 | **Jitter (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Standardavviket for tur-retur-tidene over pakkene i én sjekk. |
-| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om pingen fikk tidsavbrudd ved hvert forsøk. |
+| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om pingen fikk tidsavbrudd ved hvert forsøk. Det gjelder også en vert som meldes som utilgjengelig, men ikke en ping som sonden ikke kunne sende. |
 
 Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvare, eller om **Hvilken som helst** av dem holder. Et kriteriums **Handlinger** avgjør hva det gjør: endrer monitorstatusen, oppretter et varsel, erklærer en hendelse, eller flere av disse.
 
@@ -102,6 +102,8 @@ En ny IP-monitor starter med to kriterier:
 - **Oppe** — adressen svarer. Monitoren merkes som **I drift**.
 
 Kriterier sjekkes fra topp til bunn, og det første som samsvarer, avgjør hva som skjer. Når ingen samsvarer, viser monitoren standardstatusen sin: **I drift**, med mindre du velger en annen under **Flere felt** under kriteriene.
+
+En adresse som ikke svarer på noen av ekkoforespørslene, har et pakketap på 100 %, så et kriterium for **Pakketap (i %)** samsvarer også. Sett det under kriteriet for **Er tilkoblet**, slik at adressen merkes som offline og ikke bare som redusert. Står det over, sjekker OneUptime likevel kriteriet for **Er tilkoblet** først når det ikke kommer noe svar tilbake.
 
 ### Evaluering over en tidsperiode
 
@@ -144,12 +146,18 @@ Gjør vinduet lengre enn overvåkingsintervallet, slik at det rommer flere sjekk
 Adressen, eller en brannmur foran den, svarer ikke på ICMP-ekkoforespørsler fra sonden. Tillat ICMP-ekkoforespørsler fra sondene, eller overvåk heller en tjeneste på den adressen med en [port-monitor](/docs/monitor/port-monitor). **Nettverksbane på feiltidspunktet** på den mislykkede sjekken viser hvor langt ruten kom.
 :::
 
+:::details Ingen sonde kan sjekke denne monitoren
+Ingen av sondene kan sende ping, og adressen svarer heller ikke på TCP-port `80`, så ingenting sier om den er oppe. Statusen til monitoren forblir den siste som ble registrert, og etter 15 minutter får eierne beskjed. Siden til sonden sier under **Selvsjekker** hvorfor den ikke kan sende ping. Kjør monitoren på en sonde som kan det, eller sørg for at denne kan sende ping igjen: se [hva en sonde trenger for å sende ping](/docs/probe/custom-probe#hva-en-sonde-trenger-for-å-pinge).
+:::
+
 :::details En IPv6-adresse feiler alltid
 Sonden som kjørte sjekken, har ingen IPv6-tilkobling; feilmeldingen sier det. Kjør monitoren på en sonde med IPv6: se [Egendefinerte sonder](/docs/probe/custom-probe).
 :::
 
 :::details Pakketap og jitter er tomme
-Sonden som kjørte sjekken, kan ikke sende ping, så den sjekket i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
+Hvis bare jitter er tom, svarte adressen ikke på noen av ekkoforespørslene: pakketapet er 100 %, og uten svar er det ingen jitter.
+
+Hvis begge er tomme, sendte sonden ingen ping. En sonde som ikke kan sende ping, sjekker i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
 :::
 
 ## Neste steg

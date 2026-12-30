@@ -1,4 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
+import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { JSONObject } from "Common/Types/JSON";
 import { createTranslator, Translator } from "Common/Types/Translator";
@@ -212,6 +215,31 @@ describe("TraceChartData.resolveTraceAttributeFilters", () => {
         ],
       }),
     ).toEqual({ "url.host": "x" });
+  });
+
+  test("every filter on one attribute reaches the wire", () => {
+    // A list was no filter at all, so the widget counted every span.
+    expect(
+      resolveTraceAttributeFilters({
+        attributeFilters: {
+          "http.status_code": [
+            new GreaterThanOrEqual(500),
+            new LessThanOrEqual(599),
+          ],
+          // The second row is still being filled in.
+          "url.host": [new EqualTo("x"), new EqualTo("")],
+          "http.route": [new EqualTo("")],
+        },
+        variables: [telemetryVariable({ selectedValue: "prod-eu" })],
+      }),
+    ).toEqual({
+      "http.status_code": [
+        { _type: "GreaterThanOrEqual", value: 500 },
+        { _type: "LessThanOrEqual", value: 599 },
+      ],
+      "url.host": { _type: "EqualTo", value: "x" },
+      "k8s.cluster.name": "prod-eu",
+    });
   });
 
   test("legacy semicolon filters still interpolate", () => {

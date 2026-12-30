@@ -1297,7 +1297,7 @@ check_pod_signals() {
         crit "$pod is Running but not Ready for $since: $probe"
         add_finding "CRIT" "pod-not-ready" "$pod" \
           "Running but not Ready for $since: $probe" \
-          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."
+          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready until PostgreSQL answers them as they start, and later while PostgreSQL cannot be reached. They do not wait for ClickHouse or Valkey: when one of those does not answer, the log and OneUptime Health name it."
         ;;
     esac
   done <<< "$signals"
@@ -2378,16 +2378,65 @@ check_clickhouse() {
 }
 
 # ---------------------------------------------------------------------------
-# 5. Valkey (cache and queues)
+# 5. Valkey (cache and locks)
 # ---------------------------------------------------------------------------
 
+# Literal environment variables of a pod's first container, read from its
+# Pod spec so this works on distroless images (no printenv) and without
+# exec permission. Cached for the last pod asked. Falls back to printenv
+# only when reading the Pod spec fails and exec is allowed.
+POD_ENV_CACHE_POD=""
+POD_ENV_CACHE_OK=0
+POD_ENV_CACHE_LINES=""
+
+load_pod_env() {
+  local pod="$1" lines=""
+  if [ -z "$pod" ] || [ "$POD_ENV_CACHE_POD" = "$pod" ]; then
+    return
+  fi
+  POD_ENV_CACHE_POD="$pod"
+  POD_ENV_CACHE_OK=0
+  POD_ENV_CACHE_LINES=""
+  if lines=$(kc get pod "$pod" \
+    -o jsonpath='{range .spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' \
+    2>/dev/null); then
+    POD_ENV_CACHE_OK=1
+    POD_ENV_CACHE_LINES="$lines"
+  fi
+}
+
+pod_env_value() {
+  local pod="$1" name="$2"
+  if [ -z "$pod" ] || [ -z "$name" ]; then
+    return
+  fi
+  if [ "$POD_ENV_CACHE_POD" != "$pod" ]; then
+    load_pod_env "$pod"
+  fi
+  if [ "$POD_ENV_CACHE_OK" -eq 1 ]; then
+    if [ -n "$POD_ENV_CACHE_LINES" ]; then
+      printf '%s\n' "$POD_ENV_CACHE_LINES" | awk -F= -v k="$name" '
+        $1 == k { v = substr($0, index($0, "=") + 1) }
+        END { gsub(/\r/, "", v); print v }
+      '
+    fi
+    return
+  fi
+  if [ "$ACCESS_EXEC" != "no" ]; then
+    kc_exec "$pod" printenv "$name" 2>/dev/null | tr -d '\r'
+  fi
+}
+
 check_valkey() {
-  section "Valkey (cache and queues)"
+  section "Valkey (cache and locks)"
   local pod
 
-  # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
-  # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
-  # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
+  # OneUptime keeps its background jobs in PostgreSQL. The Node.js releases
+  # before 19.0.0 keep them in Valkey (BullMQ), maybe in one of their own
+  # (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or legacy REDIS_QUEUE_*), which
+  # their app or worker pod names. What such a release left in Valkey is
+  # nobody's work once a later one runs, so the queues are looked for only
+  # where the app pod runs Node.js.
   # Empty, not unset: with no app or worker pod running they are never
   # assigned, and set -u stops the script at the first one read.
   local queue_env_pod="" queue_valkey_host="" queue_valkey_port="" queue_valkey_sentinels=""
@@ -2395,13 +2444,14 @@ check_valkey() {
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
   fi
-  if [ -n "$queue_env_pod" ] && [ "$ACCESS_EXEC" != "no" ]; then
-    queue_valkey_host=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_HOST 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_host" ] && queue_valkey_host=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_HOST 2>/dev/null | tr -d '\r')
-    queue_valkey_port=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_PORT 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_port" ] && queue_valkey_port=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_PORT 2>/dev/null | tr -d '\r')
-    queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_sentinels" ] && queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
+  if [ "$APP_POD_RUNTIME" = "node" ] && [ -n "$queue_env_pod" ]; then
+    load_pod_env "$queue_env_pod"
+    queue_valkey_host=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_HOST)
+    [ -z "$queue_valkey_host" ] && queue_valkey_host=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_HOST)
+    queue_valkey_port=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_PORT)
+    [ -z "$queue_valkey_port" ] && queue_valkey_port=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_PORT)
+    queue_valkey_sentinels=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_SENTINELS)
+    [ -z "$queue_valkey_sentinels" ] && queue_valkey_sentinels=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_SENTINELS)
   fi
   local has_split_queue_valkey=false
   if [ -n "$queue_valkey_sentinels" ]; then
@@ -2520,11 +2570,15 @@ check_valkey() {
       if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 0 ] 2>/dev/null; then
         since=" since it started $(span_words "$valkey_uptime") ago"
       fi
-      crit "Valkey has evicted ${evicted} keys${since} — cache or queue data is being lost"
+      crit "Valkey has evicted ${evicted} keys${since} — locks, counts or cached data are being lost"
       add_finding "CRIT" "valkey-evictions" "valkey" \
         "Valkey has evicted ${evicted} keys${since}" \
-        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory), and set maxmemory-policy to 'noeviction': OneUptime keeps its locks and counts in Valkey, and an evicted one is lost."
     fi
+  fi
+
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    return
   fi
 
   # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,
@@ -2581,9 +2635,10 @@ queue_jobs_run_by() {
   if [ -z "$pod" ]; then
     return
   fi
-  role=$(kc_exec "$pod" printenv APP_ROLE 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
-  ingress=$(kc_exec "$pod" printenv RECEIVES_INGRESS_TRAFFIC 2>/dev/null | tr -d ' \r')
-  disable=$(kc_exec "$pod" printenv DISABLE_QUEUE_WORKERS 2>/dev/null | tr -d ' \r')
+  load_pod_env "$pod"
+  role=$(pod_env_value "$pod" APP_ROLE | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  ingress=$(pod_env_value "$pod" RECEIVES_INGRESS_TRAFFIC | tr -d ' \r')
+  disable=$(pod_env_value "$pod" DISABLE_QUEUE_WORKERS | tr -d ' \r')
   if [ "$role" = "worker" ] || [ "$ingress" = "false" ] || [ "$disable" = "true" ]; then
     echo "workers"
   else
@@ -2605,8 +2660,9 @@ critical_workers_take() {
     WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
     *) return 1 ;;
   esac
+  load_pod_env "$pod"
   name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
-  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  setting=$(pod_env_value "$pod" WORKER_QUEUES | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
   case ",$setting," in
     *,-critical,*|*,-"$name",*) return 0 ;;
   esac
@@ -2853,13 +2909,14 @@ check_storage() {
 # 7. Logs scan (a ready pod of each component)
 # ---------------------------------------------------------------------------
 
-# As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
-# says each round which one, why, and what to check (#12920):
+# As it starts, a pod waits for PostgreSQL, and goes on without Valkey and
+# ClickHouse while they are away (#17777). Its log says each round which one it
+# waits for, why, and what to check (#12920):
 #   Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: ...). Trying again in 20 s.
 # The cause ends at the first ". "; what to check starts with "Check".
 # Adds a finding for the last such line of the log it is given.
 datastore_wait_finding() {
-  local comp="$1" log="$2" line datastore address cause check
+  local comp="$1" log="$2" line datastore address cause check meanwhile
   line=$(printf '%s\n' "$log" \
     | grep -oE "Waiting for (PostgreSQL|Valkey|ClickHouse) at [^ ]+: .* Trying again in [0-9]+ s\." \
     | tail -n 1 || true)
@@ -2870,9 +2927,14 @@ datastore_wait_finding() {
   cause=$(printf '%s' "$line" | sed -E 's/^Waiting for [A-Za-z]+ at [^ ]+: //; s/\. .*$//')
   check=$(printf '%s' "$line" | sed -nE 's/.*\. (Check .*\.) Trying again in [0-9]+ s\.$/\1/p')
 
+  meanwhile="The pod goes on without it until it connects: checks, incidents and paging go on."
+  if [ "$datastore" = "PostgreSQL" ]; then
+    meanwhile="The pod is live and not ready until it connects."
+  fi
+
   add_finding "CRIT" "service-waiting-for-datastore" "$comp" \
     "$comp is waiting for $datastore at $address: $cause" \
-    "${check:-Check that $datastore is running, and read its log.} The pod is live and not ready until it connects."
+    "${check:-Check that $datastore is running, and read its log.} $meanwhile"
 }
 
 # A OneUptime log line without what makes each one unique (#12829): the time
@@ -2950,7 +3012,7 @@ check_logs() {
       if echo "$errs" | grep -qiE "out of memory|JavaScript heap"; then
         add_finding "CRIT" "log-out-of-memory" "$comp" \
           "Out-of-memory errors in $comp logs" \
-          "Raise the memory limit for $comp in values.yaml (resources.limits.memory): its Node.js heap follows it, at three quarters of the limit. A --max-old-space-size set in its NODE_OPTIONS (extraEnv) overrides that."
+          "Raise the memory limit for $comp in values.yaml (resources.limits.memory), and run helm upgrade: it caps what the pod uses."
       fi
     fi
   done
@@ -4232,11 +4294,25 @@ EOF
   elif [ "$ACCESS_EXEC" = "no" ]; then
     not_allowed "exec into pods"
   elif [ -n "$APP_EXEC_ERROR" ]; then
-    skipped "Could not run node in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked from inside the cluster either."
+    local runner
+    runner=$(app_exec_runner)
+    skipped "Could not run $runner in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked from inside the cluster either."
   else
-    local output status=0
-    output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" node -e "$OTLP_GRPC_CHECK_SCRIPT" \
-      "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+    local output="" status=0
+    if [ "$APP_POD_RUNTIME" != "node" ]; then
+      output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" oneuptime in-container otlp-grpc \
+        "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+      if [ -n "$output" ]; then
+        APP_POD_RUNTIME="rust"
+      elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+        APP_POD_RUNTIME="node"
+      fi
+    fi
+    if [ "$APP_POD_RUNTIME" = "node" ]; then
+      status=0
+      output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" node -e "$OTLP_GRPC_CHECK_SCRIPT" \
+        "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+    fi
     if [ "$status" -eq 124 ]; then
       local proxy_note=""
       if [ "$proxy_protocol" = "true" ]; then
@@ -4245,16 +4321,17 @@ EOF
       output="warn|otlp-grpc-unreachable|nginx|Nothing answers OTLP over gRPC at ${RELEASE}-nginx:${otlp_port}, which the Service ${RELEASE}-nginx publishes as nginx.ports.otlpGrpc (ETIMEDOUT): exporters that send OTLP over gRPC get nothing through.|Check that the gateway pods are running and on the chart's image (${kubectl_cmd} -n ${NAMESPACE} get pods -l app=${RELEASE}-nginx; ${kubectl_cmd} -n ${NAMESPACE} logs deploy/${RELEASE}-nginx --tail=200), and that no NetworkPolicy blocks the app pod from reaching ${RELEASE}-nginx on port ${otlp_port}.${proxy_note} To close the port instead, set nginx.ports.otlpGrpc: null in your Helm values and run helm upgrade. See \"Send OTLP over gRPC\" in the chart's docs/configuration.md."
     fi
     if [ -z "$output" ]; then
-      local why
+      local why runner
+      runner=$(app_exec_runner)
       why=$(exec_failure_words)
       if kube_refused; then
         ACCESS_EXEC=no
         refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$why"
       else
         explain_app_exec_failure "$pod" "$why"
-        skipped "Could not run node in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked: $why"
+        skipped "Could not run $runner in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked: $why"
         add_finding "SKIP" "otlp-grpc-unchecked" "nginx" \
-          "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the gateway's OTLP over gRPC port (${RELEASE}-nginx:${otlp_port}) was not checked" \
+          "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so the gateway's OTLP over gRPC port (${RELEASE}-nginx:${otlp_port}) was not checked" \
           "$APP_EXEC_FIX"
       fi
     else
@@ -4737,9 +4814,10 @@ const serverFindings = (response, publicUrl, words) => {
     if (findings.length === 0) {
         const isQueueWorkersChecked = Array.isArray(answer.checked) &&
             answer.checked.indexOf("queue-workers") !== -1;
-        findings.push(finding("server-healthy", "ok", isQueueWorkersChecked
-            ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
-            : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up."));
+        const datastores = answer.valkey && answer.valkey.configured === false
+            ? "PostgreSQL and ClickHouse"
+            : "PostgreSQL, ClickHouse and Valkey";
+        findings.push(finding("server-healthy", "ok", `${datastores} answer, migrations are complete${isQueueWorkersChecked ? ", the queues are moving" : ""} and the server is set up.`));
         if (!isQueueWorkersChecked) {
             findings.push(finding("queue-workers-unchecked", "note", "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."));
         }
@@ -5318,20 +5396,54 @@ explain_app_exec_failure() {
   APP_EXEC_FIX="Read why the app container is not running or not ready: kubectl -n $NAMESPACE describe pod $pod, and its log, kubectl -n $NAMESPACE logs $pod -c ${RELEASE}-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again."
 }
 
-# What kubectl said when node ran in a pod and printed nothing (kube_error),
-# else how the command ended: node killed for its memory ends with 137.
+# Which runtime the app pod answered with: "rust" (oneuptime in-container)
+# or "node" (legacy node -e on pre-Rust images), remembered across checks
+# in the same run so an older Node.js app pod only falls back once (#14270).
+APP_POD_RUNTIME=""
+
+app_exec_runner() {
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    printf '%s' "node"
+  else
+    printf '%s' "oneuptime"
+  fi
+}
+
+# Whether the last kc_exec failed because the container does not ship $1
+# (for example, an older Node.js app image has no `oneuptime` binary).
+# Never matches "container not found" or Forbidden.
+app_exec_missing_binary() {
+  local binary="$1" err=""
+  if kube_refused; then
+    return 1
+  fi
+  err=$(cat "$KUBE_ERR_FILE" 2>/dev/null || true)
+  case "$err" in
+    *"executable file not found"*) return 0 ;;
+    *"exec: \"${binary}\":"*|*"exec: '${binary}':"*) return 0 ;;
+    *"${binary}: not found"*|*"${binary}: No such file or directory"*|*"${binary}: no such file or directory"*) return 0 ;;
+  esac
+  return 1
+}
+
+# What kubectl said when the app pod check ran and printed nothing (kube_error),
+# else how the command ended: a process killed for its memory ends with 137.
 exec_failure_words() {
-  local why ended
+  local why ended runner
+  runner=$(app_exec_runner)
   why=$(kube_error)
   if [ -z "$why" ]; then
     ended=$(grep -oE 'command terminated with exit code [0-9]+' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
     if [ -n "$ended" ]; then
-      why="node printed nothing: ${ended}"
+      why="${runner} printed nothing: ${ended}"
     fi
   fi
   printf '%s' "${why:-kubectl exec gave no output}"
 }
 
+# What OneUptime Health says needs attention, asked from inside the app pod. A
+# check the server can make itself goes there, not into this script:
+# oneuptime doctor --kubernetes prints what OneUptime Health finds too (#13105).
 check_server_findings() {
   section "OneUptime's own checks"
   local pod
@@ -5348,16 +5460,29 @@ check_server_findings() {
     return
   fi
 
-  local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+  local output="" status=0
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" oneuptime in-container server-findings "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+    if [ -n "$output" ]; then
+      APP_POD_RUNTIME="rust"
+    elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    status=0
+    output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+  fi
   if [ "$status" -eq 124 ]; then
-    # Stopped: said as the app not answering, never as no node to run - in
+    # Stopped: said as the app not answering, never as no runtime to run - in
     # the words ServerFindings.js says it with when the script ends itself
     # (#12819), which a script stopped cannot.
     output="${output:+$output
 }HOST|fix|server-not-answering|app|OneUptime did not answer its own health check within $SERVER_FINDINGS_TIMEOUT seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200. Then run this script again."
   fi
   if [ -z "$output" ]; then
+    local runner
+    runner=$(app_exec_runner)
     APP_EXEC_ERROR=$(exec_failure_words)
     # Refused (RBAC, or a policy that turns exec away): every check that
     # runs something in a pod would be, so they are named once and skipped.
@@ -5367,9 +5492,9 @@ check_server_findings() {
       return
     fi
     explain_app_exec_failure "$pod" "$APP_EXEC_ERROR"
-    skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
+    skipped "Could not run $runner in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
     add_finding "SKIP" "server-unchecked" "app" \
-      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
       "$APP_EXEC_FIX"
     return
   fi
@@ -6081,11 +6206,23 @@ check_external_address() {
     return
   fi
 
-  local output
-  output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF")
+  local output=""
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    output=$(kc_exec "$pod" oneuptime in-container external-address "$SERVER_ADDRESS_PROOF") || true
+    if [ -n "$output" ]; then
+      APP_POD_RUNTIME="rust"
+    elif app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF") || true
+  fi
   if [ -z "$output" ]; then
+    local runner
+    runner=$(app_exec_runner)
     if [ -n "$APP_EXEC_ERROR" ]; then
-      skipped "Could not run node in $pod, so the address was not checked either."
+      skipped "Could not run $runner in $pod, so the address was not checked either."
       return
     fi
     local why
@@ -6097,9 +6234,9 @@ check_external_address() {
       return
     fi
     explain_app_exec_failure "$pod" "$why"
-    skipped "Could not run node in $pod, so the address was not checked: $why"
+    skipped "Could not run $runner in $pod, so the address was not checked: $why"
     add_finding "SKIP" "address-unchecked" "Address" \
-      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
+      "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
       "$APP_EXEC_FIX"
     return
   fi
@@ -6110,7 +6247,16 @@ check_external_address() {
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ] \
     && printf '%s\n' "$output" | grep -q '|address-reaches$'; then
     ADDRESS_CHECK_RAN=true
-    checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    if [ "$APP_POD_RUNTIME" = "node" ]; then
+      checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    else
+      checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" oneuptime in-container address-check) || status=$?
+      if [ -z "$checked" ] && [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+        APP_POD_RUNTIME="node"
+        status=0
+        checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+      fi
+    fi
     if [ "$status" -eq 124 ]; then
       checked="${checked:+$checked
 }ERROR|What the proxy in front of OneUptime lets through was not checked: the app pod did not answer within $ADDRESS_CHECK_TIMEOUT seconds."
@@ -6141,24 +6287,30 @@ check_external_address() {
 # SSL_CERTIFICATE_KEY_FILE. The chart's notes say when the Secret is not
 # there, or holds no certificate or key; whether the key is the
 # certificate's, and whether the certificate covers host and is valid now,
-# no template can read. The gateway checks that every minute
-# (packages/Nginx/HostCertificate.js), and serves a pair only when it
+# no template can read. The gateway checks that every minute (its
+# certificate sidecar, oneuptime-ingress), and serves a pair only when it
 # passes: otherwise host keeps the certificate it had, or the gateway's
 # temporary one, which browsers refuse. This runs the same check in a
-# gateway pod, node HostCertificate.js --check, which prints a line for each
-# finding: LEVEL|ID|WHAT IT FOUND|FIX, LEVEL stop, warn or ok. Nothing it
-# prints holds what either file holds. Without the setting, nothing is
-# checked or said. Tests/Ops/DiagnoseOwnCertificate.test.js runs it with a
-# fake kubectl.
+# gateway pod, oneuptime-ingress host-certificate --check (node
+# HostCertificate.js --check in a gateway image from before the sidecar was
+# written in Rust), which prints a line for each finding:
+# LEVEL|ID|WHAT IT FOUND|FIX, LEVEL stop, warn or ok. Nothing it prints holds
+# what either file holds. Without the setting, nothing is checked or said.
+# Tests/Ops/DiagnoseOwnCertificate.test.js runs it with a fake kubectl.
 # ---------------------------------------------------------------------------
 
 # Seconds the gateway pod's check may take: it reads two files.
 OWN_CERTIFICATE_TIMEOUT=20
 
+# The gateway pod's check, in the gateway's own image: its certificate
+# sidecar's, or the Node.js one a gateway image from before the sidecar was
+# written in Rust has.
+OWN_CERTIFICATE_CHECK='if command -v oneuptime-ingress >/dev/null 2>&1; then exec oneuptime-ingress host-certificate --check; fi; exec node /usr/src/app/HostCertificate.js --check'
+
 # What to do when the gateway's check gives no fix of its own.
 OWN_CERTIFICATE_FIX="Put a certificate for host, followed by its chain, and its private key in the Secret ssl.certificate.existingSecret names: the gateway serves them within a minute or two."
 
-# Turns the lines of node HostCertificate.js --check into findings: stop is
+# Turns the lines of the gateway pod's check into findings: stop is
 # CRIT, warn is WARN, ok is OK. An id that is not kebab-case is read as
 # own-certificate, so --json never carries another.
 report_own_certificate() {
@@ -6230,12 +6382,12 @@ check_own_certificate() {
   fi
 
   local output status=0 why
-  output=$(run_within "$OWN_CERTIFICATE_TIMEOUT" kc_exec "$pod" node /usr/src/app/HostCertificate.js --check) || status=$?
+  output=$(run_within "$OWN_CERTIFICATE_TIMEOUT" kc_exec "$pod" sh -c "$OWN_CERTIFICATE_CHECK") || status=$?
   if [ -z "$output" ]; then
     if [ "$status" -eq 124 ]; then
       why="the gateway pod did not answer within $OWN_CERTIFICATE_TIMEOUT seconds"
     elif grep -q "Cannot find module" "$KUBE_ERR_FILE" 2>/dev/null; then
-      why="its image has no HostCertificate.js: it is older than the chart"
+      why="its image has no check of your own certificate: it is older than the chart"
     else
       why=$(kube_error)
       why="${why:-kubectl exec gave no output}"
@@ -6249,7 +6401,7 @@ check_own_certificate() {
     fi
     skipped "Could not check your own certificate for host in $pod: $why"
     add_finding "SKIP" "own-certificate-unchecked" "nginx" \
-      "Could not run node HostCertificate.js --check in the gateway pod $pod ($why), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
+      "Could not run oneuptime-ingress host-certificate --check in the gateway pod $pod ($why), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
       "Read the gateway's log (kubectl -n $NAMESPACE logs $pod): it says why it cannot serve your certificate, when it cannot. A gateway image older than the chart serves no certificate of yours at all: run the image of the chart's own version (image.tag)."
     return
   fi
@@ -6277,7 +6429,7 @@ check_own_certificate() {
 #   versions.txt   kubectl's, Kubernetes', Helm's, the chart's and the
 #                  images'
 #
-# What is secret is packages/Common/Server/Utils/SecretPatterns.json's,
+# What is secret is packages/Common/Utils/SecretPatterns.json's,
 # which the app and the doctor read too. This script is downloaded on its
 # own, so it keeps a copy, which Tests/Ops/DiagnoseSupportBundle.test.js
 # holds to that file. Every text file goes through scrub_text: each value
@@ -6285,7 +6437,7 @@ check_own_certificate() {
 # environment hold, then the patterns of secretsInText, then each setting
 # whose name says it is secret (NAME=value, NAME: value), as npm run
 # doctor -- --bundle's scrubber does: the two give the same text for each
-# line of Common/Tests/Server/Utils/SecretPatternsCorpus.json. The JSON the
+# line of Tests/Ops/Fixtures/SecretPatternsCorpus.json. The JSON the
 # app answers was scrubbed by the app with the same patterns, so it goes
 # through the values alone, and stays JSON. Nothing is uploaded: the
 # archive is written here, for the user to read and attach.
@@ -6377,13 +6529,13 @@ azureConnectionStringKey
 
 ***REDACTED***
 connectionString
-[a-z][a-z0-9+.-]*://[^:@ /]+:[^ /]+@
-[a-z][a-z0-9+.-]*://[^:@ /]+:
+[a-z][a-z0-9+.-]*://[^:@ /]*:[^ /]+@
+[a-z][a-z0-9+.-]*://[^:@ /]*:
 
 ***REDACTED***@
 authHeader
-(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?[^ ,;"']+
-(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token|apikey|api-key|geniekey|negotiate|ntlm|sharedkey|splunk|ssws) +)?[^ ,;"']+
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token|apikey|api-key|geniekey|negotiate|ntlm|sharedkey|splunk|ssws) +)?
 
 ***REDACTED***
 bearerToken
@@ -6572,9 +6724,30 @@ scrub_text() {
       }
       return out text
     }
+    # Normalizes ClickHouse backslash escapes (backslash-backslash and backslash-quote) in the
+    # lowercased matching copy to equal-length placeholders so POSIX ERE rules stay aligned.
+    function mask_sql_escapes(text,   out, i, n, c, next_c) {
+      out = ""
+      n = length(text)
+      i = 1
+      while (i <= n) {
+        c = substr(text, i, 1)
+        if (c == "\\" && i < n) {
+          next_c = substr(text, i + 1, 1)
+          if (next_c == "\\" || next_c == "\047") {
+            out = out "~~"
+            i += 2
+            continue
+          }
+        }
+        out = out c
+        i++
+      }
+      return out
+    }
     function mask(text, re, keep, separator, with,   lower, out, start, len, kept, between, at, quote, k) {
       out = ""
-      lower = tolower(plain(text))
+      lower = mask_sql_escapes(tolower(plain(text)))
       while (lower != "" && match(lower, re)) {
         start = RSTART
         len = RLENGTH
@@ -7016,9 +7189,20 @@ bundle_from_app() {
     bundle_note "doctor.json and bundle.json, as Kubernetes does not let you exec into pods in $NAMESPACE"
     return
   fi
-  run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer" || status=$?
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" oneuptime in-container diagnose-bundle > "$dir/.answer" || status=$?
+    if [ -s "$dir/.answer" ]; then
+      APP_POD_RUNTIME="rust"
+    elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    status=0
+    run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer" || status=$?
+  fi
   if [ "$status" -eq 124 ]; then
-    # Stopped: what it printed is cut short, and it is said as the app pod not answering, never as no node to run.
+    # Stopped: what it printed is cut short, and it is said as the app pod not answering, never as no runtime to run.
     rm -f "$dir/.answer"
     bundle_note "doctor.json and bundle.json, as the app pod did not answer within $SUPPORT_BUNDLE_TIMEOUT seconds"
     return
@@ -7034,8 +7218,10 @@ bundle_from_app() {
   elif [ "${first%%|*}" = "ERROR" ] || [ "${first%%|*}" = "SKIP" ]; then
     bundle_note "doctor.json and bundle.json, as ${first#*|}"
   else
+    local runner
+    runner=$(app_exec_runner)
     why=$(kube_error)
-    bundle_note "doctor.json and bundle.json, as node could not run in $pod (${why:-kubectl exec gave no output})"
+    bundle_note "doctor.json and bundle.json, as $runner could not run in $pod (${why:-kubectl exec gave no output})"
   fi
   rm -f "$dir/.answer"
 }

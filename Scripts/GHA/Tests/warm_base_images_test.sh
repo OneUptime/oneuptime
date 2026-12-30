@@ -214,6 +214,22 @@ output="$(bash "$SCRIPT" "$first" "$second" 2>&1)" || status=$?
 assert_eq 0 "$status" "accepts more than one Dockerfile"
 assert_eq 2 "$(docker_calls | grep -c 'pull public.ecr.aws')" "warms the base images of every Dockerfile given"
 
+# --- Global ARG defaults in FROM are expanded and scoped per Dockerfile. ---
+new_docker_stub ecr
+first="$(write_dockerfile Dockerfile.runner \
+	'ARG NODE_IMAGE=public.ecr.aws/docker/library/node:26-bookworm-slim' \
+	'ARG SHARED_TAG=26-alpine3.24' \
+	'FROM ${NODE_IMAGE} AS runtime' \
+	'FROM public.ecr.aws/docker/library/node:${SHARED_TAG} AS assets')"
+second="$(write_dockerfile Dockerfile.other \
+	'FROM public.ecr.aws/docker/library/alpine:${SHARED_TAG} AS should-not-leak')"
+status=0
+output="$(bash "$SCRIPT" "$first" "$second" 2>&1)" || status=$?
+assert_eq 0 "$status" "warms an ARG-referenced ECR base image and falls back to Docker Hub"
+assert_contains "$(docker_calls)" "tag docker.io/library/node:26-bookworm-slim public.ecr.aws/docker/library/node:26-bookworm-slim" "tags the Docker Hub mirror under the expanded ARG reference"
+assert_contains "$(docker_calls)" "tag docker.io/library/node:26-alpine3.24 public.ecr.aws/docker/library/node:26-alpine3.24" "expands a partial ARG reference in FROM"
+assert_not_contains "$(docker_calls)" "alpine:26-alpine3.24" "does not leak global ARGs from one Dockerfile into the next"
+
 # --- A path that does not exist must be loud: warming nothing looks like
 # --- success, and the build then hits the very quota this step avoids.
 new_docker_stub none

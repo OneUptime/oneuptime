@@ -232,6 +232,7 @@ OneUptime can also send what it finds to Google SecOps, so the SIEM your team wo
 | Security event | UDM event type |
 | --- | --- |
 | A sign-in | `USER_LOGIN` |
+| A sign-out | `USER_LOGOUT` |
 | A process launched, opened, injected into or ended | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | A process that raised its privileges | `PROCESS_PRIVILEGE_ESCALATION` |
 | Any other process activity | `PROCESS_UNCATEGORIZED` |
@@ -247,7 +248,7 @@ In Google Cloud, create a service account on the project your SecOps instance is
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Google SecOps under **SIEM** and click **Next**. Choose the **Region**, fill in the **Instance resource name** as for the connector above, and paste the key into **Service account JSON**.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Google SecOps under **SIEM** and click **Next**. Choose the **Region**, fill in the **Instance resource name** as for the connector above, and paste the key into **Service account JSON**. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event
 
@@ -260,7 +261,10 @@ Under **What to send**, keep **Detections only**, what your rules and threat int
 
 - A destination sends the events that arrive from the moment it is saved, never the project's history, and sends new ones every minute.
 - Alerts OneUptime imported from Google SecOps are never sent back to it.
-- When Google SecOps does not answer or refuses a batch, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Google SecOps answered.
+- An event Google SecOps refuses is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Google SecOps does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Google SecOps answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
+- An event that arrives more than a day after it happened, such as from a laptop that was offline, is not sent. **View Error** says how many there were, and when they arrived.
 
 ## Troubleshooting
 
@@ -305,6 +309,7 @@ A poll was attempted and something in it failed, a poll could not read its whole
 - `Google SecOps alerts fetch returned ...`: Chronicle answered `200`, but the body was not a readable detection-alerts stream: empty, not JSON, or a shape the parser does not recognize. It is reported rather than counted as an empty window on purpose: treating a body it could not read as "no alerts" would advance the cursor past whatever was missed.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle accepted the request, ran it, and rejected the query inside the body it returned (`validSnapshotQuery` or `validBaselineQuery` false, or `queryValidationErrors`). This is Google's rejection, and there is no HTTP status anywhere in it.
 - `timed out after 60 seconds with no response`: neither Google's OAuth endpoint nor Chronicle answered before the client gave up (a connection test uses a 20 second deadline per request and reports the same wording with that number). Nothing came back, so the message assigns no side; check egress from the OneUptime worker as well as the tenant.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, or the same with `token exchange` or another step: the request got no answer: a name that does not resolve, a certificate OneUptime does not trust, or a refused address. No detection arrived. Check that the OneUptime app and workers can reach `oauth2.googleapis.com` and your region's Chronicle host, such as `us-chronicle.googleapis.com`, over HTTPS, through any proxy you use.
 - A message matching none of the above did not come from Google. One that begins with a field name, `Region`, `Instance resource name` or `Service account JSON`, means the saved settings do not pass validation: edit the connection, or replace the key with **Update credentials**. A connection carried over from the earlier Google SecOps connector whose saved settings no longer pass today's rules lands here until it is edited. Otherwise the failure was on OneUptime's side: usually the detections arrived and writing them to the telemetry store is what failed.
 :::
 

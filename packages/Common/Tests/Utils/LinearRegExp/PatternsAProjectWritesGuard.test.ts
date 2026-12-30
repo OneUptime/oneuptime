@@ -62,97 +62,16 @@ interface ListedFile {
 
 const LISTED: ReadonlyArray<ListedFile> = [
   {
-    file: "packages/App/FeatureSet/APIReference/Service/DataTypeDetail.ts",
-    count: 1,
-    builtFrom: "a type name of TypeToDocPath, checked to be letters only",
-  },
-  {
-    file: "packages/App/FeatureSet/Workflow/Utils/SecretRedaction.ts",
-    count: 1,
-    builtFrom: "secret values, each escaped with escapeRegExp to match itself",
-  },
-  {
-    file: "packages/Common/Server/Infrastructure/Postgres/OnlineDdl.ts",
+    file: "packages/BrowserRunner/src/SyntheticRuntime/PlaywrightCapabilityBroker.ts",
     count: 1,
     builtFrom:
-      "DELETE or UPDATE, and the referential actions REFERENTIAL_ACTION lists, to read a foreign key's definition as pg_get_constraintdef writes it",
+      "a synthetic monitor script's own argument, in the process of that one run, which the runner stops at the run's time limit",
   },
   {
-    file: "packages/Common/Server/Infrastructure/Postgres/QueryPropertyNames.ts",
+    file: "packages/BrowserRunner/src/Utils/MonitorSecretTotp.ts",
     count: 1,
     builtFrom:
-      "the aliases of a query TypeORM builds - entity and relation names - each escaped with escapeRegExp to match itself, as TypeORM's own function builds it",
-  },
-  {
-    file: "packages/Common/Server/Types/MarkdownDocsExtensions.ts",
-    count: 1,
-    builtFrom: "the container names DOCS_CONTAINER_NAMES lists",
-  },
-  {
-    file: "packages/Common/Server/Utils/AI/AIRunOutputReadFilter.ts",
-    count: 1,
-    builtFrom:
-      "the names of the SQL parameters it and PrivateRecordReadFilter make up, a prefix and ten random letters (Text.generateRandomText), to write them as positional parameters",
-  },
-  {
-    file: "packages/Common/Server/Utils/AI/Eval/DataSecurity/DataSecurityEval.ts",
-    count: 2,
-    builtFrom:
-      "the mustMatch and mustNotMatch patterns of the Data Security AI eval's own cases (DataSecurityEvalCases, written in code), held to the fix a model proposed: no project writes them",
-  },
-  {
-    file: "packages/Common/Server/Utils/AI/Toolbox/Serializer.ts",
-    count: 1,
-    builtFrom:
-      "a copy of one of its own redaction rules' pattern literals (REDACTION_RULES), with their flags, to read a tool result with its percent-escapes read (#11031): no project writes them",
-  },
-  {
-    file: "packages/Common/Server/Utils/AnalyticsDatabase/Statement.ts",
-    count: 1,
-    builtFrom: "a count of spaces",
-  },
-  {
-    file: "packages/Common/Server/Utils/DataObservability/DataCheckValidation.ts",
-    count: 1,
-    builtFrom:
-      "a Format Mismatch check's pattern, whose syntax JavaScript checks; it is never run here, but in the project's own database (DataCheckSql: !~ or NOT REGEXP)",
-  },
-  {
-    file: "packages/Common/Server/Utils/DataSource/SqlQueryGuard.ts",
-    count: 1,
-    builtFrom: "the keywords FORBIDDEN_KEYWORDS lists",
-  },
-  {
-    file: "packages/Common/Server/Utils/LogRedaction.ts",
-    count: 1,
-    builtFrom: "the secret words the file lists",
-  },
-  {
-    file: "packages/Common/Server/Utils/Mcp/McpOAuthSecret.ts",
-    count: 1,
-    builtFrom: "the token prefixes PREFIX_BY_TOKEN_TYPE lists",
-  },
-  {
-    file: "packages/Common/Server/Utils/Monitor/MonitorPayloadRedaction.ts",
-    count: 1,
-    builtFrom: "the address prefixes its callers name: monitor, workflow",
-  },
-  {
-    file: "packages/Common/Server/Utils/SecretPatternRules.ts",
-    count: 2,
-    builtFrom:
-      "the patterns of SecretPatterns.json, the repository's own list of the setting names that hold secrets and the secrets found in text, which the support bundles share (#12797): written by OneUptime, never by a project's people, and held by SecretPatterns.test.ts and TokenPatternsGuard",
-  },
-  {
-    file: "packages/Common/Server/Utils/Telemetry/ExceptionGrouping.ts",
-    count: 1,
-    builtFrom:
-      "the placeholders the normalizer folds a value into, which the file lists (FOLDED_VALUE_PLACEHOLDERS), each escaped with escapeRegExp to match itself",
-  },
-  {
-    file: "packages/Common/Server/Utils/VM/VMAPI.ts",
-    count: 1,
-    builtFrom: "a random slot marker of letters and digits",
+      "a one-time code a check made from a monitor's TOTP secret, checked to be digits only first, to take it out of what the check reports",
   },
   {
     file: "packages/Common/Types/DataSecurity/ScanWarnings.ts",
@@ -184,12 +103,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "the record kinds ON_CALL_POLICY_RUN_RECORD_KINDS lists (incident, alert and their episodes), letters and spaces only, to read back the observer line getOnCallObserverPageSeenMessage writes",
   },
   {
-    file: "packages/Common/Types/StorageArray/StorageArrayMetricUnitUtil.ts",
-    count: 1,
-    builtFrom:
-      "the unit rules of the storage platforms OneUptime ships (StorageArrayPlatform.unitRules, such as NetApp ONTAP's ONTAP_UNIT_RULES, pattern strings written in code), run only on a metric name that starts with that platform's own prefix (#11001): no project writes them",
-  },
-  {
     file: "packages/Common/Types/Telemetry/ScrubRule.ts",
     count: 1,
     builtFrom: "a copy of one of the built-in scrub patterns",
@@ -205,27 +118,9 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "the HTTP method names WEBHOOK_TRIGGER_HTTP_METHODS lists",
   },
   {
-    file: "packages/Common/Utils/AI/MeaningMatch.ts",
-    count: 1,
-    builtFrom:
-      "the concept patterns MEANING_CONCEPTS lists, each a pattern literal, made global to count its matches",
-  },
-  {
-    file: "packages/Common/Utils/AiRemediation/KubectlOutputRedactor.ts",
-    count: 7,
-    builtFrom:
-      "the file's JSON string forms, quote marks, tool names and flag letters",
-  },
-  {
     file: "packages/Common/Utils/AiRemediation/Resource/ProxmoxCommandPolicy.ts",
     count: 1,
     builtFrom: "the reads GUEST_AGENT_READS lists",
-  },
-  {
-    file: "packages/Common/Utils/AiRemediation/Resource/ResourceOutputRedactor.ts",
-    count: 7,
-    builtFrom:
-      "the file's JSON string forms, quote marks, tool names and flag letters",
   },
   {
     file: "packages/Common/Utils/AiRemediation/Resource/XcpNgCommandPolicy.ts",
@@ -240,12 +135,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a project's record number prefixes (NumberPrefix: at most 20 letters, digits and - _ . : # /), each escaped with escapeRegExp to match itself, then a run of digits - literals, nothing repeated inside a repetition - run on a call's sentences",
   },
   {
-    file: "packages/Common/Utils/DataSecurity/DetectorPrefilter.ts",
-    count: 1,
-    builtFrom:
-      "a data type's pattern, a detector's own or one a project wrote, whose syntax JavaScript checks before toRe2Prefilter writes it as an RE2 expression; it is never run here, and ClickHouse runs the expression",
-  },
-  {
     file: "packages/Common/Utils/DeveloperDocs/TerraformSchema.ts",
     count: 1,
     builtFrom: "the words TERRAFORM_MIXED_CASE_WORDS lists",
@@ -257,22 +146,10 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a pattern whose syntax JavaScript checks, for its own error message; it is never run",
   },
   {
-    file: "packages/Common/Utils/LogQL/LogQLPipeline.ts",
-    count: 1,
-    builtFrom:
-      "the escape character (String.fromCharCode(27), which no-control-regex keeps out of a pattern literal) and the parameters and letter of an ANSI escape sequence, for LogQL's decolorize; a query's own line and label patterns run on PromQLRegex",
-  },
-  {
     file: "packages/Common/Utils/Metrics/RetiredCloudMetricMoves.ts",
     count: 1,
     builtFrom:
       "the Pub/Sub response labels PUBSUB_RESPONSE_LABELS lists (response_code, response_class), to find one named in a read's filter",
-  },
-  {
-    file: "packages/Common/Utils/Monitor/MonitorSecretTotp.ts",
-    count: 1,
-    builtFrom:
-      "a one-time code a check made from a monitor's TOTP secret, checked to be digits only first, to take it out of what the check reports",
   },
   {
     file: "packages/Common/Utils/Monitor/StatusChangeNotes.ts",
@@ -285,12 +162,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "a Unicode property escape, \\p{gc=...} or \\p{sc=...}, of a category or script name the file lists (Go's tables), never a pattern's text; run on one character at a time, to read which characters the table holds",
-  },
-  {
-    file: "packages/Common/Utils/SecurityEvent/SecurityUserErasureUnnaming.ts",
-    count: 1,
-    builtFrom:
-      "the indicator types ThreatIntelIndicatorType lists, and the word indicator, each escaped with escapeRegExp to match itself, to read a threat intel match's (type, confidence N) (#11447)",
   },
   {
     file: "packages/Common/Utils/Telemetry/LogErrorPattern.ts",
@@ -307,23 +178,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom: "a cookie name the site's own scripts pass",
   },
-  {
-    file: "packages/Home/Utils/Claims.ts",
-    count: 1,
-    builtFrom: "the edition and sign-on names the file lists",
-  },
-  {
-    file: "packages/Probe/Utils/Monitors/SyntheticRuntime/PlaywrightCapabilityBroker.ts",
-    count: 1,
-    builtFrom:
-      "a synthetic monitor script's own argument, in the process of that one run, which the probe stops at the run's time limit",
-  },
-  {
-    file: "packages/Runner/Utils/ReproductionVerification.ts",
-    count: 1,
-    builtFrom:
-      "the pattern literals the file lists - ASSERTION_PATTERNS, TEST_CASE_DECLARATION_PATTERNS and the rules of SKIP_DIRECTIVE_RULES, EMPTY_OR_TAUTOLOGY_RULES and SWALLOWED_EXCEPTION_RULES - each built again with the g flag to count its matches",
-  },
 ];
 
 /*
@@ -332,46 +186,9 @@ const LISTED: ReadonlyArray<ListedFile> = [
  */
 const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
   {
-    file: "packages/App/FeatureSet/Notification/Services/EmailEvents/EmailEventReader.ts",
+    file: "packages/BrowserRunner/src/SyntheticRuntime/ProcessTreeMemory.ts",
     count: 1,
-    builtFrom:
-      "the SMTP status code patterns the file writes (ENHANCED_CODE, REPLY_CODE), pattern literals of bounded quantifiers, run over what a mail service said of a bounce (#12950)",
-  },
-  {
-    file: "packages/Common/Server/Utils/AI/Eval/Benchmark/BenchmarkScorer.ts",
-    count: 1,
-    builtFrom:
-      "the citation marker pattern InvestigationReport writes (getCitationMarkerRegex), a pattern literal",
-  },
-  {
-    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewDataImpact.ts",
-    count: 1,
-    builtFrom:
-      "the migration patterns of Rails, Alembic, Django, Sequelize, TypeORM and Knex the file lists (RAILS, PYTHON, JAVASCRIPT), each a pattern literal",
-  },
-  {
-    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/MigrationRules.ts",
-    count: 5,
-    builtFrom:
-      "the column a line of Alembic, Rails or Django declares, read with the patterns the file lists (LINE_PATTERNS), each a pattern literal of bounded quantifiers; the table a line opens a block for (#10779), read with the pattern literals of TABLE_HEADERS, DJANGO_MODEL_HEADERS and TABLE_NAMED_BELOW, each of bounded quantifiers; and SensitiveNameMatcher's own match method, handed a column's name",
-  },
-  {
-    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/TelemetryWriteRules.ts",
-    count: 2,
-    builtFrom:
-      "nothing: SensitiveNameMatcher's own match method, handed an attribute's key or a value's name",
-  },
-  {
-    file: "packages/Common/Server/Utils/DataSecurity/DataSecurityChangeSignals.ts",
-    count: 1,
-    builtFrom:
-      "nothing: DataStoreChangeMatcher's own match method, handed a cloud change",
-  },
-  {
-    file: "packages/Common/Server/Utils/DataSecurity/ExposureAssessmentReader.ts",
-    count: 1,
-    builtFrom:
-      "nothing: DataStoreChangeMatcher's own match method, handed a cloud change to the exposed store (#10377)",
+    builtFrom: "the kilobyte-line patterns the file passes, each a literal",
   },
   {
     file: "packages/Common/Types/DataSecurity/ExposureAssessment.ts",
@@ -422,12 +239,6 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
       "nothing: the linear-time matcher's own matchAll, built by getLinearRegExp from a custom data type's pattern",
   },
   {
-    file: "packages/Common/Utils/Host/AndroidAgentRedactor.ts",
-    count: 1,
-    builtFrom:
-      "the redactor's own two email address patterns (ASCII_EMAIL_ADDRESS, EMAIL_ADDRESS), pattern literals of bounded parts, as the Android agent's Kotlin writes them",
-  },
-  {
     file: "packages/Common/Utils/DataSecurity/TextScanner.ts",
     count: 1,
     builtFrom:
@@ -464,16 +275,6 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
     builtFrom:
       "the number pattern the site's animation script writes, in a visitor's browser",
   },
-  {
-    file: "packages/Probe/Utils/Monitors/MonitorTypes/SqlMonitor.ts",
-    count: 1,
-    builtFrom: "the patterns FORBIDDEN_CONSTRUCTS lists",
-  },
-  {
-    file: "packages/Probe/Utils/Monitors/SyntheticRuntime/ProcessTreeMemory.ts",
-    count: 1,
-    builtFrom: "the kilobyte-line patterns the file passes, each a literal",
-  },
 ];
 
 /*
@@ -486,14 +287,6 @@ const RUNS_PATTERNS_A_PROJECT_WRITES: ReadonlyArray<string> = [
   "packages/Common/Types/Telemetry/ScrubRule.ts",
   "packages/Common/Utils/Grok/Grok.ts",
   "packages/Common/Utils/PromQL/PromQLRegex.ts",
-  "packages/Common/Server/Utils/Telemetry/MetricPipelineEngine.ts",
-  "packages/App/FeatureSet/Telemetry/Utils/LogFilterEvaluator.ts",
-  // A detection rule exception's value, with * for any run (#10630).
-  "packages/Common/Server/Utils/SecurityEvent/DetectionRuleExceptions.ts",
-  // The pattern of a Runbook's or a Workflow's AI step's output schema (#13296).
-  "packages/Common/Utils/AI/StructuredOutput.ts",
-  // The pattern an HTTP SMS or call gateway's answer reads as sent by (#13358).
-  "packages/App/FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateRenderer.ts",
 ];
 
 // The string methods that read their argument as a pattern.
@@ -926,7 +719,7 @@ describe("the finder", () => {
 
     expect(byFile.size).toBeGreaterThan(10);
     expect(
-      byFile.has("packages/Common/Server/Utils/DataSource/SqlQueryGuard.ts"),
+      byFile.has("packages/Common/Types/DataSecurity/ScanWarnings.ts"),
     ).toBe(true);
   });
 

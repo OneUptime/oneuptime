@@ -71,7 +71,7 @@ Selecciona reglas en la tabla, abre el menú de acciones masivas y elige **Ejecu
 - **La regla se aplica igual que al crear el recurso**, incluidas las etiquetas y los propietarios heredados de los monitores, hosts y servicios de un incidente. Si el recurso tiene un historial de actividad, el historial registra qué regla lo cambió.
 - **Las reglas deshabilitadas no se ejecutan.** Habilita antes la regla.
 - **Las reglas de monitores de las páginas de estado** añaden los monitores con los que coinciden y quitan los que añadieron antes y con los que ya no coinciden. Los monitores añadidos a mano a la página nunca se tocan.
-- **Una sola ejecución abarca hasta 100.000 recursos.** En un proyecto más grande la ejecución se detiene y lo indica; vuelve a ejecutar la regla para continuar.
+- **Una sola ejecución abarca hasta 100.000 recursos.** En un proyecto más grande la ejecución se detiene ahí y lo indica: elige **Continuar** en el cuadro de diálogo para seguir con el resto. Las reglas que se ejecutan desde el menú de acciones masivas recorren todo el proyecto.
 
 ## Próximos pasos
 

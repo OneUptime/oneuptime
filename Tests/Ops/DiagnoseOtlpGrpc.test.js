@@ -765,7 +765,7 @@ describeWithBash("diagnose.sh: check_otlp_grpc (#13104)", () => {
 
     expect(result.findings).toEqual([
       expect.stringMatching(
-        /^otlp-grpc-unchecked\|SKIP\|nginx\|Could not run node in the app pod oneuptime-app-abc/,
+        /^otlp-grpc-unchecked\|SKIP\|nginx\|Could not run oneuptime in the app pod oneuptime-app-abc/,
       ),
     ]);
   });

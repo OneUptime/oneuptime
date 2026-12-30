@@ -30,11 +30,11 @@ const { readSettings } = require("./ReplacePlaceholderSecrets");
  * Admin Dashboard. Then ALLOW_ENCRYPTION_SECRET_MISMATCH comes out of
  * config.env, and OneUptime checks the key at every start again.
  *
- * Each runs App/AdoptEncryptionSecret.ts in the app image, with config.env
- * (docker compose run --rm app node AdoptEncryptionSecret.js): this never
- * changes config.env. With ENCRYPTION_SECRET_PREVIOUS set, a rotation is
- * under way, and that refuses: the rotation marks the database as the new
- * key's itself.
+ * Each runs `oneuptime adopt-encryption-secret --database-only` in the app
+ * image, with config.env (docker compose run --rm app adopt-encryption-secret
+ * --database-only): this never changes config.env. With
+ * ENCRYPTION_SECRET_PREVIOUS set, a rotation is under way, and that refuses:
+ * the rotation marks the database as the new key's itself.
  *
  * Run from the folder OneUptime was installed in, as npm start is. CommonJS
  * with no dependencies and no syntax newer than Node.js 12, as the other
@@ -48,7 +48,7 @@ const ALLOW_SETTING = "ALLOW_ENCRYPTION_SECRET_MISMATCH";
 // Types/InstallationHealth/EncryptionSecretAdoption's ENCRYPTION_SECRET_ADOPTION_CONFIRMATION_WORD.
 const CONFIRMATION_WORD = "adopt";
 
-const IN_APP_IMAGE = ["node", "AdoptEncryptionSecret.js"];
+const IN_APP_IMAGE = ["adopt-encryption-secret", "--database-only"];
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -118,7 +118,7 @@ const run = async (args, effects) => {
 
     if (status !== EXIT_OK) {
       effects.warn(
-        `The dry run did not finish (the app image exited ${status}): read what it said above. Nothing was changed. If it could not find AdoptEncryptionSecret.js, the app image is older than this command: run npm run update first.`,
+        `The dry run did not finish (the app image exited ${status}): read what it said above. Nothing was changed. If it did not recognize adopt-encryption-secret, the app image is older than this command: run npm run update first.`,
       );
       return status;
     }
@@ -163,7 +163,7 @@ const run = async (args, effects) => {
 
   if (status !== EXIT_OK) {
     effects.warn(
-      `${SETTING} was not adopted (the app image exited ${status}): read what it said above. If it could not find AdoptEncryptionSecret.js, the app image is older than this command: run npm run update first.`,
+      `${SETTING} was not adopted (the app image exited ${status}): read what it said above. If it did not recognize adopt-encryption-secret, the app image is older than this command: run npm run update first.`,
     );
     return status || EXIT_FAILED;
   }

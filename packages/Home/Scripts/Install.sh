@@ -401,10 +401,67 @@ gigabytes_of() {
     fi
 }
 
+# Whether a commit was made in the clone of one commit in $INSTALL_DIR. None
+# was when a fetch brought the commit it is at: its branch's upstream has it,
+# or the history held here begins at it, or it is a release's.
+has_own_commits() {
+    local tags
+
+    if git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD '@{u}' ||
+        ! git -C "$INSTALL_DIR" rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+        return 1
+    fi
+
+    tags=$(git -C "$INSTALL_DIR" tag --points-at HEAD)
+    ! printf '%s\n' "$tags" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+# Moves a clone of one commit, as this installer makes it, to the newest
+# commit of the branch it follows, $1, and fetches that commit alone: behind
+# it can be the whole of OneUptime's history, 25 GB, which git pull would
+# bring too (Scripts/Install/FetchRelease.js, #20761). git keeps what was
+# changed by hand, or refuses.
+pull_one_commit() {
+    local upstream="$1"
+    local own_commits="false"
+
+    # Asked before the fetch: there is no history between the two commits to tell it by afterwards.
+    if has_own_commits; then
+        own_commits="true"
+    fi
+
+    git -C "$INSTALL_DIR" fetch --depth=1 "${upstream%%/*}" "+refs/heads/${upstream#*/}:refs/remotes/$upstream" ||
+        return 1
+
+    if git -C "$INSTALL_DIR" merge-base --is-ancestor '@{u}' HEAD; then
+        say "Already up to date."
+        return 0
+    fi
+
+    [ "$own_commits" = "false" ] || return 1
+
+    # git reset --keep takes a file for changed that was only copied or touched, until git looks at it.
+    git -C "$INSTALL_DIR" update-index -q --refresh || true
+    git -C "$INSTALL_DIR" reset --quiet --keep '@{u}'
+}
+
+update_checkout() {
+    local upstream
+
+    upstream=$(git -C "$INSTALL_DIR" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+
+    if [ -n "$upstream" ] && [ "$(git -C "$INSTALL_DIR" rev-parse --is-shallow-repository)" = "true" ]; then
+        pull_one_commit "$upstream"
+    else
+        git -C "$INSTALL_DIR" pull --ff-only
+    fi
+}
+
 fetch_oneuptime() {
     if [ -d "$INSTALL_DIR/.git" ]; then
         step "Updating OneUptime in $INSTALL_DIR"
-        git -C "$INSTALL_DIR" pull --ff-only
+        update_checkout ||
+            fail "git could not update $INSTALL_DIR, so OneUptime was not updated or started. Files changed in it by hand, or commits of your own, are the usual reason (git -C $INSTALL_DIR status shows them): put them in docker-compose.override.yml or config.env instead, then run this again."
     elif [ -e "$INSTALL_DIR" ]; then
         fail "$INSTALL_DIR already exists and is not a OneUptime folder. Move it away, or set ONEUPTIME_DIR to another folder."
     else
@@ -510,18 +567,11 @@ replace_config_env() {
     mv -f "$1" "$(config_env_file)" || config_env_not_written "$1"
 }
 
+# Sets KEY ($1) to VALUE ($2) in config.env, as typed. It wrote with sed's
+# s#KEY=.*#KEY=VALUE#, which read the value as sed's: an & in an email
+# became the whole line, and a # or \1 stopped sed (#14014).
 set_config_value() {
-    local key="$1"
-    local value="$2"
-    local draft
-
-    draft=$(config_env_draft) || exit 1
-    if grep -Eq "^${key}=" config.env; then
-        sed "s#^${key}=.*#${key}=${value}#" config.env > "$draft" || config_env_not_written "$draft"
-    else
-        { cat config.env && printf '\n%s=%s\n' "$key" "$value"; } > "$draft" || config_env_not_written "$draft"
-    fi
-    replace_config_env "$draft"
+    set_config_literal "$1" "$2"
 }
 
 set_host() {
@@ -600,8 +650,31 @@ config_env_with_literal() {
     fi
 }
 
-# Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
-# set_config_value's sed does not do for every character: for a password.
+# Encodes a value so WithConfig.sh and Docker Compose read it identically
+# (mirroring ou-ops `written_alike`), refusing newlines, carriage returns,
+# edge whitespace, or values needing quotes that contain `'` or end with `\`.
+config_env_written_alike() {
+    local value="$1"
+
+    case "$value" in
+        *$'\n'* | *$'\r'*) return 1 ;;
+        [[:space:]]* | *[[:space:]]) return 1 ;;
+    esac
+
+    case "$value" in
+        *'$'* | *' #'* | \'* | \"*)
+            case "$value" in
+                *\'* | *'\') return 1 ;;
+            esac
+            printf "'%s'" "$value"
+            return 0
+            ;;
+    esac
+
+    printf '%s' "$value"
+}
+
+# Sets KEY ($1) to VALUE ($2) in config.env exactly as given.
 set_config_literal() {
     local draft
 
@@ -683,8 +756,18 @@ configure_first_admin() {
             ;;
     esac
 
-    set_config_literal "ONEUPTIME_FIRST_ADMIN_EMAIL" "$email"
-    set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$password"
+    local safe_email safe_password
+    if ! safe_email=$(config_env_written_alike "$email"); then
+        warn "\"$email\" cannot be kept in config.env safely, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+    if ! safe_password=$(config_env_written_alike "$password"); then
+        warn "The admin's password cannot be kept in config.env as typed, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_EMAIL" "$safe_email"
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$safe_password"
     done_line "OneUptime creates the admin account $email as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
 }
 
@@ -775,13 +858,31 @@ configure_email() {
             ;;
     esac
 
+    local safe_username safe_password safe_from_email safe_from_name
+    if ! safe_username=$(config_env_written_alike "$smtp_username"); then
+        warn "The mail server's username cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_password=$(config_env_written_alike "$smtp_password"); then
+        warn "The mail server's password cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_from_email=$(config_env_written_alike "$from_email"); then
+        warn "The sender email address cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_from_name=$(config_env_written_alike "$from_name"); then
+        warn "The sender name cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+
     set_config_value "GLOBAL_EMAIL_SERVER_TYPE" "custom-smtp"
     set_config_value "GLOBAL_EMAIL_SMTP_HOST" "$smtp_host"
     set_config_value "GLOBAL_EMAIL_SMTP_PORT" "$smtp_port"
-    set_config_literal "GLOBAL_EMAIL_SMTP_USERNAME" "$smtp_username"
-    set_config_literal "GLOBAL_EMAIL_SMTP_PASSWORD" "$smtp_password"
-    set_config_literal "GLOBAL_EMAIL_FROM_EMAIL" "$from_email"
-    set_config_literal "GLOBAL_EMAIL_FROM_NAME" "$from_name"
+    set_config_literal "GLOBAL_EMAIL_SMTP_USERNAME" "$safe_username"
+    set_config_literal "GLOBAL_EMAIL_SMTP_PASSWORD" "$safe_password"
+    set_config_literal "GLOBAL_EMAIL_FROM_EMAIL" "$safe_from_email"
+    set_config_literal "GLOBAL_EMAIL_FROM_NAME" "$safe_from_name"
     done_line "OneUptime emails through $smtp_host:$smtp_port, from $from_email (the GLOBAL_EMAIL_ settings in config.env). Once it is up, it sends the admin a test email."
 }
 

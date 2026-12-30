@@ -1,4 +1,5 @@
 import CloudCostGroup from "Common/Models/DatabaseModels/CloudCostGroup";
+import CloudCostView from "Common/Models/DatabaseModels/CloudCostView";
 import {
   CloudCostRule,
   CloudCostRuleField,
@@ -18,7 +19,10 @@ import Toast from "Common/UI/Utils/Toast";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
-import { readGroupRules } from "./CloudCostAllocationReads";
+import {
+  areRulesMadeByOneUptime,
+  readGroupRules,
+} from "./CloudCostAllocationReads";
 import {
   ADDED_TO_GROUP,
   ADD_TO_GROUP,
@@ -37,8 +41,7 @@ import {
  * "Add to Group" on what no rule matches: a service, an account, a tag's
  * value or an owner team becomes a rule of the group picked - or of a new
  * group - and its costs move into the group, past months too, on the next
- * read. A group OneUptime makes for a tag value or a team keeps its own
- * rules, so it is not offered.
+ * read. A group whose rules are OneUptime's own is not offered.
  */
 
 // The value of the new-group choice in the picker: no group's ID is it.
@@ -51,7 +54,7 @@ export interface CloudCostUnallocatedPick {
 }
 
 export interface ComponentProps {
-  viewId: ObjectID;
+  view: CloudCostView;
   groups: Array<CloudCostGroup>;
   pick: CloudCostUnallocatedPick;
   names: CloudCostRuleNames;
@@ -66,7 +69,7 @@ const CloudCostAddToGroupModal: FunctionComponent<ComponentProps> = (
   const nameId: string = useId();
   const own: Array<CloudCostGroup> = props.groups.filter(
     (group: CloudCostGroup): boolean => {
-      return !group.automaticKey;
+      return !areRulesMadeByOneUptime(group, props.view);
     },
   );
   const [groupId, setGroupId] = useState<string>(
@@ -101,7 +104,7 @@ const CloudCostAddToGroupModal: FunctionComponent<ComponentProps> = (
 
       if (groupId === NEW_GROUP) {
         const group: CloudCostGroup = new CloudCostGroup();
-        group.cloudCostViewId = props.viewId;
+        group.cloudCostViewId = props.view.id!;
         group.name = name;
         group.rules = [rule];
 

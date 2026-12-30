@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse가 응답하지 않음
 
-ClickHouse에는 로그, 메트릭, 트레이스, 모니터 결과가 저장됩니다. ClickHouse가 응답하지 않는 동안에는 이 중 어느 것도 저장되지 않습니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 디스크가 가득 찬 경우, 메모리가 부족한 경우입니다.
+ClickHouse에는 로그, 메트릭, 트레이스, 모니터 결과가 저장됩니다. ClickHouse가 응답하지 않는 동안에는 이 중 어느 것도 저장되지 않습니다. 로그, 메트릭, 트레이스 모니터는 응답을 기다립니다. 그 밖의 모든 모니터, 인시던트, 온콜 호출은 계속됩니다. OneUptime은 이것이 없어도 시작하고, 응답하는 즉시 사용합니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 디스크가 가득 찬 경우, 메모리가 부족한 경우입니다.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey가 응답하지 않음
 
-Valkey에는 백그라운드 작업 큐와 실시간 업데이트가 있습니다. Valkey가 응답하지 않는 동안에는 백그라운드 작업과 실시간 업데이트가 멈춥니다. 큐가 별도의 Valkey에서 실행되면(`VALKEY_QUEUE_HOST`, 또는 Helm 값의 `valkey.queue.enabled`) 발견 사항에 **큐 Valkey**라고 나오며, 텔레메트리 수집과 프로브 업데이트도 멈춥니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
+Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트가 멈추고, 시도 횟수를 셀 수 없어 아무도 로그인할 수 없습니다. 모니터, 온콜 호출과 그 밖의 백그라운드 작업은 계속됩니다. OneUptime은 이것이 없어도 시작하고, 응답하는 즉시 사용합니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey가 작동하면 마지막 명령이 `PONG`으로 응답합니다. `npm start`를 실행해 다시 시작하세요. 직접 운영하는 Valkey라면 `config.env`의 `VALKEY_HOST`와 `VALKEY_QUEUE_HOST`가 그 Valkey를 가리키는지, 서버에서 연결할 수 있는지 확인하세요.
+Valkey가 작동하면 마지막 명령이 `PONG`으로 응답합니다. `npm start`를 실행해 다시 시작하세요. 직접 운영하는 Valkey라면 `config.env`의 `VALKEY_HOST`가 그것을 가리키는지, 서버가 연결할 수 있는지 확인하세요.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-`my-oneuptime-valkey-queue-0` 파드는 `valkey.queue.enabled`일 때만 있습니다. `kubectl describe pod`에 `OOMKilled`가 있다면 `valkey.master.resources.limits.memory`(큐 Valkey는 `valkey.queue.master.resources.limits.memory`)를 높인 다음 `helm upgrade`를 실행하세요.
+`kubectl describe pod`에 `OOMKilled`가 있다면 `valkey.master.resources.limits.memory`를 높인 다음 `helm upgrade`를 실행하세요.
 :::
 
 ## PostgreSQL 상태
@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Helm 값에서 크기를 늘리고 `helm upgrade`를 실행하세요. StorageClass가 볼륨 확장을 허용하면 볼륨이 그 자리에서 커집니다. 직접 운영하는 PostgreSQL은 실행되는 곳에서 디스크를 늘린 다음 `externalPostgres.volumeSize`를 새 크기로 설정하세요.
+
+k3s가 쓰는 `local-path`, `hostPath`, NFS 같은 스토리지는 볼륨을 그 크기로 제한하지 않습니다. 그러면 위의 `df`는 볼륨 아래에 있는 디스크를 보여 주며, 발견 사항이 계산한 것보다 공간이 더 많습니다. Helm 값의 `extraEnv`로 OneUptime에 그 디스크의 크기를 알려 주고 `helm upgrade`를 실행하세요. 디스크를 늘리면 다시 설정하세요:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+ClickHouse도 그 디스크에 데이터를 보관한다면 **ClickHouse 디스크** 발견 사항이 디스크 전체를 감시합니다.
 :::
 
 ### PostgreSQL 복제 슬롯
@@ -406,7 +416,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 세션 설정
 
-OneUptime은 연결할 때 PostgreSQL에 `lock_timeout`과 `jit=off`를 요청합니다. PostgreSQL 앞에 있는 연결 풀러(직접 운영하는 PgBouncer 등)가 이를 버렸기 때문에, 쿼리가 잠금을 끝없이 기다릴 수 있습니다.
+`DATABASE_LOCK_TIMEOUT_MS`와 `DATABASE_DISABLE_JIT`가 설정되어 있으면, OneUptime은 연결할 때 PostgreSQL에 `lock_timeout`과 `jit=off`를 요청합니다. PostgreSQL 앞에 있는 연결 풀러(직접 운영하는 PgBouncer 등)가 이를 버렸기 때문에, 쿼리가 잠금을 끝없이 기다릴 수 있습니다.
 
 :::tabs
 @tab Docker Compose
@@ -442,7 +452,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`를 설정하고, 공개 CA가 서명한 것이 아니라면 PostgreSQL의 인증서에 서명한 CA를 `DATABASE_SSL_CA`에 넣은 다음 `npm start`를 실행하세요. 인증서가 검증을 통과하지 못하면 OneUptime은 연결하지 않으며, app의 로그에 그 이유가 나옵니다:
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 app이 Helm 값에서 무엇을 받는지 확인하세요:
@@ -454,7 +464,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 `externalPostgres.ssl.verify: true`를 설정하고, 공개 CA가 서명한 것이 아니라면 PostgreSQL의 인증서에 서명한 CA를 `externalPostgres.ssl.ca`에 넣은 다음 `helm upgrade`를 실행하세요. 인증서가 검증을 통과하지 못하면 OneUptime은 연결하지 않으며, app과 migrate Job이 그 이유를 로그에 남깁니다:
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 
@@ -462,7 +472,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey 제거 정책
 
-`maxmemory-policy`가 `noeviction`이 아니면 Valkey는 공간을 만들기 위해 키를 버립니다. 백그라운드 작업 큐와 그 잠금은 Valkey에 있으므로, Valkey가 작업이나 잠금을 아무 말 없이 버릴 수 있습니다.
+`maxmemory-policy`가 `noeviction`이 아니면 Valkey는 공간을 만들기 위해 키를 버립니다. OneUptime의 잠금과 카운터는 Valkey에 있으므로, Valkey가 잠금이나 카운터를 아무 말 없이 버릴 수 있습니다.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +491,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey 메모리
 
-Valkey가 `maxmemory`에 가까워졌거나, 그 값이 아예 없습니다. 가득 차면 쓰기를 거부합니다. 백그라운드 작업을 큐에 넣을 수 없고, 텔레메트리가 거부됩니다.
+Valkey가 `maxmemory`에 가까워졌거나, 그 값이 아예 없습니다. 가득 차면 쓰기를 거부합니다. 아무도 로그인할 수 없고, 텔레메트리가 거부됩니다.
 
 OneUptime 상태는 발견 사항, **상태 > 용량**과 그 이메일, 중단 알림에서 이를 하나의 규칙으로 판단합니다. `maxmemory`의 70%부터는 살펴볼 만한 것입니다. 용량 페이지가 한도에 가까워졌다고 알리고 마스터 관리자에게 이메일을 보냅니다. 85%부터는 고쳐야 할 것입니다. OneUptime이 그 지점에서 텔레메트리를 거부하고(`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`. 이 값을 더 낮게 설정하면 그 값부터 고쳐야 할 것이 됩니다), 용량 이메일이 심각으로 표시되며, 중단 알림이 나갑니다. Valkey가 다시 70% 아래로 내려가면 알림이 상황이 끝났다고 알립니다. `maxmemory`가 없는 Valkey도 살펴볼 만한 것입니다. 서버의 메모리가 바닥날 때까지 커지다가 강제로 종료됩니다.
 
@@ -491,18 +501,18 @@ OneUptime 상태는 발견 사항, **상태 > 용량**과 그 이메일, 중단 
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`config.env`의 `VALKEY_MAX_MEMORY`(비어 있으면 `2gb`)를 높인 다음 `npm start`를 실행하세요. 큐가 계속 커지면 워커가 뒤처진 것입니다. [어떤 서버도 큐를 처리하지 않을 때](/docs/self-hosted/architecture#어떤-서버도-큐를-처리하지-않을-때)를 참고하세요.
+`config.env`의 `VALKEY_MAX_MEMORY`(비어 있으면 `2gb`)를 높인 다음 `npm start`를 실행하세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`valkey.master.resources.limits.memory`를 높이거나(Valkey의 `maxmemory`는 그 일부입니다) `valkey.maxmemory`를 설정하세요. 큐를 캐시와 분리하려면 `valkey.queue.enabled: true`를 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
+`valkey.master.resources.limits.memory`를 높이거나(Valkey의 `maxmemory`는 그 일부입니다) `valkey.maxmemory`를 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### Valkey 키 제거
 
-Valkey가 공간을 만들기 위해 키를 버렸고, 그와 함께 백그라운드 작업, 속도 제한 카운터 또는 잠금도 버려졌습니다. 제거 정책이 `noeviction`이 아니고 메모리가 가득 찼을 때 발생합니다. [Valkey 제거 정책](#valkey-제거-정책)과 [Valkey 메모리](#valkey-메모리)에 나온 대로 둘 다 고치세요.
+Valkey가 공간을 만들기 위해 키를 버렸고, 그와 함께 속도 제한 카운터, 잠금 또는 캐시된 데이터도 버려졌습니다. 제거 정책이 `noeviction`이 아니고 메모리가 가득 찼을 때 발생합니다. [Valkey 제거 정책](#valkey-제거-정책)과 [Valkey 메모리](#valkey-메모리)에 나온 대로 둘 다 고치세요.
 
 Valkey는 시작한 순간부터 제거한 키를 셉니다. OneUptime 상태는 시작 이후의 수와 함께 지난 30분 동안 제거된 키의 수를 알려 줍니다. 몇 분마다 Valkey의 카운터를 읽어 Valkey에 보관하고 비교하기 때문입니다. 마지막 제거 후 30분이 지나면 발견 사항이 사라지고 중단 알림도 끝나며, Valkey를 다시 시작할 필요는 없습니다. 이전에 읽은 값이 없으면, 시작한 지 1시간이 안 된 Valkey의 수는 최근의 것으로 셉니다. 더 오래 실행된 Valkey의 수는 언제 일어났는지 OneUptime이 알 수 없으므로 알리지 않습니다.
 
@@ -519,7 +529,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey 거부된 연결
 
-Valkey가 `maxclients`에 도달해 연결을 거부했습니다. app, worker, 프로브의 연결이 모두 하나씩 계산됩니다.
+Valkey가 `maxclients`에 도달해 연결을 거부했습니다. app과 worker의 연결이 모두 하나씩 계산됩니다.
 
 제거된 키와 마찬가지로 OneUptime 상태는 지난 30분 동안 거부된 연결의 수를 알려 주며, 마지막 거부 후 30분이 지나면 발견 사항이 사라집니다. 그 시간 동안 100개부터는 고쳐야 할 것입니다.
 
@@ -564,13 +574,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey가 다시 시작됨
 
-OneUptime의 큐를 담고 있는 Valkey가 지난 하루 안에 다시 시작되었습니다. 컨테이너나 파드가 다시 시작되었거나, 메모리 때문에 강제 종료되었거나, 다른 노드로 옮겨졌거나, 서버가 재부팅된 경우입니다. 기본적으로 Valkey는 디스크에 아무것도 보관하지 않으므로 빈 상태로 돌아오며, 그 안에서 기다리던 모든 작업이 사라집니다. 방금 열린 인시던트의 이메일, SMS, 전화처럼 아직 보내지 않은 알림, 워크플로 실행, 차례를 기다리던 재시도, 아직 처리되지 않은 모니터 결과와 텔레메트리가 그렇습니다. 예약된 작업은 사라지지 않습니다. Valkey가 돌아오면 각 OneUptime 서버가 다시 추가합니다.
+Valkey가 지난 하루 사이에 다시 시작되었습니다. 컨테이너나 파드가 다시 시작되었거나, 메모리 때문에 종료되었거나, 다른 노드로 옮겨졌거나, 서버가 재부팅된 것입니다. 기본적으로 Valkey는 디스크에 아무것도 남기지 않으므로 빈 상태로 돌아옵니다. OneUptime의 큐는 PostgreSQL에 있으므로 큐에 있는 작업은 사라지지 않습니다. Valkey가 담고 있던 캐시, 요청 제한 카운터, 잠금은 OneUptime이 동작하면서 다시 만드므로, 해결 방법은 다시 시작된 이유를 찾는 것입니다.
 
-발견 사항은 Valkey가 언제 다시 시작되었는지 하루 동안 알려 줍니다. Valkey가 추가 전용 파일(append-only file)을 유지하면 큐의 작업이 보존되었다고 알려 줍니다. OneUptime이 실행되는 동안 Valkey가 담고 있던 것을 잃으면, OneUptime은 작업이 있던 큐와 그 수도 기록하며, **유실된 텔레메트리** 발견 사항과 **다운타임 및 유실된 텔레메트리** 카드에 그 큐가 나옵니다.
-
-큐가 별도의 Valkey에서 실행되면(`VALKEY_QUEUE_HOST`, 또는 Kubernetes의 `valkey.queue.enabled`) Valkey마다 별도의 발견 사항으로 확인합니다. 기본 Valkey는 `valkey-restarted`, 큐 Valkey는 `valkey-restarted-queue`입니다. 이때 기본 Valkey에는 대기 중인 작업이 없으므로, 빈 상태로 돌아오면 발견 사항은 대신 사라진 것을 알려 줍니다. OneUptime이 아직 전달 여부를 확인하지 않은 푸시 알림, 두 서버가 같은 작업을 동시에 하지 않도록 막는 잠금, 잘못 입력한 2단계 인증 코드 같은 횟수, 그리고 캐시입니다. OneUptime은 이것들을 작동하면서 다시 만들므로, 해결 방법은 다시 시작된 이유를 찾는 것입니다. 큐 Valkey는 자체 추가 전용 파일이 있을 때만 작업을 보존합니다(아래 참고).
-
-작업을 보존하는 데는 비용이 따릅니다. Valkey는 모든 변경을 매초 동기화되는 추가 전용 파일에 써서 디스크에 남기므로, 디스크 공간을 차지하고 느린 디스크에서는 지연 시간이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
+Valkey는 다시 시작한 뒤에도 데이터를 유지할 수 있지만 비용이 따릅니다. 모든 변경 사항을 매초 동기화되는 추가 전용 파일로 디스크에 기록하므로 디스크 공간을 차지하고, 느린 디스크에서는 지연이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +586,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-다시 시작해도 큐의 작업이 보존되게 하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. Valkey는 이를 켜기 위해 한 번 다시 시작하며, 그 재시작에서는 담고 있던 것이 보존되지 않습니다.
-
-직접 운영하는 큐 Valkey(`VALKEY_QUEUE_HOST`)에서는 대신 그 구성에 `appendonly yes`를 설정하세요. `VALKEY_APPEND_ONLY`는 Docker Compose가 실행하는 Valkey에만 적용됩니다.
+Valkey가 담고 있는 데이터를 다시 시작한 뒤에도 유지하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. 이를 켜기 위해 Valkey가 한 번 다시 시작되며, 그때는 담고 있던 데이터가 유지되지 않습니다.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-다시 시작해도 큐의 작업이 보존되게 하려면 디스크에 보존되는 별도의 Valkey에서 큐를 실행하거나(`valkey.queue.enabled: true`), 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-큐 Valkey(`valkey.queue.enabled`)는 `valkey.queue.master.persistence.enabled`가 `false`가 아니면 추가 전용 파일을 유지합니다. 이 값을 `true`로 설정하고, 같은 방법으로 StatefulSet을 먼저 삭제한 다음(`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`) `helm upgrade`를 실행하세요. 직접 운영하는 큐 Valkey(`externalValkey.queue`)에서는 그 구성에 `appendonly yes`를 설정하세요.
+Valkey가 담고 있는 데이터를 다시 시작한 뒤에도 유지하려면 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse 상태
@@ -743,7 +743,7 @@ helm test my-oneuptime --logs
 
 ### 텔레메트리 거부
 
-OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. 큐 Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부하고, 한 프로젝트의 한 종류 텔레메트리가 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`개 넘는 배치로 대기하는 동안에는 그 텔레메트리를 거부합니다. 어느 경우든 모니터는 계속 검사합니다.
+OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부합니다. 텔레메트리가 ClickHouse를 기다리는 버퍼에는 자체 한도가 있습니다. [텔레메트리 버퍼가 거의 참](#텔레메트리-버퍼가-거의-참)을 참고하세요. 어느 경우든 모니터는 계속 검사합니다.
 
 :::tabs
 @tab Docker Compose
@@ -752,14 +752,35 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-모든 프로젝트가 거부되면 `config.env`의 `VALKEY_MAX_MEMORY`로 Valkey에 메모리를 더 준 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `config.env`의 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 값을 높이세요. 그런 다음 `npm start`를 실행하세요.
+모든 프로젝트가 거부되면 `config.env`의 `VALKEY_MAX_MEMORY`로 Valkey에 메모리를 더 주세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 그런 다음 `npm start`를 실행하세요.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`(별도의 큐 Valkey라면 `valkey.queue.master.resources.limits.memory`)를 높인 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `telemetry.projectQueueLimit` 값을 높이세요. 그런 다음 `helm upgrade`를 실행하세요.
+모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`를 높이세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
+:::
+
+### 텔레메트리 버퍼가 거의 참
+
+텔레메트리를 받는 각 OneUptime 프로세스는 ClickHouse가 저장할 때까지 텔레메트리를 자기 디스크의 버퍼에 보관합니다. ClickHouse가 텔레메트리가 도착하는 속도보다 느리게 저장하면 버퍼가 찹니다. 85%부터는 버퍼가 다시 68% 아래로 내려갈 때까지 프로세스가 모든 프로젝트의 텔레메트리를 거부하고, 절반이 차면 버퍼의 절반 이상을 차지하는 프로젝트의 텔레메트리를 거부합니다. 보낸 쪽에는 나중에 다시 시도하라고 알립니다. 어느 경우든 모니터는 계속 검사합니다.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+먼저 ClickHouse를 느리게 하는 원인을 해결하세요. 방법은 [ClickHouse 삽입 배압](#clickhouse-삽입-배압)과 [ClickHouse 디스크](#clickhouse-디스크)에 있습니다. 버퍼의 대부분을 차지하는 프로젝트라면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. ClickHouse가 따라잡는 동안 버퍼가 더 많이 담게 하려면 `config.env`의 `TELEMETRY_FANIN_MAX_PENDING_BYTES`를 높이세요. 버퍼는 디스크에서 그 값의 네 배까지 커질 수 있습니다. 그런 다음 `npm start`를 실행하세요.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+먼저 ClickHouse를 느리게 하는 원인을 해결하세요. 방법은 [ClickHouse 삽입 배압](#clickhouse-삽입-배압)과 [ClickHouse 디스크](#clickhouse-디스크)에 있습니다. 버퍼의 대부분을 차지하는 프로젝트라면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 앱 파드마다 자기 버퍼가 있으므로, ClickHouse가 따라잡는 동안 버퍼가 더 많이 담게 하려면 `app.telemetryFanInMaxPendingBytes`를 높이세요. 버퍼는 파드의 디스크에서 그 값의 네 배까지 커질 수 있습니다. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### 시계 불일치
@@ -780,7 +801,7 @@ timedatectl status
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -806,40 +827,44 @@ Helm 값에서 `probes.<name>.monitorFetchLimit` 값을 높이고(예: `50`) `pr
 
 프로브가 네이티브 ICMP 핑을 보낼 수 없어서 핑 모니터가 대체 방식으로 전환되거나 실패합니다. 프로브에는 `NET_RAW` 기능이나, 프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`가 필요합니다.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다. 직접 실행하는 프로브라면 `docker run`에 `--cap-add NET_RAW`를 추가하거나, Compose 서비스에 `cap_add: [NET_RAW]`를 추가하세요.
+OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다. 발견 항목에 `no-new-privileges`가 나오면 Compose 파일이 프로브 이미지보다 오래된 것입니다. `npm run update`를 실행하면 둘 다 같은 릴리스가 됩니다. 직접 실행하는 프로브라면 `docker run`에 `--cap-add NET_RAW`를 추가하거나, Compose 서비스에 `cap_add: [NET_RAW]`를 추가하세요.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-차트는 프로브에 `NET_RAW`를 부여합니다. 이를 제거하는 Pod Security admission 수준이나 정책이 있으면 핑이 작동하지 않습니다. 프로브의 파드에 이를 허용하거나, 파드 보안 컨텍스트에서 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하세요.
+차트는 프로브에 `NET_RAW`를 부여하고 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 정책이 이 기능을 제거하는 곳에서도 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
 :::
 
 ### 프로브 신세틱 브라우저
 
-프로브가 합성 브라우저 검사를 안정적으로 실행할 수 없습니다. Chromium이 없거나 `/dev/shm`이 너무 작습니다.
+응답하는 `browser-runner`가 없어서 프로브가 합성 브라우저 검사를 실행할 수 없습니다. 브라우저는 프로브 옆의 두 번째 컨테이너에서 실행됩니다. 발견 사항은 프로브가 무엇을 확인했는지 알려 주며, 다른 프로브가 검사하지 않는 합성 모니터는 응답이 올 때까지 검사되지 않습니다.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime의 프로브 이미지에는 Chromium이 들어 있습니다. 프로브에 최소 512 MiB의 공유 메모리를 주세요. `config.env`의 `GLOBAL_PROBE_1_SHM_SIZE`(또는 `GLOBAL_PROBE_2_SHM_SIZE`)이며, 비어 있으면 `512m`입니다. 그런 다음 `npm start`를 실행하세요.
+`npm start`는 `probe-1` 옆에 `browser-runner`를 시작합니다. 목록에 없으면 실행하세요. 로그에 4100 포트가 사용 중이라고 나오면 `config.env`의 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`를 비어 있는 포트로 설정한 다음 `npm start`를 실행하세요. 직접 실행하는 프로브나 `probe-2`에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)를 참고하세요.
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-차트는 `probes.<name>.syntheticMonitorSharedMemorySizeLimit` 크기(비어 있으면 `512Mi`)의 메모리 기반 `/dev/shm`을 마운트합니다. 검사에 공유 메모리가 부족하면 이 값을 높인 다음 `helm upgrade`를 실행하세요. Chromium이 들어 있는, OneUptime이 제공하는 프로브 이미지를 사용하세요.
+차트는 각 프로브의 파드에서 `browser-runner`를 실행합니다. 파드에 이 컨테이너가 없으면 Helm 값에서 `probes.<name>.browserRunner.enabled`가 `false`인 것입니다. `true`로 설정한 다음 `helm upgrade`를 실행하세요. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)를 참고하세요.
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### 프로브 레플리카 상태
 
@@ -870,7 +895,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Helm 값에서 다음을 설정한 다음 `helm upgrade`를 실행하세요:
 
-- 합성 검사 대기 중: `probes.<name>.syntheticMonitorMaxConcurrency`를 높이고, 그에 맞게 `probes.<name>.resources.limits.memory`도 검사 하나당 약 1.5 GiB씩 높이세요. 프로브는 메모리 제한에 들어가는 만큼, 최대 4개까지 동시에 실행합니다. 제한 때문에 그보다 적게 실행된다면 제한을 높이세요.
+- 합성 검사 대기 중: `probes.<name>.syntheticMonitorMaxConcurrency`를 높이고, 그에 맞게 `probes.<name>.browserRunner.resources.limits.memory`도 검사 하나당 약 1.5 GiB씩 높이세요. 프로브는 메모리 제한에 들어가는 만큼, 최대 4개까지 동시에 실행합니다. 제한 때문에 그보다 적게 실행된다면 제한을 높이세요.
 - 디바이스 폴링 대기 중: `probes.<name>.networkDevicePollConcurrency`를 높이세요.
 - CPU 부족: `probes.<name>.resources.requests.cpu`를 높이고, CPU 제한이 있다면 그것도 함께 높이세요.
 :::
@@ -895,7 +920,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 시계가 어긋난 노드에서 시간 동기화를 켜세요.
@@ -1016,7 +1041,7 @@ OneUptime의 gateway는 WebSocket을 전달합니다. 직접 운영하는 인그
 - **HTTPS.** TLS를 종료하는 프록시는 `X-Forwarded-Proto: https`를 보내야 합니다. 그렇지 않으면 OneUptime이 `http://` 링크를 만들고, 로그인 쿠키를 HTTPS에만 두지 않습니다. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
 - **WebSocket.** 실시간 업데이트는 `/realtime/`에서 WebSocket을 엽니다. WebSocket이 없으면 페이지는 롱 폴링으로 전환하는데, 이는 더 느리고 각 페이지의 요청이 같은 앱 서버에 도달해야 합니다. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, `proxy_set_header Connection "upgrade";`. Cloudflare: **Network** 아래의 **WebSockets**.
 - **50 MB 요청.** OneUptime은 첨부 파일, 프로브의 스크린샷, 텔레메트리 배치처럼 최대 50 MB의 요청을 받습니다. Nginx는 따로 설정하지 않으면 1 MB가 넘는 요청을 거부합니다: `client_max_body_size 50M;`. ingress-nginx: 어노테이션 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **gRPC 기반 OTLP.** 익스포터가 이 주소로 gRPC 기반 OTLP를 보내지 않는다면 바꿀 것이 없습니다. 보낸다면 [자체 프록시를 통해](/docs/installation/docker-compose#자체-프록시를-통해)에 나온 대로, 프록시가 HTTP/2를 사용하고 `/opentelemetry.proto.collector.`를 포트 4317로 전달해야 합니다.
+- **gRPC 기반 OTLP.** 익스포터가 이 주소로 gRPC 기반 OTLP를 보내지 않는다면 바꿀 것이 없습니다. 보낸다면 프록시가 HTTP/2를 사용하고 [자체 프록시를 통해](/docs/installation/docker-compose#자체-프록시를-통해)에 나온 대로 설정되어 있어야 합니다.
 
 OneUptime은 프록시의 응답, 곧 `Server`와 `Via` 헤더와 오류 페이지로 프록시를 알아봅니다. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, 그리고 AWS와 Google Cloud의 로드 밸런서는 각각 고유한 줄을 받으며, 그 밖의 프록시는 흔히 쓰이는 프록시들의 줄을 받습니다. 검사는 프록시를 거쳐 약 55 MB를 보내며, OneUptime은 그중 아무것도 보관하지 않습니다. `localhost`처럼 서버 자체를 가리키는 `HOST`는 검사하지 않습니다.
 
@@ -1055,6 +1080,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 도메인의 DNS 레코드가 클러스터의 로드 밸런서를 가리키게 하고, Let's Encrypt가 포트 80과 443에 연결할 수 있게 하세요. cert-manager를 쓴다면 `kubectl describe certificate`가 갱신되지 않은 이유를 알려 줍니다.
 :::
+
+### 사용자 정의 도메인 인증서
+
+OneUptime이 일부 프로젝트의 사용자 정의 도메인 인증서를 갱신하지 못하고 있으며, 원인은 이 서버에 있습니다. 포트 80이 인터넷에 닫혀 있거나, 이 서버가 Let's Encrypt에 연결할 수 없거나, 서버의 Let's Encrypt 계정이 한도에 도달한 경우입니다. 이 항목은 갱신이 하루 동안 실패하고 인증서가 3주도 남지 않았을 때 나타나므로, 브라우저가 도메인을 거부하기 전에 고칠 시간이 있습니다. DNS 레코드처럼 도메인 자체의 이유로 실패하는 도메인은 세지 않으며, 대신 해당 프로젝트 소유자에게 이메일을 보냅니다.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+서버의 방화벽과 클라우드 제공업체에서 포트 80을 인터넷에 열고 OneUptime에 연결되게 하세요. 앞에 있는 프록시는 `/.well-known/acme-challenge/`를 전달해야 합니다. 서버가 HTTPS로 `acme-v02.api.letsencrypt.org`에 연결할 수 있게 하세요.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Let's Encrypt가 클러스터 로드 밸런서의 포트 80에 연결할 수 있게 하고, OneUptime 앞에 있는 프록시가 `/.well-known/acme-challenge/`를 전달하게 하세요. OneUptime의 파드가 HTTPS로 `acme-v02.api.letsencrypt.org`에 연결할 수 있게 하세요.
+:::
+
+다시 시작할 것은 없습니다. OneUptime이 마지막 시도 후 늦어도 6시간 안에 스스로 다시 시도합니다. **네트워크 및 도메인**에서 아직 갱신되지 않는 사용자 정의 도메인의 수를 이유별로 볼 수 있습니다.
 
 ### TLS 인증서 검증
 
@@ -1191,11 +1237,11 @@ OneUptime이 서비스에 연결되는지 보려면 OneUptime 자체 서버에�
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 
@@ -1232,7 +1278,7 @@ microsoftTeamsApp:
 
 ### 중단 알림을 받는 사람 없음
 
-이 서버의 이메일이 작동을 멈추면 OneUptime은 마스터 관리자에게 이메일로 알릴 수 없습니다. 대신 마스터 관리자가 OneUptime 앱에 로그인한 각 기기로 푸시를 보내거나, Admin Dashboard의 **설정 > 알림 > 이메일**에 있는 **중단 알림** 카드에 입력된 번호로 SMS를 보내 알립니다. 이 발견 사항은 둘 다 아무에게도 닿지 않는다는 뜻입니다. 푸시가 닿는 기기를 가진 마스터 관리자가 없고, 문자를 받을 번호도 없습니다. 마스터 관리자로 OneUptime 앱에 로그인하거나, 그 카드에 문자를 받을 번호를 입력하세요. 문자는 서버 자체의 SMS 설정을 통해 발송됩니다. 그런 다음 그곳에서 **테스트 보내기**를 선택하세요. 각 방법이 어떻게 되었는지 알려 줍니다. [이메일이나 프로브가 멈추면 알림 받기](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)를 참고하세요.
+이 서버의 이메일이 작동을 멈추면 OneUptime은 마스터 관리자에게 이메일로 알릴 수 없습니다. 대신 마스터 관리자가 OneUptime 앱에 로그인한 각 기기로 푸시를 보내거나, Admin Dashboard의 **OneUptime 상태**에 있는 **중단 알림** 카드에 입력된 번호로 SMS를 보내 알립니다. 이 발견 사항은 둘 다 아무에게도 닿지 않는다는 뜻입니다. 푸시가 닿는 기기를 가진 마스터 관리자가 없고, 문자를 받을 번호도 없습니다. 마스터 관리자로 OneUptime 앱에 로그인하거나, 그 카드에 문자를 받을 번호를 입력하세요. 문자는 서버 자체의 SMS 설정을 통해 발송됩니다. 그런 다음 그곳에서 **테스트 보내기**를 선택하세요. 각 방법이 어떻게 되었는지 알려 줍니다. [이메일이나 프로브가 멈추면 알림 받기](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)를 참고하세요.
 
 :::tabs
 @tab Docker Compose

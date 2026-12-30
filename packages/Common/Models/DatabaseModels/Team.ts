@@ -6,8 +6,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -22,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Scale,
@@ -78,9 +75,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/team"))
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "Team",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -123,18 +117,6 @@ export default class Team extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -156,7 +138,6 @@ export default class Team extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -164,11 +145,6 @@ export default class Team extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -195,7 +171,6 @@ export default class Team extends BaseModel {
       Permission.EditProjectTeam,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -203,11 +178,6 @@ export default class Team extends BaseModel {
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
     example: "Engineering Team",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -242,11 +212,6 @@ export default class Team extends BaseModel {
     example:
       "Team responsible for backend services and infrastructure management",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -271,12 +236,6 @@ export default class Team extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -307,17 +266,6 @@ export default class Team extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -346,11 +294,6 @@ export default class Team extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -375,10 +318,6 @@ export default class Team extends BaseModel {
     description:
       "Can you edit team permissions? Teams auto-created for you are uneditable but you should be able to edit permissions on the team you create",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isPermissionsEditable?: boolean = undefined;
 
@@ -405,10 +344,6 @@ export default class Team extends BaseModel {
       "Can you delete this team? Teams auto-created for you are not deleteable but you should be able to delete permissions on the team you create",
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isTeamDeleteable?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -434,10 +369,6 @@ export default class Team extends BaseModel {
       "Can this team have no members? Owner team should have at least 1 member, other teams can have no members",
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public shouldHaveAtLeastOneMember?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -462,10 +393,6 @@ export default class Team extends BaseModel {
     description:
       "Can you edit team? Teams auto-created for you are uneditable but you should be able to edit on the team you create",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isTeamEditable?: boolean = undefined;
 
@@ -504,10 +431,6 @@ export default class Team extends BaseModel {
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   /*
@@ -544,10 +467,6 @@ export default class Team extends BaseModel {
     title: "Identity Provider Group Since",
     description:
       "When a SCIM identity provider first took this team as one of its groups. Empty for a team no identity provider has taken.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public scimGroupLinkedAt?: Date = undefined;
 }

@@ -4,6 +4,7 @@ import path from "path";
 import { parseYaml } from "../../Helpers/Yaml";
 import {
   getSelfMonitoringAlertRulesDocument,
+  readInOneUptimeProject,
   SELF_MONITORING_ALERT_RULES,
   SELF_MONITORING_RULES_LEFT_OUT,
   SelfMonitoringAlertRule,
@@ -205,6 +206,47 @@ describe("the alerts the project that watches OneUptime starts with", () => {
     expect(byName.get("OneUptimeQueueBacklogGrowing")?.promQL).toContain(
       "> 1000",
     );
+  });
+
+  test("each alert reads well without the firing value, which a OneUptime project leaves out", () => {
+    const said: Array<string> = convertPrometheusRules([
+      getSelfMonitoringAlertRulesDocument(),
+    ]).items.map((item: AlertImportItem): string => {
+      return (item.rule as ImportedAlertRule).description;
+    });
+
+    expect(said).toEqual([
+      "{{messaging_operation_name}}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out 3 times or more in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing",
+      "{{cron_job}}, in {{job}}, failed 3 times or more in 15 minutes. In a probe, these jobs fetch the monitors it checks and report that it is alive. Its errors are in that workload's logs.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecronfailing",
+      "The {{messaging_destination_name}} queue holds more than 1000 waiting jobs, and more than 30 minutes ago: the workers take them more slowly than they come. Add worker replicas, or look for a slow job in the worker's traces.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimequeuebackloggrowing",
+      "The event loop of {{pod}} is more than 500 ms late at p99: every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long synchronous task, does this.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeeventlooplaghigh",
+      "Queries in {{pod}} wait for a Postgres connection ({{db_pool_role}} pool), and have for 10 minutes: its pool is full. Look for slow queries, or raise the pool's size within what Postgres allows.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimedatabaseconnectionswaiting",
+      "More than 5% of the requests {{job}} answered in the last 5 minutes were 5xx errors. Their causes are in its logs and traces.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeservererrors",
+    ]);
+  });
+
+  test("a OneUptime project reads the pod of a rule from what OneUptime's own telemetry says of it", () => {
+    for (const rule of SELF_MONITORING_ALERT_RULES) {
+      const read: string = readInOneUptimeProject(rule.expr);
+
+      if (!rule.expr.includes("pod")) {
+        expect(read).toBe(rule.expr);
+        continue;
+      }
+
+      expect(sameSpacing(read)).toMatch(
+        /^max by \(.*pod.*\) \( label_join\([a-z_]+\{.*\}, "pod", "", "resource_k8s_pod_name", "resource_host_name"\) \) > \d+$/,
+      );
+      expect(
+        read
+          .replace("label_join(", "")
+          .replace(
+            ', "pod", "", "resource_k8s_pod_name", "resource_host_name")',
+            "",
+          ),
+      ).toBe(rule.expr);
+      expect(findPromQLMonitorExpressionProblem(read)).toBeNull();
+    }
   });
 
   test("the docs page has a section on each, and says which one a OneUptime project does without", () => {

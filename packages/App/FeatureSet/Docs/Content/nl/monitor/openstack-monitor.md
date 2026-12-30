@@ -84,7 +84,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en beoordeel
 
 Een filter beperkt alleen een reeks die het bijbehorende label draagt: `openstack_nova_up` heeft geen project, dus een projectfilter laat die reeks ongemoeid.
 
-Houd het venster op minstens drie verzamelingen van wat u leest: 6 minuten voor compute, netwerk, volume en placement, 15 voor identity en image. Een korter venster bevat te weinig verzamelingen om **Alle waarden** een duur te laten betekenen.
+Houd het venster op minstens drie verzamelingen van wat u leest: 6 minuten voor compute, netwerk, volume en placement, 15 voor identity en image. Een korter venster bevat te weinig verzamelingen om **Alle waarden** een duur te laten betekenen. Als een [sonde](/docs/telemetry/openstack-agentless) de cloud minder vaak dan elke 5 minuten verzamelt, verandert een controle tussen twee verzamelingen niets, en gaat **Cloud Stopped Reporting** af als er twee verzamelingen achter elkaar ontbreken.
 
 ## Identiteitsattributen
 
@@ -308,7 +308,10 @@ Een incident dat een sjabloon opent, meldt wat u moet uitvoeren voor het onderde
 | Een router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Een netwerk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Een project | `openstack limits show --absolute --project <project>` |
-| Een bare-metal-node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` zodra het klaar is |
+| Een Kubernetes-cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Een bare-metal-node | `openstack baremetal node show <node>` |
+
+Als het werk aan een node klaar is, haalt `openstack baremetal node maintenance unset <node>` hem uit onderhoud. Dat wijzigt de node, dus geen enkel incident stelt het voor.
 
 ## Verzamelde metrieken
 
@@ -735,7 +738,9 @@ Elke service kan gezond melden terwijl niemand een instance kan starten. De `/he
 
 Een lifecycle-run rapporteert eens per 30 minuten, en een sjabloon leest meerdere verzamelingen. Wat de laatste run vond, wordt dus bij elke API-controle van elke minuut herhaald, zolang het de laatste is. Een incident opent binnen enkele minuten na een mislukte run, en sluit binnen enkele minuten na de volgende run die slaagt, wat het interval ook is. Het incident van een mislukte run noemt de stap en de fout die Nova of Cinder gaf, gelezen uit wat de run rapporteerde. Een fout is vrije tekst, dus geen label: een start die de volgende keer op een andere manier mislukt, is nog steeds hetzelfde incident.
 
-Stilte is geen herstel. Een oordeel ouder dan twee en een half interval wordt niet meer herhaald, en ook niets meer zodra de sonde stopt, zodat een open incident open blijft in plaats van als opgelost te gelden.
+Stilte is geen herstel. Een oordeel ouder dan twee en een half interval wordt niet meer herhaald, en ook niets meer zodra de sonde stopt, zodat een open incident open blijft in plaats van als opgelost te gelden. Een nieuw interval telt vanaf de laatste run, en wat die vond, wordt herhaald totdat de volgende tijd heeft gehad om klaar te zijn.
+
+Zolang Keystone geen token uitgeeft, kan een controle de catalogus niet lezen, en juist die noemt de regio's en services van de cloud. `openstack_check_token_success` is dan 0 voor elke regio die de catalogus het laatst noemde of, als nog geen enkele controle een token heeft gehad, voor elke regio in de inventaris van de cloud. Zolang er geen regio bekend is, is het één reeks zonder `openstack.region.name`, die één incident opent. Een service die niet antwoordde, blijft op 0 staan en een certificaat blijft aftellen, dus wat ervoor open is, blijft open tot een controle weer een token heeft.
 
 ### Voortbouwen op deze reeksen
 
@@ -778,7 +783,7 @@ Een monitor die u niet vanuit een sjabloon bouwt, begint met twee criteria:
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Zet de monitor op **Operationeel**. |
 
 > [!IMPORTANT]
-> Een waarde van `0` is gegevens, dus een metriek die vaak nul is, zoals herstarts of fouten, maakt de monitor niet offline. Om op een waarde te waarschuwen, begint u vanuit een sjabloon of voegt u een criterium met een drempel toe. Als er helemaal geen gegevens binnenkomen en geen criterium overeenkomt, behoudt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf niets ontving, is nooit "geen gegevens": een controle waarvan het venster die tijd bevat, wacht in plaats daarvan, zoals [Wanneer OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+> Een waarde van `0` is gegevens, dus een metriek die vaak nul is, zoals herstarts of fouten, maakt de monitor niet offline. Om op een waarde te waarschuwen, begint u vanuit een sjabloon of voegt u een criterium met een drempel toe. Als er helemaal geen gegevens binnenkomen en geen criterium overeenkomt, behoudt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Hetzelfde geldt voor één bron die stil wordt terwijl andere rapporteren, tot die weer rapporteert, wordt gearchiveerd of 24 uur stil is geweest. Tijd waarin OneUptime zelf niets ontving, is nooit "geen gegevens": een controle waarvan het venster die tijd bevat, wacht in plaats daarvan, zoals [Wanneer OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ## Terraform
 

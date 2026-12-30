@@ -1,12 +1,12 @@
 # Statussidans varumärke och domäner
 
-Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så den bör se ut som din egen och ligga på din egen domän, som `status.yourcompany.com`. Den här sidan går igenom sidan **Varumärke** kort för kort och lägger sedan statussidan på din domän: lägg till domänen, lägg till dess DNS-poster, så följer det kostnadsfria SSL-certifikatet av sig självt.
+Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så den bör se ut som din egen och ligga på din egen domän, som `status.yourcompany.com`. Den här sidan går igenom sidan **Utseende** kort för kort och lägger sedan statussidan på din domän: lägg till domänen, lägg till dess DNS-poster, så följer det kostnadsfria SSL-certifikatet av sig självt.
 
 > [!TIP]
 > Ny här? Följ guiden först: [Publicera en statussida](/docs/guides/status-page).
 
 :::cards
-- [Sidan Varumärke](#sidan-varumärke): Logotyp, tema, titel, favicon, länkar, sidfot, färger och språk.
+- [Sidan Utseende](#sidan-utseende): Logotyp, tema, titel, favicon, länkar, sidfot, färger och språk.
 - [Anpassad HTML, CSS och JavaScript](#anpassad-html-css-och-javascript): Allt som de inbyggda inställningarna inte täcker.
 - [Anpassade domäner](#anpassade-domäner): Ditt eget värdnamn, med ett kostnadsfritt certifikat.
 - [Kolumnen Status](#läsa-domänens-kolumn-status): Hur långt varje domän har kommit på vägen mot HTTPS.
@@ -14,21 +14,21 @@ Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så
 
 ## Var varje varumärkesinställning finns
 
-Öppna en statussida: sektionen **Varumärke** i dess sidomeny har tre objekt:
+Öppna en statussida: sektionen **Varumärke** i dess sidomeny har två sidor, den första med två flikar:
 
 | Sida | Vad du anger där |
 | ---- | ------------------ |
-| **Varumärke** | Logotyp och omslagsbild, temat (ljust, mörkt eller som varje besökares enhet är inställd), sidhuvudslänkar, introduktionstexten, upphovsrättsraden och sidfotslänkar. Hopfällt under **Fler inställningar**: sidtiteln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språk och indexering i sökmotorer. |
+| **Utseende** (på fliken **Visuellt varumärke**) | Logotyp och omslagsbild, temat (ljust, mörkt eller som varje besökares enhet är inställd), sidhuvudslänkar, introduktionstexten, upphovsrättsraden och sidfotslänkar. Hopfällt under **Fler inställningar**: sidtiteln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språk och indexering i sökmotorer. |
+| **Utseende** (på fliken **HTML, CSS och JavaScript**) | Sidhuvud-HTML, sidfots-HTML, anpassad CSS, anpassad JavaScript. |
 | **Anpassade domäner** | Din egen domän, dess DNS-post och dess kostnadsfria SSL-certifikat. |
-| **HTML, CSS och JavaScript** | Sidhuvud-HTML, sidfots-HTML, anpassad CSS, anpassad JavaScript. |
 
 Tre saker som liknar varumärke finns i stället under **Statussidor → din sida → Avancerad → Inställningar** (`{id}/settings`), eftersom de avgör vad sidan visar och inte hur den ser ut: den totala upptidsprocenten, vilka monitorstatusar som räknas mot upptiden och raden "Powered by OneUptime". De två första är rader på kortet **Vad din statussida visar** där, och raden har ett eget kort direkt under, hopfällt under **Fler inställningar**.
 
-Varumärket var tidigare uppdelat på separata skärmar för **Grundläggande varumärke**, **Sidhuvud**, **Sidfot**, **Översiktssida** och **Språk**. Deras gamla adresser (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` och `{id}/languages`) öppnar nu sidan **Varumärke**, så gamla bokmärken och länkar fungerar fortfarande.
+Varumärket var tidigare uppdelat på separata skärmar för **Grundläggande varumärke**, **Sidhuvud**, **Sidfot**, **Översiktssida** och **Språk**. Deras gamla adresser (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` och `{id}/languages`) öppnar nu sidan **Utseende**, så gamla bokmärken och länkar fungerar fortfarande.
 
-## Sidan Varumärke
+## Sidan Utseende
 
-**Statussidor → din sida → Varumärke → Varumärke** (`{id}/branding`). Varje kort sparas för sig. Efter logotypen och temat följer korten din statussida uppifrån och ned: sidhuvudets länkar, introduktionstexten högst upp i översikten och sedan sidfoten. Det som få ändrar ligger hopfällt under **Fler inställningar** längst ned: titeln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språken och indexering i sökmotorer.
+**Statussidor → din sida → Varumärke → Utseende** (på fliken **Visuellt varumärke**, `{id}/branding`). Varje kort sparas för sig. Efter logotypen och temat följer korten din statussida uppifrån och ned: sidhuvudets länkar, introduktionstexten högst upp i översikten och sedan sidfoten. Det som få ändrar ligger hopfällt under **Fler inställningar** längst ned: titeln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språken och indexering i sökmotorer.
 
 ### Logotyp och omslagsbild
 
@@ -145,7 +145,7 @@ De var tidigare två egna kort, **Total upptidsprocent** och **Monitorstatusar f
 
 ## Anpassad HTML, CSS och JavaScript
 
-**Statussidor → din sida → Varumärke → HTML, CSS och JavaScript** (`{id}/custom-code`) har fyra kort, som var och ett redigeras för sig och lagras i en kolumn på statussidan:
+**Statussidor → din sida → Varumärke → Utseende** (på fliken **HTML, CSS och JavaScript**, `{id}/custom-code`) har fyra kort, som var och ett redigeras för sig och lagras i en kolumn på statussidan:
 
 | Kort | Kolumn | Vad det innehåller |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ De var tidigare två egna kort, **Total upptidsprocent** och **Monitorstatusar f
 
 På OneUptime Cloud kräver det planen **Growth** att lägga till eller ändra någon av dem. Att tömma någon av dem fungerar på alla planer, så anpassad kod som lades till under en provperiod kan alltid tas bort.
 
-**Det finns ingen väljare för varumärkesfärg.** Utöver **Tema**, som gör sidan ljus eller mörk, är de enda inbyggda färginställningarna någonstans **Standardfärg för stapel** och reglerna för historikdiagrammets stapelfärger, under **Fler inställningar** på sidan **Varumärke**. Typsnitt, bakgrundsfärger, accentfärger och justeringar av layouten går alla via **Anpassad CSS**. Om du har letat efter ett fält för en "varumärkesfärg" är detta svaret: det finns inget, och den här rutan är sättet att göra det.
+**Det finns ingen väljare för varumärkesfärg.** Utöver **Tema**, som gör sidan ljus eller mörk, är de enda inbyggda färginställningarna någonstans **Standardfärg för stapel** och reglerna för historikdiagrammets stapelfärger, under **Fler inställningar** på sidan **Utseende**. Typsnitt, bakgrundsfärger, accentfärger och justeringar av layouten går alla via **Anpassad CSS**. Om du har letat efter ett fält för en "varumärkesfärg" är detta svaret: det finns inget, och den här rutan är sättet att göra det.
 
 **Anpassad kod i det mörka temat.** Din anpassade CSS och HTML gäller i båda temana. Medan sidan är mörk har dess `<html>`-element klassen `dark`, så en CSS-regel som börjar med `html.dark` stylar bara det mörka temat: `html.dark .my-banner { background: #1e293b; }`. En regel utan den gäller i båda, så en bakgrunds- eller textfärg du sätter för den ljusa sidan finns kvar på den mörka också: kontrollera din anpassade CSS i båda temana. Har sidan anpassad CSS eller HTML i sidhuvud eller sidfot säger kortet **Tema** det under sina val.
 

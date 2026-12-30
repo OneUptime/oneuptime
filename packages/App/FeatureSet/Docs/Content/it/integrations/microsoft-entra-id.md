@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importa gli accessi, le modifiche alla directory e i rilevamenti di rischio di [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) negli eventi di sicurezza di OneUptime e, se vuoi, gli accessi che le app fanno in background e l'attività di Exchange, SharePoint, OneDrive e Teams del [log di audit di Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con una registrazione dell'app che crei tu, e non cambia nulla nel tuo tenant.
+Importa gli accessi, le modifiche alla directory e i rilevamenti di rischio di [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) negli eventi di sicurezza di OneUptime e, se vuoi, gli accessi che le app fanno in background e l'attività di Exchange, SharePoint, OneDrive e Teams del [log di audit di Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con una registrazione dell'app che crei tu, e non cambia nulla nel tuo tenant, a meno che tu non permetta ai tuoi [playbook](/docs/telemetry/security-cases#contenimento) di sospendere e disconnettere utenti lì.
 
 :::cards
 - [Configurare la connessione](#configurare-la-connessione): Una registrazione dell'app, le sue autorizzazioni e il modulo della connessione.
@@ -92,7 +92,7 @@ Con **Log di audit di Microsoft 365** attivo, da esso vengono importati i record
 | Un cmdlet di Exchange, come `New-InboxRule` o `Set-Mailbox`, una regola della posta in arrivo creata in Outlook, o posta inviata come un'altra persona | API Activity (`6003`) | Medium quando inoltra la posta, con `microsoft365.forwardsMail` impostato su `true` |
 | Un'autorizzazione su una cassetta postale concessa, come `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Un file condiviso in SharePoint o OneDrive | File Hosting Activity (`6006`) | Low con un ospite o un link che chiunque può aprire, con `microsoft365.sharedOutside` impostato su `true` |
-| Un amministratore di raccolta siti aggiunto o rimosso | User Access Management (`3005`) | Low |
+| Un amministratore di raccolta siti aggiunto o rimosso | User Access Management (`3005`) | Low quando viene aggiunto, Informational quando viene rimosso |
 | Posta con malware o phishing trovata da Microsoft Defender for Office 365 | Detection Finding (`2004`) | High per il malware, Medium per il phishing |
 | Un avviso generato da Microsoft 365 | Detection Finding (`2004`) | Quella dell'avviso |
 | Un'app, un bot o un connettore aggiunto a un team | Application Lifecycle (`6002`) | Low |

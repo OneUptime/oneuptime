@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What an entry on an exception's activity timeline records. Each value is
@@ -97,9 +94,6 @@ const columnAccess: {
   update: [],
 })
 @CrudApiEndpoint(new Route("/telemetry-exception-activity"))
-@Entity({
-  name: "TelemetryExceptionActivity",
-})
 @TableMetadata({
   tableName: "TelemetryExceptionActivity",
   singularName: "Exception Activity",
@@ -109,26 +103,16 @@ const columnAccess: {
     "The activity of an exception: who resolved, reopened, archived, assigned, merged or unmerged it and when, and when it came back after it was resolved. Read one exception's activity at a time, by its telemetryExceptionId.",
 })
 // One exception's timeline, newest first.
-@Index(["telemetryExceptionId", "createdAt"])
 /*
  * The assignments still to be told, which the Workers read every minute.
  * Partial, so it holds those few rows only.
  */
-@Index(["activityType", "createdAt"], {
-  where: '"isAssigneeNotified" = false',
-})
 /*
  * Deleting an exception clears it from the merges that name it, and
  * deleting a team from the assignments to it (ON DELETE SET NULL). Without
  * an index the database reads the whole table to find them, inside the
  * delete (#12206). Partial, so a row that names neither costs no entry.
  */
-@Index(["relatedTelemetryExceptionId"], {
-  where: '"relatedTelemetryExceptionId" IS NOT NULL',
-})
-@Index(["assigneeTeamId"], {
-  where: '"assigneeTeamId" IS NOT NULL',
-})
 export default class TelemetryExceptionActivity extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -138,22 +122,9 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Project",
     description: "Relation to the project this entry belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +132,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Project ID",
     description: "ID of the project this entry belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -177,18 +143,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Exception",
     description: "The exception this entry is about.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryException;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "telemetryExceptionId" })
   public telemetryException?: TelemetryException = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -199,11 +153,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Exception ID",
     description: "ID of the exception this entry is about.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public telemetryExceptionId?: ObjectID = undefined;
 
@@ -218,11 +167,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
       "What happened: Resolved, ResolvedInNextRelease, Reopened, Regressed, Archived, Unarchived, Assigned, Unassigned, Merged, MergedInto, Unmerged or UnmergedFrom.",
     example: "Resolved",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public activityType?: TelemetryExceptionActivityType = undefined;
 
   // Who did it. Neither a person nor an API key: OneUptime did.
@@ -234,17 +178,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "User",
     description: "The person who did it, when a person did.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -255,11 +188,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "User ID",
     description: "ID of the person who did it, when a person did.",
     example: "e5f6a7b8-c9d0-1234-efab-234567890124",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -273,11 +201,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
       "The name the API key that made the change had at the time, when an API key did.",
     example: "Deploy pipeline",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public apiKeyName?: string = undefined;
 
   // Assigned: who it was assigned to. Unassigned: who it was taken from.
@@ -290,17 +213,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     description:
       "For Assigned, the person it was assigned to; for Unassigned, the person it was taken from.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "assigneeUserId" })
   public assigneeUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -313,11 +225,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
       "For Assigned, ID of the person it was assigned to; for Unassigned, of the person it was taken from.",
     example: "e5f6a7b8-c9d0-1234-efab-234567890124",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public assigneeUserId?: ObjectID = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -329,18 +236,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     description:
       "For Assigned, the team it was assigned to; for Unassigned, the team it was taken from.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assigneeTeamId" })
   public assigneeTeam?: Team = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -352,11 +247,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     description:
       "For Assigned, ID of the team it was assigned to; for Unassigned, of the team it was taken from.",
     example: "f6a7b8c9-d0e1-2345-fabc-345678901235",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assigneeTeamId?: ObjectID = undefined;
 
@@ -370,18 +260,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     description:
       "For a merge or an unmerge, the other exception: the one merged into or unmerged from this one, or the one this one was merged into or unmerged from.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryException;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "relatedTelemetryExceptionId" })
   public relatedTelemetryException?: TelemetryException = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -392,11 +270,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Related Exception ID",
     description: "For a merge or an unmerge, ID of the other exception.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567891",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public relatedTelemetryExceptionId?: ObjectID = undefined;
 
@@ -409,11 +282,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     description:
       "For ResolvedInNextRelease, the release it waits out; for Regressed, the release of the occurrence that brought it back, when it names one.",
     example: "v1.4.0",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public release?: string = undefined;
 
@@ -436,11 +304,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAssigneeNotified?: boolean = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -451,17 +314,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     title: "Created By User",
     description: "The person whose action wrote the entry.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -469,11 +321,6 @@ export default class TelemetryExceptionActivity extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person whose action wrote the entry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

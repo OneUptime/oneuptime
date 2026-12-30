@@ -255,7 +255,7 @@ class PlanImagesTest(unittest.TestCase):
         registry: str = self.editions()["aws"]["registry"]
 
         self.assertEqual(targets["app"], f"{registry}/app:14.0.65")
-        self.assertEqual(targets["postgres"], f"{registry}/postgres:15.19-alpine")
+        self.assertEqual(targets["postgres"], f"{registry}/postgres:15.20-alpine")
         self.assertEqual(
             {entry["source"] for entry in plan if entry["key"] == "app"},
             {"docker.io/oneuptime/app:enterprise-14.0.65"},
@@ -296,7 +296,7 @@ class PlanImagesTest(unittest.TestCase):
 
         self.assertEqual(
             keys,
-            sorted(["app", "nginx", "probe", "runner", "postgres", "clickhouse", "valkey"]),
+            sorted(["app", "nginx", "probe", "browser-runner", "runner", "postgres", "clickhouse", "valkey"]),
         )
 
     def test_pins_every_third_party_image(self) -> None:
@@ -412,7 +412,7 @@ class BuildTest(unittest.TestCase):
 
         self.assertEqual(plan["marketplace"], "aws")
         self.assertEqual(plan["version"], "1.2.3")
-        self.assertEqual(len(plan["images"]), 7)
+        self.assertEqual(len(plan["images"]), 8)
 
     def test_ships_no_subcharts_lock_tests_or_hook(self) -> None:
         build.build("aws", "1.2.3", self.out)
@@ -455,7 +455,7 @@ class BuildTest(unittest.TestCase):
         references = build.values_image_references(editor.text())
         refused = sorted(entry["key"] for entry in plan if entry["target"] not in references)
 
-        self.assertEqual(refused, ["app", "nginx", "probe", "runner"])
+        self.assertEqual(refused, ["app", "browser-runner", "nginx", "probe", "runner"])
 
     def test_ships_the_chart_s_partials_in_its_own_templates(self) -> None:
         # The public chart keeps them in a library subchart (#13471), and an edition has no
@@ -587,6 +587,8 @@ class BuildTest(unittest.TestCase):
         for name in ("createUIDefinition.json", "mainTemplate.json"):
             json.loads((self.out / name).read_text())
 
+        self.assertTrue((self.out / "alpine-upgrade" / "Dockerfile").exists())
+
         values: str = (self.out / "oneuptime" / "values.yaml").read_text()
         self.assertIn('      clientId: "DONOTMODIFY"', values)
         self.assertIn('        image: "oneuptime/app"', values)
@@ -603,6 +605,7 @@ class BuildTest(unittest.TestCase):
             "apptest/deployer/schema.yaml",
             "apptest/deployer/oneuptime/templates/tester.yaml",
             "postgres/Dockerfile",
+            "alpine-upgrade/Dockerfile",
         ):
             self.assertTrue((self.out / path).exists(), path)
 
@@ -618,6 +621,44 @@ class BuildTest(unittest.TestCase):
 
         self.assertIn("type: REPORTING_SECRET", schema)
         self.assertIn('publishedVersion: "$TAG"', schema)
+
+    def test_omits_browser_runner_for_a_released_chart_without_it(self) -> None:
+        # Releases cut before the Rust probe split (18.7.x and earlier) have no
+        # _browser-runner.tpl and publish no browser-runner image on Docker Hub.
+        old_chart: Path = self.out / "pre-browser-runner-chart"
+        shutil.copytree(build.PUBLIC_CHART, old_chart)
+        partial: Path = (
+            old_chart / "charts" / build.PARTIALS_LIBRARY / "templates" / "_browser-runner.tpl"
+        )
+        partial.unlink()
+
+        with mock.patch.object(build, "PUBLIC_CHART", old_chart):
+            for marketplace, chart_rel in (
+                ("aws", "oneuptime"),
+                ("azure", "oneuptime"),
+                ("google-cloud", "chart/oneuptime"),
+            ):
+                edition_out: Path = self.out / marketplace
+                plan = build.build(marketplace, "18.7.6", edition_out)
+                keys = sorted(entry["key"] for entry in plan)
+                self.assertEqual(
+                    keys,
+                    sorted(["app", "nginx", "probe", "runner", "postgres", "clickhouse", "valkey"]),
+                    marketplace,
+                )
+                values_text: str = (edition_out / chart_rel / "values.yaml").read_text()
+                values_editor = build.ValuesEditor(values_text)
+                if marketplace == "azure":
+                    with self.assertRaises(KeyError):
+                        values_editor.get_scalar(["global", "azure", "images", "browser-runner"])
+                else:
+                    with self.assertRaises(KeyError):
+                        values_editor.get_scalar(["image", "overrides", "browser-runner"])
+
+            google_schema: str = (self.out / "google-cloud" / "schema.yaml").read_text()
+            self.assertNotIn("browser-runner", google_schema)
+            self.assertIn("image.overrides.probe:", google_schema)
+            self.assertIn("image.overrides.runner:", google_schema)
 
 
 class GoogleCloudDeployerTest(unittest.TestCase):
@@ -713,26 +754,49 @@ class GoogleCloudDeployerTest(unittest.TestCase):
         self.assertIn("headers: { host }", tester)
         self.assertNotIn("fetch(", tester)
 
-    def test_builds_postgres_without_gosu_for_google_alone(self) -> None:
+    def test_builds_upgraded_alpine_datastores_and_postgres_without_gosu(self) -> None:
         editions: Dict[str, Any] = build.load_json(build.HERE / "editions.json")
-        built: Dict[str, List[str]] = {
-            marketplace: [
-                entry["key"]
+        built: Dict[str, Dict[str, str]] = {
+            marketplace: {
+                entry["key"]: entry["build"]
                 for entry in build.plan_images(marketplace, "1.2.3", editions[marketplace])
                 if "build" in entry
-            ]
+            }
             for marketplace in build.MARKETPLACES
         }
-        self.assertEqual(built, {"aws": [], "azure": [], "google-cloud": ["postgres"]})
+        self.assertEqual(
+            built,
+            {
+                "aws": {},
+                "azure": {
+                    "postgres": "alpine-upgrade",
+                    "clickhouse": "alpine-upgrade",
+                    "valkey": "alpine-upgrade",
+                },
+                "google-cloud": {
+                    "postgres": "postgres",
+                    "clickhouse": "alpine-upgrade",
+                    "valkey": "alpine-upgrade",
+                },
+            },
+        )
 
-        dockerfile: str = (self.out / "postgres/Dockerfile").read_text()
-        self.assertIn("FROM ${SOURCE}", dockerfile)
-        self.assertIn("apk add --no-cache su-exec", dockerfile)
-        self.assertIn("rm -f /usr/local/bin/gosu", dockerfile)
+        postgres_dockerfile: str = (self.out / "postgres/Dockerfile").read_text()
+        self.assertIn("FROM ${SOURCE}", postgres_dockerfile)
+        self.assertIn("apk upgrade --no-cache", postgres_dockerfile)
+        self.assertIn("apk add --no-cache su-exec", postgres_dockerfile)
+        self.assertIn("rm -f /usr/local/bin/gosu", postgres_dockerfile)
 
-        # su-exec comes from Alpine's packages: the image stays an Alpine one.
-        source: str = build.load_json(build.HERE / "images.json")["images"]["postgres"]["source"]
-        self.assertTrue(source.endswith("-alpine"), source)
+        alpine_dockerfile: str = (self.out / "alpine-upgrade/Dockerfile").read_text()
+        self.assertIn("FROM ${SOURCE}", alpine_dockerfile)
+        self.assertIn("apk upgrade --no-cache", alpine_dockerfile)
+        self.assertNotRegex(alpine_dockerfile, r"(?m)^USER\b")
+
+        # apk upgrade and su-exec require Alpine images: every rebuilt datastore stays on -alpine.
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
+        for key in build.ALPINE_UPGRADED_IMAGES:
+            source: str = images[key]["source"]
+            self.assertTrue(source.endswith("-alpine"), (key, source))
 
     def test_the_mirror_builds_what_it_does_not_copy(self) -> None:
         result = subprocess.run(
@@ -743,22 +807,84 @@ class GoogleCloudDeployerTest(unittest.TestCase):
         )
         lines: List[str] = result.stdout.splitlines()
         registry: str = self.edition["registry"]
-        source: str = build.load_json(build.HERE / "images.json")["images"]["postgres"]["source"]
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
 
         builds: List[str] = [line for line in lines if line.startswith("+ docker buildx build ")]
-        self.assertEqual(len(builds), 1, result.stdout)
-        self.assertIn(f"--build-arg SOURCE={source} ", builds[0])
-        self.assertIn(
-            "--annotation manifest:com.googleapis.cloudmarketplace.product.service.name="
-            f"services/{self.edition['serviceName']} ",
-            builds[0],
-        )
-        self.assertIn(f"--tag {registry}/postgres:1.2.3 --tag {registry}/postgres:1.2 ", builds[0])
-        self.assertTrue(builds[0].endswith("/postgres"), builds[0])
+        self.assertEqual(len(builds), 3, result.stdout)
+
+        expected_contexts: Dict[str, Tuple[str, str]] = {
+            "postgres": ("postgres", "/postgres"),
+            "clickhouse": ("clickhouse-server", "/alpine-upgrade"),
+            "valkey": ("valkey", "/alpine-upgrade"),
+        }
+        for key, (name, context_suffix) in expected_contexts.items():
+            source: str = images[key]["source"]
+            matching: List[str] = [line for line in builds if f"--build-arg SOURCE={source} " in line]
+            self.assertEqual(len(matching), 1, (key, builds))
+            self.assertIn(
+                "--annotation manifest:com.googleapis.cloudmarketplace.product.service.name="
+                f"services/{self.edition['serviceName']} ",
+                matching[0],
+            )
+            self.assertIn(f"--tag {registry}/{name}:1.2.3 --tag {registry}/{name}:1.2 ", matching[0])
+            self.assertTrue(matching[0].endswith(context_suffix), matching[0])
 
         copies: List[str] = [line for line in lines if line.startswith("+ crane copy ")]
-        self.assertEqual(len(copies), 6, result.stdout)
-        self.assertFalse([line for line in copies if "/postgres:" in line])
+        self.assertEqual(len(copies), 5, result.stdout)
+        for name in ("postgres", "clickhouse-server", "valkey"):
+            self.assertFalse([line for line in copies if f"/{name}:" in line], name)
+
+    def test_azure_mirror_builds_upgraded_alpine_datastores_and_copies_oneuptime_images(self) -> None:
+        azure_out: Path = self.out / "azure-edition"
+        azure_edition: Dict[str, Any] = build.load_json(build.HERE / "editions.json")["azure"]
+        build.build("azure", "1.2.3", azure_out)
+
+        result = subprocess.run(
+            ["bash", str(build.HERE / "mirror-images.sh"), str(azure_out / "images.json"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines: List[str] = result.stdout.splitlines()
+        prefix: str = f"{azure_edition['registry']}/{azure_edition['repositoryPrefix']}"
+        images: Dict[str, Any] = build.load_json(build.HERE / "images.json")["images"]
+
+        builds: List[str] = [line for line in lines if line.startswith("+ docker buildx build ")]
+        self.assertEqual(len(builds), 3, result.stdout)
+
+        for key in build.ALPINE_UPGRADED_IMAGES:
+            source: str = images[key]["source"]
+            _, tag = build.split_reference(source)
+            name: str = images[key]["name"]
+            matching: List[str] = [line for line in builds if f"--build-arg SOURCE={source} " in line]
+            self.assertEqual(len(matching), 1, (key, builds))
+            self.assertIn("--platform linux/amd64 --provenance=false ", matching[0])
+            self.assertIn(f"--tag {prefix}/{name}:{tag} ", matching[0])
+            self.assertNotIn("com.googleapis.cloudmarketplace", matching[0])
+            self.assertTrue(matching[0].endswith("/alpine-upgrade"), matching[0])
+
+        copies: List[str] = [line for line in lines if line.startswith("+ crane copy ")]
+        self.assertEqual(len(copies), 5, result.stdout)
+        for name in ("postgres", "clickhouse-server", "valkey"):
+            self.assertFalse([line for line in copies if f"/{name}:" in line], name)
+
+    def test_aws_mirror_copies_every_image_with_crane_index_filter(self) -> None:
+        aws_out: Path = self.out / "aws-edition"
+        build.build("aws", "1.2.3", aws_out)
+
+        result = subprocess.run(
+            ["bash", str(build.HERE / "mirror-images.sh"), str(aws_out / "images.json"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines: List[str] = result.stdout.splitlines()
+        self.assertEqual([line for line in lines if "docker buildx" in line], [])
+        self.assertEqual(
+            len([line for line in lines if line.startswith("+ crane index filter ")]),
+            8,
+            result.stdout,
+        )
 
 
 class GoogleCloudUserGuideTest(unittest.TestCase):
@@ -1262,46 +1388,101 @@ class EksAddonBuildTest(unittest.TestCase):
 
         self.assertEqual(
             sorted(targets),
-            sorted(
-                [
-                    "collector",
-                    "ebpf",
-                    "kubeStateMetrics",
-                    "opencost",
-                    "prometheus",
-                    "logTailer",
-                    "costAgent",
-                    "aiAgent",
-                ]
-            ),
+            sorted(["collector", "ebpf", "kubeStateMetrics", "opencost", "prometheus", "agent"]),
         )
 
         for entry in plan:
             self.assertTrue(entry["target"].startswith(f"{registry}/"), entry["key"])
             self.assertNotIn(":latest", entry["target"])
 
-        # OneUptime's images at the release, not at the moving tag the chart runs.
-        self.assertEqual(targets["aiAgent"], f"{registry}/kubernetes-ai-agent:14.0.65")
-        self.assertEqual(targets["logTailer"], f"{registry}/kubernetes-log-tailer:14.0.65")
+        # OneUptime's image at the release, not at the moving tag the chart runs.
+        self.assertEqual(targets["agent"], f"{registry}/agent:14.0.65")
         self.assertEqual(
-            {entry["source"] for entry in plan if entry["key"] == "costAgent"},
-            {"docker.io/oneuptime/kubernetes-cost-agent:14.0.65"},
+            {entry["source"] for entry in plan if entry["key"] == "agent"},
+            {"docker.io/oneuptime/agent:14.0.65"},
         )
+
+    def test_ships_the_agent_once_for_the_log_tailer_the_cost_poller_and_the_ai_agent(self) -> None:
+        plan, _ = self.built()
+        [agent] = [entry for entry in plan if entry["key"] == "agent"]
+
+        self.assertEqual(agent["values"], ["logs.api.image", "cost.agent.image", "aiAgent.image"])
+        targets: List[str] = [entry["target"] for entry in plan]
+        self.assertEqual(len(targets), len(set(targets)))
+
+    def test_names_each_repository_as_images_json_does(self) -> None:
+        # aws_catalog.py add-repositories creates the repositories images.json names: the
+        # edition built from this repository's chart must push to those and no others.
+        plan, _ = self.built()
+        addon = build.load_json(build.EKS_ADDON_DIR / "images.json")["images"]
+        registry: str = self.edition["registry"]
+
+        self.assertEqual(
+            {build.split_reference(entry["target"])[0] for entry in plan},
+            {f"{registry}/{image['name']}" for image in addon.values()},
+        )
+
+    def test_gives_the_agent_the_repository_named_after_the_image_the_chart_refuses_no_other(
+        self,
+    ) -> None:
+        # The agent chart refuses to run the removed Node images as the agent, by the
+        # repository's name (deployment-logs-api.yaml, deployment-cost-agent.yaml, ai-agent.yaml).
+        plan, _ = self.built()
+        [agent] = [entry for entry in plan if entry["key"] == "agent"]
+        repository: str = build.split_reference(agent["target"])[0]
+
+        for removed in ("kubernetes-log-tailer", "kubernetes-cost-agent", "kubernetes-ai-agent"):
+            self.assertFalse(repository.endswith(f"/{removed}"), removed)
+
+        self.assertTrue(repository.endswith("/agent"))
+
+    def test_ships_a_release_from_before_the_agent_with_its_node_images_as_before(self) -> None:
+        # 18.7.0's chart, which the Marketplace Release workflow builds the add-on from until a
+        # release with the agent ships, runs a Node image under each path: each keeps the
+        # repository named after it, which the add-on product has had since its first version.
+        values = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
+        values.set(["logs", "api", "image", "repository"], "oneuptime/kubernetes-log-tailer")
+        values.set(["cost", "agent", "image", "repository"], "oneuptime/kubernetes-cost-agent")
+        values.set(["aiAgent", "image", "repository"], "oneuptime/kubernetes-ai-agent")
+        registry: str = self.edition["registry"]
+
+        plan = build.plan_addon_images("18.7.0", self.edition, values)
+        by_key = {entry["key"]: entry for entry in plan}
+
+        self.assertNotIn("agent", by_key)
+
+        for key, path in (
+            ("kubernetes-log-tailer", "logs.api.image"),
+            ("kubernetes-cost-agent", "cost.agent.image"),
+            ("kubernetes-ai-agent", "aiAgent.image"),
+        ):
+            self.assertEqual(by_key[key]["source"], f"docker.io/oneuptime/{key}:18.7.0")
+            self.assertEqual(by_key[key]["target"], f"{registry}/{key}:18.7.0")
+            self.assertEqual(by_key[key]["values"], [path])
+
+    def test_refuses_two_images_for_one_repository(self) -> None:
+        values = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
+        values.set(["cost", "agent", "image", "repository"], "registry.example.com/mirror/agent")
+
+        with self.assertRaises(ValueError) as raised:
+            build.plan_addon_images("14.0.65", self.edition, values)
+
+        self.assertIn("agent:14.0.65", str(raised.exception))
 
     def test_takes_each_third_party_image_at_the_version_the_agent_chart_pins(self) -> None:
         plan, _ = self.built()
         chart = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
 
         for entry in plan:
-            path = entry["values"].split(".")
-            repository: str = chart.get_value(path + ["repository"])
-
-            if entry["key"] in ("logTailer", "costAgent", "aiAgent"):
+            if entry["key"] == "agent":
                 continue
 
-            tag: str = chart.get_value(path + ["tag"])
-            self.assertEqual(entry["source"], f"{build.docker_reference(repository)}:{tag}")
-            self.assertTrue(entry["target"].endswith(f":{tag}"))
+            for values_path in entry["values"]:
+                path = values_path.split(".")
+                repository: str = chart.get_value(path + ["repository"])
+                tag: str = chart.get_value(path + ["tag"])
+                self.assertEqual(entry["source"], f"{build.docker_reference(repository)}:{tag}")
+                self.assertTrue(entry["target"].endswith(f":{tag}"))
 
     def test_names_repositories_the_enterprise_product_does_not_use(self) -> None:
         addon = build.load_json(build.EKS_ADDON_DIR / "images.json")["images"]
@@ -1318,10 +1499,12 @@ class EksAddonBuildTest(unittest.TestCase):
         values = build.ValuesEditor((chart / "values.yaml").read_text())
 
         for entry in plan:
-            path = entry["values"].split(".")
             repository, tag = build.split_reference(entry["target"])
-            self.assertEqual(values.get_value(path + ["repository"]), repository)
-            self.assertEqual(values.get_value(path + ["tag"]), tag)
+
+            for values_path in entry["values"]:
+                path = values_path.split(".")
+                self.assertEqual(values.get_value(path + ["repository"]), repository)
+                self.assertEqual(values.get_value(path + ["tag"]), tag)
 
         text: str = (chart / "values.yaml").read_text()
 
@@ -1416,7 +1599,8 @@ class EksAddonBuildTest(unittest.TestCase):
 
         self.assertEqual(plan["marketplace"], build.EKS_ADDON)
         self.assertEqual(plan["version"], "14.0.65")
-        self.assertEqual(len(plan["images"]), 8)
+        # Five third-party images, and the agent, once for its three values paths.
+        self.assertEqual(len(plan["images"]), 6)
 
     def test_leaves_the_agent_chart_alone(self) -> None:
         before = {

@@ -15,7 +15,7 @@ import React, { FunctionComponent, ReactElement } from "react";
  * Settings > Authentication's "Blocked Email Domains": the email domains
  * this server keeps from signing up (GlobalConfig.blockedEmailDomains), as
  * the admin types them, one a line. The server reads the list at each
- * sign-up (Common/Server/Utils/EmailDomainBlocklist), so a change applies at
+ * sign-up (ou_security::email_domain_blocklist), so a change applies at
  * once. See BlockedEmailDomainsCopy for the words.
  */
 const BlockedEmailDomainsCard: FunctionComponent = (): ReactElement => {

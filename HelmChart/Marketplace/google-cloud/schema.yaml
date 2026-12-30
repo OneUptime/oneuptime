@@ -35,6 +35,10 @@ x-google-marketplace:
       properties:
         image.overrides.probe:
           type: FULL
+    browser-runner:
+      properties:
+        image.overrides.browser-runner:
+          type: FULL
     runner:
       properties:
         image.overrides.runner:

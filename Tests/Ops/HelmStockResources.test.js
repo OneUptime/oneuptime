@@ -44,17 +44,14 @@ const WORKLOADS = new Set([
 /*
  * The OneUptime images that run Node.js, by repository name; each sizes its
  * heap to its memory limit with the rule of its package.json start script.
- * Their init containers run a shell loop, not Node.js.
+ * Their init containers run a shell loop, not Node.js. Home runs the Rust
+ * `oneuptime-home` binary, and the ingress (nginx) its Rust certificate
+ * sidecar, `oneuptime-ingress`: neither is a Node.js image.
  */
-const NODE_IMAGES = new Set([
-  "app",
-  "home",
-  "nginx",
-  "probe",
-  "runner",
-  "test-server",
-]);
-const NODE_PACKAGES = ["App", "Home", "Nginx", "Probe", "Runner", "TestServer"];
+const NODE_IMAGES = new Set(["app", "probe", "runner", "test-server"]);
+// Node.js server packages whose start script still holds the cgroup heap rule
+// (App, Home, Probe, Runner, and Nginx sidecar are all native Rust binaries now).
+const NODE_PACKAGES = ["TestServer"];
 
 // What a stock install can turn on without a profile.
 const OPT_INS = {
@@ -533,23 +530,30 @@ describeWithHelm("a stock install (#12133)", () => {
 
   /*
    * A KinD node on a GitHub-hosted runner has 4 CPUs, and its control plane,
-   * CNI and DNS request about 1 CPU: HelmChart/Tests/index.sh installs the
-   * stock chart there and waits for every pod to be ready.
+   * CNI and DNS request about 1 CPU, an ingress controller and a Gateway
+   * another third: HelmChart/Tests/index.sh installs the chart there, at the
+   * size it chooses for such a node, and waits for every pod to be ready.
    */
-  test("requests about 2 CPUs and 4 GiB in all, which a KinD node on a 4-CPU runner has room for", () => {
-    const workloads = render();
-    const cpu = workloads.reduce((total, workload) => {
-      return total + podRequest(workload, "cpu") * workload.replicas;
-    }, 0);
-    const memory = workloads.reduce((total, workload) => {
-      return total + podRequest(workload, "memory") * workload.replicas;
-    }, 0);
+  test.each([
+    ["of its own accord", {}],
+    ["at size small", { scale: "small" }],
+  ])(
+    "requests about 2 CPUs and 4 to 5 GiB in all %s, which a KinD node on a 4-CPU runner has room for",
+    (_, values) => {
+      const workloads = render(values);
+      const cpu = workloads.reduce((total, workload) => {
+        return total + podRequest(workload, "cpu") * workload.replicas;
+      }, 0);
+      const memory = workloads.reduce((total, workload) => {
+        return total + podRequest(workload, "memory") * workload.replicas;
+      }, 0);
 
-    expect(cpu).toBeGreaterThanOrEqual(1.75);
-    expect(cpu).toBeLessThanOrEqual(2.25);
-    expect(memory / (1024 * MIB)).toBeGreaterThanOrEqual(3.5);
-    expect(memory / (1024 * MIB)).toBeLessThanOrEqual(4.5);
-  });
+      expect(cpu).toBeGreaterThanOrEqual(1.75);
+      expect(cpu).toBeLessThanOrEqual(2.5);
+      expect(memory / (1024 * MIB)).toBeGreaterThanOrEqual(3.5);
+      expect(memory / (1024 * MIB)).toBeLessThanOrEqual(5);
+    },
+  );
 
   test("replaces the stock resources whole with what is set, a request alone included", () => {
     const app = find(
@@ -665,6 +669,7 @@ describeWithHelm(
       "app.resources": "oneuptime-app",
       "nginx.resources": "oneuptime-nginx",
       "probes.<key>.resources": "oneuptime-probe-one",
+      "probes.<key>.browserRunner.resources": "oneuptime-probe-one",
       "globalRunner.resources": "oneuptime-global-runner",
       "migrate.resources": "oneuptime-migrate",
       "worker.resources": "oneuptime-worker",
@@ -732,7 +737,10 @@ describeWithHelm(
         rendered: true,
       });
 
-      const resources = workload.pod.containers[0].resources || {};
+      // The browser runner is the second container of its probe's pods.
+      const container =
+        workload.pod.containers[key.includes(".browserRunner.") ? 1 : 0];
+      const resources = container.resources || {};
       const requests = resources.requests || {};
       const limit = (resources.limits || {}).memory;
 

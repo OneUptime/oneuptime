@@ -1,4 +1,3 @@
-import { securityCaseGroupingKey } from "../../../Server/Utils/SecurityCase/SecurityCaseIngest";
 import Crypto from "../../../Utils/Crypto";
 import OcsfSeverity from "../../../Types/SecurityEvent/OcsfSeverity";
 import SecurityDetectionSource from "../../../Types/SecurityCase/SecurityDetectionSource";
@@ -31,7 +30,6 @@ import {
   computeEntityRisk,
   findEntityCriticalityRule,
   getCriticalityWeight,
-  getEntityCaseGroupingKey,
   getEntityRiskKey,
   getEntityRiskLevel,
   getRiskDetectionSeverity,
@@ -129,18 +127,6 @@ describe("an entity's risk key", () => {
     expect(getEntityRiskKey("x".repeat(ENTITY_RISK_KEY_VALUE_LIMIT))).toBe(
       "x".repeat(ENTITY_RISK_KEY_VALUE_LIMIT),
     );
-  });
-
-  test("names the open case about the entity exactly as the case ingest groups it", () => {
-    for (const value of [
-      "203.0.113.7",
-      " Alice@Corp.Example ",
-      `arn:aws:iam::123456789012:user/${"x".repeat(250)}`,
-    ]) {
-      expect(getEntityCaseGroupingKey(value)).toBe(
-        securityCaseGroupingKey({ groupValue: value, fingerprint: "f" }),
-      );
-    }
   });
 });
 

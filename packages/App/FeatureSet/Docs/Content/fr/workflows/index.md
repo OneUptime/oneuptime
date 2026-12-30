@@ -169,7 +169,7 @@ Un panneau **Exécution du flux de travail** s'ouvre et suit l'exécution. Ouvre
 Basculez **Activé** en haut du **Constructeur**.
 :::
 
-Désormais, chaque nouvel incident du projet lance une exécution. Vous les retrouvez toutes dans les [Exécutions](/docs/workflows/runs-and-logs) du flux de travail.
+Désormais, chaque nouvel incident du projet lance une exécution, sauf s'il est privé. Vous les retrouvez toutes dans les [Exécutions](/docs/workflows/runs-and-logs) du flux de travail.
 
 > [!NOTE]
 > La requête part de OneUptime. Sur OneUptime Cloud, l'URL doit être joignable depuis Internet. Une installation auto-hébergée refuse les adresses de réseau privé, sauf si un administrateur les autorise — voir [Accès réseau sortant](/docs/workflows/configuration#accès-réseau-sortant).
@@ -178,7 +178,7 @@ Désormais, chaque nouvel incident du projet lance une exécution. Vous les retr
 
 - Les **moniteurs** repèrent le problème. Les **incidents** et les **alertes** l'enregistrent. Les **flux de travail** y réagissent.
 - Les **runbooks** sont des procédures de réponse que votre équipe déroule lors d'un incident, d'une alerte ou d'un événement de maintenance : étapes manuelles, approbations et scripts, avec des personnes dans la boucle. Les flux de travail s'exécutent sans surveillance. Utilisez un [runbook](/docs/runbooks/index) quand une personne doit prendre des décisions en cours de route, et un flux de travail quand chaque étape est automatique.
-- Les **connexions d'espace de travail** relient un projet à Slack et à Microsoft Teams pour les canaux d'incident et les notifications. Les blocs Slack et Microsoft Teams des flux de travail ne s'en servent pas : chaque bloc publie via sa propre URL de webhook entrant.
+- Les **connexions d'espace de travail** relient un projet à Slack et à Microsoft Teams pour les canaux d'incident et les notifications. Les blocs Slack et Microsoft Teams des flux de travail publient aussi par elles quand vous choisissez un canal connecté, et sinon via leur propre URL de webhook entrant.
 
 ## Étapes suivantes
 

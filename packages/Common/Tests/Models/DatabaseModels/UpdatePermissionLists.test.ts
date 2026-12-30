@@ -715,7 +715,7 @@ describe("a relation and its ID column", () => {
     ["Monitor", "currentMonitorStatus"],
     ["OnCallDutyPolicySchedule", "currentUserOnRoster"],
     ["OnCallDutyPolicySchedule", "nextUserOnRoster"],
-    ["DataMigration", "createdByUser"],
+    ["DataMigrations", "createdByUser"],
     ["StatusPageAnnouncementTemplate", "createdByUser"],
     ["StatusPageSubscriberNotificationTemplate", "createdByUser"],
     ["StatusPageSubscriberNotificationTemplateStatusPage", "createdByUser"],

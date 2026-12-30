@@ -354,6 +354,12 @@ const HEALTH_MENU: ReadonlyArray<HealthMenuSection> = [
         page: PageMap.HEALTH_HISTORY,
         href: "/admin/health/history",
       },
+      // Who is told of an outage (#18913).
+      {
+        title: "Outage Notifications",
+        page: PageMap.HEALTH_OUTAGE_NOTIFICATIONS,
+        href: "/admin/health/outage-notifications",
+      },
     ],
   },
   {

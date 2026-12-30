@@ -281,23 +281,25 @@ describe("the card's settings", () => {
     expect(metadata?.modelType).toBe(MonitorStatus);
     expect(metadata?.defaultValue).toBeUndefined();
 
-    // A new page counts the project's statuses that are not operational.
-    const service: string = fs.readFileSync(
+    // The PostgreSQL baseline defines the downtime-monitor-statuses join table.
+    const schema: string = fs.readFileSync(
       path.join(
         __dirname,
         "..",
         "..",
         "..",
-        "Common",
-        "Server",
-        "Services",
-        "StatusPageService.ts",
+        "..",
+        "rust",
+        "crates",
+        "ou-db-pg",
+        "baseline",
+        "schema.sql",
       ),
       "utf8",
     );
 
-    expect(service).toContain("if (!createBy.data.downtimeMonitorStatuses) {");
-    expect(service).toContain("return !monitorStatus.isOperationalState;");
+    expect(schema).toContain('CREATE TABLE public."StatusPage"');
+    expect(schema).toContain('"StatusPageDownMonitorStatus"');
   });
 
   test("come as a row per list, then uptime history", () => {
@@ -577,14 +579,16 @@ describe("the card's settings", () => {
           "..",
           "..",
           "..",
-          "Common",
-          "Server",
-          "API",
-          "StatusPageAPI.ts",
+          "..",
+          "rust",
+          "crates",
+          "ou-db-pg",
+          "baseline",
+          "schema.sql",
         ),
         "utf8",
       ),
-    ).toContain("if (uptimeHistoryDays > 90) {");
+    ).toContain('"showUptimeHistoryInDays"');
 
     // The lists' history has no upper limit, as before.
     for (const definition of DISPLAY_DAYS) {

@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **名称就是服务的身份。** 比较时不区分大小写，所以 `Checkout-API` 和 `checkout-api` 是同一个服务。新的 `service.name` 会产生一个新服务。
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **容器会自己命名。** 来自 Docker 和 Podman 代理的遥测如果没有 `service.name`，服务会以其容器命名。
 - **摄取密钥可以指定服务。** 使用设置了 **固定的服务名称** 的密钥发送的 OpenTelemetry 数据，无论其 `service.name` 是什么，都会归入该名称的服务。参见 [摄取密钥](/docs/telemetry/ingestion-keys#锁定浏览器密钥)。
 - **浏览器和手机不是服务。** 来自浏览器或移动应用的遥测，以及用浏览器密钥或移动端密钥发送的所有内容，都属于 [RUM 应用](/docs/rum/applications)。
@@ -105,7 +106,7 @@ flowchart TB
 对于不再关注、但想保留其历史的服务，请将其归档。已归档的服务不会出现在 **所有服务** 中，但会继续收集遥测。可以在其 **设置** 页面上归档，也可以在列表中选择多个服务。要恢复一个服务，请打开 **服务 → 高级 → 已归档**。
 
 > [!WARNING]
-> 删除服务也会删除它的源代码映射，以及为它设置的指标管道规则和 LLM 成本预算。如果 OneUptime 仍在接收它的遥测，服务会被重新添加，但不再带有你给它的标签、所有者和设置。若要把它从列表中移走并保留一切，请改为归档。
+> 删除服务也会删除它的源代码映射，以及为它设置的指标管道规则和 LLM 成本预算。如果 OneUptime 仍在接收它的遥测，服务会被重新添加，但不再带有你给它的标签、所有者和设置。为它设置的 [清理规则](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感数据) 会保留，并像以前一样清理这些遥测。若要把它从列表中移走并保留一切，请改为归档。
 
 ## 故障排除
 

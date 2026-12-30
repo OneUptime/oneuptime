@@ -29,7 +29,7 @@ flowchart TB
 
 ## इन्हें चालू करें
 
-जब तक OneUptime के पास OpenTelemetry एक्सपोर्टर नहीं होता, कुछ भी दर्ज नहीं होता: उसके बिना मेट्रिक्स की कोई लागत नहीं होती और वे कहीं नहीं रखे जाते। इसे उसी प्रोजेक्ट की Server [इंजेशन कुंजी](/docs/telemetry/ingestion-keys) के साथ किसी OneUptime प्रोजेक्ट की ओर, या HTTP पर OTLP लेने वाले किसी भी बैकएंड की ओर इंगित करें। एक्सपोर्टर हो या न हो, Admin Dashboard में OneUptime स्वास्थ्य के अंतर्गत डिलीवरी पेज पिछले एक दिन के हर प्रोजेक्ट के संदेश गिनता है, और यह भी कि वे क्यों विफल हुए।
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. इसे उसी प्रोजेक्ट की Server [इंजेशन कुंजी](/docs/telemetry/ingestion-keys) के साथ किसी OneUptime प्रोजेक्ट की ओर, या HTTP पर OTLP लेने वाले किसी भी बैकएंड की ओर इंगित करें। एक्सपोर्टर हो या न हो, Admin Dashboard में OneUptime स्वास्थ्य के अंतर्गत डिलीवरी पेज पिछले एक दिन के हर प्रोजेक्ट के संदेश गिनता है, और यह भी कि वे क्यों विफल हुए।
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime को एंडपॉइंट और हेडर दोनों �
 
 ### OneUptime प्रोजेक्ट को डेल्टा भेजें
 
-OneUptime काउंटर और हिस्टोग्राम उसी तरह भेजता है जैसे OpenTelemetry डिफ़ॉल्ट रूप से भेजता है: हर पॉइंट में उस सर्वर प्रोसेस के शुरू होने के बाद का चालू योग होता है। मेट्रिक्स एक्सप्लोरर चार्ट के हर स्टेप के पॉइंट जोड़ता है, इसलिए वह किसी समय सीमा की गिनती और पर्सेंटाइल ठीक-ठीक सिर्फ़ डेल्टा से पढ़ता है, यानी ऐसे पॉइंट जिनमें पिछले पॉइंट के बाद हुआ हिस्सा होता है। जब मेट्रिक्स किसी OneUptime प्रोजेक्ट में जाते हैं, तो डेल्टा भेजें:
+OneUptime काउंटर और हिस्टोग्राम उसी तरह भेजता है जैसे OpenTelemetry डिफ़ॉल्ट रूप से भेजता है: हर पॉइंट में उस सर्वर प्रोसेस के शुरू होने के बाद का चालू योग होता है। मेट्रिक्स एक्सप्लोरर चार्ट के हर स्टेप में किसी काउंटर के पॉइंट जोड़ता है, इसलिए किसी समय सीमा में क्या हुआ, यह वह सिर्फ़ डेल्टा से गिनता है, यानी ऐसे पॉइंट जिनमें पिछले पॉइंट के बाद हुआ हिस्सा होता है। जब मेट्रिक्स किसी OneUptime प्रोजेक्ट में जाते हैं, तो डेल्टा भेजें:
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | जब तक SIP वॉइस गेटवे स्थिति न बताए |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | मापा नहीं जाता: रसीद बताती है कि Apple या Google ने पुश लिया या नहीं, कब यह नहीं |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | जब तक Meta स्थिति न बताए |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | जब तक मेल सेवा न बताए |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | जब तक मेल सेवा न बताए |
 
-जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता पर SMS और कॉल के लिए `project` होता है।
+जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। जो ईमेल मेल सेवा ने भेजा ही नहीं, या जिसे डिलीवर करने की कोशिश उसने छोड़ दी, वह `failed` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता पर SMS और कॉल के लिए `project` होता है।
 
 स्थितियाँ सिर्फ़ वहीं आती हैं जहाँ प्रदाता उन्हें बता सकता है:
 
@@ -272,7 +272,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 जाँचें कि `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` और `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` दोनों सेट हैं, और Docker Compose में `DISABLE_TELEMETRY_FOR_APP` `false` है, फिर OneUptime को रीस्टार्ट करें। शुरू होते समय, जब OneUptime कोई हेडर नहीं पढ़ पाता या कुछ नहीं भेजता, तो वह लॉग में एक चेतावनी लिखता है। कोई मेट्रिक तभी दिखता है जब कुछ दर्ज हो, इसलिए पहले एक सूचना भेजें।
 :::
 
-:::details गिनती बस बढ़ती ही जाती है, या पर्सेंटाइल मुश्किल से हिलता है
+:::details गिनती बस बढ़ती ही जाती है
 मेट्रिक्स चालू योग के रूप में आ रहे हैं। डेल्टा भेजें: [OneUptime प्रोजेक्ट को डेल्टा भेजें](#oneuptime-प्रोजेक्ट-को-डेल्टा-भेजें) देखें।
 :::
 

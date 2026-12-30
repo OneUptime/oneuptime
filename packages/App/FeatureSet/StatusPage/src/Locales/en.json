@@ -608,6 +608,7 @@
     "filterClosed": "Closed ({{count}})",
     "noRequests": "No requests yet.",
     "noMatchingRequests": "No requests match this filter.",
+    "onlyNewest": "Only the newest requests are listed and counted here. An older one opens with the link in its emails.",
     "noFormsTitle": "No forms available",
     "noFormsDescription": "This status page has no active forms attached right now.",
     "lastActivity": "Last activity {{when}}",

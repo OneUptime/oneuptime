@@ -40,9 +40,9 @@ Für interne selbstsignierte Zertifikate fügen Sie Ihr internes CA-Zertifikat i
 
 ## Natives SMPP v3.4
 
-Stellen Sie über den reinen Node-SMPP-v3.4-Transceiver-Client von OneUptime eine direkte Verbindung zu einem internen Unternehmens-SMSC, einem privaten LTE-/5G-Core oder einem Carrier-MPLS-Bind her:
+Stellen Sie über den SMPP-v3.4-Transceiver-Client von OneUptime eine direkte Verbindung zu einem internen Unternehmens-SMSC, einem privaten LTE-/5G-Core oder einem Carrier-MPLS-Bind her:
 
-- Unterstützt TCP (Standardport `2775`) und TLS (Standardport `2776`) mit benutzerdefinierter interner CA-PEM-Überprüfung.
+- Unterstützt TCP und TLS, mit benutzerdefinierter interner CA-PEM-Überprüfung. Ohne `port` verbindet sich OneUptime mit `2775`, auch bei TLS: Setzen Sie `port`, wenn Ihr SMSC TLS auf einem anderen Port annimmt, etwa `2776`.
 - Handelt GSM-7- und UCS-2-Unicode-Kodierung automatisch aus und teilt lange Warnungen in mehrteilige UDH-verkettete Segmente auf.
 - Hält persistente gepoolte Binds mit `enquire_link`-Keep-Alives aufrecht und wertet `deliver_sm`-Zustellberichte (DLRs) in Echtzeit aus, um `SmsLog` und Bereitschafts-Timelines zu aktualisieren.
 
@@ -57,12 +57,13 @@ Für Krankenhäuser, Produktionsanlagen und Versorgungsbetriebe mit lokalen Pagi
 
 ## Offline-SIP Voice Gateway
 
-Das eigenständige **SIP Voice Gateway** (`packages/SipVoiceGateway`) macht jede lokale SIP-Telefonanlage (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) zu einem vollständig interaktiven OneUptime-Sprachanbieter ganz ohne Cloud-TTS oder CPaaS-Aufrufe:
+Das eigenständige **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) macht jede lokale SIP-Telefonanlage (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) zu einem vollständig interaktiven OneUptime-Sprachanbieter ganz ohne Cloud-TTS oder CPaaS-Aufrufe:
 
 - **Signalisierung:** RFC 3261 SIP über UDP, TCP oder TLS mit Digest-Authentifizierung nach RFC 2617 MD5 und RFC 7616 SHA-256.
-- **Medien:** RTP-Streaming nach RFC 3550 mit 8 kHz G.711 PCMU (`PT 0`) und PCMA (`PT 8`).
-- **Interaktives DTMF:** Erfasst sowohl `telephone-event`-Pakete nach RFC 4733 als auch In-Band-Goertzel-Audiotöne mit sofortigem Barge-in während der Wiedergabe (`1` Bestätigen, `2` Eskalieren, `3` Beheben).
-- **Offline-Sprachsynthese:** Verwendet lokale neuronale Piper-ONNX-Stimmmodelle, wenn diese unter `/voices` gemountet sind, und greift automatisch auf die integrierte mehrsprachige eSpeak-NG-Synthese zurück.
+- **Medien:** RTP-Streaming nach RFC 3550 mit 8 kHz G.711 PCMU (`PT 0`) und PCMA (`PT 8`). Das Gateway spricht nur G.711, Ihre PBX muss also eines der beiden Formate anbieten. Einen Anruf ohne sie lehnt es ab, und sein Log nennt die angebotenen Formate.
+- **Klingeldauer:** Das Telefon der Person, die alarmiert wird, klingelt 30 Sekunden lang. Nimmt in dieser Zeit niemand ab, beendet das Gateway das Klingeln und meldet OneUptime, dass niemand geantwortet hat.
+- **Interaktives DTMF:** Erfasst sowohl `telephone-event`-Pakete nach RFC 4733 als auch In-Band-Goertzel-Audiotöne mit sofortigem Barge-in während der Wiedergabe (`1` Bestätigen, `2` Eskalieren, `3` Beheben). Der Anruf sagt, was die Taste bewirkt hat, etwa dass der Vorfall bestätigt ist oder dass Sie ihn nicht beheben dürfen, und endet dann. Bewirkt eine Taste nichts, sagt er das und fragt erneut, höchstens zweimal. Drückt niemand eine Taste, sagt er alles ein zweites Mal.
+- **Offline-Sprachsynthese:** Verwendet lokale neuronale Piper-ONNX-Stimmmodelle unter `/voices` für die Sprachen, die sie sprechen, und das integrierte eSpeak-NG für jede andere Sprache. Kann keines von beiden die Sprache einer Person lesen, spricht der Anruf Englisch.
 - **Authentifizierung:** Alle `/call`-, `/test`-, Aktionslink- und Anrufstatus-Webhook-Anfragen werden mit HMAC-SHA256 (`X-OneUptime-Signature`) signiert.
 
 ### SIP Voice Gateway bereitstellen
@@ -121,6 +122,12 @@ callProvider:
 > [!TIP]
 > Wenn Ihre SIP-PBX außerhalb des Kubernetes-Clusters läuft und direkte bidirektionale UDP-RTP-Medienströme ohne NAT benötigt, setzen Sie `sipVoiceGateway.rtp.hostNetwork: true` und tragen Sie unter `sipVoiceGateway.sip.localIp` die für die PBX erreichbare Node-IP ein.
 
+> [!NOTE]
+> Jeder Anruf belegt zwei Ports des Audiobereichs, der Standardbereich (10000 bis 10200) reicht also für 101 Anrufe gleichzeitig. Werden mehr Personen auf einmal angerufen, wartet der nächste Anruf bis zu einer Minute auf einen Port. Danach nutzt er einen beliebigen anderen freien Port, und eine Firewall, die nur den Bereich durchlässt, kann den Anruf stumm lassen. Den Bereich erweitern Sie mit `sipVoiceGateway.rtp.portMin` und `sipVoiceGateway.rtp.portMax` oder mit `SIP_RTP_PORT_MIN` und `SIP_RTP_PORT_MAX` in `config.env`.
+
+> [!IMPORTANT]
+> Nur Ihre PBX muss die Audioports (10000 bis 10200) erreichen. Lassen Sie diese in Ihrer Firewall nur für die Adresse der PBX durch, und für die Adressen Ihrer Telefone, wenn die PBX sie ihren Ton direkt senden lässt (Direct Media). Das Gateway nimmt Ton und Tasten nur von der Adresse an, die die PBX für einen Anruf nennt. Hinter einer Adressübersetzung (NAT) lernt es die wirkliche Adresse einmal, zu Beginn des Anrufs. Verwirft es etwas anderes, steht das einmal pro Anruf in seinem Protokoll. Wenn Ihre PBX den Ton verschlüsseln kann, setzen Sie `SIP_SRTP_MODE=required` in `config.env` oder `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Neuronale Offline-Piper-Stimmen installieren
 
 Das Container-Image enthält sowohl die neuronale **Piper ONNX**-TTS-Binärdatei (`piper`) als auch **eSpeak-NG** ohne Downloads zur Laufzeit, sodass Sprachanrufe sofort offline funktionieren. Um von eSpeak-NG auf natürliche mehrsprachige neuronale Stimmen (z. B. Französisch `fr_FR`, Deutsch `de_DE` oder Englisch `en_US`) umzustellen, legen Sie zusammengehörige `.onnx`- und `.onnx.json`-Dateien in `/voices` ab:
@@ -150,6 +157,16 @@ sipVoiceGateway:
 
 3. Prüfen Sie, ob `GET /voices` auf dem Gateway-Container `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, Ihre bereitgestellten Modelle in `piperVoices` sowie eine leere `orphanedPiperVoices`-Liste ohne `warning` meldet. OneUptime leitet die Sprache jedes Anrufs (z. B. `fr-FR`, `de-DE` oder `en-US`) automatisch an die passende Stimmdatei weiter.
 
+### Sprachen eines Anrufs
+
+OneUptime sagt dem Gateway in der Sprache der angerufenen Person, was es sprechen soll, und zusätzlich auf Englisch. Das Gateway lässt nie eine Sprache von der Stimme einer anderen vorlesen. Diese Sprachen von OneUptime spricht jede Engine:
+
+- **Piper** spricht eine Sprache, sobald Sie eine Stimme dafür installiert haben. Es gibt Stimmen für Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`).
+- **eSpeak-NG** braucht keine Stimmdateien. Es spricht alle Sprachen von OneUptime außer 日本語, dessen Kanji es nicht liest.
+- Für **日本語** spricht der Anruf Englisch. Für Piper gibt es japanische Stimmen, sie brauchen aber ein neueres Piper als das im Image.
+
+Kann keine der beiden Engines sprechen, etwa weil eine Stimmdatei beschädigt oder die Festplatte voll ist, ruft das Gateway nicht an. Das Protokoll des Alarms nennt den Grund, und die Bereitschaftsrichtlinie geht weiter. `GET /voices` nennt den Grund in `warning` und `GET /healthz` in `ttsWarning`, bis die Sprachausgabe wieder funktioniert.
+
 ### SIP-REGISTER-Trunk-Registrierung
 
 Standardmäßig (`SIP_REGISTER_ENABLED=false`) arbeitet das SIP Voice Gateway als statischer IP-Peer-Trunk. Für Telefonanlagen wie **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** oder **FreeSWITCH**, die eine aktive RFC-3261-`REGISTER`-Bindung erfordern (oder eingehende Durchwahlen hinter NAT an ein registriertes SIP-Konto leiten), aktivieren Sie die Trunk-Registrierung:
@@ -171,6 +188,14 @@ sipVoiceGateway:
 
 Setzen Sie für Docker Compose `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` sowie optional `SIP_AUTH_USERNAME` und `SIP_PUBLIC_HOST` in `config.env`. Der aktuelle Registrierungsstatus (`disabled`, `registering`, `registered`, `failed`), der Ablaufzeitpunkt und ein beeinträchtigter Zustand werden über `GET /healthz` und `POST /test` gemeldet, und das Gateway sendet beim Herunterfahren eine geordnete Abmeldung mit `Expires: 0`.
 
+### Wenn OneUptime dem Gateway nicht antwortet
+
+Während OneUptime neu startet, etwa bei einem Upgrade, fragt das Gateway eine halbe Minute lang erneut an. Der Anrufer hört, dass er am Apparat bleiben soll, und wird verbunden, sobald OneUptime antwortet.
+
+Antwortet es in dieser Zeit nicht, hört der Anrufer, dass der Anruf nicht verbunden werden kann und dass er es später noch einmal versuchen soll. Das Gateway meldet den Anruf, sobald OneUptime wieder antwortet, bis zu einem Tag lang, und die Besitzer der Richtlinie erfahren von dem verpassten Anruf. Ein Gateway, das vorher selbst neu gestartet wird, verliert die Meldung: Dann nennt nur sein Protokoll den Anruf.
+
+Ein Gateway, das gestoppt wird, nimmt keine neuen Anrufe an und lässt laufende bis zu eine Minute weitergehen. Docker Compose und das Helm-Chart geben ihm 90 Sekunden. In Kubernetes ändert `sipVoiceGateway.terminationGracePeriodSeconds` diese Zeit.
+
 ### Verschlüsselte Sprachmedien (SDES-SRTP)
 
 Neben SIP über TLS (`transport: tls`) unterstützt das SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` und `AES_CM_128_HMAC_SHA1_32`) zur Ende-zu-Ende-Verschlüsselung von G.711-Sprachaudio und RFC-4733-DTMF-Ziffern bei ausgehenden Anrufen sowie eingehenden B2BUA-Verbindungen:
@@ -191,14 +216,14 @@ sipVoiceGateway:
 
 Setzen Sie für Docker Compose `SIP_SRTP_MODE=required` (oder `optional`) in `config.env`. Inline-`a=crypto`-Hauptschlüssel werden automatisch aus Protokollen und Fehlermeldungen entfernt.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## Authentifizierung mit OAuth2 und Token-Austausch (HTTP-Vorlage)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+Wenn ein internes SMS- oder Sprach-Gateway keine statischen, langlebigen API-Schlüssel erlaubt (zum Beispiel ein Gateway hinter **Keycloak**, **Authentik** oder **Wazo `wazo-auth`**), klappen Sie beim Anbieter **HTTP-Vorlage** den Abschnitt **Erweitert** auf und setzen **Token-Authentifizierung** (`tokenAuthMode`) auf eines davon:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): tauscht `oauth2ClientId` und das verschlüsselte `oauth2ClientSecret` (wahlweise mit `oauth2Scope`) an der `tokenUrl` per `application/x-www-form-urlencoded` oder `application/json` gegen ein Token.
+- **Benutzerdefinierter Login-Endpunkt** (`custom-login`): sendet einen eigenen Inhalt als JSON oder Formular (`tokenBodyTemplate`) oder HTTP-Basic-Zugangsdaten an die `tokenUrl` und liest das Sitzungstoken aus einem beliebig verschachtelten JSON-Pfad (`tokenResponseJsonPath`, z. B. `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+Tokens werden je Anbieterkonfiguration zwischengespeichert und 30 Sekunden vor ihrem Ablauf erneuert. Kommen viele Warnungen auf einmal, teilen sie sich eine einzige Token-Anfrage, und antwortet der Endpunkt für SMS oder Anrufe mit HTTP `401`, wird das gespeicherte Token automatisch verworfen und einmal neu versucht. Alle Token-Anfragen beachten `customCaPem` und das `ssl.trustedCaBundle` des Clusters, und Client-Geheimnisse wie ausgestellte Tokens werden aus Logs und Fehlermeldungen entfernt.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

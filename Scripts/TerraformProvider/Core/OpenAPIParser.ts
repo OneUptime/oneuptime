@@ -9,6 +9,7 @@ import {
   TERRAFORM_SERVER_OWNED_KINDS,
 } from "./Types";
 import { StringUtils } from "./StringUtils";
+import { getKindOfColumn, getKindOfType } from "./KeptSpellings";
 import {
   describePersonEmail,
   describePersonEmailLookup,
@@ -191,7 +192,9 @@ export class OpenAPIParser {
       this.keepWhatOthersDecideReadOnly(resource);
       this.keepWhatOneUptimeOwns(resource);
       resource.schema = this.generateResourceSchema(resource.operationSchemas);
+      OpenAPIParser.refuseListOrderDefault(resource);
       this.describeWhatOneUptimeOwns(resource);
+      OpenAPIParser.tellHowTextsAreKept(resource);
       this.resolveChangesOnlyWith(resource);
       this.resolveRelations(resource.schema);
       for (const operationSchema of Object.values(resource.operationSchemas)) {
@@ -454,6 +457,22 @@ export class OpenAPIParser {
     return map;
   }
 
+  /*
+   * A new record of a drag-ordered list goes to the end of it: the API works
+   * out its number. With a default of the number in the spec, every create
+   * the provider sends would name that one place.
+   */
+  private static refuseListOrderDefault(resource: TerraformResource): void {
+    const column: string = resource.listOrder?.column || "";
+    const place: unknown =
+      resource.schema[StringUtils.toLegacySnakeCase(column)]?.default;
+    if (place !== undefined && place !== null) {
+      throw new Error(
+        `The spec gives ${resource.name}.${column} the default ${place}, so every new one would take that place in its list. Take the default out of the spec: a new one goes to the end.`,
+      );
+    }
+  }
+
   // The resources whose tag marks them telemetry (x-oneuptime-telemetry).
   private getTelemetryNames(): Set<string> {
     const names: Set<string> = new Set<string>();
@@ -601,12 +620,8 @@ export class OpenAPIParser {
       (operation.requestBody as any)?.content?.["application/json"]?.schema
         ?.properties?.["data"]?.$ref,
     ];
-    for (const status of ["200", "201"]) {
-      const data: any = (operation.responses as any)?.[status]?.content?.[
-        "application/json"
-      ]?.schema?.properties?.["data"];
-      refs.push(data?.$ref, data?.items?.$ref);
-    }
+    const answer: any = OpenAPIParser.getAnsweredRecord(operation);
+    refs.push(answer?.$ref, answer?.items?.$ref);
 
     const suffix: RegExp = new RegExp(
       "(CreateSchema|UpdateSchema|ReadSchema)$",
@@ -688,6 +703,8 @@ export class OpenAPIParser {
    *     (generateResourceSchema), and its plan keeps the state's value
    *     (ResourceGenerator, StaticFiles/serverowned.go). One no create may
    *     give is OneUptime's from the start: read only.
+   *
+   * "shared" and "once-true" stay in both: people write them too.
    */
   private keepWhatOneUptimeOwns(resource: TerraformResource): void {
     const createSchema: Record<string, TerraformAttribute> | undefined =
@@ -740,6 +757,14 @@ export class OpenAPIParser {
   public static readonly SHARED_LIST_DESCRIPTION: string =
     "OneUptime adds to it too, on its own: the entries listed here are added and taken off, and every other entry stays. Left out, it keeps the entries OneUptime gives it.";
 
+  /*
+   * What the reference says of a yes that is asked for ("once-true",
+   * #18787): a domain is verified. In words true of Terraform and of the
+   * Crossplane provider.
+   */
+  public static readonly ONCE_TRUE_DESCRIPTION: string =
+    "It can become true without this too, and then stays true: a false given here is only what the record starts with, and never sets it back.";
+
   private describeWhatOneUptimeOwns(resource: TerraformResource): void {
     for (const attribute of Object.values(resource.schema)) {
       const isList: boolean =
@@ -752,7 +777,9 @@ export class OpenAPIParser {
             ? isList
               ? OpenAPIParser.SHARED_LIST_DESCRIPTION
               : OpenAPIParser.SHARED_DESCRIPTION
-            : undefined;
+            : attribute.serverOwned === "once-true"
+              ? OpenAPIParser.ONCE_TRUE_DESCRIPTION
+              : undefined;
 
       if (!sentence) {
         continue;
@@ -1292,7 +1319,6 @@ export class OpenAPIParser {
       operationSchemas.update || {};
     const readSchema: Record<string, TerraformAttribute> =
       operationSchemas.read || {};
-    const hasUpdateOperation: boolean = Boolean(operationSchemas.update);
 
     const allFieldNames: Set<string> = new Set<string>([
       ...Object.keys(createSchema),
@@ -1390,8 +1416,13 @@ export class OpenAPIParser {
          */
         optional: !required,
         computed: !required && inRead,
-        forceNew:
-          inCreate && hasUpdateOperation && !inUpdate && !isStartingValue,
+        /*
+         * What only a create takes replaces the record. Without an update
+         * that is every attribute: OneUptime never changes such a record, a
+         * file or an entry of a feed, so nothing else makes a change of the
+         * configuration true (#18883).
+         */
+        forceNew: inCreate && !inUpdate && !isStartingValue,
       };
     }
 
@@ -1446,6 +1477,31 @@ export class OpenAPIParser {
     }
 
     return operationSchemas;
+  }
+
+  /*
+   * The kind of each text whose spelling OneUptime keeps
+   * (Core/KeptSpellings.ts). A link is told by its type in the answer alone:
+   * a request sends it as plain text. A column that is plain text to the
+   * spec is told by its name.
+   */
+  private static tellHowTextsAreKept(resource: TerraformResource): void {
+    const readSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.read || {};
+
+    for (const [name, attribute] of Object.entries(resource.schema)) {
+      const keptAs: string | undefined =
+        getKindOfColumn(
+          resource.tableName || "",
+          attribute.apiFieldName || name,
+        ) ||
+        attribute.keptAs ||
+        readSchema[name]?.keptAs;
+
+      if (keptAs) {
+        attribute.keptAs = keptAs;
+      }
+    }
   }
 
   /*
@@ -1680,19 +1736,24 @@ export class OpenAPIParser {
     return schema;
   }
 
+  /*
+   * The schema of the record an operation answers. A list holds its records
+   * in `data`; until 18.8 the spec said so of a single record too, which the
+   * API answers as it is.
+   */
+  private static getAnsweredRecord(operation: OpenAPIOperation): any {
+    const responses: any = operation.responses;
+    const schema: any = (responses?.["200"] || responses?.["201"])?.content?.[
+      "application/json"
+    ]?.schema;
+    return schema?.properties?.["data"] || schema;
+  }
+
   private addResponseProperties(
     schema: Record<string, TerraformAttribute>,
     operation: OpenAPIOperation,
   ): void {
-    const responses: any = operation.responses;
-    if (!responses) {
-      return;
-    }
-    const successResponse: any = responses["200"] || responses["201"];
-    let dataSchema: any =
-      successResponse?.content?.["application/json"]?.schema?.properties?.[
-        "data"
-      ];
+    let dataSchema: any = OpenAPIParser.getAnsweredRecord(operation);
 
     /*
      * A list response's data is an array of the model. Without reading its
@@ -1700,7 +1761,10 @@ export class OpenAPIParser {
      * data source with nothing but an id.
      */
     const resolved: any = this.resolveSchema(dataSchema);
-    if (resolved?.type === "array" && resolved.items) {
+    if (
+      OpenAPIParser.resolveSchemaType(resolved) === "array" &&
+      resolved.items
+    ) {
       dataSchema = resolved.items;
     }
 
@@ -1767,7 +1831,9 @@ export class OpenAPIParser {
     requiredList: string[],
     computed: boolean,
   ): ParsedProperty | null {
-    const prop: any = this.resolveSchema(propSchema);
+    const prop: any = OpenAPIParser.readValueSchema(
+      this.resolveSchema(propSchema),
+    );
     if (!prop) {
       return null;
     }
@@ -1815,6 +1881,8 @@ export class OpenAPIParser {
      * out of resources (#12470).
      */
     const isVolatile: boolean = prop["x-oneuptime-volatile"] === true;
+    // The kind of text whose spelling OneUptime keeps, when its type tells.
+    const keptAs: string | undefined = getKindOfType(prop);
 
     const base: TerraformAttribute = {
       type: "string",
@@ -1840,6 +1908,7 @@ export class OpenAPIParser {
         : {}),
       ...(serverOwned ? { serverOwned } : {}),
       ...(isVolatile ? { volatile: true } : {}),
+      ...(keptAs ? { keptAs } : {}),
     };
 
     /*
@@ -1896,7 +1965,11 @@ export class OpenAPIParser {
       };
     }
 
-    const propType: string = prop.type || "string";
+    // JSON of any shape, a list too, so the spec says no type of it.
+    const propType: string =
+      prop["x-oneuptime-type"] === "JSON"
+        ? "object"
+        : OpenAPIParser.resolveSchemaType(prop) || "string";
 
     switch (propType) {
       case "integer":
@@ -1912,15 +1985,17 @@ export class OpenAPIParser {
         };
       case "array": {
         const items: any = this.resolveSchema(prop.items) || {};
+        const itemsType: string | undefined =
+          OpenAPIParser.resolveSchemaType(items);
         const isEntityArray: boolean =
-          items.type === "object" &&
+          itemsType === "object" &&
           Boolean(items.properties?.["_id"] || items.properties?.["id"]);
         return {
           attribute: {
             ...base,
             type: ordered ? "list" : "set",
             elementKind: isEntityArray ? "entity" : "scalar",
-            elementType: isEntityArray ? "string" : items.type || "string",
+            elementType: isEntityArray ? "string" : itemsType || "string",
           },
           requiredInCreate: required,
         };
@@ -1974,6 +2049,66 @@ export class OpenAPIParser {
   }
 
   /*
+   * The types the API answers in an envelope ({_type: "ObjectID", value})
+   * and takes as the value alone.
+   */
+  private static readonly ANSWERED_IN_AN_ENVELOPE: ReadonlyArray<string> = [
+    "ObjectID",
+    "URL",
+    "HashedString",
+    "Hostname",
+    "IP",
+    "Port",
+    "PositiveNumber",
+    "Decimal",
+    "Buffer",
+  ];
+
+  /*
+   * The telemetry column types an attribute holds as text, as it always has:
+   * Terraform has no type for a time in nanoseconds or a map of text.
+   */
+  private static readonly TELEMETRY_TYPES_HELD_AS_TEXT: ReadonlyArray<string> =
+    [
+      "DateTime64",
+      "UInt64",
+      "Big Number",
+      "Map(String, String)",
+      "Array of Decimals",
+      "Array of Big Numbers",
+    ];
+
+  /*
+   * The schema of what an attribute holds of a field: the value in the
+   * envelope, for a field answered in one that a configuration writes as the
+   * plain value.
+   */
+  private static readValueSchema(prop: any): any {
+    if (
+      OpenAPIParser.TELEMETRY_TYPES_HELD_AS_TEXT.includes(
+        prop?.["x-oneuptime-telemetry-type"],
+      )
+    ) {
+      return { type: "string", description: prop.description };
+    }
+    const typeName: unknown = prop?.["x-oneuptime-type"];
+    if (
+      typeof typeName !== "string" ||
+      !OpenAPIParser.ANSWERED_IN_AN_ENVELOPE.includes(typeName)
+    ) {
+      return prop;
+    }
+    const { properties, example, ...facts } = prop;
+    return {
+      ...facts,
+      ...(typeName === "Buffer"
+        ? { type: "string", format: "binary" }
+        : properties?.value),
+      ...(example ? { example: example.value } : {}),
+    };
+  }
+
+  /*
    * The Phone wrapper ({_type: "Phone", value}): the spec marks it, and its
    * example is one.
    */
@@ -2017,6 +2152,22 @@ export class OpenAPIParser {
       }
     }
     return false;
+  }
+
+  /*
+   * Resolves OpenAPI 3.0 string types (`"integer"`) and OpenAPI 3.1 nullable
+   * type arrays (`["integer", "null"]`) to the underlying non-null JSON type.
+   */
+  private static resolveSchemaType(schema: any): string | undefined {
+    if (!schema) {
+      return undefined;
+    }
+    if (Array.isArray(schema.type)) {
+      return schema.type.find((entry: unknown): entry is string => {
+        return typeof entry === "string" && entry !== "null";
+      });
+    }
+    return typeof schema.type === "string" ? schema.type : undefined;
   }
 
   /*

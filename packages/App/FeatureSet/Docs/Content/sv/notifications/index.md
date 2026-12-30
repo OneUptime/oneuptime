@@ -91,13 +91,13 @@ När du ingår i en jourpolicy och din konfiguration inte är klar visar klockan
 
 ## När ingen regel matchar
 
-Ett larm kan nå dig för en typ och en allvarlighetsgrad som du inte har någon regel för, till exempel en allvarlighetsgrad som lades till efter att du gick med. OneUptime larmar dig ändå, via det du har verifierat:
+Ett larm kan nå dig för en typ och en allvarlighetsgrad som du inte har någon regel för, till exempel en allvarlighetsgrad som lades till efter att du gick med. Eller så går var och en av dina regler för den via en kanal som är avstängd, till exempel sms i ett projekt där sms är avstängt, eller anger en metod som inte längre kan användas, till exempel en telefon som inte längre tar emot aviseringar. OneUptime larmar dig ändå, via det du har verifierat:
 
 1. Varje kostnadsfri metod du har: push-enheter, e-postadresser, Slack, Microsoft Teams och Mattermost. Slack och Microsoft Teams används bara så länge projektets anslutning till dem fungerar.
 2. Har du ingen av dem, en betald metod, i den här ordningen: SMS, ett telefonsamtal, WhatsApp, Telegram. Det är den första som du har verifierat, på en kanal som projektet har slagit på.
 3. Har du ingen av dem heller, en webhook.
 
-Du får ett e-postmeddelande om det, och det får även jourpolicyns ägare, eller Projektägare om policyn inte har några. Är ingenting verifierat kan larmet inte levereras, och e-postmeddelandet säger det i stället. De här e-postmeddelandena hålls tillbaka medan larmen fortsätter komma, så att en storm av larm inte blir en storm av e-post. Hur du lägger till den saknade regeln står under [Så når man mig](/docs/notifications/on-call-rules#när-en-allvarlighetsgrad-saknar-regel).
+Du får ett e-postmeddelande om det, och det får även jourpolicyns ägare, eller Projektägare om policyn inte har några. Är ingenting verifierat kan larmet inte levereras, och e-postmeddelandet säger det i stället. Det säger det också, och varför, när ingen av metoderna tog emot larmet. De här e-postmeddelandena hålls tillbaka medan larmen fortsätter komma, så att en storm av larm inte blir en storm av e-post. Hur du lägger till den saknade regeln står under [Så når man mig](/docs/notifications/on-call-rules#när-en-allvarlighetsgrad-saknar-regel).
 
 ## Språket i dina larm
 

@@ -194,12 +194,10 @@ After each release:
 The docs' **Install the provider** section names the copy on Upbound and links
 the listing, in all 17 languages
 (`packages/App/FeatureSet/Docs/Content/<lang>/crossplane/index.md`;
-`CrossplaneDocsTranslations.test.ts` checks every translation against English).
-GHCR stays the package the docs install. `CrossplaneDocsFacts.test.ts` holds the
-pages to the repositories the release publishes to, and the listing they link to
-the repository the Upbound job copies to. If the organization or repository on
-Upbound is ever renamed, change the job's `--repository`, that line of the docs
-and the test together.
+`npm run i18n:validate` checks every translation against English).
+GHCR stays the package the docs install. If the organization or repository on
+Upbound is ever renamed, change the job's `--repository` and that line of the
+docs together.
 
 ## When the job fails
 

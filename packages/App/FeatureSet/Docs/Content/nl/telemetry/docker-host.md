@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-docker-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-docker-agent-config-check:
+    image: oneuptime/docker-agent:release
+    container_name: oneuptime-docker-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 Start hem in die map:
@@ -218,7 +234,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 De collector start niet met een operator die hij niet kan bouwen, dus controleer de operators voordat de agent ze uitvoert:
 
 - `install.sh` controleert ze, als je het uitvoert met de variabelen ingesteld, met de eigen `validate` van de collector, voordat het de agent aanraakt die je al hebt. Als de collector ze weigert, stopt het script met de melding van de collector, en blijft je agent draaien.
-- Zet ze met Docker Compose in de `.env` naast `docker-compose.yml`, elke waarde tussen enkele aanhalingstekens, en voer `docker compose up -d` uit. De service `oneuptime-docker-agent-config-check` voert eerst dezelfde controle uit, en de agent start alleen als die slaagt.
+- Zet ze met Docker Compose in de `.env` naast `docker-compose.yml`, elke waarde tussen enkele aanhalingstekens, en voer `docker compose up -d` uit. De service `oneuptime-docker-agent-config-check` voert eerst dezelfde controle uit, en de agent start alleen als die slaagt. Een `docker-compose.yml` zonder die service geeft ze niet door: gebruik die onder [De agent starten](#de-agent-starten), met je eigen waarden.
 - Voer met de Docker CLI de controle zelf uit, met de andere variabelen van de agent, en start de agent daarna met dezelfde `-e`-flags:
 
 ```bash

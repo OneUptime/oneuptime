@@ -69,17 +69,17 @@ flowchart TB
 
 ### 按项目覆盖
 
-项目可以使用各自的短信或语音提供商凭据，而不会影响同一服务器上的其他项目。打开 **项目设置 > 通知 > 通知渠道**，添加一个提供商配置，并将 **用途** 设为 **仅短信**、**仅通话** 或 **通话和短信**。
+项目可以使用各自的短信或语音提供商凭据，而不会影响同一服务器上的其他项目。打开 **项目设置 > 通知 > 通知渠道**，添加一个提供商配置，并将 **用途** 设为 **仅短信**、**仅通话** 或 **通话和短信**。已保存的凭据只会发送到输入它时所针对的地址：更改地址时会要求再次输入。
 
 ## 环境变量与 Helm 覆盖
 
-对于将凭据存储在 Secrets 而非 PostgreSQL 中的 GitOps、Terraform 或 Kubernetes 部署，可以分别独立设置 `GLOBAL_SMS_PROVIDER` 和 `GLOBAL_CALL_PROVIDER`。设置后，Admin Dashboard 会将当前启用的提供商显示为由环境变量配置管理。
+对于将凭据存储在 Secrets 而非 PostgreSQL 中的 GitOps、Terraform 或 Kubernetes 部署，可以分别独立设置 `GLOBAL_SMS_PROVIDER` 和 `GLOBAL_CALL_PROVIDER`。只要设置了其中一个，Admin Dashboard 就会显示它指定的提供商，以及其设置中的问题。提供商不在那里更改：请更改该变量并重启 OneUptime。
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP 语音网关 | 不适用 | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Admin Dashboard 会读取服务器自身提供商的这些报告。如果一小时内有五条发往三个或更多号码的短信在提供商接受后仍未送达，它会显示短信发送失败，直到从同一号码发出的短信被送达。无法接通的电话也按同样方式计算。对于 Twilio，错误代码也会计入判断：请参阅[分别测试发送和回调](/docs/self-hosted/twilio-integration#4-分别测试发送和回调)。
 
 ## 后续步骤
 

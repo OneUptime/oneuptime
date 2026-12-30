@@ -257,7 +257,7 @@ test.describe("Profiler → AI → Settings", () => {
     await expect(dialog).toContainText("Right away");
     await expect(dialog).toContainText("Only if still found after a wait");
     await expect(dialog).toContainText(
-      "OneUptime AI starts as soon as the slow code is found.",
+      "OneUptime AI starts as soon as it is clear that the code stays slow.",
     );
 
     // A wait starts on an hour: one look of the Profiler's, not 10 minutes.

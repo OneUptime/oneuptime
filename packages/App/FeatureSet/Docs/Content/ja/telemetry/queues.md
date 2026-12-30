@@ -90,7 +90,7 @@ OpenTelemetry のメッセージング属性はすべて、まだ開発中とさ
 - **宛先**: `messaging.destination.template`、`messaging.destination.name`、`messaging.source.template`、`messaging.source.name`、`messaging.destination`、`message_bus.destination` のうち、スパンが持つ最初のもの。どれも持たないスパンは、そのシステム固有のキーを使います: SQS キュー URL (`aws.sqs.queue.url`、`aws.queue_url`、または `messaging.url`、`server.address`、`net.peer.name` 内のキュー URL)、SNS トピック ARN (`aws.sns.topic.arn`)、RabbitMQ ではルーティングキー (`messaging.rabbitmq.destination.routing_key` または `messaging.rabbitmq.routing_key`) で、これはメッセージがデフォルトエクスチェンジを通るときのキュー名です。
 - **方向**: まず `messaging.operation.type`、次にスパンの種別 (PRODUCER はパブリッシュ、CONSUMER はコンシューム)、次に古い `messaging.operation`、次に `messaging.operation.name`、SQS と SNS では `rpc.method` 内の AWS SDK オペレーション (`SendMessage`、`ReceiveMessage`、…)。一部の計装が古いキーを誤って設定していたため、種別は古いキーより優先されます。Python 用の confluent-kafka は、プロデューサースパンに `receive` を書き込んでいました。
 
-トレースからキューが **作成** されるのは、実行が調べる 15 分間の時間枠内で、そのスパンが 3 件以上 (`MESSAGE_QUEUE_MIN_SPANS`) になったときです。これにより、使い捨てのスクリプトがキューを作ることはありません。また、作成されるのはプロジェクトが [自動作成の上限](#自動作成の上限) を下回っている間だけです。キューを作成しないスパンも、既存のキューには数えられます。
+トレースからキューが **作成** されるのは、実行が調べる 15 分間の時間枠内で、そのスパンが 3 件以上になったときです。これにより、使い捨てのスクリプトがキューを作ることはありません。また、作成されるのはプロジェクトが [自動作成の上限](#自動作成の上限) を下回っている間だけです。キューを作成しないスパンも、既存のキューには数えられます。
 
 各メッセージングスパンは取り込み時にキューのタグも付けられるため、キューの **トレース** タブには、キューが作成される前に送信されたスパンも含め、そのキューを示すすべてのスパンが表示されます。
 
@@ -156,7 +156,7 @@ OneUptime は、迷ったらキューを作らない側に倒します。そう�
 
 ### 自動作成の上限
 
-トレースとブローカーメトリクスが自動でキューを作成するのは、プロジェクトのアクティブでアーカイブされていない検出済みキューが 500 未満の間だけです (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`。[セルフホストでの調整](#セルフホストでの調整) を参照)。手動で作成したキューは数えられず、ブロックされることもありません。アーカイブされたキューは数えられないため、[自動アーカイブ](#ライフサイクルとアーカイブ) によって上限に空きができます。既存のキューは引き続き照合され、更新されます。
+トレースとブローカーメトリクスが自動でキューを作成するのは、プロジェクトのアクティブでアーカイブされていない検出済みキューが 500 未満の間だけです。手動で作成したキューは数えられず、ブロックされることもありません。アーカイブされたキューは数えられないため、[自動アーカイブ](#ライフサイクルとアーカイブ) によって上限に空きができます。既存のキューは引き続き照合され、更新されます。
 
 ### ライフサイクルとアーカイブ
 
@@ -239,20 +239,20 @@ receivers:
           namespace: AWS/SNS
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sns]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -287,20 +287,20 @@ receivers:
         # Metrics per scrape: about nine per queue. Must be set.
         limit: 500
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/sqs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -327,21 +327,21 @@ receivers:
       cert_file: /etc/otelcol/tls/server.crt
       key_file: /etc/otelcol/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -419,20 +419,20 @@ receivers:
     # tls:
     #   ca_file: /etc/kafka/ca.pem
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [kafka_metrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -466,20 +466,20 @@ receivers:
               regex: "pulsar_(msg_backlog|subscription_back_log|storage_backlog_age_seconds|in_messages_total|out_messages_total)"
               action: keep
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -521,20 +521,20 @@ receivers:
           static_configs:
             - targets: ["rocketmq-broker-a:5557", "rocketmq-broker-b:5557"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -573,21 +573,21 @@ receivers:
       - Microsoft.EventGrid/domains
     maximum_number_of_records_per_resource: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventgrid]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -627,21 +627,21 @@ receivers:
         ThrottledRequests: [Total]
         Size: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/eventhubs]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -700,21 +700,21 @@ receivers:
         ThrottledRequests: [Total]
         ServerSendLatency: [Average]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor/servicebus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -770,23 +770,26 @@ processors:
     metric_statements:
       - set(datapoint.attributes["messaging.system"], "bullmq") where datapoint.attributes["bullmq.queue.name"] != nil and datapoint.attributes["messaging.system"] == nil
       - set(datapoint.attributes["messaging.destination.name"], datapoint.attributes["bullmq.queue.name"]) where datapoint.attributes["messaging.system"] == "bullmq" and datapoint.attributes["messaging.destination.name"] == nil
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [transform/bullmq, batch]
+      processors: [transform/bullmq]
       exporters: [otlphttp]
 ```
 
@@ -834,20 +837,20 @@ receivers:
       - metric_name: pubsub.googleapis.com/subscription/ack_message_count
       - metric_name: pubsub.googleapis.com/topic/send_request_count
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -892,20 +895,20 @@ receivers:
           static_configs:
             - targets: ["nats-exporter:7777"]
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -933,20 +936,20 @@ receivers:
     password: ${env:RABBITMQ_PASSWORD}
     collection_interval: 30s
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -998,19 +1001,22 @@ processors:
       metrics:
         - rabbitmq.message.published.delta
       match_type: strict
-  batch: {}
 
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [rabbitmq]
-      processors: [transform/alerting, cumulative_to_delta/alerting, batch]
+      processors: [transform/alerting, cumulative_to_delta/alerting]
       exporters: [otlphttp]
 ```
 
@@ -1047,8 +1053,6 @@ service:
 
 | 変数 | デフォルト | 制御する内容 |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | 10 分ごとの各実行が調べる 15 分間の時間枠内で、トレースが宛先のキューを作成する前に、その宛先に必要なスパン数 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | トレースとブローカーメトリクスが新しいキューの作成を止めるまでに、プロジェクトが持てるアクティブでアーカイブされていない検出済みキューの数。手動で作成したキューは対象外です。`0` で自動作成を無効にします |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | 手が加えられていない検出済みキューがアーカイブされるまでの、確認されない日数 (最小 1) |
 
 ## トラブルシューティング

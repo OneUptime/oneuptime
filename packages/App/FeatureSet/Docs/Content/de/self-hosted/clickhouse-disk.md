@@ -22,7 +22,7 @@ Es zählt der vollste Datenträger: In einem Cluster ist das der vollste Datentr
 | 80 %, die Benachrichtigungsschwelle | **OneUptime-Zustand > Kapazität** zeigt **ClickHouse-Festplatte** als nahe am Grenzwert, mit der Einstellung, die ihr mehr Platz gibt. Jeder Master-Admin erhält eine E-Mail. |
 | Laut Prognose innerhalb von 14 Tagen voll | Dasselbe wie bei der Schwelle. Die E-Mail sagt, wann der Datenträger voll ist. |
 | Laut Prognose innerhalb von 3 Tagen voll | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert. |
-| 90 % | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert, und eine Ausfallbenachrichtigung per Push und SMS, über die Kanäle, die unter **Einstellungen > Benachrichtigungen > E-Mails** im Admin-Dashboard gewählt sind. |
+| 90 % | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert, und eine Ausfallbenachrichtigung per Push und SMS, über die Kanäle, die unter **OneUptime-Zustand > Ausfallbenachrichtigungen** im Admin-Dashboard gewählt sind. |
 | 5 Punkte unter der Schwelle (75 %) | Wieder fehlerfrei. Wenn sich der Datenträger das nächste Mal füllt, werden Sie erneut benachrichtigt. |
 | Unter 85 % nach einer Ausfallbenachrichtigung | Eine Ausfallbenachrichtigung meldet, dass der Datenträger wieder Platz hat. |
 
@@ -32,9 +32,9 @@ Das ist auf jedem Server eingeschaltet, ob neu oder aktualisiert. Ein Server, de
 
 ## Wann er voll ist
 
-OneUptime sagt voraus, wann jeder ClickHouse-Datenträger voll ist, aus dem, was ClickHouse bereits weiß: wie viel Platz ein Tag Telemetrie auf dem Datenträger belegt, über die letzten sieben vollständigen Tage, und wie lange ein Tag davon bleibt, bevor seine Aufbewahrung ihn löscht. Ein Datenträger, der sich noch bis zu dem füllt, was seine Aufbewahrung behält, gilt deshalb nicht als bald voll: Telemetrie, die 15 Tage aufbewahrt wird, lässt den Datenträger nicht mehr wachsen, sobald ihr erster Tag gelöscht ist.
+OneUptime sagt voraus, wann jeder ClickHouse-Datenträger voll ist, aus dem, was ClickHouse bereits weiß: wie viel Platz ein Tag Telemetrie auf dem Datenträger belegt, über die letzten sieben vollständigen Tage, und wie lange ein Tag davon bleibt, bevor seine Aufbewahrung ihn löscht. Ein Datenträger, der sich noch bis zu dem füllt, was seine Aufbewahrung behält, gilt deshalb nicht als bald voll: Telemetrie, die 15 Tage aufbewahrt wird, lässt den Datenträger nicht mehr wachsen, sobald ihr erster Tag gelöscht ist. Die Vorhersage umfasst nur Telemetrie. Was sonst auf dem Datenträger wächst, bei Docker Compose etwa PostgreSQL, Images und Backups, zählt zu seinem Füllstand und damit für die E-Mails bei 80 % und 90 %.
 
-- **OneUptime-Zustand > Kapazität** und **OneUptime-Zustand > ClickHouse** zeigen die letzten 30 Tage jedes Datenträgers und sagen, wann er voll ist, etwa „Bei 40 GB pro Tag ist er um den 10. Dezember 2026 voll (noch 5 Tage)“, oder bei welchem Stand seine Aufbewahrung ihn hält, etwa „Bei der eingestellten Aufbewahrung pendelt er sich bei etwa 480 GB von 500 GB ein“.
+- **OneUptime-Zustand > Kapazität** und **OneUptime-Zustand > ClickHouse** zeigen die letzten 30 Tage jedes Datenträgers und sagen, wann er voll ist, etwa „Bei 40 GB pro Tag ist er um den … voll (noch 5 Tage)“, oder wo seine Telemetrie nicht weiter wächst, etwa „Die Telemetrie wächst nach Ablauf ihrer Aufbewahrungsdauer nicht weiter. Der Datenträger ist dann mit etwa 480 GB von 500 GB belegt, sofern nichts anderes darauf wächst“.
 - **OneUptime-Zustand > Kapazität** sagt unter **Kapazitätsplan**, ob der Datenträger Platz für das Anderthalbfache dessen hat, worauf sich seine Daten einpendeln, und welche Größe das schafft: mit dem `helm upgrade`, das sie auf Kubernetes setzt, oder als die Größe, auf die Sie den Datenträger des Servers unter Docker Compose vergrößern.
 - Ein Datenträger, der laut Prognose innerhalb von 14 Tagen voll ist, ist nahe am Grenzwert, egal wie voll er ist: Jeder Master-Admin erhält die E-Mail, die sagt, wann er voll ist, und OneUptime-Zustand zeigt einen Befund **ClickHouse-Festplatte** mit dem Tag. Innerhalb von 3 Tagen erhalten sie die zweite E-Mail, als kritisch markiert, und der Befund muss behoben werden. Die Ausfallbenachrichtigung per Push und SMS geht weiterhin bei 90 % Belegung hinaus.
 - Ein neuer Server meldet, dass es noch nicht genug Verlauf gibt: Die Prognose braucht drei Tage Telemetrie auf dem Datenträger.
@@ -72,6 +72,8 @@ Die automatische Bereinigung ist aus, solange Sie sie nicht auf der ClickHouse-S
 
 Ist sie eingeschaltet, löscht OneUptime die ältesten Telemetrie-Partitionen im ganzen Cluster endgültig, sobald ein Datenträger den Bereinigungsauslöser erreicht (90 %, sofern nicht geändert), bis jeder Datenträger wieder beim Bereinigungsziel ist (80 %, sofern nicht geändert). Gelöschte Telemetrie lässt sich nur mit einem Backup zurückholen.
 
+Jeder Lauf steht unter **OneUptime-Zustand > Zustandsprotokoll**, zusammen damit, wie viel des belegten Platzes auf dem vollsten Datenträger Telemetrie war. War das meiste etwas anderes, wie bei Docker Compose mit PostgreSQL, Images und Backups auf demselben Datenträger, erreicht die Bereinigung ihr Ziel womöglich nie: [Legen Sie die Daten von OneUptime auf einen eigenen Datenträger](/docs/installation/docker-compose#die-daten-von-oneuptime-auf-einen-eigenen-datenträger-legen), oder entfernen Sie die Images früherer Versionen mit `npm run cleanup`.
+
 ## Aus Ihrer Konfiguration setzen
 
 Ein mit Helm oder Docker Compose installierter Server kann mit diesen Einstellungen bereits gesetzt starten. Setzen Sie sie in den Werten `clickhouseCapacity` des Helm-Charts oder mit Docker Compose in `config.env`:
@@ -105,7 +107,7 @@ Jede ClickHouse-Tabelle, in der OneUptime Telemetrie speichert, ist repliziert, 
 
 | Befund | Was er bedeutet |
 | --- | --- |
-| **Von ClickHouse abgewiesene Einfügungen** | In den letzten 10 Minuten hat ClickHouse Telemetrie abgewiesen und nennt den Grund: `NOT_ENOUGH_SPACE` (ein voller Datenträger), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` oder `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (es akzeptiert das ClickHouse-Passwort von OneUptime nicht mehr). Diese Telemetrie wurde nicht gespeichert. |
+| **Von ClickHouse abgewiesene Einfügungen** | In den letzten 10 Minuten hat ClickHouse Telemetrie abgewiesen und nennt den Grund: `NOT_ENOUGH_SPACE` (ein voller Datenträger), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` oder `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (es akzeptiert das ClickHouse-Passwort von OneUptime nicht mehr). Dort steht auch, ob OneUptime diese Telemetrie aufbewahrt und speichert, sobald ClickHouse sie annimmt, oder ob sie nicht gespeichert wurde. |
 | **Schreibgeschützte ClickHouse-Tabellen** | Die Tabellen, die ClickHouse schreibgeschützt hält, mit ihren Namen. |
 | **ClickHouse Keeper** | ClickHouse kann Keeper nicht erreichen. |
 | **Verteilte Einfügungen in ClickHouse** | Telemetrie, die ClickHouse für seine Shards zurückhält und nicht weitersenden konnte, mit der Tabelle. |

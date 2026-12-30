@@ -246,13 +246,13 @@ curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
 :::
 
 > [!NOTE]
-> Apple 會在應用程式之後的某次啟動時把 MetricKit 的診斷交給應用程式：在 iOS 15 及更新版本上會立即交付，更早的版本則每天一次。因此當機或卡頓可能在發生幾分鐘或一天後才送達，並在送達時才被計數。iOS 應用程式概覽上的「過去一小時 0 次當機」還不算好消息。診斷帶有的是回報它的工作階段，而不是它所結束的工作階段。
+> Apple 會在應用程式之後的某次啟動時把 MetricKit 的診斷交給應用程式：在 iOS 15 及更新版本上會立即交付，更早的版本則每天一次。因此當機或卡頓可能在發生幾分鐘或一天後才送達。[例外狀況監測器](/docs/monitor/exceptions-monitor)會在它送達時計數，除非它發生在一天多以前，警示會說明它是何時發生的。iOS 應用程式概覽上的「過去一小時 0 次當機」還不算好消息。診斷帶有的是回報它的工作階段，而不是它所結束的工作階段。
 
 opentelemetry-swift 不會在應用程式啟動時記錄 span，因此在你的應用程式自行記錄一個之前， **應用程式啟動** 和 **冷啟動（p95）** 圖塊會一直是空的：這個 span 名為 `AppStart` ， `start.type` 設為 `cold` 、 `warm` 或 `hot` ，時間範圍從程序啟動到第一個畫面準備就緒。
 
 ### 當 KSCrash 也回報當機時
 
-opentelemetry-swift 也可以透過 KSCrash 回報當機，KSCrash 會在應用程式下次開啟時，把報告以一筆 `device.crash` 日誌記錄的形式傳送，並附上應用程式當機的時間。同時註冊了兩者的應用程式會把每次當機回報兩次：KSCrash 在下次啟動時回報，MetricKit 在下次啟動時或最多一天後回報。OneUptime 只把這樣的當機計數一次：先送達的報告就是這次出現，第二份報告作為同一次當機的證據，保存在同一個例外中它的旁邊，不計入任何圖塊、圖表或監測器。在例外的 **發生次數** 中，這次出現會顯示 **回報了兩次** 。
+opentelemetry-swift 也可以透過 KSCrash 回報當機，KSCrash 會在應用程式下次開啟時，把報告以一筆 `device.crash` 日誌記錄的形式傳送，並附上應用程式當機的時間。監測器會在當機送達時計數。同時註冊了兩者的應用程式會把每次當機回報兩次：KSCrash 在下次啟動時回報，MetricKit 在下次啟動時或最多一天後回報。OneUptime 只把這樣的當機計數一次：先送達的報告就是這次出現，第二份報告作為同一次當機的證據，保存在同一個例外中它的旁邊，不計入任何圖塊、圖表或監測器。在例外的 **發生次數** 中，這次出現會顯示 **回報了兩次** 。
 
 只有在以下條件全部成立時，兩份報告才會被視為同一次當機：
 
@@ -298,7 +298,7 @@ React Native 應用程式可以使用 `@oneuptime/react-native-replay` 錄製工
 :::details 金鑰檢查回傳 401，或金鑰被拒絕
 `401` 表示金鑰不明、已撤銷、已關閉或已過期：請建立行動裝置金鑰，並用它重新建置應用程式。
 
-Browser 金鑰能通過檢查，但行動應用程式的每次匯出都會被拒絕，回傳 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。請使用 **行動裝置** 金鑰。行動裝置金鑰透過 gRPC 傳送、從網頁傳送，或傳送 `appIdentifier` 不是其 **固定的服務名稱** 的工作階段重播時，也會以 `422` 被拒絕：請透過 OTLP/HTTP 匯出，並把金鑰的固定名稱交給重播 SDK。
+Browser 金鑰能通過檢查，但行動應用程式的每次匯出都會被拒絕，回傳 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。請使用 **行動裝置** 金鑰。行動裝置金鑰透過 gRPC 傳送或從網頁傳送時，也會以 `422` 被拒絕；傳送 `appIdentifier` 不是其 **固定的服務名稱** 的工作階段重播時，會以 `403` 被拒絕：請透過 OTLP/HTTP 匯出，並把金鑰的固定名稱交給重播 SDK。
 :::
 
 :::details 應用程式出現在服務下，而不是真實使用者監測下

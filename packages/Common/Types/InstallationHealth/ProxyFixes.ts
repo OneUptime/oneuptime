@@ -8,9 +8,9 @@ import { AddressCheckProxy } from "./AddressCheck";
  * What the address check found wrong (AddressCheck) is fixed in the proxy,
  * and each proxy has its own setting for it: Nginx's client_max_body_size,
  * ingress-nginx's proxy-body-size annotation, Traefik's buffering
- * middleware, Cloudflare's WebSockets switch. When the answers name the
- * proxy (AddressCheckUtil.getProxy), its finding says that proxy's line;
- * otherwise the one that names the usual ones (`any`).
+ * middleware, Cloudflare's WebSockets switch. When the server's check names
+ * the proxy, its finding says that proxy's line; otherwise the one that names
+ * the usual ones (`any`).
  *
  * The same words wherever the finding is said: Admin > Health > Network &
  * domains, `npm run doctor` and diagnose.sh all print the finding the
@@ -159,7 +159,7 @@ export const PROXY_FIXES: Readonly<Record<ProxyFixKind, ProxyFixWords>> = {
     ),
     byProxy: {
       [AddressCheckProxy.Nginx]: translationKey(
-        "In Nginx, add http2 on; to the server and a location /opentelemetry.proto.collector. with grpc_pass grpc://127.0.0.1:4317;, then reload Nginx.",
+        "In Nginx, change listen 443 ssl; to listen 443 ssl http2; and add a location /opentelemetry.proto.collector. with grpc_pass grpc://127.0.0.1:4317;, then reload Nginx.",
       ),
       [AddressCheckProxy.Caddy]: translationKey(
         "In Caddy, add @otlpGrpc path /opentelemetry.proto.collector.* and reverse_proxy @otlpGrpc h2c://localhost:4317 to the site, then reload Caddy.",
@@ -196,7 +196,7 @@ export const PROXY_FIXES_ON_QUICKSTART: Readonly<
     ),
     byProxy: {
       [AddressCheckProxy.Nginx]: translationKey(
-        "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Nginx, add http2 on; to the server and a location /opentelemetry.proto.collector. with grpc_pass grpc://127.0.0.1:4317;, then reload Nginx.",
+        "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Nginx, change listen 443 ssl; to listen 443 ssl http2; and add a location /opentelemetry.proto.collector. with grpc_pass grpc://127.0.0.1:4317;, then reload Nginx.",
       ),
       [AddressCheckProxy.Caddy]: translationKey(
         "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Caddy, add @otlpGrpc path /opentelemetry.proto.collector.* and reverse_proxy @otlpGrpc h2c://localhost:4317 to the site, then reload Caddy.",

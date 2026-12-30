@@ -7,8 +7,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -19,15 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -59,9 +48,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/alert-episode-owner-rule"))
-@Entity({
-  name: "AlertEpisodeOwnerRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -102,18 +88,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -134,18 +108,12 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -171,18 +139,12 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
       Permission.EditAlertEpisodeOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this alert episode owner rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -214,11 +176,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this alert episode owner rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -243,7 +200,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
       Permission.EditAlertEpisodeOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -251,11 +207,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -290,11 +241,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyOwners?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -325,24 +271,7 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only trigger for episodes with these severities. Leave empty to match any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeOwnerRuleAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeOwnerRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for episodes with these severities. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -374,24 +303,7 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Episode Labels",
     description:
-      "Only trigger for episodes that have at least one of these labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeOwnerRuleEpisodeLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeOwnerRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for episodes that have at least one of these labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeLabels?: Array<Label> = undefined;
 
@@ -421,12 +333,8 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Episode Title Pattern",
-    description: "Regex (case-insensitive) matched against the episode title.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+    description:
+      "Regex (case-insensitive) matched against the episode title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeTitlePattern?: string = undefined;
 
@@ -457,12 +365,7 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Episode Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the episode description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regex (case-insensitive) matched against the episode description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeDescriptionPattern?: string = undefined;
 
@@ -496,23 +399,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     description:
       "Users to add as owners on the alert episode when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeOwnerRuleOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -545,23 +431,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     description:
       "Teams to add as owners on the alert episode when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeOwnerRuleOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -590,17 +459,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -626,11 +484,6 @@ export default class AlertEpisodeOwnerRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

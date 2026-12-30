@@ -23,7 +23,7 @@
  * and the page's last address).
  *
  * The page carries what every frontend's index.ejs carries right after its
- * root: Common/Server/Views/Partials/EntryLoadFailure.ejs, rendered as it
+ * root: Common/Views/Partials/EntryLoadFailure.ejs, rendered as it
  * is, which says what is wrong when the entry does not load. Its head sets
  * Tailwind's config with the Dashboard's own script and its root's height
  * with the Dashboard's own rule, both read from the Dashboard's index.ejs.
@@ -53,7 +53,7 @@ const MAX_SLOW_DOCUMENTS_IN_MS = 30000;
 // The Dashboard's own font, so screenshots are drawn as the product draws them.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 /*
@@ -200,7 +200,7 @@ function reset() {
  */
 const entryLoadFailurePartial = path.join(
   repository,
-  "packages/Common/Server/Views/Partials/EntryLoadFailure.ejs",
+  "packages/Common/Views/Partials/EntryLoadFailure.ejs",
 );
 const entryLoadFailure = ejs.render(
   fs.readFileSync(entryLoadFailurePartial, "utf8"),
@@ -312,7 +312,7 @@ function readEntry(label) {
  * The page, as the Dashboard's index.ejs draws it before its bundle: the
  * theme applied before the first paint (?theme=dark, kept for the tab) - a
  * dark page's background painted before any stylesheet arrives, as
- * Common/Server/Views/Partials/Theme.ejs paints it, so a page whose app never
+ * Common/Views/Partials/Theme.ejs paints it, so a page whose app never
  * started is dark too - the language's direction, Tailwind with the
  * Dashboard's own config, its root as tall as the window (the body's margin
  * left to Tailwind's preflight), Inter and the env the bundle reads - and the

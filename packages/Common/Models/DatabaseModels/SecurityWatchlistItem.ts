@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -19,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One value on a watchlist the team keeps: a user, a host, an address or
@@ -77,9 +74,6 @@ const editableColumnAccess: {
   update: writePermissions,
 })
 @CrudApiEndpoint(new Route("/security-watchlist-item"))
-@Entity({
-  name: "SecurityWatchlistItem",
-})
 @TableMetadata({
   tableName: "SecurityWatchlistItem",
   singularName: "Watchlist Value",
@@ -88,7 +82,6 @@ const editableColumnAccess: {
   tableDescription:
     "The values on a watchlist the team keeps, each with an optional note, matched by the detection rules that read the list.",
 })
-@Index(["securityWatchlistId", "value"])
 export default class SecurityWatchlistItem extends BaseModel {
   @ColumnAccessControl({
     create: writePermissions,
@@ -102,18 +95,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Project",
     description: "Relation to the project this value belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -121,18 +102,12 @@ export default class SecurityWatchlistItem extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this value belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -148,18 +123,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Watchlist",
     description: "The watchlist this value is on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityWatchlist;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityWatchlistId" })
   public securityWatchlist?: SecurityWatchlist = undefined;
 
   @ColumnAccessControl({
@@ -174,11 +137,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Watchlist ID",
     description: "ID of the watchlist this value is on.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityWatchlistId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -191,11 +149,6 @@ export default class SecurityWatchlistItem extends BaseModel {
       "The value, at most 256 characters, matched whatever the case. * stands for any run of characters (svc-* is every service account), and an IP address list takes ranges such as 10.20.0.0/16.",
     example: "svc-backup",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public value?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -206,11 +159,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Note",
     description: "Why the value is on the list, for whoever reads it later.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public note?: string = undefined;
 
   /*
@@ -219,7 +167,6 @@ export default class SecurityWatchlistItem extends BaseModel {
    * (SecurityWatchlistExpiry). Indexed for that sweep.
    */
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
@@ -227,10 +174,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Expires At",
     description:
       "When the value leaves the list: from then on no rule, monitor, hunt or search reads it, and OneUptime removes it. Empty: it stays until someone removes it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public expiresAt?: Date = undefined;
 
@@ -246,17 +189,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     title: "Created By User",
     description: "The person who added the value.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -268,11 +200,6 @@ export default class SecurityWatchlistItem extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the value.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

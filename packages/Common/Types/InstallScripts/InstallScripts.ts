@@ -121,7 +121,7 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
     name: InstallScriptName.Cli,
     // As the Dashboard's Developer menus name its page.
     title: "CLI",
-    sourceDirectory: "packages/CLI/Install",
+    sourceDirectory: "Install/CLI",
     script: INSTALL_SCRIPT_FILE,
     files: [INSTALL_SCRIPT_FILE],
   },
@@ -264,7 +264,7 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
   {
     name: InstallScriptName.Probe,
     title: "Custom probe",
-    sourceDirectory: "packages/Probe/Install",
+    sourceDirectory: "Install/Probe",
     script: INSTALL_SCRIPT_FILE,
     files: [INSTALL_SCRIPT_FILE],
   },
@@ -284,7 +284,7 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
   {
     name: InstallScriptName.Runner,
     title: "Self-hosted runner",
-    sourceDirectory: "packages/Runner/Install",
+    sourceDirectory: "Install/Runner",
     script: INSTALL_SCRIPT_FILE,
     files: [INSTALL_SCRIPT_FILE],
   },

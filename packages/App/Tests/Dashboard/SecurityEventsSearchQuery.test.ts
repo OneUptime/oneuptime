@@ -1,13 +1,17 @@
 import { describe, expect, test } from "@jest/globals";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
 import NotOnWatchlist from "Common/Types/BaseDatabase/NotOnWatchlist";
+import NotWildcard from "Common/Types/BaseDatabase/NotWildcard";
 import OnWatchlist from "Common/Types/BaseDatabase/OnWatchlist";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -369,6 +373,27 @@ describe("field filters", () => {
     expect(compiled("severity:Critical")["severityName"]).toBe("Critical");
     expect(typeof compiled("user:alice")["principalUser"]).toBe("string");
   });
+
+  test("every filter typed on one column field applies together", () => {
+    expect(compiled("host:web-* -host:web-1")["principalHost"]).toStrictEqual([
+      new Wildcard(["web-*"]),
+      new NotEqual("web-1"),
+    ]);
+    expect(compiled("product:zhunt -product:*5")["productName"]).toStrictEqual([
+      new EqualTo("zhunt"),
+      new NotWildcard(["*5"]),
+    ]);
+    expect(compiled("user:admin -user:admin")["principalUser"]).toStrictEqual([
+      new EqualTo("admin"),
+      new NotEqual("admin"),
+    ]);
+    expect(
+      compiled("severityId:>=3 severityId:<=4")["severityId"],
+    ).toStrictEqual([new GreaterThanOrEqual(3), new LessThanOrEqual(4)]);
+    // Two exact values on the same column keep the later one.
+    expect(compiled("severity:Low severity:High")["severityName"]).toBe("High");
+    expect(compiled("severityId:3 severityId:4")["severityId"]).toBe(4);
+  });
 });
 
 describe("attribute filters", () => {
@@ -430,6 +455,37 @@ describe("attribute filters", () => {
     expect((query as Record<string, unknown>)["attributes"]).toEqual({
       "pinned.key": "pinned",
       "threat.matched": "true",
+    });
+  });
+
+  test("every filter typed on one attribute applies", () => {
+    /*
+     * The later one took the earlier one's place, so the upper half of a
+     * range was all that a search for a range filtered by.
+     */
+    expect(
+      attributesOf("@dst.port:>=1024 @dst.port:<=2048 team:a* @team:*z"),
+    ).toStrictEqual({
+      "dst.port": [new GreaterThanOrEqual(1024), new LessThanOrEqual(2048)],
+      team: [new Wildcard(["a*"]), new Wildcard(["*z"])],
+    });
+    expect(
+      attributesOf("@src.ip:10.* -@src.ip:%admin_addresses%")["src.ip"],
+    ).toStrictEqual([
+      new Wildcard(["10.*"]),
+      new NotOnWatchlist("admin_addresses"),
+    ]);
+    // Typed twice, a filter is one filter.
+    expect(attributesOf("@team:a @team:a")).toStrictEqual({ team: "a" });
+  });
+
+  test("of two exact values typed on one attribute the later one is meant", () => {
+    // No event has both: a saved hunt would find nothing from then on.
+    expect(attributesOf("@team:a @team:b")).toStrictEqual({ team: "b" });
+    expect(
+      attributesOf("@dst.port:22 @dst.port:>=20 @dst.port:(80 OR 443)"),
+    ).toStrictEqual({
+      "dst.port": [new GreaterThanOrEqual(20), new Includes(["80", "443"])],
     });
   });
 

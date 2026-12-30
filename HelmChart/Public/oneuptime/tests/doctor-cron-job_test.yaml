@@ -1,5 +1,5 @@
 # Guards templates/doctor-cron-job.yaml, the scheduled doctor (#12820): a
-# CronJob that runs files/scheduled-doctor.js, which runs the release's own
+# CronJob that runs files/scheduled-doctor.script, which runs the release's own
 # diagnose.sh --scheduled --json and posts what it found to OneUptime Health
 # with the cluster key. Its Role reads, in the release's namespace alone, and
 # never a Secret, pods/exec or pods/log. Tests/Ops/HelmScheduledDoctor.test.js
@@ -97,7 +97,7 @@ tests:
           pattern: "/runner:"
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].command
-          value: ["node", "-e"]
+          value: ["bash", "-e", "-c"]
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
           pattern: "/api/admin/health/host-checks"

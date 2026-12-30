@@ -891,6 +891,7 @@ describe("the records", () => {
 
   test.each([
     DataSecurityOccurrencesUnavailableReason.NoTelemetryAccess,
+    DataSecurityOccurrencesUnavailableReason.SessionReplayNotInPlan,
     DataSecurityOccurrencesUnavailableReason.UnreadableLocation,
     DataSecurityOccurrencesUnavailableReason.NoOwner,
   ])(

@@ -30,7 +30,6 @@ const REPO_ROOT: string = path.join(PACKAGES_ROOT, "..");
 
 const SCAN_ROOTS: Array<string> = [
   path.join(PACKAGES_ROOT, "App", "FeatureSet"),
-  path.join(PACKAGES_ROOT, "Common", "Server"),
   path.join(PACKAGES_ROOT, "Common", "Utils"),
   path.join(PACKAGES_ROOT, "Common", "UI"),
   path.join(PACKAGES_ROOT, "Common", "Types"),
@@ -90,22 +89,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "view",
     why: "a Network Device monitor's row picker offers the stored rows' names",
   },
-  "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil.ts": {
-    role: "store",
-    why: "merges this walk's tables over the stored ones",
-  },
-  "Common/Server/Utils/Monitor/NetworkInventoryUtil.ts": {
-    role: "store",
-    why: "hands the snapshot the walk gives it to the poll's verdict statement",
-  },
-  /*
-   * Since issue #7393 the snapshot rides in the poll's one compare-and-set
-   * statement with the verdict: it writes the column, and reads no row.
-   */
-  "Common/Server/Services/NetworkDeviceService.ts": {
-    role: "store",
-    why: "writes the snapshot with the poll's verdict (writePollVerdict)",
-  },
   "Common/Models/DatabaseModels/NetworkDevice.ts": {
     role: "other",
     why: "the column itself",
@@ -119,11 +102,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "other",
     why: "names the column among what agents report, which audit log entries leave out",
   },
-  "Common/Server/Infrastructure/Postgres/SchemaMigrations/1799660000000-AddSnmpTablesToNetworkDevices.ts":
-    {
-      role: "other",
-      why: "the migration that created the column",
-    },
 };
 
 function toKey(absolutePath: string): string {

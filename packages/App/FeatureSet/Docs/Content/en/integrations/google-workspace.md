@@ -1,6 +1,6 @@
 # Google Workspace
 
-Import [Google Workspace](https://workspace.google.com)'s audit logs into OneUptime's Security Events: sign-ins and what Google flagged about them, administrators' changes, apps given access to data, single sign-on, accounts' own security settings and, if you choose, files shared outside the organization or downloaded in Google Drive. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with a service account that acts as one of your administrators, and changes nothing in Google Workspace.
+Import [Google Workspace](https://workspace.google.com)'s audit logs into OneUptime's Security Events: sign-ins and what Google flagged about them, administrators' changes, apps given access to data, single sign-on, accounts' own security settings and, if you choose, files shared outside the organization or downloaded in Google Drive. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with a service account that acts as one of your administrators, and changes nothing in Google Workspace unless you let your [playbooks](/docs/telemetry/security-cases#containment) suspend users and sign them out there.
 
 :::cards
 - [Set up the connection](#set-up-the-connection): A service account, domain-wide delegation, and the connection's form.

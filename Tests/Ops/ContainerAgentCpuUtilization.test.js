@@ -199,7 +199,7 @@ describe("container agents: container.cpu.utilization is built from container.cp
         "memory_limiter",
         ...CPU_PROCESSORS,
       ]);
-      expect(metrics[metrics.length - 1]).toBe("batch");
+      expect(metrics[metrics.length - 1]).toBe("resource");
 
       for (const [name, pipeline] of Object.entries(pipelines)) {
         if (name === "metrics") {

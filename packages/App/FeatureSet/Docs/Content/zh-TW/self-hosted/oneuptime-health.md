@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse 沒有回應
 
-ClickHouse 保存日誌、指標、追蹤和監測器結果。在它沒有回應期間，這些都不會被儲存。常見的原因：它的容器或 Pod 已停止、它的磁碟已滿，或它的記憶體不足。
+ClickHouse 保存日誌、指標、追蹤和監測器結果。在它沒有回應期間，這些都不會被儲存。日誌、指標和追蹤的監測器會等待它恢復。其他所有監測器、事件和待命呼叫會繼續執行。OneUptime 在沒有它時也能啟動，並在它一回應時就開始使用。常見的原因：它的容器或 Pod 已停止、它的磁碟已滿，或它的記憶體不足。
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey 沒有回應
 
-Valkey 保存背景工作佇列和即時更新。在它沒有回應期間，背景工作和即時更新都會停止。當佇列在專屬的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Helm values 中的 `valkey.queue.enabled`），發現會顯示 **佇列 Valkey**，而遙測擷取和探測器更新也會停止。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
+Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新會停止，而且由於無法計算嘗試次數，任何人都無法登入。監測器、待命呼叫和其他背景工作會繼續執行。OneUptime 在沒有它時也能啟動，並在它一回應時就開始使用。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Valkey 正常運作時，最後一個指令會回應 `PONG`。執行 `npm start` 重新啟動它。使用你自己的 Valkey 時，請確認 `config.env` 中的 `VALKEY_HOST` 和 `VALKEY_QUEUE_HOST` 指向它，且伺服器能連線到它。
+Valkey 正常運作時，最後一個指令會回應 `PONG`。執行 `npm start` 重新啟動它。如果使用您自己的 Valkey，請檢查 `config.env` 中的 `VALKEY_HOST` 是否指向它，以及伺服器能否連線到它。
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-只有在設定 `valkey.queue.enabled` 時才會有 `my-oneuptime-valkey-queue-0` Pod。`kubectl describe pod` 中出現 `OOMKilled`：調高 `valkey.master.resources.limits.memory`（佇列 Valkey 則為 `valkey.queue.master.resources.limits.memory`），然後執行 `helm upgrade`。
+`kubectl describe pod` 中出現 `OOMKilled`：調高 `valkey.master.resources.limits.memory`，然後執行 `helm upgrade`。
 :::
 
 ## PostgreSQL 健康狀態
@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 在你的 Helm values 中調高大小，然後執行 `helm upgrade`：當 StorageClass 允許擴充磁碟區時，磁碟區會就地擴充。請在你自己的 PostgreSQL 執行的地方擴充它的磁碟，然後把 `externalPostgres.volumeSize` 設為新的大小。
+
+k3s 使用的 `local-path`、`hostPath` 或 NFS 這類儲存不會把磁碟區限制在它的大小之內：這時上面的 `df` 顯示的是磁碟區所在的磁碟，其空間比這個發現計算的更多。在你的 Helm values 中用 `extraEnv` 把這個磁碟的大小告訴 OneUptime，然後執行 `helm upgrade`；擴充磁碟時請再次設定它：
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+如果 ClickHouse 也把資料保存在這個磁碟上，**ClickHouse 磁碟** 發現會監看整個磁碟。
 :::
 
 ### PostgreSQL 複寫槽
@@ -406,7 +416,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 工作階段設定
 
-OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
+設定了 `DATABASE_LOCK_TIMEOUT_MS` 和 `DATABASE_DISABLE_JIT` 時，OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
 
 :::tabs
 @tab Docker Compose
@@ -442,7 +452,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 設定 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`，除非 PostgreSQL 的憑證由公開 CA 簽署，否則請把簽署它的 CA 放在 `DATABASE_SSL_CA` 中，然後執行 `npm start`。當憑證未通過時，OneUptime 不會連線，而應用程式的日誌會說明原因：
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 查看應用程式從你的 values 得到什麼：
@@ -454,7 +464,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 設定 `externalPostgres.ssl.verify: true`，除非 PostgreSQL 的憑證由公開 CA 簽署，否則請把簽署它的 CA 放在 `externalPostgres.ssl.ca` 中，然後執行 `helm upgrade`。當憑證未通過時，OneUptime 不會連線，而應用程式和 migrate Job 的日誌會說明原因：
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 
@@ -462,7 +472,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey 淘汰策略
 
-當 Valkey 的 `maxmemory-policy` 不是 `noeviction` 時，它會丟棄鍵值以騰出空間。背景工作佇列及其鎖定存放在 Valkey 中，因此它可能會不聲不響地丟棄一個工作或一個鎖定。
+當 Valkey 的 `maxmemory-policy` 不是 `noeviction` 時，它會丟棄鍵值以騰出空間。OneUptime 的鎖定和計數器存放在 Valkey 中，因此它可能會不聲不響地丟棄一個鎖定或一個計數器。
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +491,7 @@ chart 的 Valkey 以 `noeviction` 啟動：如果你設定了 `valkey.commonConf
 
 ### Valkey 記憶體
 
-Valkey 已接近它的 `maxmemory` 上限，或根本沒有設定上限。一旦滿了，它就會拒絕寫入：背景工作無法排入佇列，遙測資料也會被拒絕。
+Valkey 已接近它的 `maxmemory` 上限，或根本沒有設定上限。一旦滿了，它就會拒絕寫入：任何人都無法登入，遙測資料也會被拒絕。
 
 OneUptime 健康狀態會在它的發現、**健康狀態 > 容量** 和其電子郵件，以及故障通知中，以同一條規則判斷。從 `maxmemory` 的 70% 起值得查看：容量頁面會說它接近上限，並以電子郵件通知主要管理員。從 85% 起是需要修正的問題：OneUptime 在這時會拒絕遙測資料（`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`；當你把它設得更低時，從它自己的那一行起就是需要修正的問題），容量電子郵件會標示為嚴重，並發出故障通知。Valkey 回到 70% 以下後，通知會說明問題已結束。沒有 `maxmemory` 的 Valkey 也值得查看：它會一直增長，直到其伺服器的記憶體耗盡，然後被終止。
 
@@ -491,18 +501,18 @@ OneUptime 健康狀態會在它的發現、**健康狀態 > 容量** 和其電�
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-調高 `config.env` 中的 `VALKEY_MAX_MEMORY`（空白時為 `2gb`），然後執行 `npm start`。如果佇列持續增長，表示背景工作程式落後了：請參閱 [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時)。
+調高 `config.env` 中的 `VALKEY_MAX_MEMORY`（空白時為 `2gb`），然後執行 `npm start`。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-調高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或設定 `valkey.maxmemory`。若要把佇列與快取分開，請設定 `valkey.queue.enabled: true`。然後執行 `helm upgrade`。
+調高 `valkey.master.resources.limits.memory`（Valkey 的 `maxmemory` 是它的一部分），或設定 `valkey.maxmemory`。然後執行 `helm upgrade`。
 :::
 
 ### Valkey 鍵值淘汰
 
-Valkey 已丟棄鍵值以騰出空間，連帶丟棄了背景工作、速率限制計數器或鎖定。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
+Valkey 已丟棄鍵值以騰出空間，連帶丟棄了速率限制計數器、鎖定或快取資料。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
 
 Valkey 會計算它從啟動以來淘汰的鍵值數。OneUptime 健康狀態會告訴你它在最近 30 分鐘內淘汰了多少，並附上啟動以來的數量：它每隔幾分鐘就會在 Valkey 中保存一次 Valkey 計數器的讀數，並加以比較。最後一次淘汰的半小時後，該發現就會消失，故障通知也一樣，不需要重新啟動 Valkey。沒有較早的讀數時，啟動不到一小時的 Valkey 上的計數會算作最近發生；執行較久的 Valkey 上的計數則不會說明，因為 OneUptime 無法判斷它是何時發生的。
 
@@ -519,7 +529,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey 拒絕的連線
 
-Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式、背景工作程式和探測器的每條連線都算在內。
+Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式和背景工作程式的每條連線都算在內。
 
 與淘汰的鍵值一樣，OneUptime 健康狀態會告訴你它在最近 30 分鐘內拒絕了多少，而該發現會在最後一次拒絕的半小時後消失。在這段時間內達到 100 次起，就是需要修正的問題。
 
@@ -564,13 +574,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey 已重新啟動
 
-保存 OneUptime 佇列的 Valkey 在最近一天內重新啟動過：它的容器或 Pod 被重新啟動、因記憶體而被終止或被移到另一個節點，或它的伺服器重新開機。Valkey 預設不在磁碟上保存任何內容，因此它回來時是空的，而在其中等待的每項工作都會遺失：尚未傳送的通知（例如剛開啟之事件的電子郵件、簡訊和電話）、工作流程執行、等待輪到它們的重試，以及尚未處理的監測器結果和遙測資料。排程工作不會遺失：Valkey 恢復後，每台 OneUptime 伺服器都會重新新增它們。
+Valkey 在過去一天內重新啟動過：其容器或 Pod 被重新啟動、因記憶體被終止或被移到另一個節點，或者其伺服器重新開機過。預設情況下，Valkey 不會在磁碟上保存任何內容，因此恢復後是空的。佇列中的工作不會遺失，因為 OneUptime 的佇列存放在 PostgreSQL 中。Valkey 存放的快取、速率限制計數器和鎖定，OneUptime 會在運作中重新建立，所以要做的是找出它重新啟動的原因。
 
-該發現會在一天內說明 Valkey 重新啟動的時間。當 Valkey 保存了 append-only 檔案時，它會說明排入佇列的工作已保留。當 Valkey 在 OneUptime 執行時遺失了它所保存的內容，OneUptime 也會記錄哪些佇列有工作以及數量，而遺失遙測資料的發現和「停機和遺失的遙測資料」卡片會列出它們。
-
-當佇列在自己的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Kubernetes 上的 `valkey.queue.enabled`），每個 Valkey 都在自己的發現下檢查：主 Valkey 為 `valkey-restarted`，佇列 Valkey 為 `valkey-restarted-queue`。此時主 Valkey 不保存佇列中的工作，因此它重新啟動後為空時，它的發現會改為說明遺失了什麼：OneUptime 尚未確認送達的推播通知、防止兩台伺服器同時做同一項工作的鎖定、例如錯誤雙重驗證碼次數之類的計數，以及快取。OneUptime 會在運作中重新建立這些內容，因此修正方法是查明它重新啟動的原因。佇列 Valkey 只有在有自己的 append-only 檔案時才會保留它的工作，見下文。
-
-保留工作是有代價的：Valkey 會把每個變更寫入磁碟，寫入每秒同步一次的 append-only 檔案，這會佔用磁碟空間，並在慢速磁碟上增加一點延遲。在 Kubernetes 上，它的記憶體上限也會設得較低，以便為重寫檔案留出空間。
+Valkey 可以在重新啟動後保留其內容，但有代價：它把每次變更都寫入磁碟上一個每秒同步的僅附加檔案，這會占用磁碟空間，並在較慢的磁碟上增加少許延遲。在 Kubernetes 上，其記憶體上限也會設定得更低，以便為重寫該檔案留出空間。
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +586,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-若要在重新啟動後保留排入佇列的工作，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以開啟此功能，而這次重新啟動不會保留它所保存的內容。
-
-對於自有的佇列 Valkey（`VALKEY_QUEUE_HOST`），請改為在它的設定中設定 `appendonly yes`：`VALKEY_APPEND_ONLY` 只作用於 Docker Compose 執行的 Valkey。
+若要在重新啟動後保留 Valkey 的內容，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以啟用它，而這次重新啟動不會保留其內容。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-若要在重新啟動後保留排入佇列的工作，請讓佇列在一個獨立、保存在磁碟上的 Valkey 上執行（`valkey.queue.enabled: true`），或在快速的磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
-
-佇列 Valkey（`valkey.queue.enabled`）會保有 append-only 檔案，除非 `valkey.queue.master.persistence.enabled` 為 `false`：將它設為 `true`，並以同樣的方式先刪除它的 StatefulSet（`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`），然後執行 `helm upgrade`。對於自有的佇列 Valkey（`externalValkey.queue`），請在它的設定中設定 `appendonly yes`。
+若要在重新啟動後保留 Valkey 的內容，請在快速磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse 健康狀態
@@ -743,7 +743,7 @@ helm test my-oneuptime --logs
 
 ### 遙測資料被拒絕
 
-OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當佇列 Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料；當某個專案的某類遙測資料有超過 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 個批次在等待時，它會拒絕該專案的這類遙測資料。無論哪種情況，監測器都會繼續檢查。
+OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料。遙測資料等待寫入 ClickHouse 的緩衝區有自己的上限：請參閱 [遙測緩衝區快滿了](#遙測緩衝區快滿了)。無論哪種情況，監測器都會繼續檢查。
 
 :::tabs
 @tab Docker Compose
@@ -752,14 +752,35 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-對所有專案：用 `config.env` 中的 `VALKEY_MAX_MEMORY` 給 Valkey 更多記憶體，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `config.env` 中的 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`。然後執行 `npm start`。
+對所有專案：用 `config.env` 中的 `VALKEY_MAX_MEMORY` 給 Valkey 更多記憶體。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。對單一專案：在它的 **擷取預算** 頁面上設定預算。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-對所有專案：調高 `valkey.master.resources.limits.memory`（若佇列有自己的 Valkey，則為 `valkey.queue.master.resources.limits.memory`），然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
+對所有專案：調高 `valkey.master.resources.limits.memory`。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。對單一專案：在它的 **擷取預算** 頁面上設定預算。然後執行 `helm upgrade`。
+:::
+
+### 遙測緩衝區快滿了
+
+每個接收遙測資料的 OneUptime 處理程序，都會把資料保存在自己磁碟上的緩衝區中，直到 ClickHouse 將其儲存。當 ClickHouse 儲存遙測資料的速度比資料抵達的速度慢時，緩衝區就會被填滿：從 85% 起，該處理程序會拒絕每個專案的遙測資料，直到緩衝區重新降到 68% 以下；從一半起，它會拒絕佔用緩衝區一半或更多的專案的遙測資料。傳送者會被告知稍後重試。無論哪種情況，監測器都會繼續檢查。
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解決拖慢 ClickHouse 的問題：[ClickHouse 寫入背壓](#clickhouse-寫入背壓) 和 [ClickHouse 磁碟](#clickhouse-磁碟) 說明了做法。對佔用緩衝區大部分的專案：在它的 **擷取預算** 頁面上設定預算。若要讓緩衝區在 ClickHouse 追趕期間容納更多資料，請調高 `config.env` 中的 `TELEMETRY_FANIN_MAX_PENDING_BYTES`：緩衝區在磁碟上最多可增長到該值的四倍。然後執行 `npm start`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+先解決拖慢 ClickHouse 的問題：[ClickHouse 寫入背壓](#clickhouse-寫入背壓) 和 [ClickHouse 磁碟](#clickhouse-磁碟) 說明了做法。對佔用緩衝區大部分的專案：在它的 **擷取預算** 頁面上設定預算。每個 app pod 都有自己的緩衝區：若要讓它在 ClickHouse 追趕期間容納更多資料，請調高 `app.telemetryFanInMaxPendingBytes`；緩衝區在 pod 的磁碟上最多可增長到該值的四倍。然後執行 `helm upgrade`。
 :::
 
 ### 時鐘不一致
@@ -780,7 +801,7 @@ Pod 使用其節點的時鐘。把應用程式和每個資料存放區的時鐘�
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -806,40 +827,44 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 探測器無法傳送原生 ICMP ping，因此 Ping 監測器會改用備援方式或失敗。探測器需要 `NET_RAW` 功能，或包含其使用者的 `net.ipv4.ping_group_range`。
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime 的探測器 `probe-1` 和 `probe-2` 已獲得 `NET_RAW`。你自己執行的探測器：在它的 `docker run` 中加上 `--cap-add NET_RAW`，或在它的 Compose 服務中加上 `cap_add: [NET_RAW]`。
+OneUptime 的探測器 `probe-1` 和 `probe-2` 已獲得 `NET_RAW`。如果該結果提到 `no-new-privileges`，表示你的 Compose 檔案比探測器的映像檔舊：執行 `npm run update`，它會把兩者更新到同一版本。你自己執行的探測器：在它的 `docker run` 中加上 `--cap-add NET_RAW`，或在它的 Compose 服務中加上 `cap_add: [NET_RAW]`。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-chart 會給它的探測器 `NET_RAW`。丟棄它的 Pod Security 准入層級或原則會讓 ping 無法運作：請為探測器的 Pod 允許它，或在 Pod 的安全性內容中把 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`。
+chart 會給它的探測器 `NET_RAW`，並把其 Pod 的 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`，因此即使原則移除了該功能，它們也能傳送 ping。如果探測器仍然無法傳送 ping，請在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入這個 sysctl：在那裡設定的清單會取代 chart 的清單。
 :::
 
 ### 探測器合成瀏覽器
 
-探測器無法可靠地執行合成瀏覽器檢查：缺少 Chromium，或 `/dev/shm` 對它來說太小。
+探測器無法執行合成瀏覽器檢查，因為沒有 `browser-runner` 回應它。瀏覽器在探測器旁邊的第二個容器中執行。該發現會說明探測器看到了什麼；沒有其他探測器檢查的合成監測器，在它回應之前不會被檢查。
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime 的探測器映像檔內含 Chromium。給探測器至少 512 MiB 的共用記憶體：`config.env` 中的 `GLOBAL_PROBE_1_SHM_SIZE`（或 `GLOBAL_PROBE_2_SHM_SIZE`），空白時為 `512m`。然後執行 `npm start`。
+`npm start` 會在 `probe-1` 旁邊啟動 `browser-runner`：清單中沒有它時，請執行該命令。如果日誌顯示連接埠 4100 已被占用，請將 `config.env` 中的 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` 設為空閒的連接埠，然後執行 `npm start`。你自行執行的探測器或 `probe-2` 需要自己的：參見 [執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-chart 會掛載一個以記憶體為後盾、大小為 `probes.<name>.syntheticMonitorSharedMemorySizeLimit` 的 `/dev/shm`，空白時為 `512Mi`：如果檢查用完了共用記憶體，請調高它，然後執行 `helm upgrade`。請使用 OneUptime 隨附的探測器映像檔，它內含 Chromium。
+chart 會在每個探測器的 pod 中執行 `browser-runner`。如果 pod 中沒有這個容器，表示你的 Helm values 中 `probes.<name>.browserRunner.enabled` 為 `false`：請將其設為 `true`，然後執行 `helm upgrade`。你自行執行的探測器需要自己的：參見 [執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### 探測器複本健康狀態
 
@@ -870,7 +895,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 在你的 Helm values 中設定這些，然後執行 `helm upgrade`：
 
-- 合成檢查等待中：調高 `probes.<name>.syntheticMonitorMaxConcurrency`，並相應調高 `probes.<name>.resources.limits.memory`，每個約 1.5 GiB。探測器一次執行的數量以其記憶體上限能容納的為準，最多 4 個：當上限讓它執行得較少時，請調高上限。
+- 合成檢查等待中：調高 `probes.<name>.syntheticMonitorMaxConcurrency`，並相應調高 `probes.<name>.browserRunner.resources.limits.memory`，每個約 1.5 GiB。探測器一次執行的數量以其記憶體上限能容納的為準，最多 4 個：當上限讓它執行得較少時，請調高上限。
 - 裝置輪詢等待中：調高 `probes.<name>.networkDevicePollConcurrency`。
 - CPU 不足：調高 `probes.<name>.resources.requests.cpu`，如果它有 CPU 上限，也一併調高。
 :::
@@ -895,7 +920,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 在時鐘不準的節點上開啟時間同步。
@@ -1016,7 +1041,7 @@ OneUptime 的閘道會傳遞 WebSocket。在你自己的 ingress 控制器後面
 - **HTTPS。** 結束 TLS 的代理必須傳送 `X-Forwarded-Proto: https`，否則 OneUptime 會寫出 `http://` 連結，也不會在 HTTPS 上保留登入 Cookie。Nginx：`proxy_set_header X-Forwarded-Proto $scheme;`。
 - **WebSocket。** 即時更新會在 `/realtime/` 上開啟 WebSocket。沒有它時，頁面會退回長輪詢，這比較慢，而且需要每個頁面的請求都到達同一台 App 伺服器。Nginx：`proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;` 和 `proxy_set_header Connection "upgrade";`。Cloudflare：**Network** 下的 **WebSockets**。
 - **50 MB 的請求。** OneUptime 接受最大 50 MB 的請求：附件、探測器的螢幕截圖、遙測資料批次。除非另行設定，Nginx 會拒絕超過 1 MB 的請求：`client_max_body_size 50M;`。ingress-nginx：註解 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
-- **透過 gRPC 的 OTLP。** 除非匯出器會把 OTLP 透過 gRPC 傳送到這個位址，否則不需要變更。這時代理必須支援 HTTP/2，並把 `/opentelemetry.proto.collector.` 轉送到連接埠 4317，如 [透過你自己的代理](/docs/installation/docker-compose#透過你自己的代理) 所示。
+- **透過 gRPC 的 OTLP。** 除非匯出器會把 OTLP 透過 gRPC 傳送到這個位址，否則不需要變更。這時代理必須支援 HTTP/2，並依照 [透過你自己的代理](/docs/installation/docker-compose#透過你自己的代理) 所述設定。
 
 OneUptime 會從代理的回應辨別它：它的 `Server` 和 `Via` 標頭，以及它的錯誤頁面。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare，以及 AWS 和 Google Cloud 的負載平衡器各有自己的那一行；其他代理則會得到常見代理的那幾行。這項檢查會透過代理傳送約 55 MB 的資料，OneUptime 不會保留其中任何內容。伺服器自己的 `HOST`（例如 `localhost`）不會被檢查。
 
@@ -1055,6 +1080,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 把網域的 DNS 記錄指向叢集的負載平衡器，並讓 Let's Encrypt 能連到連接埠 80 和 443。使用 cert-manager 時，`kubectl describe certificate` 會說明它為何沒有更新。
 :::
+
+### 自訂網域憑證
+
+OneUptime 無法為某些專案的自訂網域更新憑證，原因在此伺服器上：連接埠 80 對網際網路關閉、此伺服器無法連到 Let's Encrypt，或其 Let's Encrypt 帳戶已達到限制。更新失敗滿一天且某個憑證剩餘時間不到三週時，此問題才會出現，因此在瀏覽器拒絕該網域之前還有時間處理。因自身原因（例如其 DNS 記錄）而失敗的網域不計入，而是會寄電子郵件給其專案擁有者。
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+在伺服器的防火牆和雲端供應商處對網際網路開放連接埠 80，並讓它連到 OneUptime：前方的代理必須轉送 `/.well-known/acme-challenge/`。讓伺服器能透過 HTTPS 連到 `acme-v02.api.letsencrypt.org`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+讓 Let's Encrypt 能連到叢集負載平衡器的連接埠 80，並讓 OneUptime 前方的代理轉送 `/.well-known/acme-challenge/`。讓 OneUptime 的 Pod 能透過 HTTPS 連到 `acme-v02.api.letsencrypt.org`。
+:::
+
+無須重新啟動任何東西：OneUptime 會自行重試，最遲在上次嘗試後六小時。**網路與網域** 會依原因統計仍無法更新的自訂網域。
 
 ### TLS 憑證驗證
 
@@ -1191,11 +1237,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 
@@ -1232,7 +1278,7 @@ microsoftTeamsApp:
 
 ### 故障通知無法送達任何人
 
-當這台伺服器的電子郵件停止運作時，OneUptime 無法以電子郵件通知主要管理員。它會以推播通知他們登入過 OneUptime 應用程式的每台裝置，或以簡訊傳送到 Admin Dashboard 中 **設定 > 通知 > 電子郵件** 上 **故障通知** 卡片所填的號碼。發現指出兩者都無法送達任何人：沒有任何主要管理員有推播能送達的裝置，也沒有填寫接收簡訊的號碼。請以主要管理員身分登入 OneUptime 應用程式，或在該卡片上填寫接收簡訊的號碼，簡訊會透過伺服器自己的簡訊設定傳送。然後在那裡選擇 **傳送測試**：它會說明每種方式的結果。請參閱 [在電子郵件或探測器停止時收到通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)。
+當這台伺服器的電子郵件停止運作時，OneUptime 無法以電子郵件通知主要管理員。它會以推播通知他們登入過 OneUptime 應用程式的每台裝置，或以簡訊傳送到 Admin Dashboard 中 **OneUptime 健康狀態** 下 **故障通知** 卡片所填的號碼。發現指出兩者都無法送達任何人：沒有任何主要管理員有推播能送達的裝置，也沒有填寫接收簡訊的號碼。請以主要管理員身分登入 OneUptime 應用程式，或在該卡片上填寫接收簡訊的號碼，簡訊會透過伺服器自己的簡訊設定傳送。然後在那裡選擇 **傳送測試**：它會說明每種方式的結果。請參閱 [在電子郵件或探測器停止時收到通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)。
 
 :::tabs
 @tab Docker Compose

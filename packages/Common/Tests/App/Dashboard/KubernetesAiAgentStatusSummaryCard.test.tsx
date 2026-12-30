@@ -15,8 +15,8 @@ import {
   screen,
 } from "@testing-library/react";
 import * as React from "react";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import KubernetesAiAgentStatusSummaryCard, {
   KUBERNETES_AI_ACCESS_STATUS_ROUTE,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAgentStatusSummaryCard";
@@ -153,18 +153,17 @@ describe("the cluster Overview's AI agent card", () => {
     expect(request["data"]).toEqual({ clusterId: CLUSTER_ID.toString() });
   });
 
-  // The route the card names is the one the server serves.
+  // The route the card names is the one the Rust server serves.
   test("names the route the server serves the status on", () => {
     expect(KUBERNETES_AI_ACCESS_STATUS_ROUTE).toBe(
       "/kubernetes-cluster/ai-access/status",
     );
     expect(
-      fs.readFileSync(
+      readRustModuleSource(
         path.resolve(
           __dirname,
-          "../../../Server/API/KubernetesClusterAiAccessAPI.ts",
+          "../../../../../rust/crates/ou-domain-core/src/network_inventory",
         ),
-        "utf8",
       ),
     ).toContain(`"${KUBERNETES_AI_ACCESS_STATUS_ROUTE}"`);
   });

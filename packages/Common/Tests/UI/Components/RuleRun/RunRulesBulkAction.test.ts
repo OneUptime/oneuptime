@@ -18,7 +18,8 @@ import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
  *
  * Selected rules run one at a time, each to completion, because two runs over
  * the same resources would race each other's "already attached" reads. A bulk
- * run has nowhere to ask about notifications, so it never notifies. One rule
+ * run has nowhere to ask about notifications, so it never notifies; nor can it
+ * offer to continue a run, so none stops before the end of the project. One rule
  * failing (switched off, say) must not stop the others, and must say why in
  * the failed list rather than as an anonymous count.
  */
@@ -125,6 +126,7 @@ describe("getRunRulesBulkAction", () => {
         ruleType: RuleRunType.MonitorOwnerRule,
         notifyOwners: false,
         headers: { tenantid: "project-1" },
+        maxPasses: Number.POSITIVE_INFINITY,
       });
     }
 

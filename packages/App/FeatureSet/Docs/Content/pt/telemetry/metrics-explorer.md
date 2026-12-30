@@ -115,13 +115,13 @@ Arraste sobre um gráfico para dar zoom em um momento, e clique duas vezes para 
 
 ## Insights de métricas
 
-A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativas**, **Serviços que enviam dados** e a média por serviço. Ela agrupa as métricas em categorias e lista os serviços que as informam.
+A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativas**, **Serviços que enviam dados** e a média por serviço. Ela agrupa as métricas em categorias e lista os serviços que as informam. Quando um intervalo de tempo contém dados demais para contar de uma vez, a aba descreve a parte mais recente e indica desde quando.
 
 ## Melhorar as métricas e adicionar as que faltam com IA
 
 A cada hora o OneUptime procura, nas métricas que seus serviços enviaram na última hora, as que registram valores demais, histogramas cujos buckets não se ajustam e serviços movimentados que não enviam métricas das suas requisições. Ele registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para corrigi-lo quando a correção está ativada. Nada é mesclado: sua equipe revisa cada pull request.
 
-O OneUptime lê com atenção as 10 métricas para as quais seus serviços enviaram mais pontos de dados na hora, cada uma com pelo menos 1.000 deles, e registra quatro tipos de constatação:
+A cada hora, o OneUptime lê a fundo até 10 das métricas para as quais seus serviços enviaram pelo menos 1.000 pontos de dados, e registra quatro tipos de constatação:
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ O OneUptime lê com atenção as 10 métricas para as quais seus serviços envia
 | **Métricas ausentes** | Um serviço enviou 1.000 spans ou mais na hora e nunca enviou uma métrica. | Adiciona como métricas a contagem de requisições, os erros e a duração das suas operações mais movimentadas. |
 | **Métricas de requisições ausentes** | Um serviço enviou 1.000 spans ou mais na hora, e também métricas, mas nunca enviou uma métrica de requisições para as requisições HTTP, chamadas RPC ou mensagens que atende, como `http.server.request.duration`. | Adiciona essas métricas de requisições, com a instrumentação do OpenTelemetry do seu framework. |
 
+Quando mais métricas têm tantos pontos de dados, as horas seguintes continuam com as que foram lidas há mais tempo, e uma métrica que ainda não foi lida vem primeiro. Métricas cujos nomes diferem apenas em um ID são lidas como uma só. **Métricas ausentes** e **Métricas de requisições ausentes** são registradas, cada uma, para até três serviços por hora, e as horas seguintes continuam com os demais.
+
 Uma constatação nunca armazena os valores de um atributo: só o nome do atributo, quantos valores ele assumiu e como eles são.
 
 ### Ativar
 
 **Métricas → IA → Configurações** contém duas chaves: **Encontrar problemas de métricas e métricas ausentes**, ativada por padrão em todos os projetos (somente leitura; não altera nenhum código), e **Melhorar as métricas e adicionar as que faltam com pull requests**, desativada até você ativá-la. Com **Habilitar IA** desativado, os problemas nas suas métricas continuam sendo encontrados, mas o OneUptime AI não faz nada com eles. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
 
-O OneUptime AI abre por conta própria no máximo 5 pull requests por dia (UTC), um por constatação, e nunca mais do que o limite de pull requests de IA abertos de um repositório.
+O OneUptime AI abre por conta própria no máximo 5 pull requests por dia (UTC), para toda a telemetria que corrige, um por constatação, e nunca mais do que o limite de pull requests de IA abertos de um repositório.
 
 ### Regras de IA
 
@@ -148,7 +150,7 @@ Sem regra, o OneUptime AI analisa imediatamente cada problema nas suas métricas
 | **Investigar** | **Imediatamente**, ou **Só se ainda for encontrado após uma espera**: um problema que desaparece durante a espera não é analisado. |
 | **Correção** | **Não corrigir**, **Perguntar antes de corrigir** ou **Corrigir sem perguntar**. Perguntar antes deixa o pull request para uma pessoa: a constatação oferece **Corrigir com IA**. |
 
-Em **Mais campos** uma regra escolhe os repositórios de código, os servidores MCP e o provedor de LLM que o OneUptime AI pode usar para ela. Se nada for escolhido, ele pode usar qualquer um, e o provedor de LLM padrão do projeto.
+Em **Mais campos** uma regra escolhe os repositórios de código, os servidores MCP e o provedor de LLM que o OneUptime AI pode usar para ela. Se nada for escolhido, ele pode usar qualquer um, e o provedor de LLM padrão do projeto. O **Contexto de IA** dela contém [notas sobre o que ela abrange](/docs/ai/ai-context#as-notas-próprias-de-uma-regra-de-ia), que o OneUptime AI lê depois das do projeto.
 
 ### Ver o que ele fez
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 
 ## O que acontece com as métricas quando chegam
 
-**Métricas → Configurações → Regras de pipeline** altera as métricas quando chegam, antes de serem armazenadas. As regras são executadas na ordem da lista, que você muda arrastando; uma regra para um serviço é executada antes das regras para todos os serviços.
+**Métricas → Configurações → Regras de pipeline** altera as métricas quando chegam, antes de serem armazenadas. As regras são executadas na ordem da lista, que você muda arrastando; uma regra para um serviço é executada antes das regras para todos os serviços. Indique um atributo tal como é enviado, mesmo um que o recurso envia, como `deployment.environment`. Com `resource.` à frente, como em `resource.deployment.environment`, refere-se apenas ao do recurso.
 
 | Tipo de regra | O que faz |
 | --- | --- |
 | Filtro (lista de permissões) | Mantém só os pontos de dados que correspondem e descarta o resto. |
 | Descartar | Descarta os pontos de dados que correspondem. |
-| Renomear Métrica | Renomeia a métrica. |
+| Renomear Métrica | Renomeia a métrica informada em **Renomear De**, e nenhuma outra. Uma regra sem esse nome renomeia o que corresponde aos seus filtros, e nada se não tiver nenhum. |
 | Renomear Atributo | Renomeia a chave de um atributo nos pontos de dados que correspondem. |
 | Adicionar atributo | Adiciona um atributo aos pontos de dados que correspondem. |
 | Remover Atributo | Remove um atributo, como um com valores demais para ser útil. |
@@ -198,7 +198,7 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 
 Uma regra age sobre cada ponto de dados, ou só sobre aqueles que correspondem aos seus filtros. Um filtro compara o nome da métrica ou um atributo com um valor ou uma expressão regular, ou pergunta com **Corresponde ao tipo de padrão** se ele contém um endereço de e-mail, um número do cartão de crédito, um número do Seguro Social, um número de telefone, um endereço IP, um código postal ou uma coordenada, encontrado como uma regra de limpeza de logs ou de traces desse **Tipo de padrão** o encontra, sob a chave do atributo: um número de telefone nacional sozinho sob `user.phone` é um deles, assim como um código ZIP dos EUA sozinho sob `address.zip`. Um atributo que contém uma lista ou um mapa é lido como o texto JSON em que está armazenado, por **Corresponde ao tipo de padrão** e por uma expressão regular, então um número de telefone enviado como número em `[{"system": "phone", "value": 2012345678}]` é um deles. A regra **Ocultar Atributo** que a [Segurança de dados](/docs/data-security/telemetry) cria para um endereço IP, um endereço de e-mail, um número de cartão, um número de telefone, um número do Seguro Social, um código postal ou uma localização precisa num atributo o usa. Uma regra Descartar, Remover Atributo ou Ocultar Atributo, que oculta dados, também aplica a sua expressão regular a um valor lido como a Segurança de dados o lê: com os escapes percentuais lidos, como um formulário escreve a query string de uma URL, com um sinal de mais para cada espaço, com os dígitos de todas as escritas lidos como dígitos ASCII, com os sinais e separadores de largura total de um número e os outros tipos de traço entre os seus dígitos lidos como caracteres ASCII, e com as letras de largura total lidas como caracteres ASCII. As outras regras a aplicam ao valor como está escrito.
 
-**Métricas → Configurações → Regras de gravação** calcula a cada minuto novas métricas a partir de outras métricas. Veja [Regras de gravação de registros](/docs/telemetry/log-recording-rules) para saber como as regras de gravação funcionam.
+**Métricas → Configurações → Regras de gravação** calcula a cada minuto novas métricas a partir de outras métricas. Veja [Regras de gravação de registros](/docs/telemetry/log-recording-rules) para saber como as regras de gravação funcionam. Uma regra lê um histograma, um histograma exponencial ou um summary pelas suas medições, como faz um gráfico da mesma métrica: **Contagem** é quantas houve, **Média** é a soma delas dividida pela quantidade, e **Mínimo** e **Máximo** são a menor e a maior delas, na medida em que os pontos de dados as informam. Uma regra criada pela API também pode gravar um percentil, `P50`, `P75`, `P90`, `P95` ou `P99`, calculado a partir dos buckets ou dos quantis de um summary.
 
 ## Solução de problemas
 

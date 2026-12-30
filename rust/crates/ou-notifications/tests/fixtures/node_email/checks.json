@@ -1,0 +1,442 @@
+{
+  "sigv4": [
+    {
+      "input": {
+        "method": "POST",
+        "host": "email.eu-west-1.amazonaws.com",
+        "path": "/v2/email/outbound-emails",
+        "query": [],
+        "headers": [
+          [
+            "Content-Type",
+            "application/json"
+          ]
+        ],
+        "body": "{}",
+        "accessKeyId": "AKIDFIXTURE",
+        "secretAccessKey": "fixture-secret",
+        "sessionToken": null,
+        "region": "eu-west-1",
+        "service": "ses"
+      },
+      "headers": [
+        [
+          "Content-Type",
+          "application/json"
+        ],
+        [
+          "X-Amz-Date",
+          "20261213T100405Z"
+        ],
+        [
+          "Authorization",
+          "AWS4-HMAC-SHA256 Credential=AKIDFIXTURE/20261213/eu-west-1/ses/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=f538f49efed598975b87e57a07b873ca302fa97da4fa729fe21da69a50d40d57"
+        ]
+      ]
+    },
+    {
+      "input": {
+        "method": "GET",
+        "host": "example.amazonaws.com",
+        "path": "/",
+        "query": [
+          [
+            "b",
+            "2"
+          ],
+          [
+            "a",
+            "1"
+          ],
+          [
+            "sp ace",
+            "x y"
+          ],
+          [
+            "st*r",
+            "(!)'"
+          ]
+        ],
+        "headers": [
+          [
+            "X-Mixed",
+            "  a   b  "
+          ],
+          [
+            "x-amz-meta",
+            "1"
+          ]
+        ],
+        "body": "",
+        "accessKeyId": "AKIDFIXTURE",
+        "secretAccessKey": "fixture-secret",
+        "sessionToken": "fixture-session",
+        "region": " US-EAST-1 ",
+        "service": " S3 "
+      },
+      "headers": [
+        [
+          "X-Mixed",
+          "  a   b  "
+        ],
+        [
+          "x-amz-meta",
+          "1"
+        ],
+        [
+          "X-Amz-Date",
+          "20261213T100405Z"
+        ],
+        [
+          "X-Amz-Security-Token",
+          "fixture-session"
+        ],
+        [
+          "Authorization",
+          "AWS4-HMAC-SHA256 Credential=AKIDFIXTURE/20261213/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date;x-amz-meta;x-amz-security-token;x-mixed, Signature=88eeaa4e2b20baaefb67f3a9e4e2073cb8b93b403f8f5b23a2c458c6947c9154"
+        ]
+      ]
+    },
+    {
+      "input": {
+        "method": "PUT",
+        "host": "bucket.s3.amazonaws.com",
+        "path": "",
+        "query": [],
+        "headers": [
+          [
+            "Host",
+            "ignored.example"
+          ],
+          [
+            "X-Amz-Date",
+            "19700101T000000Z"
+          ]
+        ],
+        "body": "data",
+        "accessKeyId": "AKIDFIXTURE",
+        "secretAccessKey": "fixture-secret",
+        "sessionToken": "",
+        "region": "eu-central-1",
+        "service": "s3"
+      },
+      "headers": [
+        [
+          "Host",
+          "ignored.example"
+        ],
+        [
+          "X-Amz-Date",
+          "20261213T100405Z"
+        ],
+        [
+          "Authorization",
+          "AWS4-HMAC-SHA256 Credential=AKIDFIXTURE/20261213/eu-central-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=0b38168bb713e5118cc9e2cd48ead96875cfacbde76f336e2524604f41b2b8bf"
+        ]
+      ]
+    },
+    {
+      "input": {
+        "method": "DELETE",
+        "host": "bucket.s3.amazonaws.com",
+        "path": "/folder/a file (1).txt/ü",
+        "query": [
+          [
+            "",
+            ""
+          ]
+        ],
+        "headers": [],
+        "body": "",
+        "accessKeyId": "AKIDFIXTURE",
+        "secretAccessKey": "fixture-secret",
+        "sessionToken": null,
+        "region": "eu-central-1",
+        "service": "s3"
+      },
+      "headers": [
+        [
+          "X-Amz-Date",
+          "20261213T100405Z"
+        ],
+        [
+          "Authorization",
+          "AWS4-HMAC-SHA256 Credential=AKIDFIXTURE/20261213/eu-central-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fc7a2792f8ab085b45141c6cde4e2130c9e9681131e4b50f27c123ea8b62faea"
+        ]
+      ]
+    }
+  ],
+  "mailgunDomains": [
+    {
+      "value": "mg.acme.test",
+      "isDomain": true
+    },
+    {
+      "value": " MG.Acme.Test ",
+      "isDomain": true
+    },
+    {
+      "value": "acme",
+      "isDomain": false
+    },
+    {
+      "value": "",
+      "isDomain": false
+    },
+    {
+      "value": "a..b",
+      "isDomain": false
+    },
+    {
+      "value": "-a.test",
+      "isDomain": false
+    },
+    {
+      "value": "a-.test",
+      "isDomain": false
+    },
+    {
+      "value": "a_b.test",
+      "isDomain": false
+    },
+    {
+      "value": "1.2.3.4",
+      "isDomain": false
+    },
+    {
+      "value": "mg.acme.123",
+      "isDomain": false
+    },
+    {
+      "value": "mg.acme.12a",
+      "isDomain": true
+    },
+    {
+      "value": "ü.test",
+      "isDomain": false
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+      "isDomain": false
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+      "isDomain": true
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+      "isDomain": false
+    },
+    {
+      "value": "x.y",
+      "isDomain": true
+    },
+    {
+      "value": "mg acme.test",
+      "isDomain": false
+    }
+  ],
+  "mailgunRegions": [
+    {
+      "value": "EU",
+      "region": "EU",
+      "baseUrl": "https://api.eu.mailgun.net"
+    },
+    {
+      "value": "eu",
+      "region": "US",
+      "baseUrl": "https://api.mailgun.net"
+    },
+    {
+      "value": "US",
+      "region": "US",
+      "baseUrl": "https://api.mailgun.net"
+    },
+    {
+      "value": "",
+      "region": "US",
+      "baseUrl": "https://api.mailgun.net"
+    },
+    {
+      "value": null,
+      "region": "US",
+      "baseUrl": "https://api.mailgun.net"
+    },
+    {
+      "value": " EU",
+      "region": "US",
+      "baseUrl": "https://api.mailgun.net"
+    }
+  ],
+  "sesHosts": [
+    {
+      "region": "eu-west-1",
+      "host": "email.eu-west-1.amazonaws.com",
+      "error": null
+    },
+    {
+      "region": " US-EAST-1 ",
+      "host": "email.us-east-1.amazonaws.com",
+      "error": null
+    },
+    {
+      "region": "cn-north-1",
+      "host": "email.cn-north-1.amazonaws.com.cn",
+      "error": null
+    },
+    {
+      "region": "us-gov-west-1",
+      "host": "email.us-gov-west-1.amazonaws.com",
+      "error": null
+    },
+    {
+      "region": "mars",
+      "host": null,
+      "error": "\"mars\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    },
+    {
+      "region": "eu-west-100",
+      "host": null,
+      "error": "\"eu-west-100\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    },
+    {
+      "region": "eu-west",
+      "host": null,
+      "error": "\"eu-west\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    },
+    {
+      "region": "a-b-c-d-1",
+      "host": null,
+      "error": "\"a-b-c-d-1\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    },
+    {
+      "region": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "host": null,
+      "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    }
+  ],
+  "needs": [
+    {
+      "provider": "amazon_ses",
+      "settings": {
+        "accessKeyId": "",
+        "secretAccessKey": "s",
+        "region": "eu-west-1"
+      },
+      "error": "Amazon SES needs an Access Key ID, a Secret Access Key and a Region."
+    },
+    {
+      "provider": "amazon_ses",
+      "settings": {
+        "accessKeyId": "k",
+        "secretAccessKey": "  ",
+        "region": "eu-west-1"
+      },
+      "error": "Amazon SES needs an Access Key ID, a Secret Access Key and a Region."
+    },
+    {
+      "provider": "amazon_ses",
+      "settings": {
+        "accessKeyId": "k",
+        "secretAccessKey": "s",
+        "region": ""
+      },
+      "error": "Amazon SES needs an Access Key ID, a Secret Access Key and a Region."
+    },
+    {
+      "provider": "amazon_ses",
+      "settings": {
+        "accessKeyId": "k",
+        "secretAccessKey": "s",
+        "region": "mars"
+      },
+      "error": "\"mars\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+    },
+    {
+      "provider": "mailgun",
+      "settings": {
+        "apiKey": "",
+        "domain": "mg.acme.test"
+      },
+      "error": "Mailgun needs an API Key and a sending Domain."
+    },
+    {
+      "provider": "mailgun",
+      "settings": {
+        "apiKey": "k",
+        "domain": "  "
+      },
+      "error": "Mailgun needs an API Key and a sending Domain."
+    },
+    {
+      "provider": "mailgun",
+      "settings": {
+        "apiKey": "k",
+        "domain": "Not A Domain"
+      },
+      "error": "\"not a domain\" is not a domain. Set the Mailgun Domain to the sending domain as Mailgun lists it, such as mg.example.com."
+    },
+    {
+      "provider": "mailgun",
+      "settings": {
+        "apiKey": "k",
+        "domain": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "error": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" is not a domain. Set the Mailgun Domain to the sending domain as Mailgun lists it, such as mg.example.com."
+    },
+    {
+      "provider": "postmark",
+      "settings": {
+        "apiKey": " "
+      },
+      "error": "Postmark needs a Server API Token."
+    },
+    {
+      "provider": "resend",
+      "settings": {
+        "apiKey": ""
+      },
+      "error": "Resend needs an API Key."
+    },
+    {
+      "provider": "sendgrid",
+      "settings": {
+        "apiKey": ""
+      },
+      "error": "SendGrid needs an API Key."
+    },
+    {
+      "provider": "microsoft_graph",
+      "settings": {
+        "clientId": "",
+        "clientSecret": "s",
+        "tokenUrl": "https://login.example/token",
+        "scope": "https://graph.microsoft.com/.default",
+        "fromEmail": "notifications@oneuptime.test"
+      },
+      "error": "Microsoft Graph transport requires OAuth credentials (Client ID, Client Secret, Token URL, and Scope). Typical scope: https://graph.microsoft.com/.default"
+    },
+    {
+      "provider": "microsoft_graph",
+      "settings": {
+        "clientId": "c",
+        "clientSecret": "s",
+        "tokenUrl": "https://login.example/token",
+        "scope": "",
+        "fromEmail": "notifications@oneuptime.test"
+      },
+      "error": "Microsoft Graph transport requires OAuth credentials (Client ID, Client Secret, Token URL, and Scope). Typical scope: https://graph.microsoft.com/.default"
+    },
+    {
+      "provider": "microsoft_graph",
+      "settings": {
+        "clientId": "c",
+        "clientSecret": "s",
+        "tokenUrl": "https://login.example/token",
+        "scope": "https://graph.microsoft.com/.default",
+        "fromEmail": ""
+      },
+      "error": "Microsoft Graph transport requires a From Email — Graph sends as POST /users/{fromEmail}/sendMail and the address must be a licensed mailbox in your tenant."
+    }
+  ]
+}

@@ -277,6 +277,51 @@ describe("Diagnostic Logs' lines of every process", () => {
     });
   });
 
+  test("a server without Valkey says whose lines they are, not that something failed", async () => {
+    mockApiGet.mockResolvedValue(
+      everyLog({
+        source: "this-process",
+        unavailableReason: null,
+        answeredBy: { role: "app", replica: "oneuptime-app" },
+      }),
+    );
+
+    renderLogs();
+    fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("fleet-log-without-valkey")).toHaveTextContent(
+        "This OneUptime runs without Valkey, so these are the warnings and errors oneuptime-app logged since it started, and those its global probes sent it.",
+      );
+    });
+    expect(
+      screen.queryByTestId("fleet-log-this-process-only"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("the Valkey tab says that the server runs without one, and only of one that does not answer that it is not reachable", async () => {
+    const valkeyTab: (redis: JSONObject) => Promise<void> = async (
+      redis: JSONObject,
+    ): Promise<void> => {
+      const logs: { data: JSONObject } = everyLog();
+      mockApiGet.mockResolvedValue(answer({ ...logs.data, redis }));
+      renderLogs();
+      fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Valkey" }));
+    };
+
+    await valkeyTab({ connected: false, configured: false });
+    expect(
+      await screen.findByText("This OneUptime runs without Valkey."),
+    ).toBeInTheDocument();
+
+    cleanup();
+    await valkeyTab({ connected: false });
+    expect(
+      await screen.findByText("Valkey is not reachable from this instance."),
+    ).toBeInTheDocument();
+  });
+
   test("no line matching says so", async () => {
     mockApiGet.mockResolvedValue(everyLog({ count: 0, entries: [] }));
 

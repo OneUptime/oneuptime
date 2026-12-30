@@ -91,10 +91,10 @@
 <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
 <!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
 <meta name="oneuptime-docs-diagram-not-drawn" content="<%= t('ui.diagramNotDrawn') %>">
-<%- include('../../../../../Common/Server/Views/Partials/InterFontPreload') -%>
+<%- include('../../../../../Common/Views/Partials/InterFontPreload') -%>
 <link rel="preload" href="<%= docsStatic('/fonts/JetBrainsMono-Regular.woff2') %>" as="font" type="font/woff2" crossorigin>
 <style>
-  <%- include('../../../../../Common/Server/Views/Partials/InterFontFaces') -%>
+  <%- include('../../../../../Common/Views/Partials/InterFontFaces') -%>
   <%#
     Persian's letters, which Inter does not have, in the Vazirmatn the rest of
     the product draws them in: the same face from the same address
@@ -106,7 +106,7 @@
     would download it for that one word (Tests/FeatureSet/Docs/PersianDocsFont.test.ts).
   -%>
   <% if (typeof dir !== 'undefined' && dir === 'rtl') { -%>
-  <%- include('../../../../../Common/Server/Views/Partials/ArabicScriptFontFace') -%>
+  <%- include('../../../../../Common/Views/Partials/ArabicScriptFontFace') -%>
   <% } -%>
   @font-face {
     font-family: 'JetBrains Mono';
@@ -238,7 +238,7 @@ var metaDescription = typeof pageDescription !== 'undefined' && pageDescription 
     tag but Google's waiting for consent, and the answer given on the
     marketing site's banner is the answer here.
 -%>
-<%- include('../../../../../Common/Server/Views/Partials/AnalyticsConsent', {
+<%- include('../../../../../Common/Views/Partials/AnalyticsConsent', {
     enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
 }) -%>
 <% if (builtTailwindStylesheet) { -%>

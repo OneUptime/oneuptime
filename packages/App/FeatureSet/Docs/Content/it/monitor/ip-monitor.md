@@ -33,7 +33,7 @@ Quale usare:
 | [Ping](/docs/monitor/ping-monitor) | Un nome host o un indirizzo IP | Conoscete l'host per nome; il nome viene risolto a ogni controllo, quindi il monitor segue i cambiamenti DNS. |
 
 > [!NOTE]
-> Alcuni provider di hosting bloccano ICMP sulle macchine su cui gira una sonda. Una sonda che non può inviare ping del tutto controlla invece la porta TCP `80` dell'indirizzo, così il monitor dice comunque se è raggiungibile. In quel caso perdita di pacchetti e jitter non vengono misurati.
+> Alcuni provider di hosting bloccano ICMP sulle macchine su cui gira una sonda. Una sonda che non può inviare ping del tutto si connette invece alla porta TCP `80` dell'indirizzo. Un indirizzo che accetta o rifiuta la connessione è online, e uno che lì smette di rispondere è offline. In quel caso perdita di pacchetti e jitter non vengono misurati.
 
 Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il vostro indirizzo come offline.
 
@@ -90,7 +90,7 @@ I criteri decidono quando l'indirizzo conta come online, degradato o offline, e 
 | **Tempo di risposta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Il tempo medio di andata e ritorno delle risposte. |
 | **Perdita di pacchetti (in %)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La quota delle cinque richieste di eco rimaste senza risposta. |
 | **Jitter (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La deviazione standard dei tempi di andata e ritorno tra i pacchetti inviati in un controllo. |
-| **Timeout della richiesta** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. |
+| **Timeout della richiesta** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. Vale anche per un host segnalato come irraggiungibile, ma non per un ping che la sonda non ha potuto inviare. |
 
 Con due o più filtri, **Condizione di corrispondenza** decide se devono corrispondere **Tutti** o basta **Qualsiasi** filtro. Le **Azioni** di un criterio decidono cosa fa: cambiare lo stato del monitor, creare un avviso, dichiarare un incidente, o più di queste cose.
 
@@ -102,6 +102,8 @@ Un nuovo monitor IP parte con due criteri:
 - **Online** — l'indirizzo risponde. Il monitor viene segnato **Operativo**.
 
 I criteri vengono controllati dall'alto verso il basso, e il primo che corrisponde decide cosa succede. Quando nessuno corrisponde, il monitor mostra il suo stato predefinito: **Operativo**, a meno che non ne scegliate un altro sotto **Altri campi**, sotto i criteri.
+
+Un indirizzo che non risponde a nessuna delle richieste di eco ha una perdita di pacchetti del 100%, quindi gli corrisponde anche un criterio su **Perdita di pacchetti (in %)**. Mettetelo sotto il criterio su **Online**, così l'indirizzo viene segnato offline e non solo degradato. Se sta sopra, OneUptime controlla comunque per primo il criterio su **Online** quando non torna alcuna risposta.
 
 ### Valutare su un periodo di tempo
 
@@ -144,12 +146,18 @@ Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che con
 L'indirizzo, o un firewall davanti a esso, non risponde alle richieste di eco ICMP della sonda. Consentite le richieste di eco ICMP dalle sonde, oppure sorvegliate invece un servizio su quell'indirizzo con un [monitor porta](/docs/monitor/port-monitor). **Percorso di rete al momento dell'errore**, sul controllo fallito, mostra fin dove è arrivato il percorso.
 :::
 
+:::details Nessuna sonda può controllare questo monitor
+Nessuna delle sue sonde può inviare ping, e l'indirizzo non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#che-cosa-serve-a-una-sonda-per-il-ping).
+:::
+
 :::details Un indirizzo IPv6 fallisce sempre
 La sonda che ha eseguito il controllo non ha connettività IPv6; l'errore lo dice. Eseguite il monitor su una sonda con IPv6: vedete [Sonde personalizzate](/docs/probe/custom-probe).
 :::
 
 :::details Perdita di pacchetti e jitter sono vuoti
-La sonda che ha eseguito il controllo non può inviare ping, quindi ha controllato invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
+Se è vuoto solo il jitter, l'indirizzo non ha risposto a nessuna delle richieste di eco: la perdita di pacchetti è del 100%, e senza risposte non c'è jitter.
+
+Se sono vuoti entrambi, la sonda non ha inviato ping. Una sonda che non può inviare ping controlla invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
 :::
 
 ## Passaggi successivi

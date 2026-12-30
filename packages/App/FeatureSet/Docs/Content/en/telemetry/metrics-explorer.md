@@ -115,13 +115,13 @@ Drag across a chart to zoom into a moment, and double-click to zoom back out: se
 
 ## Metrics Insights
 
-The **Insights** tab counts the metrics in a time range: **Active metrics**, **Reporting services** and the average per service. It groups the metrics into categories, and lists the services that report them.
+The **Insights** tab counts the metrics in a time range: **Active metrics**, **Reporting services** and the average per service. It groups the metrics into categories, and lists the services that report them. When a time range holds too much to count at once, the tab describes its newest part, and says since when.
 
 ## Improve metrics and add missing ones with AI
 
 Every hour OneUptime looks through the metrics your services sent in the last hour for ones that record too many values, histograms whose buckets do not fit, and busy services that send no metrics for their requests. It files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
-OneUptime reads closely the 10 metrics your services sent the most data points for in the hour, each with at least 1,000 of them, and files four kinds of finding:
+Each hour OneUptime reads closely up to 10 of the metrics your services sent at least 1,000 data points for, and files four kinds of finding:
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime reads closely the 10 metrics your services sent the most data points f
 | **Missing Metrics** | A service sent 1,000 or more spans in the hour and has never sent a metric. | Adds the request count, errors and duration of its busiest operations as metrics. |
 | **Missing Request Metrics** | A service sent 1,000 or more spans in the hour, and metrics, but has never sent a request metric for the HTTP requests, RPC calls or messages it handles, such as `http.server.request.duration`. | Adds those request metrics, with the OpenTelemetry instrumentation of its framework. |
 
+When more metrics have that many data points, the next hours go on with the ones read longest ago, and a metric that was not read yet comes first. Metrics whose names differ only in an ID are read as one. **Missing Metrics** and **Missing Request Metrics** are each filed for up to three services an hour, and the next hours go on with the others.
+
 A finding never stores an attribute's values: only the attribute's name, how many values it took and what they look like.
 
 ### Turn it on
 
 **Metrics → AI → Settings** holds two switches: **Find metric problems and missing metrics**, on by default for every project (read-only; changes no code), and **Improve metrics and add missing ones with pull requests**, off until you turn it on. With **Enable AI** off, problems in your metrics are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
@@ -148,7 +150,7 @@ With no rule, OneUptime AI looks into every problem it finds in your metrics rig
 | **Investigate** | **Right away**, or **Only if still found after a wait**: a problem that goes away during the wait is not looked into. |
 | **Fix** | **Don't fix**, **Ask before fixing** or **Fix without asking**. Asking first leaves the pull request to a person: the finding offers **Fix with AI**. |
 
-Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider.
+Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider. Its **AI context** holds [notes about what it matches](/docs/ai/ai-context#an-ai-rules-own-notes), which OneUptime AI reads after the project's.
 
 ### See what it did
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 
 ## What happens to metrics as they arrive
 
-**Metrics → Settings → Pipeline Rules** changes metrics as they arrive, before they are stored. Rules run in the order of the list, which you change by dragging; a rule for one service runs before the rules for every service.
+**Metrics → Settings → Pipeline Rules** changes metrics as they arrive, before they are stored. Rules run in the order of the list, which you change by dragging; a rule for one service runs before the rules for every service. Name an attribute as it is sent, also one that the resource sends, such as `deployment.environment`. With `resource.` in front, as in `resource.deployment.environment`, only the resource's is meant.
 
 | Rule type | What it does |
 | --- | --- |
 | Filter (allowlist) | Keeps only the data points that match, and drops the rest. |
 | Drop | Drops the data points that match. |
-| Rename Metric | Renames the metric. |
+| Rename Metric | Renames the metric entered under **Rename From** and no other. A rule without that name renames what its filters match, and nothing if it has none. |
 | Rename Attribute | Renames an attribute's key on matching data points. |
 | Add Attribute | Adds an attribute to matching data points. |
 | Remove Attribute | Removes an attribute, such as one with too many values to be useful. |
@@ -198,7 +198,7 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 
 A rule acts on every data point, or only on those its filters match. A filter compares the metric's name or one attribute with a value or a regular expression, or asks with **Matches Pattern Type** whether it holds an email address, a credit card number, a Social Security number, a phone number, an IP address, a postal code or a coordinate, found as a log or trace scrub rule of that **Pattern Type** finds one, under the attribute's key: a national phone number alone under `user.phone` is one, and so is a US ZIP code alone under `address.zip`. An attribute that holds a list or a map is read as the JSON text it is stored as, by **Matches Pattern Type** and by a regular expression, so a phone number sent as a number in `[{"system": "phone", "value": 2012345678}]` is one. The **Redact Attribute** rule [Data Security](/docs/data-security/telemetry) makes for an IP address, an email address, a card number, a phone number, a Social Security number, a postal code or a precise location in an attribute uses it. A Drop, Remove Attribute or Redact Attribute rule, which hides data, also matches its regular expression in a value read as Data Security reads it: with its percent-escapes read, as a form writes a URL's query string, with a plus sign for each space, with every script's digits read as ASCII digits, with a number's fullwidth signs and separators and the other dashes between its digits read as ASCII ones, and with fullwidth letters read as ASCII ones. The other rules match the value as it is written.
 
-**Metrics → Settings → Recording Rules** works out new metrics from other metrics, every minute. See [Log Recording Rules](/docs/telemetry/log-recording-rules) for how recording rules work.
+**Metrics → Settings → Recording Rules** works out new metrics from other metrics, every minute. See [Log Recording Rules](/docs/telemetry/log-recording-rules) for how recording rules work. A rule reads a histogram, an exponential histogram or a summary by its measurements, as a chart of the same metric does: **Count** is how many there were, **Average** is their sum divided by their count, and **Minimum** and **Maximum** are the smallest and the largest of them, as far as the data points say them. A rule created through the API can also record a percentile, `P50`, `P75`, `P90`, `P95` or `P99`, which is worked out from the buckets, or from the quantiles of a summary.
 
 ## Troubleshooting
 

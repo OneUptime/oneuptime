@@ -71,7 +71,7 @@ Select rules in the table, open the bulk actions menu and choose **Run Now**. Th
 - **The rule is applied the same way as on creation**, including labels and owners inherited from an incident's monitors, hosts and services. Where the resource has an activity feed, the feed records which rule changed it.
 - **Disabled rules do not run.** Enable the rule first.
 - **Status page monitor rules** add the monitors they match and remove the monitors they added earlier that no longer match. Monitors added to the page by hand are never touched.
-- **A single run covers up to 100,000 resources.** On a larger project the run stops and says so; run the rule again to continue.
+- **A single run covers up to 100,000 resources.** On a larger project the run stops there and says so: select **Continue** in the dialog to go on with the rest. Rules run from the bulk actions menu go through the whole project.
 
 ## Next steps
 

@@ -1,0 +1,886 @@
+{
+  "className": "NetworkTrafficUsage",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/NetworkTrafficUsage.ts",
+  "tableName": "NetworkTrafficUsageV1",
+  "singularName": "Network Traffic Usage",
+  "pluralName": "Network Traffic Usage",
+  "tableEngine": "MergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMMDD(windowStartAt)",
+  "primaryKeys": [
+    "projectId",
+    "kind",
+    "windowStartAt"
+  ],
+  "sortKeys": [
+    "projectId",
+    "kind",
+    "windowStartAt"
+  ],
+  "shardingKey": "cityHash64(projectId, connectionId, windowStartAt)",
+  "defaultSortColumn": "windowStartAt",
+  "ttlExpression": "toStartOfDay(toDateTime(windowStartAt) + INTERVAL 31 DAY) + INTERVAL 1 DAY DELETE",
+  "tableSettings": null,
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadNetworkDevice",
+      "NetworkAdmin",
+      "NetworkMember",
+      "NetworkViewer"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "networkDeviceId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Network Device ID",
+      "description": "ID of the NetworkDevice the traffic belongs to - the appliance, matched by serial number or MAC address when the row was written - or the project's ID when it is no device in OneUptime"
+    },
+    {
+      "key": "connectionId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Connection ID",
+      "description": "ID of the NetworkControllerConnection whose read wrote this row"
+    },
+    {
+      "key": "kind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Kind",
+      "description": "What the row totals: 'uplink' (one uplink of one appliance), 'application' (one application and destination of one network), 'client' (one client of one network) or 'uplinkHealth' (the loss and latency of one uplink of one appliance)"
+    },
+    {
+      "key": "controllerNetworkId",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Controller Network ID",
+      "description": "The controller's ID of the network the traffic is of (a Meraki network ID)"
+    },
+    {
+      "key": "controllerNetworkName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Controller Network Name",
+      "description": "The network's name in the controller when it was read"
+    },
+    {
+      "key": "deviceSerial",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Device Serial",
+      "description": "Uplink and uplink health rows: the appliance's serial number. Empty on other rows"
+    },
+    {
+      "key": "deviceName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Device Name",
+      "description": "Uplink and uplink health rows: the appliance's name in the controller. Empty on other rows"
+    },
+    {
+      "key": "interfaceName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Interface Name",
+      "description": "Uplink and uplink health rows: the uplink (wan1, wan2, wan3, cellular). Empty on other rows"
+    },
+    {
+      "key": "application",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Application",
+      "description": "Application rows: the application as the controller names it (Microsoft Teams, YouTube). Empty for the row that sums the rest of a busy window"
+    },
+    {
+      "key": "destination",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Destination",
+      "description": "Application rows: the host or address the traffic went to, as the controller names it"
+    },
+    {
+      "key": "protocol",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Protocol",
+      "description": "Application rows: TCP, UDP, ICMP or another protocol"
+    },
+    {
+      "key": "port",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Port",
+      "description": "Application rows: the destination port, 0 for none"
+    },
+    {
+      "key": "clientKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Client Key",
+      "description": "Client rows: the controller's ID of the client. Empty for the row that sums the rest of a busy window"
+    },
+    {
+      "key": "clientName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Client Name",
+      "description": "Client rows: the client's description in the controller, else its hostname"
+    },
+    {
+      "key": "clientIp",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Client IP",
+      "description": "Client rows: the client's IP address"
+    },
+    {
+      "key": "clientMac",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Client MAC",
+      "description": "Client rows: the client's MAC address"
+    },
+    {
+      "key": "clientManufacturer",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Client Manufacturer",
+      "description": "Client rows: who made the client, as the controller says"
+    },
+    {
+      "key": "sentOctets",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Sent Octets",
+      "description": "Bytes sent in the window: by the appliance on the uplink (upload), by the network's clients to the application, by the client"
+    },
+    {
+      "key": "receivedOctets",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Received Octets",
+      "description": "Bytes received in the window: by the appliance on the uplink (download), by the network's clients from the application, by the client"
+    },
+    {
+      "key": "flows",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Flows",
+      "description": "Application rows: the flows the controller counted. 0 on other rows"
+    },
+    {
+      "key": "clients",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Clients",
+      "description": "Application rows: how many clients used the application. 0 on other rows"
+    },
+    {
+      "key": "lossPercent",
+      "columnType": "Decimal",
+      "clickhouseType": "Nullable(Float64)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Loss Percent",
+      "description": "Uplink health rows: the average packet loss the controller measured over the window, 0 to 100. Empty on other rows"
+    },
+    {
+      "key": "latencyMs",
+      "columnType": "Decimal",
+      "clickhouseType": "Nullable(Float64)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Latency",
+      "description": "Uplink health rows: the average latency the controller measured over the window, in milliseconds. Empty on other rows"
+    },
+    {
+      "key": "windowStartAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Window Start",
+      "description": "Start of the window the row totals"
+    },
+    {
+      "key": "windowEndAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Window End",
+      "description": "End of the window the row totals (exclusive)"
+    },
+    {
+      "key": "ingestedAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Ingested At",
+      "description": "When the read that wrote this row ran"
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

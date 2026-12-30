@@ -77,9 +77,11 @@ Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har fyra sid
 3. Klicka på **Uppdatera lösenord**.
 :::
 
-Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återställningslänk eller inloggningslänk som redan skickats slutar fungera.
+Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återställningslänk eller inloggningslänk som redan skickats slutar fungera. Det avbryter också en ändring av din adress vars länk ännu inte har öppnats: var ändringen din, gör den igen.
 
 Alla sidor som anger ett lösenord kräver samma sak: registreringen, återställningslänken från **Glömt lösenord?**, den här sidan och en serveradministratörs **Ange lösenord**. Ett lösenord som du angav före den här regeln fortsätter att fungera tills du ändrar det.
+
+Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt.
 
 ### Lägg till en passnyckel
 
@@ -159,7 +161,7 @@ Vissa ändringar ber dig först bekräfta att det är du, även om du är inlogg
 - stänger av tvåfaktorsautentisering;
 - tar bort ditt konto.
 
-Dialogrutan **Bekräfta att det är du** ber om ditt lösenord och, medan tvåfaktorsautentisering är aktiverad, om ditt andra steg: en kod från din autentiseringsapp, din säkerhetsnyckel eller en av dina reservkoder. Med en passnyckel klickar du i stället på **Använd en passnyckel**. Om du bara loggar in med enkel inloggning, Google eller Microsoft klickar du på **Logga in igen**: OneUptime får din identitetsleverantör att be dig logga in igen och tar sedan tillbaka dig till sidan. Därefter genomförs ändringen. Om du bara loggar in med Vercel, som inte kan bekräfta att det är du, väljer du i stället **Logga in på ett annat sätt** och loggar in med en länk som skickas till din e-post.
+Dialogrutan **Bekräfta att det är du** ber om ditt lösenord och, medan tvåfaktorsautentisering är aktiverad, om ditt andra steg: en kod från din autentiseringsapp, din säkerhetsnyckel eller en av dina reservkoder. Varje kod från en autentiseringsapp fungerar bara en gång: har du just loggat in med en kod, vänta på nästa. Med en passnyckel klickar du i stället på **Använd en passnyckel**. Om du bara loggar in med enkel inloggning, Google eller Microsoft klickar du på **Logga in igen**: OneUptime får din identitetsleverantör att be dig logga in igen och tar sedan tillbaka dig till sidan. Därefter genomförs ändringen. Om du bara loggar in med Vercel, som inte kan bekräfta att det är du, väljer du i stället **Logga in på ett annat sätt** och loggar in med en länk som skickas till din e-post.
 
 När du har bekräftat blir du inte tillfrågad igen på 10 minuter i den webbläsaren. Fem felaktiga försök loggar ut den webbläsaren, men låser aldrig ditt konto: logga in igen och försök en gång till. OneUptime skickar ett e-postmeddelande till dig när det händer, och varje gång en reservkod bekräftar att det är du.
 
@@ -229,8 +231,12 @@ Din adress ändras först när du öppnar länken som OneUptime skickade till de
 OneUptime mejlar adressen som ditt konto hade varje gång adressen ändras: när du öppnar länken som skickades till en ny adress, när en serveradministratör ändrar den eller när din organisations identitetsleverantör ändrar den. Om du gjorde ändringen själv behöver du inte göra något. Om inte har någon som kunde logga in på ditt konto flyttat det till en egen adress: kontakta från din gamla adress din serveradministratör eller, på OneUptime Cloud, support@oneuptime.com, som kan flytta tillbaka det. Mejlet visar bara en del av den nya adressen och har ingen länk för att ångra ändringen: en sådan länk skulle fungera för alla som läser din gamla inkorg.
 :::
 
+:::details Jag fick ett mejl om en ny inloggning
+När någon loggar in med enbart ditt lösenord, från en enhet eller ett land som ditt konto inte har använts från på sistone, mejlar OneUptime dig när det var, varifrån och på vilken enhet. Om det var du själv, på en ny telefon eller på resa, behöver du inte göra något. Om inte känner någon annan till ditt lösenord: återställ det med knappen i mejlet, vilket loggar ut alla enheter från ditt konto. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till ett andra steg, så att enbart ditt lösenord inte längre öppnar ditt konto. En inloggning som krävde mer än ditt lösenord, till exempel ett andra steg, en passnyckel, en länk via mejl eller enkel inloggning, skickar inget sådant mejl.
+:::
+
 :::details Jag har tappat bort min autentiseringsapp
-I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto.
+I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto. Är du den enda, se [Släpp in en huvudadministratör igen](/docs/self-hosted/hardening#släpp-in-en-huvudadministratör-igen).
 :::
 
 :::details Inloggningen ber mig vänta innan jag provar en annan kod

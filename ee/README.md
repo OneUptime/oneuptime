@@ -34,94 +34,56 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 
 | Path | What it is |
 | --- | --- |
-| `Server/Index.ts` | The enterprise server module (the default export), assembled from one module per area, in order: License, Identity, TeamCompliance, AuditLog, LicenseServer, AdminHealth, Workers, WhiteLabel, Marketplace, AuditLogExport, Backup, CustomNotificationChannels, SessionLength, HelpAndSupport, Billing, CloudMarketplace. It implements `EnterpriseServerModule` from `packages/Common/Server/Enterprise/EnterpriseServerModule.ts`. |
-| `Server/Identity/` | SCIM provisioning for projects and status pages. Route paths are byte-identical to the Community Edition paths they replaced, because customer identity providers have them configured. Every route starts with a license gate (`Middleware/LicensedFeatureGate.ts`, SCIM only), so it refuses while SCIM is not active. Single sign-on (SAML, OIDC, global SSO and "Require SSO to sign in") is not here: it is core, Apache-2.0, in `packages/App/FeatureSet/Identity`, and served in every edition. |
-| `Server/TeamCompliance/` | Team compliance settings and the compliance status route. |
-| `Server/AuditLog/` | The audit-log recorder behind `EnterpriseEdition.getAuditLogRecorder()`: the changes core reports, and people's sessions (sign-ins, sign-outs, timeouts and revocations, filed in every project of the person's; `AuditLogSessionEntries.ts` says what each entry holds). Its one job, `Jobs/EndSessionsThatRanOut.ts` (every five minutes), ends the sessions that ran out so their timeouts are recorded within minutes. |
-| `Server/AuditLogExport/` | Audit log export: the exporter (`AuditLogExporter.ts`), run every minute by `Jobs/ExportAuditLogs.ts`, which sends every enabled export (a project's, or the whole instance's) the entries recorded since its cursor; the six destinations in `Destinations/` (Amazon S3 and S3-compatible storage, Google Cloud Storage, Azure Blob Storage, a webhook, syslog); the NDJSON files the file destinations write (`AuditLogExportFiles.ts`); and the routes that test a destination before it is saved (`API/`). The `AuditLogExport` model, its migration, `AuditLogExportService` and the destination catalog (`packages/Common/Types/AuditLog/Export/`) stay in core. |
-| `Server/License/` | The license client: signed-license format (`LicenseToken.ts`), trusted signing keys (`TrustedLicenseKeys.ts`), the license snapshot, activation, refresh, seats and the daily license sync, including the seat arithmetic (`EnterpriseLicenseSeats.ts`) and the license-response mapper (`EnterpriseLicenseSync.ts`). The license of an installation bought on a cloud marketplace is `MarketplaceLicense.ts`. Only the `SeatUsage` type stays in core. |
-| `Server/LicenseServer/` | The license server that oneuptime.com runs. Mounted only when billing is enabled. |
-| `Server/AdminHealth/` | The live OneUptime Health dashboards (overview, queues, Valkey, logs, ClickHouse cluster, telemetry ingestion, Postgres cluster and activity) and the query console, served by one router mounted ahead of core's. Core keeps the every-edition routes, the probes they share (`App/API/AdminHealthProbes.ts`) and a 402 fallback for each enterprise path. |
-| `Server/WhiteLabel/` | White-labelling: whether the license allows it, the settings, their routes and the branding handed to core. See [White-labelling](#white-labelling). |
-| `Server/Marketplace/` | Billing of installations bought on a cloud marketplace: the `EnterpriseMarketplace:ReportUsage` job (`Jobs/`), the hourly billing state machine (`MarketplaceBilling.ts`), the run that drives it (`MarketplaceUsageRun.ts`) and its store. See [Cloud marketplace installations](#cloud-marketplace-installations). |
-| `Server/Workers/` | Enterprise cron jobs (PostgreSQL and Valkey/Redis health evaluation) and the probes they read: `InstanceHealth/PostgresHealth.ts` and the counter deltas in `InstanceHealth/RedisHealth.ts`. The Redis INFO read stays in core, because the admin health API uses it too. |
-| `Server/CustomNotificationChannels/` | Custom notification channels: the sender core hands every request for a channel to (`CustomChannelSender.ts`, served at `/api/notification/custom-channel/send` by `API/CustomChannelSendAPI.ts`), and the job that adds a channel paging everyone to everybody's on-call rules (`Jobs/AddCustomChannelToEveryonesRules.ts`). The `CustomNotificationChannel` model, its migrations, `CustomNotificationChannelService`, the payload (`packages/Common/Types/CustomNotificationChannel/`), the signed request and its retries (`packages/App/FeatureSet/Notification/Utils/SignedWebhookPost.ts`, shared with the Community Edition's SMS and call gateway), the action links and every place a channel is read stay in core, which asks `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts` before anything reaches a channel. |
-| `Server/HelpAndSupport/` | Help and Support customisation (`EnterpriseFeature.HelpAndSupport`): the cached provider (`HelpAndSupportProvider.ts`), the first-boot configuration seeder (`HelpAndSupportSeeding.ts`, from `HELP_AND_SUPPORT_*` / Helm `helpAndSupport.*`), and the `/global-config/help-and-support` + `/global-config/help-and-support/links` routes (`API/HelpAndSupportAPI.ts`). `GlobalConfig.helpAndSupport`, its migration, pure types (`packages/Common/Types/HelpAndSupport/`) and the thin core facade (`packages/Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings.ts`) stay in core, which returns OneUptime's defaults on Community Edition or when the license lapses. |
-| `Server/Billing/` | OneUptime Cloud's card billing: the Stripe client core's `BillingService` hands every payment-provider call to, and the subscription and metered plan jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
-| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): routes, purchases, the hourly usage report and the jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
-| `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards (retention by telemetry type on Settings > Telemetry, and the retention cards of every service and resource Settings page) and the form and summary they share. `Dashboard/Identity/` holds the SCIM screens, their license banner and the one read-only incident action (**Reset Bearer Token**); its license-mode hooks are also used by `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/`. `Dashboard/AuditLogExport/` holds Settings > Audit Logs > Export (a project's exports), and its table, form and test are shared with `AdminDashboard/AuditLogExport/`, Settings > Audit Log Export (the instance's exports). `Dashboard/CustomRoles/` holds the custom role screens (Teams > Settings > Roles, a role's page, and the custom roles of a team and of an API key), `Dashboard/IpAllowlists/` the IP allowlist card that status pages, public dashboards and forms share, `Dashboard/StatusPageAccessControls/` a status page's reader session limit and subscriber restrictions, and `Dashboard/StatusPageBranding/` its Powered by OneUptime switch; `Dashboard/EnterpriseSettings/` holds the license notice those four show. Core keeps a shell for each (the Roles pages, `IpAllowlistSettings`, `StatusPageSessionLengthSettings`, `SubscriberRestrictionsSettings`, `StatusPagePoweredBySettings`, `TeamCustomRolesSettings`, `ApiKeyCustomRolesSettings`), which draws the upsell and, while a record still holds the setting, a card with the one move every edition allows: removing it. One area is shared across the frontends by relative import: the license details (`AdminDashboard/License/LicenseDetails.tsx`, also used by the Dashboard). `AdminDashboard/WhiteLabel/` holds Settings > White Label, `AdminDashboard/HelpAndSupport/` holds Settings > Help and Support, and `AdminDashboard/CustomChannels/` Settings > Notifications > Custom Channels (its menu entry is drawn through `SettingsNotificationSideMenuItems`, at the end of the folded Notifications section, rather than `SettingsSideMenuItems`, which draws Basic's). |
-| `Scripts/` | Operator scripts, such as `GenerateLicenseSigningKey.ts`. |
-| `Tests/Server`, `Tests/UI` | The two jest projects in `jest.config.js`. |
+| `Rust/ou-ee/src/server.rs` | The Rust Enterprise server module (`ou-ee` crate), assembled from the enterprise areas below and wired into the Enterprise `oneuptime` server build (`ee/Rust/Cargo.toml`). |
+| `Rust/ou-ee/src/scim.rs`, `pg_scim.rs`, `scim_routes.rs`, `scim_people.rs`, `scim_log.rs` | SCIM provisioning for projects and status pages. Route paths match the historical endpoints customer identity providers configure, and every route checks the active SCIM license entitlement. Single sign-on (SAML, OIDC, global SSO and "Require SSO to sign in") is not here: it is core, Apache-2.0, in `rust/crates/ou-auth`, and served in every edition. |
+| `Rust/ou-ee/src/team_compliance.rs` | Team compliance settings and the compliance status route. |
+| `Rust/ou-ee/src/governance.rs`, `pg_governance/` | Audit-log recording (model changes and user sessions), white-labelling entitlement and branding settings, custom roles enforcement helpers, IP allowlist management, and session length rules (`session_length.rs`, `session_length_change.rs`). See [White-labelling](#white-labelling). |
+| `Rust/ou-ee/src/audit_export.rs`, `audit_export/` | Audit log export: scheduled exporter sending enabled project and instance exports since their cursor to S3/S3-compatible storage, Google Cloud Storage, Azure Blob Storage, webhooks, or syslog, plus destination test routes. The `AuditLogExport` model and destination catalog (`packages/Common/Types/AuditLog/Export/`) stay in core. |
+| `Rust/ou-ee/src/license.rs`, `license/`, `pg_license.rs`, `pg_license/` | The license client and license server: Ed25519 JWS token verification (`PRODUCTION_LICENSE_KEY_ID` and trusted signing keys), license snapshots, activation, refresh, seat accounting, marketplace license classification, and the license server mounted when billing is enabled. |
+| `Rust/ou-ee/src/admin_health.rs`, `admin_health_clickhouse.rs`, `admin_query_console.rs` | The live OneUptime Health dashboards (overview, queues, Valkey, logs, ClickHouse cluster, telemetry ingestion, Postgres cluster and activity) and the query console. Core keeps the every-edition routes and returns 402 for enterprise paths when unlicensed. |
+| `Rust/ou-ee/src/marketplace.rs`, `marketplace_api.rs`, `pg_marketplace.rs`, `pg_marketplace/`, `marketplace_clients/` | Self-hosted and cloud marketplace billing and usage reporting (AWS, Azure, Google Cloud, and Vercel marketplaces), along with `cloud_marketplace_*.rs` and `vercel_marketplace_*.rs`. See [OneUptime Cloud billing](#oneuptime-cloud-billing) and [Cloud marketplace installations](#cloud-marketplace-installations). |
+| `Rust/ou-ee/src/workers.rs`, `instance_health.rs`, `custom_channel_rules.rs` | Enterprise scheduled jobs (PostgreSQL and Valkey health evaluation, session expiry, audit export, license sync, usage reports, and custom notification channel rule wiring). |
+| `Rust/ou-ee/src/backup_*.rs`, `restore_*.rs` | Enterprise managed backup scheduling, storage destinations, restore previews, restore runners, and restore drills. |
+| `Rust/ou-ee/src/help_and_support.rs` | Help and Support customisation (`EnterpriseFeature::HelpAndSupport`): cached provider, first-boot seeding from `HELP_AND_SUPPORT_*`, and `/global-config/help-and-support` routes. Core returns OneUptime defaults on Community Edition or when unlicensed. |
+| `Rust/ou-ee/src/billing.rs`, `pg_billing.rs`, `pg_billing/`, `stripe_*.rs`, `watched_table_billing.rs`, `self_hosted_billing.rs` | OneUptime Cloud card billing: Stripe client, webhook handlers, subscription reconciliation, watched-table billing, and metered telemetry usage reporting. Only active when billing is enabled. |
+| `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards; `Dashboard/Identity/` holds the SCIM screens, license banner, and **Reset Bearer Token** action; `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/` hold audit log screens and export settings (shared with `AdminDashboard/AuditLogExport/`); `Dashboard/CustomRoles/` holds custom role screens; `Dashboard/IpAllowlists/` holds the shared IP allowlist card; `Dashboard/StatusPageAccessControls/` and `Dashboard/StatusPageBranding/` hold status page access and branding controls; `Dashboard/EnterpriseSettings/` holds the license notice. `AdminDashboard/License/LicenseDetails.tsx` is shared with the Dashboard; `AdminDashboard/WhiteLabel/`, `AdminDashboard/HelpAndSupport/`, and `AdminDashboard/CustomChannels/` hold Enterprise Admin Settings screens. |
+| `ee/Tests/UI/` | The Enterprise UI Jest test suite (`ee/jest.config.js`). |
 
 Models, migrations, CRUD services, the audit-log table, the license columns
 and every enforcement site stay in core (Apache-2.0). That includes the
-retention overrides: the columns stay on core models, the write gate is core's
-`EditionPermissions.checkEnterpriseColumnPermissions`, and ingest drops the
-overrides in `OpenTelemetryIngestService.applyRetentionOverrideEdition` while
-the feature is not active. The same goes for custom roles, IP allowlists and a status page's access
+retention overrides, custom roles, IP allowlists, and status page access
 controls: their tables and columns stay in core, core enforces what is set in
-every edition (a custom role's permissions are copied onto the teams and API
-keys that have it), and `EditionPermissions` gates only the writes. `ee/` holds behaviour,
-not schema, so switching editions never needs a migration.
+every edition, and core gates enterprise writes through `rust/crates/ou-app/src/licensing/edition_gate.rs`.
+`ee/` holds behaviour, not schema, so switching editions never needs a migration.
 
 ## How core finds `ee/`
 
-Core never imports `ee/`. `ee/` imports core only through the package
-specifiers `Common/...` and `App/...` (server) and `@oneuptime/dashboard/...` /
-`@oneuptime/admin-dashboard/...` (UI), never through `../packages/...` paths.
+Core never imports `ee/`. `ee/` UI code imports core only through the package
+specifiers `Common/...`, `@oneuptime/dashboard/...`, and
+`@oneuptime/admin-dashboard/...`, never through `../packages/...` paths.
 An eslint rule and `packages/App/Tests/EnterpriseImportGuard.test.ts` enforce
-the boundary in both directions.
+the boundary in both directions. In Rust, `ee/Rust` is its own Cargo workspace
+that depends on `rust/crates/*` by path, while `rust/` never depends on `ee/Rust`.
 
-### Server: the loader
+### Server: Rust edition wiring
 
-`packages/App/Utils/EnterpriseLoader.ts` runs at boot in every App role (app,
-worker, telemetry writer), before any router is mounted:
-
-1. It looks for `Server/Index.ts` (or `Server/Index.js`) in
-   `<App root>/../../ee` (the repository layout) and then `<App root>/../ee`
-   (the image layout, `/usr/src/ee`). `ONEUPTIME_EE_DIR` replaces both with one
-   directory.
-2. It `require()`s the file, unwraps the default export, checks it against the
-   `EnterpriseServerModule` contract and registers it with
-   `EnterpriseEdition` (`packages/Common/Server/Enterprise/EnterpriseEdition.ts`).
-   From then on core asks `EnterpriseEdition` for anything edition-dependent.
-3. It runs `init()` and waits for the first license snapshot, both bounded by
-   a timeout.
-
-`ONEUPTIME_EDITION` chooses what happens:
+The Rust server reads `ONEUPTIME_EDITION` in `rust/crates/ou-app/src/edition.rs`
+at boot:
 
 | Value | Behaviour |
 | --- | --- |
-| `auto` (default) | Load `ee/` when it is on disk, otherwise run the Community Edition. |
-| `community` | Never load `ee/`, even when it is present. |
-| `enterprise` | `ee/` must load. A missing or broken `ee/` stops the boot. The Enterprise image sets this, so a broken image can never run silently as the Community Edition. |
+| `auto` (default) | Enable Enterprise features when built with `ou-ee`, otherwise run the Community Edition. |
+| `community` | Run as Community Edition even in an Enterprise build. |
+| `enterprise` | Require `ou-ee` to be linked and active; stop boot if Enterprise Edition is absent. The Enterprise image sets this, so a broken image can never run silently as the Community Edition. |
 
-Failure policy: a broken build fails fast (the process exits). That covers an
-`ee/` whose `require()` fails (usually because `npm ci --ignore-scripts` was
-not run in `ee/`), a module that does not match the contract, an unknown
-`ONEUPTIME_EDITION`, `ONEUPTIME_EDITION=enterprise` with no `ee/`, and billing
-without `ee/` (see below). Runtime problems are only logged and the boot
-continues: `init()` throwing or hanging, or the first license load failing.
-The enterprise module must never take core monitoring down.
+Failure policy: a broken build or misconfigured edition fails fast (the process
+exits). That covers an unknown `ONEUPTIME_EDITION`, `ONEUPTIME_EDITION=enterprise`
+without `ou-ee`, `IS_ENTERPRISE_EDITION=true` on a Community image, and billing
+without Enterprise Edition (unless `ALLOW_BILLING_WITHOUT_ENTERPRISE=true` is set
+for local development). Runtime problems such as an initial license refresh
+timeout are logged without taking core monitoring down.
 
-The boot also stops when `IS_ENTERPRISE_EDITION=true` asks for the Enterprise
-Edition but `ee/` did not load, for example an old Enterprise `config.env` on
-the Community image (`APP_TAG=release`). Running on would silently stop SCIM
-provisioning (deprovisioning included) and audit logging. The error says what
-to set: `APP_TAG=enterprise-<version>` to keep the Enterprise Edition, or
-`IS_ENTERPRISE_EDITION=false` for the Community Edition. An explicit
-`ONEUPTIME_EDITION=community` only logs a warning. Both the guard and the
-admin UI's "requested but not loaded" notice use `isEnterpriseEditionRequested`
-in `packages/Common/Server/EnvironmentConfig.ts`. While
-`IS_ENTERPRISE_EDITION=true`, `npm run update` (`Scripts/Install/MergeEnvTemplate.js`)
-switches `APP_TAG` to its `enterprise-` tag and says so.
-
-`packages/App/Migrate.ts` does not run the loader. Migrations run with
-Community Edition defaults and record no audit-log rows.
-
-Enterprise routers contain routes only, with no router-level `use()` layers:
-an ee router mounted at `/`, or ahead of a core router, would otherwise shadow
-core routes. `Tests/Server/ModuleShape.test.ts` enforces this.
+Database migrations run with Community Edition defaults and record no audit-log rows.
 
 ### Frontends: the plugins
 
@@ -152,52 +114,42 @@ load creates an import cycle that crashes the Enterprise bundle.
 
 ## Which check to use: loaded, active or available
 
-`EnterpriseEdition` answers three different questions. Use the right one:
+The Enterprise licensing layer (`rust/crates/ou-app/src/edition.rs` and
+`ee/Rust/ou-ee/src/license.rs`) answers three different questions:
 
-- `EnterpriseEdition.isLoaded()`: is the enterprise code present in this
-  process? It says nothing about the license. It decides which enterprise
-  routers and jobs exist and which edition operators are told they run.
-- `EnterpriseEdition.isFeatureActive(feature)`: does the feature's runtime
-  behaviour run right now? This governs SCIM provisioning and the SCIM Push
-  Groups team locks (`SCIM`), audit-log recording (`AuditLogs`), whether
-  ingest applies retention overrides (`TelemetryRetention`) and whether a
-  status page may hide "Powered by OneUptime" (`StatusPageBranding`, read in
-  `packages/Common/Server/Utils/StatusPage/StatusPagePoweredBy.ts`) and
-  whether anything reaches a custom notification channel
-  (`CustomNotificationChannels`, read through
-  `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts`), and
-  whether custom Help and Support links and copy apply (`HelpAndSupport`, read
-  through `EnterpriseEdition.getHelpAndSupportSettings()` and
-  `ProductFeedbackService`). Core reads
-  the SCIM team locks through
-  `packages/Common/Server/Utils/EditionEnforcement.ts`.
-- `EnterpriseEdition.isFeatureAvailable(feature)` and
-  `isFeatureAvailableSync(feature)`: may enterprise configuration be created
-  or changed now? This governs enterprise configuration writes (including the
-  one tighten-only update allowed without a license, a SCIM bearer-token
-  rotation), the enterprise admin Health dashboards and the query console. It
-  fails closed.
+- **Loaded:** is the Enterprise module compiled and active in this process? It
+  says nothing about the license. It decides which enterprise routers and jobs
+  exist and which edition operators are told they run.
+- **Active:** does the feature's runtime behaviour run right now? This governs
+  SCIM provisioning and SCIM Push Groups team locks (`SCIM`), audit-log
+  recording (`AuditLogs`), telemetry retention overrides (`TelemetryRetention`),
+  hiding "Powered by OneUptime" (`StatusPageBranding`), custom notification
+  channels (`CustomNotificationChannels`), and custom Help and Support links and
+  copy (`HelpAndSupport`).
+- **Available:** may enterprise configuration be created or changed now? This
+  governs enterprise configuration writes (including tighten-only updates such
+  as SCIM bearer-token rotation), the enterprise admin Health dashboards, and
+  the query console. It fails closed.
 
 Single sign-on asks none of these questions. SAML and OIDC sign-in (projects,
 status pages, the whole instance and the mobile flows), the provider listings
-and "Require SSO to sign in" (project, instance-wide and status page) are core,
-so they behave the same in every edition and every license state.
+and "Require SSO to sign in" (project, instance-wide and status page) are core
+in `rust/crates/ou-auth`, so they behave the same in every edition and every
+license state.
 
 With billing on (OneUptime Cloud) both license questions answer yes whenever
-`ee/` is loaded, and plan tiers gate the features. Self-hosted, a feature is
-active and available while the license covers it: valid, in the 30-day grace
-period after it expired, or, with no license at all, inside the 14-day trial.
-The two lengths are `ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS` and
+Enterprise Edition is active, and plan tiers gate the features. Self-hosted, a
+feature is active and available while the license covers it: valid, in the
+30-day grace period after it expired, or, with no license at all, inside the
+14-day trial. The two lengths are `ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS` and
 `ENTERPRISE_LICENSE_TRIAL_PERIOD_IN_DAYS`
-(`packages/Common/Types/EnterpriseLicense/EnterpriseLicensePeriods.ts`), which
-the license classifier takes as `graceDays` and `trialDays`.
+(`packages/Common/Types/EnterpriseLicense/EnterpriseLicensePeriods.ts`).
 
 ### When the license lapses
 
 A self-hosted license has lapsed for a feature when the trial is over and no
 license is installed, when the license expired more than 30 days ago, when it
-is invalid, or when its feature list leaves the feature out. That is exactly
-what `isFeatureAvailableSync` treats as unavailable. Then:
+is invalid, or when its feature list leaves the feature out. Then:
 
 - **SCIM stops.** Every SCIM endpoint (project and status page) answers 403
   with a SCIM error body naming the lapsed license, and the SCIM Push Groups
@@ -217,115 +169,89 @@ what `isFeatureAvailableSync` treats as unavailable. Then:
   OneUptime's default, and `POST /api/global-config/help-and-support` answers
   402. Saved settings are kept and apply again as soon as a license is
   activated.
-- Enterprise configuration becomes read-only (`isFeatureAvailable`). For the
-  retention overrides, which are columns of core models
-  (`EnterpriseEdition.getEnterpriseColumnsForTableName`), that means a write
-  that sets one is refused, and one that clears it is not. Custom roles
-  (`CustomRoles`), IP allowlists (`IpAllowlists`) and a status page's access
-  controls (`StatusPageAccessControls`) work the same way, and what is set
-  keeps applying. The Health dashboards and team compliance keep their own
-  rules.
+- Enterprise configuration becomes read-only. For retention overrides, custom
+  roles, IP allowlists, and status page access controls, writes setting an
+  enterprise column are refused while clearing it remains allowed, and existing
+  settings keep applying. The Health dashboards and team compliance keep their
+  own rules.
 
 Single sign-on is not affected: its routes have no license gate, and "Require
 SSO to sign in" stays enforced whatever the license state.
 
 Nothing is deleted or changed. When a license is activated, everything resumes
-without a restart. `isFeatureActive` logs a warning once when features stop
-and an info line when they resume, and the relaxed SCIM team locks are listed
-by `packages/Common/Server/Utils/RelaxedScimTeamLocksReport.ts`.
+without a restart. Each process reads the license once a minute
+(`rust/crates/ou-app/src/licensing/watch.rs`) and logs a warning once when
+features stop and an info line when they resume, with the projects whose SCIM
+team locks are lifted or enforced again.
 
 An **unknown** license state never stops SCIM or audit logging or relaxes the
-SCIM team locks: before the first license snapshot has loaded, when reading
-the cached snapshot throws, or when no license is installed and the start of
-the trial has not been recorded yet (the first-run stamp could not be
-written, or the GlobalConfig row does not exist yet, so nobody can tell
-whether the trial is over), `isFeatureActive` answers "active" (keep serving,
-enforcing and recording) and warns once per process. The loader waits,
-bounded, for the first snapshot before any router is mounted, so this window
-is small. `isFeatureAvailable` fails closed instead.
-
-The SCIM routers are mounted once at boot, but the license changes at
-runtime, and an ee router may not have `router.use()` layers. So every SCIM
-route starts with a gate from `Server/Identity/Middleware/LicensedFeatureGate.ts`
-that asks per request. `Tests/Server/Identity/IdentityLicenseGates.test.ts`
-checks every route has the gate, and that no core single sign-on route carries
-one; `Tests/Server/Identity/RoutePathsUnchanged.test.ts` pins the SCIM route
-paths. Core pins and probes the single sign-on routes itself, in
-`packages/App/Tests/FeatureSet/Identity/SsoRoutePathsUnchanged.test.ts` and
-`SsoRoutesServedInEveryEdition.test.ts`. Because the license is asked on every such
-request, the license provider reuses a computed snapshot for at most a second
-(`LICENSE_SNAPSHOT_REUSE_IN_MS`), and never past an expiry, grace or trial
-boundary, so it does not verify a signed license on every request.
-
-The model-to-feature map lives in `EnterpriseEdition.getModelFeature()`.
+SCIM team locks: before the first license snapshot has loaded, or when reading
+the cached snapshot fails, runtime enforcement stays active and logs a warning
+once per process, while configuration writes fail closed.
 
 A license names the features it entitles with the `EnterpriseFeature` values
-(`packages/Common/Server/Enterprise/EnterpriseFeature.ts`), or `*` for all of
-them. `sso` is retired (`RETIRED_ENTERPRISE_FEATURE_VALUES`): single sign-on
+(`packages/Common/Types/EnterpriseLicense/EnterpriseFeature.ts`), or `*` for all
+of them. `sso` is retired (`RETIRED_ENTERPRISE_FEATURE_VALUES`): single sign-on
 moved to core, and a license that still lists `sso` parses as before, but the
 name grants nothing and must never name another feature. The license server
-(`Server/LicenseServer/LicenseSigner.ts`) keeps issuing `*`, because releases
-up to 14.0.10 gate single sign-on on the `sso` claim (or `*`); a narrower
-feature list must keep `sso` while those releases are supported.
+(`ee/Rust/ou-ee/src/pg_license.rs`) keeps issuing `*`, because releases up to
+14.0.10 gate single sign-on on the `sso` claim (or `*`); a narrower feature list
+must keep `sso` while those releases are supported.
 
 ## Working on `ee/`
 
+### Rust (`ee/Rust/`)
+
+`ee/Rust/` holds the Enterprise server crate (`ou-ee`), under `ee/LICENSE` like
+the rest of `ee/`. It is a Cargo workspace of its own with its own `Cargo.lock`
+and `deny.toml`, and depends on `rust/crates/*` by path. Nothing in `rust/`
+depends on `ee/Rust/`, so a Community Edition build of `rust/` never needs `ee/`.
+
+```bash
+cd ee/Rust
+cargo fmt --all -- --check
+RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo deny check bans licenses sources
+cargo nextest run --workspace   # with the OU_TEST_* datastores rust/crates/ou-testkit reads
+```
+
+The `ee-lint` and `ee-test` jobs of `.github/workflows/rust.yml` run these,
+and hold `ou-ee` to full line coverage.
+
+### Frontend UI plugins (`ee/Dashboard/`, `ee/AdminDashboard/`)
+
 `ee/` has its own `package.json`, on the same jest major as `packages/Common`
-(29 today; `Tests/Server/ModuleShape.test.ts` checks they match). It links
-`packages/Common` and `packages/App` with `file:` dependencies, so install those
-two packages first:
+(29 today). It links `packages/Common` and `packages/App` with `file:`
+dependencies, so install those packages first:
 
 ```bash
 cd ee
 npm ci --ignore-scripts   # always --ignore-scripts: it would otherwise run the linked packages' lifecycle scripts
-npm test                  # both jest projects, with ../config.env exported like App's tests
-npm run compile           # tsc for the server, then the Dashboard and Admin Dashboard UI
+npm test                  # runs the UI Jest project in ee/jest.config.js
+npm run compile           # tsc for Dashboard and Admin Dashboard Enterprise UI
 ```
 
-- `npm run compile` also type-checks the two UI tsconfigs
-  (`Dashboard/tsconfig.json`, `AdminDashboard/tsconfig.json`), which take their
-  types from `packages/App/FeatureSet/Dashboard/node_modules` and
-  `packages/App/FeatureSet/AdminDashboard/node_modules`. Install those frontends
-  too before compiling.
-- Run one project or one file with
-  `node node_modules/.bin/jest --selectProjects server Tests/Server/ModuleShape.test.ts`
-  (or `--selectProjects ui`). Never use the repository root's jest 30.
-- Every test, in both projects, gets Common's test timeout (60 seconds), set at
-  the top level of `jest.config.js`. With `projects`, jest reads `testTimeout`
-  and its other global options only at the top level, and drops one set inside
-  a project without a word (`Tests/Server/JestConfig.test.ts` fails on it).
-  Give one slow test more time with `test(name, fn, timeoutInMs)`, or a whole
-  run with `--testTimeout`.
-- `npm test` runs three jest workers with a 4 GB heap each, and jest restarts
-  a worker after a test file once its heap is past 2 GiB
-  (`workerIdleMemoryLimit`, a global option too, so it sits at the top level
-  of `jest.config.js`): a worker otherwise keeps what every file it ran left
-  behind, and on jest 28 one ran out of its 4 GB (#13510).
+- `npm run compile` type-checks `ee/Dashboard/tsconfig.json`,
+  `ee/AdminDashboard/tsconfig.json`, and `ee/Tests/UI/tsconfig.json`, which take
+  their types from the Dashboard and Admin Dashboard frontend installs
+  (install those frontends too before compiling).
+- Run one UI test file with
+  `node node_modules/.bin/jest Tests/UI/<path>` from `ee/`. Never use the
+  repository root's jest 30.
+- Every test gets Common's test timeout (60 seconds), set at the top level of
+  `ee/jest.config.js`, along with `workerIdleMemoryLimit`.
 - Core CI jobs run with `ee/` deleted, so core tests must never depend on it.
-  Tests for code in `ee/` live in `ee/Tests`.
-- For the same reason a core guard that scans the repository's files never
-  sees `ee/` in CI. To hold `ee/` to one, share its detector from
-  `packages/Common/Tests/Helpers/` and run it over `ee/` from an ee suite, as
-  `Tests/Server/TestTagStripGuard.test.ts` (`TagStripScan.ts`) and
-  `Tests/Server/FrontendRequestsUseRefreshAwareApi.test.ts`
-  (`RefreshAwareApiScan.ts`) do, or run the core guard with `ee/` present from
-  a step of `.github/workflows/test.ee.yaml`. Give that step the `if` of the
-  guard steps beside it, so that a red guard never keeps ee's own tests from
-  running (`Tests/Ops/EnterpriseEditionBuild.test.js` fails on a step that
-  would).
-- Tests that touch edition-dependent code must pin both the billing flag and the
-  edition state. CI's `config.env` sets `BILLING_ENABLED=true`, and without the
-  pin every test exercises the OneUptime Cloud path. The helpers are in
-  `packages/Common/Tests/Server/Enterprise/` (`FakeEnterpriseModule.ts`,
-  `TestBillingFlag.ts`).
+  Tests for UI plugins in `ee/` live in `ee/Tests/UI/`.
+- Core guards that scan the repository run with `ee/` present in
+  `.github/workflows/test.ee.yaml` (`Tests/Ops/EnterpriseEditionBuild.test.js`
+  verifies guard steps never block ee's own tests).
 
 ### Running the Enterprise Edition from a checkout
 
-A checkout that contains `ee/` runs as the Enterprise Edition once
-`npm ci --ignore-scripts` has been run in `ee/` (`ONEUPTIME_EDITION=auto`).
-Set `ONEUPTIME_EDITION=community` to run the Community Edition from the same
-checkout. `ONEUPTIME_EE_DIR=/path/to/ee` points the server loader and the
-frontend builds at another directory.
+Build and run the Enterprise binary from `ee/Rust/` (or set
+`ONEUPTIME_EDITION=enterprise` when building images). Set
+`ONEUPTIME_EDITION=community` to run as the Community Edition.
+`ONEUPTIME_EE_DIR=/path/to/ee` points frontend builds at another `ee/` directory.
 
 An unlicensed Enterprise install gets a 14-day trial, counted from the first
 time it ran the Enterprise Edition (`GlobalConfig.enterpriseEditionFirstSeenAt`).
@@ -336,26 +262,22 @@ evaluation. Production use needs a subscription.
 
 ### End-to-end CI for the Enterprise stack
 
-`ee/`'s own jest suites run in-process: they mount Express directly, fake the
-license and never build an image. Three CI jobs boot a whole stack from
-`docker-compose.yml` with published images instead, and only one of them is the
-self-hosted Enterprise Edition:
+Three CI jobs boot a whole stack from `docker-compose.yml` with published
+images, and only one of them is the self-hosted Enterprise Edition:
 
 | job (`test-release.yaml` on main, `release.yml` on a release) | App tag | billing | what it is |
 | --- | --- | --- | --- |
-| `test-e2e-{test,release}-saas` | `enterprise-<version>` | on | OneUptime Cloud. `EnterpriseEdition` answers "cloud" to every check, so the license decides nothing. |
+| `test-e2e-{test,release}-saas` | `enterprise-<version>` | on | OneUptime Cloud. Plan tiers gate features instead of a self-hosted license. |
 | `test-e2e-{test,release}-self-hosted` | `<version>` | off | Community Edition. No `ee/` in the image at all, so every enterprise route (SCIM included) 404s, while the single sign-on routes, which are core, answer as on every other stack. |
 | `test-e2e-{test,release}-enterprise` | `enterprise-<version>` | off | Self-hosted Enterprise. The **license** decides whether SCIM and audit logging run. |
 
 The enterprise job runs the suite twice against one booted stack:
 
 - **Phase A, licensed** (`npm run test-enterprise-licensed`). A fresh Enterprise
-  install is inside its unlicensed trial, so everything is on. This is what only
-  a booted stack can prove: the identity routes answer **through nginx** (jest
-  mounts Express directly and never exercises `location /identity` or its
-  rewrite), the **shipped UI bundles** really carry the ee plugins so the
-  dashboard renders the SCIM and audit-log screens instead of the upsell, and
-  the audit recorder in the real image writes a real row to ClickHouse.
+  install is inside its unlicensed trial, so everything is on. This proves the
+  identity routes answer through nginx, the shipped UI bundles carry the ee
+  plugins so the dashboard renders the SCIM and audit-log screens instead of
+  the upsell, and the audit recorder writes real rows to ClickHouse.
 - **Phase B, lapsed** (`npm run test-enterprise-lapsed`). Same stack, same data,
   lapsed license: the SCIM gates refuse with 403 rather than 404 — the routes
   are still mounted, which is what tells "no `ee/`" apart from "`ee/` with a
@@ -369,13 +291,10 @@ test hook, env var or API** for faking a license state: a switch that could say
 So the job reaches the lapsed state the way a real install does, by letting the
 trial run out — it backdates `GlobalConfig.enterpriseEditionFirstSeenAt` with
 `psql` inside the compose `postgres` service. That is stable because
-[`Server/License/LicenseStore.ts`](Server/License/LicenseStore.ts) stamps the
-column **only when it is missing**, so a backdated value is never overwritten.
-The app notices without a restart, but not instantly: the license inputs are
-cached (`LICENSE_INPUTS_CACHE_TTL_IN_MS`) and the synchronous
-`getCachedSnapshot()` the gates use serves the old inputs while it reloads in the
-background. So the job then polls `GET /api/global-config/license` until it
-reports `status: "missing"` and `licenseValid: false` before starting phase B.
+`ee/Rust/ou-ee/src/pg_license.rs` stamps the column **only when it is missing**,
+so a backdated value is never overwritten. The job then polls
+`GET /api/global-config/license` until it reports `status: "missing"` and
+`licenseValid: false` before starting phase B.
 
 `Tests/Ops/ReleaseImageEditionChecks.test.js` pins that shape — both phases, in
 order, with the expiry step between them and the poll after it — and
@@ -385,9 +304,10 @@ otherwise leave the job green.
 
 ## The license-signing key ceremony
 
-Licenses are compact JWS tokens signed with Ed25519 (`Server/License/LicenseToken.ts`).
-An install trusts only the public keys compiled into its own build
-(`Server/License/TrustedLicenseKeys.ts`).
+Licenses are compact JWS tokens signed with Ed25519
+(`ee/Rust/ou-ee/src/license.rs`). An install trusts only the public keys
+compiled into its own build (`PRODUCTION_LICENSE_KEY_ID` and trusted keys in
+`ee/Rust/ou-ee/src/license.rs`).
 
 **Step 1 of the ceremony has shipped:** the list holds the OneUptime Cloud
 signing key (`kid` `vvbOO2N2qmM6A7D1L5NK7NHaAEauC42jGJcqO6mdLmM`), so a release
@@ -398,30 +318,19 @@ section).
 
 The steps, in this order (1 and 2 are done; 3 and 4 are the deploy):
 
-1. **Generate the key pair** on a trusted machine, writing the private key
-   outside the repository:
-
-   ```bash
-   cd ee
-   node ../packages/App/node_modules/.bin/ts-node --transpile-only \
-     Scripts/GenerateLicenseSigningKey.ts --out /secure/place/license-signing-key.pem
-   ```
-
-   The script refuses any output path inside the repository, because the whole
-   of `ee/` is copied into the public Enterprise image. It creates the file with
-   mode `0600` and never overwrites an existing file. It prints only the key id
-   (the RFC 7638 thumbprint), the public key and the `TrustedLicenseKeys.ts`
-   entry to paste.
-2. **Add the public key** to `TrustedLicenseKeys.ts`, merge it and publish a
-   release. `Tests/Server/License/LicenseToken.test.ts` checks that every entry
-   parses, is Ed25519 and has `kid` equal to its thumbprint.
+1. **Generate the key pair** on a trusted machine, writing the Ed25519 PKCS#8
+   private key outside the repository (mode `0600`; never inside `ee/` or the
+   repository checkout, since `ee/` is copied into Enterprise builds) and derive
+   its RFC 7638 JWK thumbprint (`kid`).
+2. **Add the public key** to `ee/Rust/ou-ee/src/license.rs`, merge it and
+   publish a release. `ou-ee`'s license tests verify every trusted key parses as
+   Ed25519 and has `kid` equal to its thumbprint.
 3. **Deploy that release to oneuptime.com.**
 4. **Set `ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY`** on oneuptime.com: on the
    app deployment only, from a secret. The value can be a PEM, a PEM with
    literal `\n` escapes, or base64. The license server reads it at boot and
-   removes it from the environment. It signs with EdDSA only when the derived
-   key id is in its own build's `TrustedLicenseKeys`. Otherwise it logs a
-   warning and keeps issuing legacy HS256 tokens.
+   signs with EdDSA only when the derived key id is in its own build's trusted
+   keys.
 
 The order matters. Installs verify licenses offline against the keys in their
 own build, so a key must ship in a release before anything is signed with it.
@@ -435,13 +344,10 @@ once no supported release trusts that key alone.
 
 ## Sunsetting unverified legacy licenses
 
-`ACCEPT_UNVERIFIED_LEGACY_LICENSES` (in `Server/License/LicenseSettings.ts`,
-also called "AcceptUnverifiedLegacyLicenses") is `true`. While it is on, legacy
-HS256 licenses and tokens signed by a key this build does not trust are
-accepted as "unverified", with their expiry and seat limit taken from the
-stored license columns and the same 30-day grace period. It has to stay on
-until the ceremony above has shipped: until then there is nothing else to
-accept.
+`ACCEPT_UNVERIFIED_LEGACY_LICENSES` (read by `ee/Rust/ou-ee/src/license.rs`)
+controls whether legacy HS256 licenses and tokens signed by a key this build
+does not trust are accepted as "unverified", with their expiry and seat limit
+taken from the stored license columns and the same 30-day grace period.
 
 Turn it off only in a separate, announced release, after:
 
@@ -465,7 +371,7 @@ OneUptime Cloud (`BILLING_ENABLED=true`) must run the Enterprise image.
 
 - The Community image has no SCIM or audit logging, and no license server, so
   every self-hosted activation would fail.
-- The boot therefore refuses billing without `ee/`.
+- The boot therefore refuses billing without Enterprise Edition.
   `ALLOW_BILLING_WITHOUT_ENTERPRISE=true` overrides this, but only for local
   development.
 - The SaaS end-to-end jobs run the `enterprise-<version>` tag for the same
@@ -473,8 +379,8 @@ OneUptime Cloud (`BILLING_ENABLED=true`) must run the Enterprise image.
 - With billing on, the license server routes (`/api/enterprise-license/...`)
   are mounted, and plan checks (not the license) gate enterprise features.
 - OneUptime Cloud's own billing is in `ee/` as well (next section): a billing
-  process without `ee/` would have no Stripe client, no marketplace routes and
-  no billing jobs.
+  process without `ee/` has no Stripe client, no marketplace routes, and no
+  billing jobs.
 
 ## OneUptime Cloud billing
 
@@ -484,49 +390,12 @@ switches all of it off: no route, no job, no Stripe client.
 
 | Path | What it is |
 | --- | --- |
-| `Server/Billing/` | The Stripe client (`StripeBillingProvider.ts`): customers, subscriptions, plan changes, trials, payment methods, invoices and the webhook, which keeps each project's subscription statuses in step with Stripe's events (`SubscriptionStatusSync.ts`). The jobs that keep projects in step with it (`Jobs/`): `PaymentProvider:CheckSubscriptionStatus` (reconciles every subscription's status from Stripe's list of them, a hundred a call, in a daily pass that the job's hourly runs carry on until it is done: `SubscriptionStatusReconciliation.ts`), `PaymentProvider:PopulatePlanNameInProject`, `PaymentProvider:UpdateTeamMembersIfNull` (seat counts), `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue` and `MeteredPlan:ReportTelemetryMeteredPlan` (metered usage: a daily pass over every project that the job's hourly runs carry on until it is done, kept in Valkey by `MeteredReportPass.ts`). `stripe` is ee's runtime dependency (`package.json`). |
-| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): each marketplace's client, adapter and inbound handling (`AWS/`, `Azure/`, `GoogleCloud/`, `Vercel/`), the routes (`API/`: landing pages, webhooks, the purchase page's routes, the provider API Vercel calls and sign-in from Vercel), what records, claims, links and unlinks a purchase (`MarketplacePurchases.ts`), the hourly usage report, and the `Marketplace:ReportUsage`, `Marketplace:SyncPurchases` and `Marketplace:VercelBilling` jobs (`Jobs/`). The guides are [RELEASING.md](../packages/Common/Server/Utils/Marketplace/RELEASING.md) and [VERCEL_RELEASING.md](../packages/Common/Server/Utils/Marketplace/VERCEL_RELEASING.md). |
+| `Rust/ou-ee/src/billing.rs`, `pg_billing.rs`, `pg_billing/`, `stripe_*.rs`, `watched_table_billing.rs` | The Stripe client, webhooks, subscription status reconciliation, plan name sync, seat counts, overdue notices, watched-table billing, and metered telemetry usage reporting. |
+| `Rust/ou-ee/src/cloud_marketplace_*.rs`, `vercel_marketplace_*.rs`, `marketplace_clients/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace, and Vercel Marketplace (Google Cloud Marketplace integration is built but not listed): clients, adapters, inbound handling, routes, purchase linking, hourly usage reporting, and scheduled jobs. The guides are [cloud-marketplace.md](../Docs/releasing/cloud-marketplace.md) and [vercel-marketplace.md](../Docs/releasing/vercel-marketplace.md). |
 
-Core never imports them. It asks `EnterpriseEdition`, whose getters answer
-null on the Community Edition, for a module without the member, when the
-module answers null (billing off) and when it throws - never an error:
-
-- **`getBillingProvider()`** (the `BillingProvider` interface in
-  `packages/Common/Server/Types/Billing/BillingProvider.ts`). Core keeps
-  `BillingService` as a facade with the same singleton, method names and
-  signatures, so its callers, and the core tests that spy on it, are
-  unchanged. Each method hands its call to the provider. Without one it
-  answers as a server without billing does - `BILLING_NOT_ENABLED` for
-  anything that reads or changes a payment provider's records,
-  `shouldSendInvoicesByEmail` false, `handleWebhookEvent` ignoring the event -
-  and never reaches a payment provider. `isBillingEnabled`,
-  `isSubscriptionActive`, `isTestEnvironment` and the metered price ids stay
-  in core, so plan gating (`ProjectService.getCurrentPlan` reads
-  `SubscriptionStatusUtil`) and the metered plans never need `ee/`.
-- **`getProjectBillingHooks()`** (`ProjectBillingHooks` in
-  `EnterpriseServerModule.ts`). With billing on, ProjectService tells the
-  marketplaces what happens to projects: `beforeProjectsDelete` (a
-  marketplace-billed project's last usage is reported while it is still
-  there), `afterProjectsDelete` (a Vercel resource is deleted on Vercel, and
-  every deleted project's purchase is unlinked) and
-  `afterMarketplacePlanChange` (a Vercel resource's plan follows). A hook that
-  fails is logged and never fails the delete or the plan change.
-- **Routes and jobs**, through the usual area hooks and with billing on only:
-  the marketplace routes through `getApiRouters`, sign-in from Vercel through
-  `getIdentityRouters` (after single sign-on, whose paths do not change), and
-  the jobs through `registerWorkerJobs`. Their names are in core's
-  `ENTERPRISE_OWNED_JOB_NAMES`, so a repeatable definition an earlier release
-  left in Redis gets a no-op placeholder where `ee/` does not register it.
-
-What every edition uses stays in core: the HTTP client and the token verifier
-Sign in with Microsoft and Continue with Google are built on
-(`MarketplaceHttp.ts`, `RemoteJwtVerifier.ts`), the Vercel log drain and its signature check
-(`VercelSignature.ts`), the models, migrations and CRUD services
-(`MarketplaceSubscriptionService` keeps its lookups), the plan limits, and the
-balance and pay-as-you-go services, which reach Stripe only through
-`BillingService`. Tests: `Tests/Server/Billing`, `Tests/Server/CloudMarketplace`,
-and core's `BillingServiceFacade.test.ts`, `ProjectServiceBillingHooks.test.ts`
-and `CloudBillingLivesInEe.test.ts`.
+What every edition uses stays in core (`rust/crates/*`): models, migrations,
+plan limits, and the community edition stubs when billing or Enterprise Edition
+is disabled.
 
 ## Cloud marketplace installations
 
@@ -536,26 +405,25 @@ user-hour through the marketplace, with no license key. The marketplace
 editions of the Helm chart set `ENTERPRISE_MARKETPLACE` (`aws`, `azure` or
 `google-cloud`) and what that marketplace needs. The listings, the packaging
 and the release steps are in
-[the self-hosted marketplace guide](../packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[the self-hosted marketplace guide](../Docs/releasing/self-hosted-marketplace.md).
 
-- **Billing (`Server/Marketplace/`).** The job
+- **Billing (`Rust/ou-ee/src/marketplace.rs`, `pg_marketplace.rs`).** The job
   `EnterpriseMarketplace:ReportUsage` is registered only on a self-hosted
   installation that names a marketplace. It runs every 15 minutes and at
   startup, under a Valkey lock: it notes the installation's user count and
-  reports each clock hour once, at the most users seen, through the reporters
-  in `Server/Marketplace/Reporters`. Its state is the
-  root-only license column `GlobalConfig.enterpriseMarketplaceBilling`. Each
-  report is claimed before it is sent and carries an idempotency key derived
-  from the installation and the hour, so no hour is billed twice.
-- **Licensing (`Server/License/MarketplaceLicense.ts`).** An accepted report
-  is the marketplace's word that the buyer is subscribed. It classifies as a
-  valid license for 72 hours (`MARKETPLACE_LICENSE_RENEWAL_IN_MS`), with every
-  feature and no seat limit, then as the usual grace period, then as expired.
-  A refusal (the buyer is not subscribed) classifies as expired at once.
-  Nothing in the environment grants it: `ENTERPRISE_MARKETPLACE` only says
-  which marketplace to ask. The license provider runs on whichever of a
-  license key and the marketplace license classifies better
-  (`LicenseRanking`), so a refused purchase never takes away a valid key.
+  reports each clock hour once, at the most users seen, through the marketplace
+  clients in `Rust/ou-ee/src/marketplace_clients/`. Its state is the root-only
+  license column `GlobalConfig.enterpriseMarketplaceBilling`. Each report is
+  claimed before it is sent and carries an idempotency key derived from the
+  installation and the hour, so no hour is billed twice.
+- **Licensing (`Rust/ou-ee/src/license.rs`, `license/provider.rs`).** An
+  accepted report is the marketplace's word that the buyer is subscribed. It
+  classifies as a valid license for 72 hours, with every feature and no seat
+  limit, then as the usual grace period, then as expired. A refusal (the buyer
+  is not subscribed) classifies as expired at once. Nothing in the environment
+  grants it: `ENTERPRISE_MARKETPLACE` only says which marketplace to ask. The
+  license provider runs on whichever of a license key and the marketplace
+  license classifies better, so a refused purchase never takes away a valid key.
   White-labelling still needs a verified key that grants it.
 - **What operators see.** The edition label names the marketplace ("Licensed
   through AWS Marketplace", "Marketplace Reports Failing", "Marketplace
@@ -569,9 +437,8 @@ A license can let the customer white-label their own installation: replace
 OneUptime's name and logo with theirs. It is for resellers, and it is not
 advertised anywhere - no public docs, no Home site, no release notes, no
 mention in the product of an installation whose license does not allow it.
-This section is the documentation. `Tests/Server/WhiteLabel/WhiteLabelStaysInEnterprise.test.ts`
-keeps it that way: outside `ee/`, the words for it appear only in the schema
-of the license switch.
+This section is the documentation. Outside `ee/`, the words for it appear only
+in the schema of the license switch.
 
 ### On oneuptime.com (the license server)
 
@@ -588,7 +455,7 @@ and the JSON answers never name it, on or off. So an installation learns it
 only by verifying a token signed for a license that has it, and nobody can
 grant it without the signing key.
 
-That means it needs EdDSA signing (see the key ceremony below): a license
+That means it needs EdDSA signing (see the key ceremony above): a license
 server still issuing legacy HS256 tokens cannot give anyone white-labelling,
 because no installation can verify those. The switch reaches a customer's
 installation at its next license refresh: the daily usage report, or
@@ -597,8 +464,8 @@ offline installation needs a new offline token.
 
 ### On the customer's installation
 
-`Server/WhiteLabel/WhiteLabelEntitlement.ts` decides, synchronously and on
-every ask, from the license this process holds. Allowed only when ALL hold:
+`ee/Rust/ou-ee/src/governance.rs` decides from the license this process holds.
+Allowed only when ALL hold:
 
 - self-hosted (billing off): OneUptime Cloud is never white-labelled;
 - the license token is **verified** - signed by a key this build trusts.
@@ -640,33 +507,23 @@ own account), and every command, package, image and URL (`oneuptime`,
 
 - **Schema (core):** `EnterpriseLicense.canBeWhiteLabelled`, and
   `GlobalConfig.branding*` (name, website, the three images as `data:` URLs,
-  the time of the last change). `GlobalConfigService` refuses writes to the
-  branding columns from anyone but OneUptime itself and drops them from every
-  read that is not, so a value stored while white-labelling was allowed is
-  never served by the generic API once it is not.
-- **The routes (`Server/WhiteLabel/API/WhiteLabelAPI.ts`):**
+  the time of the last change). Core refuses writes to the branding columns from
+  anyone but OneUptime itself and drops them from every read that is not, so a
+  value stored while white-labelling was allowed is never served by the generic
+  API once it is not.
+- **The routes (`ee/Rust/ou-ee/src/pg_governance/`):**
   `GET`/`PUT /api/branding/settings` (master admins) and the public image
-  routes `/api/branding/logo`, `/dark-logo` and `/favicon`. Every route starts
-  with the license gate, which passes a request on (`next("route")`) before
-  anything else looks at it, so an installation whose license does not allow
-  white-labelling answers exactly what it answers for a path that does not
-  exist. An image that is not set answers the same.
-- **What core shows:** the module's `getProductBranding()` hands core a
-  neutral `ProductBranding` (`packages/Common/Types/Branding/ProductBranding.ts`),
-  or `null` while it is not allowed. Core puts it in env.js
-  (`PRODUCT_BRANDING`, absent while `null`), in the index pages and
-  server-rendered pages (`ProductBrandingViewVariables`), in emails
-  (`EmailBranding.ts`, the `brandName` helpers) and in paging messages
-  (`ProductBrandingText`). Core never says what the branding is for.
+  routes `/api/branding/logo`, `/dark-logo` and `/favicon`. Every route checks
+  the white-label entitlement first, so an installation whose license does not
+  allow white-labelling answers the same as a missing path.
+- **What core shows:** the server passes a neutral `ProductBranding`
+  (`packages/Common/Types/Branding/ProductBranding.ts`) or `null` while it is
+  not allowed into `env.js`, server-rendered pages, emails, and paging messages.
 - **The settings page (`AdminDashboard/WhiteLabel/`):** an Enterprise settings
   page (`SettingsPages`, `SettingsSideMenuItems`). It knows whether white-labelling
-  is allowed from env.js alone, so an installation whose license does not
+  is allowed from `env.js` alone, so an installation whose license does not
   allow it never sends a request that names it. Its text is English only: it
   stays out of the shared locale files, which ship to every installation.
-- **Caching:** the settings are read at boot and cached for 30 seconds per
-  process (`WhiteLabelProvider.ts`); a save refreshes the process that served
-  it at once, and every other process within 30 seconds. Pages pick changes up
-  on their next load.
 
 ### When the license changes
 

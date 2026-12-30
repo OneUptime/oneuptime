@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import ColumnBillingAccessControl from "../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -24,15 +22,6 @@ import HashedString from "../../Types/HashedString";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
 import Label from "./Label";
 import DashboardViewConfig from "../../Types/Dashboard/DashboardViewConfig";
@@ -90,10 +79,6 @@ import DashboardTheme from "../../Types/Dashboard/DashboardTheme";
  * main list hides archived rows, the Archived page shows only them), so
  * the pair is indexed together, like every other archivable resource.
  */
-@Index(["projectId", "isArchived"])
-@Entity({
-  name: "Dashboard",
-})
 export default class Dashboard extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -121,18 +106,6 @@ export default class Dashboard extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,11 +133,6 @@ export default class Dashboard extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -198,11 +166,6 @@ export default class Dashboard extends BaseModel {
     description: "Any friendly name of this object",
     example: "Production Monitoring Dashboard",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -228,11 +191,6 @@ export default class Dashboard extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "production-monitoring-dashboard",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -265,11 +223,6 @@ export default class Dashboard extends BaseModel {
     description: "Friendly description that will help you remember",
     example: "Dashboard for monitoring production infrastructure and services",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -299,17 +252,6 @@ export default class Dashboard extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -336,11 +278,6 @@ export default class Dashboard extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -384,11 +321,6 @@ export default class Dashboard extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -417,10 +349,6 @@ export default class Dashboard extends BaseModel {
     description:
       "When this dashboard was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -445,17 +373,6 @@ export default class Dashboard extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -477,11 +394,6 @@ export default class Dashboard extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -522,23 +434,6 @@ export default class Dashboard extends BaseModel {
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DashboardLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dashboardId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -575,10 +470,6 @@ export default class Dashboard extends BaseModel {
       refreshInterval: "1m",
     },
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-  })
   public dashboardViewConfig?: DashboardViewConfig = undefined;
 
   //// Branding Fields
@@ -612,11 +503,6 @@ export default class Dashboard extends BaseModel {
     description:
       "Title of the public dashboard page. This will be used for SEO and the browser tab.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public pageTitle?: string = undefined;
 
   @ColumnAccessControl({
@@ -647,11 +533,6 @@ export default class Dashboard extends BaseModel {
     title: "Page Description",
     description:
       "Description of the public dashboard page. This will be used for SEO.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public pageDescription?: string = undefined;
 
@@ -684,22 +565,6 @@ export default class Dashboard extends BaseModel {
     title: "Logo",
     description: "Dashboard Logo",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the logo's file keeps the dashboard, without its
-       * logo (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "logoFileId" })
   public logoFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -728,11 +593,6 @@ export default class Dashboard extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Logo File ID",
     description: "Dashboard Logo File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public logoFileId?: ObjectID = undefined;
 
@@ -777,17 +637,6 @@ export default class Dashboard extends BaseModel {
     description:
       "The logo shown where the public dashboard is dark. Without one, the logo is shown on a light backdrop there.",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-    },
-  )
-  @JoinColumn({ name: "darkThemeLogoFileId" })
   public darkThemeLogoFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -816,11 +665,6 @@ export default class Dashboard extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Dark Theme Logo",
     description: "Dashboard Dark Theme Logo File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public darkThemeLogoFileId?: ObjectID = undefined;
 
@@ -853,22 +697,6 @@ export default class Dashboard extends BaseModel {
     title: "Favicon",
     description: "Dashboard Favicon",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the favicon's file keeps the dashboard, without its
-       * favicon (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "faviconFileId" })
   public faviconFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -897,11 +725,6 @@ export default class Dashboard extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Favicon File ID",
     description: "Dashboard Favicon File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public faviconFileId?: ObjectID = undefined;
 
@@ -949,12 +772,6 @@ export default class Dashboard extends BaseModel {
     description:
       "How the public dashboard looks to visitors: Light, Dark, or System (light or dark, as each visitor's device is set). Visitors can switch between light and dark from its toolbar. A dashboard created without a theme starts with System.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: DashboardTheme.Light,
-  })
   public theme?: DashboardTheme = undefined;
 
   @ColumnAccessControl({
@@ -985,10 +802,6 @@ export default class Dashboard extends BaseModel {
     title: "Public Dashboard",
     description: "Is this dashboard public?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1027,10 +840,6 @@ export default class Dashboard extends BaseModel {
       "Require visitors to enter a master password before viewing a public dashboard.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public enableMasterPassword?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1064,12 +873,6 @@ export default class Dashboard extends BaseModel {
     type: TableColumnType.HashedString,
     placeholder: "Enter a new master password",
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public masterPassword?: HashedString = undefined;
 
   /*
@@ -1090,12 +893,6 @@ export default class Dashboard extends BaseModel {
     computed: true,
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
   })
   public masterPasswordSalt?: string = undefined;
 
@@ -1128,10 +925,6 @@ export default class Dashboard extends BaseModel {
     title: "IP Whitelist",
     description:
       "IP Whitelist for this dashboard. One IP per line. Only used when the dashboard is public.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1186,10 +979,6 @@ export default class Dashboard extends BaseModel {
       "Only this dashboard's private users can open its public link, once they sign in with a password or single sign-on.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -1234,12 +1023,6 @@ export default class Dashboard extends BaseModel {
     description:
       "While the dashboard asks its visitors to sign in, only its single sign-on lets them in: private users' passwords no longer do.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,

@@ -162,6 +162,7 @@ Elk item van `monitor_steps` is één ding om te controleren:
 | `monitor_destination` | string | Website, API, Ping, IP, Poort, SSL-certificaat, NTP | De URL, hostnaam of het IP-adres om te controleren. Vereist `monitor_destination_type`. |
 | `monitor_destination_type` | string | dezelfde | `URL`, `Hostname` of `IP`, naar wat het monitortype accepteert: een URL voor website-, API- en SSL-certificaatmonitoren; een hostnaam of een IP-adres voor Ping-, IP-, Poort- en NTP-monitoren. |
 | `port` | number | Poort, NTP | De TCP-poort om te controleren, zoals `443`. Bij NTP de UDP-poort waarop de tijdserver antwoordt: `123` als hij niet is ingesteld. |
+| `require_ldap_answer` | bool | Poort | Een [LDAP-antwoord](/docs/monitor/port-monitor#directoryservers) vereisen zodra de poort de verbinding heeft geaccepteerd. |
 | `request_type` | string | Website, API | De HTTP-methode: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` of `PATCH`. De server gebruikt `GET` als hij niet is ingesteld. |
 | `request_headers` | map(string) | Website, API | Headers om mee te sturen: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | De body van het verzoek, als tekst. |

@@ -6,7 +6,7 @@ We release frequently, sometimes several times a day. Within a major version,
 upgrading to the latest release is usually safe: read the
 [release notes](https://github.com/OneUptime/oneuptime/releases) of the
 releases in between, where breaking changes are documented. **Take major
-versions one at a time** (16 → 17 → 18, never 16 → 18): each one's
+versions one at a time** (17 → 18 → 19, never 17 → 19): each one's
 migrations are written against the state the one before it leaves, and
 `helm upgrade` and the migration Job refuse a skip. Before each one, do what
 [its notes](#major-versions) ask.
@@ -23,6 +23,16 @@ What each major version asks of a Helm install, newest first. Its section of
 the [upgrade guide](https://oneuptime.com/docs/installation/upgrading) has
 the rest: why, Docker Compose's steps, and what changes for everyone.
 
+- **[18 → 19](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-18-19)** —
+  Change the command with which your backup jobs and Velero's hook report to
+  OneUptime (`oneuptime backup-check-in`). Check that any connection pooler
+  in front of `externalPostgres.host` keeps prepared statements, and set
+  `externalPostgres.direct` if it runs in transaction mode. Let probes in by
+  their new `User-Agent` (`OneUptime-Probe/<version>`), and make host-mounted
+  probe files readable by user `65532`. Compare daily ingestion budgets with
+  **Telemetry Usage** in the Admin Dashboard: they count what is stored now,
+  no longer what arrives. Replace alerts on Node.js-only metrics, and see the
+  notes after 18.7.0 below.
 - **[17 → 18](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18)** —
   If a synthetic monitor checks an app inside your network, set
   `probes.<key>.allowPrivateNetworkMonitors: true` on the probe that runs it.
@@ -75,6 +85,169 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
+  OneUptime no longer runs on Node.js, so its metrics no longer include
+  `process_runtime_nodejs_memory_heap_*`,
+  `process_runtime_nodejs_memory_external`,
+  `process_runtime_nodejs_memory_array_buffers`,
+  `process_runtime_nodejs_gc_duration_*`,
+  `process_runtime_nodejs_active_resources`,
+  `oneuptime_process_uncaught_exception_*` and
+  `oneuptime_process_unhandled_rejection_*`. A Prometheus rule of your own on
+  one of them never fires again: watch `process_runtime_nodejs_memory_rss`
+  against the container's memory limit instead. If you imported the chart's
+  Grafana dashboard by hand, import it again. The chart's own rules and the
+  other metrics are as they were.
+- **Unreleased (after 18.7.0)** — **A probe's synthetic monitors run in a
+  container of their own.** Each pod of a probe has a second container,
+  `browser-runner`, for their browsers. Its memory limit decides how many
+  synthetic checks run at once, no longer the probe's: 4Gi for two at once
+  where you set nothing, or what your `scale` profile gives it. **If you raised
+  the memory limit in `probes.<key>.resources` to run more of them**, it counts
+  for both containers and as many run as before; set
+  `probes.<key>.browserRunner.resources` to give each its own. With `scale:
+  medium` and up the two together request what the probe did before. Without a
+  profile, and with `small`, each pod requests 100m CPU and 256Mi memory more.
+  A `ResourceQuota` on limits has to hold the limits of both. See
+  [Resources](configuration.md#resources).
+- **Unreleased (after 18.7.0)** — **A probe runs as user `65532`, no longer as
+  root.** It still reads the files you give it from a Secret or a ConfigMap, a
+  Kerberos ticket with `defaultMode: 0400` too: the chart sets the `fsGroup` of
+  its pod to that user's group. A file from the node (`hostPath`) has to be
+  readable by that user before you upgrade. If a monitor signs in to SQL Server
+  with Windows Integrated Authentication, set `KRB5_CLIENT_KTNAME` to the path
+  of the keytab, or `KRB5CCNAME` to that of the ticket, in the probe's
+  `extraEnv`: the probe no longer looks at `/tmp/krb5cc_0`, where root's ticket
+  is. Until it finds one that it may read, the checks fail and the monitor goes
+  offline. See
+  [Windows Integrated Authentication](https://oneuptime.com/docs/monitor/sql-monitor#windows-integrated-authentication).
+  `SQL_SERVER_ODBC_DRIVER` sets nothing any more.
+- **Unreleased (after 18.7.0)** — **Backups report to OneUptime with another
+  command.** The image has no Node.js any more. If your backup jobs tell
+  OneUptime how a backup went, change `node scripts/backup-check-in.js` to
+  `oneuptime backup-check-in` in them right after the upgrade. What follows it
+  stays as it is. In Velero's hook, change `node` and
+  `/usr/src/app/scripts/backup-check-in.js` to `/usr/local/bin/oneuptime` and
+  `backup-check-in`. Until then such a job fails, though the backup was made,
+  with `exec: "node": executable file not found in $PATH` in its log, Velero
+  says nothing, and after 7 days the Backups item calls your backups out of
+  date. The chart's own report of CloudNativePG's backups needs nothing. See
+  [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
+- **Unreleased (after 18.7.0)** — **Website and API monitors name themselves
+  `OneUptime-Probe`.** Their requests carry the `User-Agent`
+  `OneUptime-Probe/<version>`, such as `OneUptime-Probe/19.0.0`, where they
+  carried `axios/1.20.0`. A firewall or a bot filter that lets the probes in
+  by the old name turns their checks away once the probe is updated, and the
+  monitors go offline: let `OneUptime-Probe` in before you upgrade. An API
+  monitor that sets a `User-Agent` header of its own goes on sending that.
+- **Unreleased (after 18.7.0)** — **Values that set nothing any more are
+  named.** The Rust server reads a setting only where it still changes
+  something, so these values are gone from `values.yaml`, and no pod gets them:
+  `sessionReplay.inlineStagingMaxBytes` and `sessionReplay.workerConcurrency`;
+  `telemetryFanInMaxBatchRowsSessionReplay`, `telemetryFanInMaxPendingRows` and
+  `telemetryFanInRetryMaxAttempts` under `app`, `worker` and `telemetryWriter`;
+  `testServer.disableTelemetryCollection`; the `enableProfiling` of each
+  service and each probe, as none of them has a profiler;
+  `telemetry.projectQueueLimit`; and `inboundEmail.provider`.
+  `values.schema.json` still
+  takes them, so your values file renders as before. When it sets one to a
+  value of your own, not the one a release shipped, the chart's notes and
+  OneUptime Health name it, with why, and so do they an `extraEnv` entry that
+  sets a setting nothing reads. The settings reference lists each one
+  ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
+  Delete them from your values when you like.
+- **Unreleased (after 18.7.0)** — **A connection pooler of your own has to keep
+  prepared statements.** With `externalPostgres.host` at a PgBouncer in
+  transaction mode, or at a provider's pooled endpoint, OneUptime starts only
+  when it keeps them: PgBouncer does from 1.21 on with
+  `max_prepared_statements` above 0, which is 200 by default from 1.24 on, and
+  0 before. Node.js ran behind one that keeps none. Set it before you upgrade,
+  or point `externalPostgres.host` at PostgreSQL itself. Until then the new
+  pods are not ready, their log names what to set, and the old ones serve. The
+  chart's own PgBouncer keeps them. Set `externalPostgres.direct.host` and
+  `.port` to PostgreSQL's own address as well: OneUptime hears there of new
+  background jobs, and without it each starts up to 10 seconds late. See
+  [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
+- **Unreleased (after 18.7.0)** — **The migrate Job names a datastore's
+  certificate that OneUptime refuses, before it migrates anything.** With TLS
+  to a PostgreSQL, Valkey or ClickHouse of your own (`externalPostgres.ssl`,
+  `externalValkey.tls`, `externalClickhouse.tls`), the Job asks each of them
+  first. When OneUptime refuses a certificate, the Job stops, its log says what
+  is wrong and which value to change, and the old pods serve. The certificates
+  that Node.js took are taken, with three exceptions. A CA in a `BEGIN TRUSTED
+  CERTIFICATE` block is no longer read: write it anew, with `openssl x509 -in
+  old.pem -out new.pem`. A certificate for `localhost` is not taken for a
+  PostgreSQL that `externalPostgres.host` names by its IP address: make one
+  that names the address. And a CA that may sign only for certain names
+  (`nameConstraints`) is held to them whatever way the certificate names the
+  datastore: make one that may sign for it. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
+- **Unreleased (after 18.7.0)** — **The gateway scales on CPU alone.** With
+  autoscaling on, its pods scaled on memory too, at 80% of what they request.
+  What nginx holds depends on the cores of its node more than on its visitors,
+  so without a `scale` profile, on nodes of 16 cores or more, the gateway ran
+  as many pods as `autoscaling.maxReplicas` allows with nobody to serve. After
+  the upgrade it runs what its traffic needs. To scale it on memory as well, set
+  `nginx.autoscaling.targetMemoryUtilizationPercentage`: the target of the
+  global `autoscaling` block no longer reaches it. See
+  [Scaling the gateway on memory](configuration.md#scaling-the-gateway-on-memory).
+- **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
+  again.** Where it runs (`medium`, `large` and `petabyte`, or
+  `telemetryWriter.enabled: true`), the app, ingest and worker pods post the
+  telemetry they take in to it, as Node.js did, instead of inserting it into
+  ClickHouse themselves, so ClickHouse's inserts stay at the tier's count
+  however far they scale. Up to now its pods took no traffic. A post the tier does not
+  take stays on the sender's disk and is sent again.
+- **Unreleased (after 18.7.0)** — **The queue Valkey is gone.** OneUptime keeps
+  its job queues in PostgreSQL, so a scale profile from `medium` up and
+  `highAvailability` no longer run `<release>-valkey-queue`, and `valkey.queue`
+  and `externalValkey.queue` do nothing: the chart's notes name them while they
+  are set. `helm upgrade` removes its pod and leaves its volume,
+  `data-<release>-valkey-queue-0`, and its Secret, `<release>-valkey-queue`.
+  Drain BullMQ first, as the next note says, as the jobs waiting in it are not
+  read again, then delete both when you like. A new install on `medium`
+  requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
+  `petabyte` 2 CPUs and 32 GiB.
+- **Unreleased (after 18.7.0)** — **When you upgrade from 18.7 or older, let its
+  workers empty their queues first.** Those releases ran on Node.js and kept
+  their jobs in Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. This
+  shows whether the queues are empty:
+
+  ```bash
+  kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli EVAL 'local left = {} for _, meta in ipairs(redis.call("KEYS", "bull:*:meta")) do local q = meta:sub(1, -5) local jobs = redis.call("LLEN", q.."wait") + redis.call("LLEN", q.."active") + redis.call("LLEN", q.."paused") + redis.call("ZCARD", q.."prioritized") + redis.call("ZCARD", q.."delayed") - redis.call("ZCARD", q.."repeat") if jobs > 0 then left[#left + 1] = q:sub(6, -2).." "..jobs end end return left' 0
+  ```
+
+  It lists each queue that still holds jobs, with how many, and nothing once all
+  are empty. With `scale: medium` or more, `highAvailability` or
+  `valkey.queue.enabled`, ask `my-oneuptime-valkey-queue-0` instead; with a
+  Valkey of your own, run `valkey-cli` against it. As soon as it lists nothing,
+  run `helm upgrade`.
+
+  The new release finishes by itself what was still to be done for the
+  incidents, alerts, episodes and maintenance events of the day before, such as
+  paging. It also goes on with the telemetry and workflow runs still queued in
+  `<release>-valkey`, or in the Valkey `externalValkey.host` names. Jobs left in
+  any other queue, or in a queue Valkey (`<release>-valkey-queue`, or your own
+  in `externalValkey.queue`), are not run.
+
+  While `helm upgrade` replaces the pods one by one, servers of both releases
+  run. A new server that finds Node.js workers in Valkey leaves the scheduled
+  jobs to them, so none runs twice, and takes them over within seconds once
+  those have stopped. It logs both. After 15 minutes it no longer waits: where a
+  rollout is stuck for longer, each scheduled workflow runs twice until the old
+  pods are gone, and OneUptime Health names them ("Mixed versions"). The chart's
+  notes print the command that lists the pods. Where the queues have a Valkey
+  outside the chart to themselves (`externalValkey.queue.host`), the new servers
+  do not see the old ones: set `deployment.updateStrategy.type: Recreate` for
+  this upgrade only. Each Deployment then stops its old pods before it starts
+  new ones, and OneUptime is away meanwhile.
+- **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
+  OneUptime's services run no Node.js any more, so the chart sets
+  `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and
+  `app`, `worker`, `criticalWorker`, `telemetryWriter`, `ingest`, `home`,
+  `nginx`, each probe's and `globalRunner`'s `nodeMaxHeapMb` do nothing: the
+  chart's notes name one while it is set. A pod's memory limit
+  (`resources.limits.memory`) is what caps the memory it uses.
 - **Unreleased (after 18.3.0)** — **A new install checks PostgreSQL's
   certificate when you give a CA, too.** With `externalPostgres.ssl.verify`
   empty and a CA, client certificate or key given, `helm install` now checks
@@ -229,8 +402,10 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   one knew. Now it logs the error with its stack, takes up to 10 seconds to
   finish its jobs and save its data, and exits with code 1. A pod whose queue
   worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
-  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
-  pods running as before. See
+  too. Setting `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` kept
+  pods running as before, until 19.0.0, whose Rust server does not read it: such
+  an error ends the request or the job it happened in, and the pod restarts only
+  when it ends a part the pod cannot do without. See
   [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
 
 - **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets

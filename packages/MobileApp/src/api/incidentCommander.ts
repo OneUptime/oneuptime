@@ -1092,181 +1092,171 @@ export interface EpisodeMemberSummary {
   addedAt?: string;
 }
 
+// How an episode's rows name what it holds, and where those records are read.
+interface EpisodeMemberKind {
+  memberPath: string;
+  episodeIdColumn: string;
+  recordIdColumn: string;
+  recordPath: string;
+  numberColumn: string;
+  prefixedNumberColumn: string;
+  stateColumn: string;
+  severityColumn: string;
+  untitled: string;
+}
+
+const INCIDENT_MEMBERS: EpisodeMemberKind = {
+  memberPath: "/api/incident-episode-member",
+  episodeIdColumn: "incidentEpisodeId",
+  recordIdColumn: "incidentId",
+  recordPath: "/api/incident",
+  numberColumn: "incidentNumber",
+  prefixedNumberColumn: "incidentNumberWithPrefix",
+  stateColumn: "currentIncidentState",
+  severityColumn: "incidentSeverity",
+  untitled: "Untitled incident",
+};
+
+const ALERT_MEMBERS: EpisodeMemberKind = {
+  memberPath: "/api/alert-episode-member",
+  episodeIdColumn: "alertEpisodeId",
+  recordIdColumn: "alertId",
+  recordPath: "/api/alert",
+  numberColumn: "alertNumber",
+  prefixedNumberColumn: "alertNumberWithPrefix",
+  stateColumn: "currentAlertState",
+  severityColumn: "alertSeverity",
+  untitled: "Untitled alert",
+};
+
+function readObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readRows(response: AxiosResponse): Array<Record<string, unknown>> {
+  const rows: unknown = response.data?.data;
+  return Array.isArray(rows)
+    ? rows
+        .map(readObject)
+        .filter(
+          (
+            row: Record<string, unknown> | null,
+          ): row is Record<string, unknown> => {
+            return row !== null;
+          },
+        )
+    : [];
+}
+
+/*
+ * What an episode holds, the latest added first. The server refuses a relation
+ * of a relation, so the state and severity of a member are asked of the records
+ * themselves and not through the episode's rows. A record that is not answered
+ * is one the person may not read, or one that is gone: it is left out.
+ */
+async function fetchEpisodeMembers(
+  kind: EpisodeMemberKind,
+  projectId: string,
+  episodeId: string,
+): Promise<EpisodeMemberSummary[]> {
+  const inProject: { headers: { tenantid: string } } = {
+    headers: { tenantid: projectId },
+  };
+  const members: Array<Record<string, unknown>> = readRows(
+    await apiClient.post(
+      `${kind.memberPath}/get-list?skip=0&limit=50`,
+      {
+        query: { [kind.episodeIdColumn]: episodeId },
+        select: { _id: true, [kind.recordIdColumn]: true, addedAt: true },
+        sort: { addedAt: "DESC" },
+      },
+      inProject,
+    ),
+  );
+  const recordIds: string[] = members
+    .map((member: Record<string, unknown>): string => {
+      return toPlainText(member[kind.recordIdColumn]);
+    })
+    .filter(Boolean);
+  if (recordIds.length === 0) {
+    return [];
+  }
+
+  const records: Map<string, Record<string, unknown>> = new Map(
+    readRows(
+      await apiClient.post(
+        `${kind.recordPath}/get-list?skip=0&limit=50`,
+        {
+          query: { _id: { _type: "Includes", value: recordIds } },
+          select: {
+            _id: true,
+            title: true,
+            [kind.numberColumn]: true,
+            [kind.prefixedNumberColumn]: true,
+            [kind.stateColumn]: { _id: true, name: true, color: true },
+            [kind.severityColumn]: { _id: true, name: true, color: true },
+          },
+          sort: {},
+        },
+        inProject,
+      ),
+    ).map(
+      (record: Record<string, unknown>): [string, Record<string, unknown>] => {
+        return [toPlainText(record["_id"]), record];
+      },
+    ),
+  );
+
+  const items: EpisodeMemberSummary[] = [];
+  for (const member of members) {
+    const memberId: string = toPlainText(member["_id"]);
+    const recordId: string = toPlainText(member[kind.recordIdColumn]);
+    const record: Record<string, unknown> | undefined = records.get(recordId);
+    if (!memberId || !record) {
+      continue;
+    }
+    const state: Record<string, unknown> | null = readObject(
+      record[kind.stateColumn],
+    );
+    const severity: Record<string, unknown> | null = readObject(
+      record[kind.severityColumn],
+    );
+    const plainNumber: unknown = record[kind.numberColumn];
+    const number: string | undefined =
+      toPlainText(record[kind.prefixedNumberColumn]).trim() ||
+      (typeof plainNumber === "number" || typeof plainNumber === "string"
+        ? `#${plainNumber}`
+        : undefined);
+    items.push({
+      _id: memberId,
+      recordId,
+      title: toPlainText(record["title"]).trim() || kind.untitled,
+      number,
+      stateName: toPlainText(state?.["name"]).trim() || undefined,
+      stateColor: (state?.["color"] as ColorField | string | null) ?? null,
+      severityName: toPlainText(severity?.["name"]).trim() || undefined,
+      severityColor:
+        (severity?.["color"] as ColorField | string | null) ?? null,
+      addedAt: toPlainText(member["addedAt"]).trim() || undefined,
+    });
+  }
+  return items;
+}
+
 export async function fetchIncidentEpisodeMembers(
   projectId: string,
   episodeId: string,
 ): Promise<EpisodeMemberSummary[]> {
-  try {
-    const response: AxiosResponse = await apiClient.post(
-      "/api/incident-episode-member/get-list?skip=0&limit=50",
-      {
-        query: { incidentEpisodeId: episodeId },
-        select: {
-          _id: true,
-          incidentId: true,
-          addedAt: true,
-          incident: {
-            _id: true,
-            title: true,
-            incidentNumber: true,
-            incidentNumberWithPrefix: true,
-            currentIncidentState: { _id: true, name: true, color: true },
-            incidentSeverity: { _id: true, name: true, color: true },
-          },
-        },
-        sort: { addedAt: "DESC" },
-      },
-      { headers: { tenantid: projectId } },
-    );
-
-    const rawRows: unknown = response.data?.data;
-    if (!Array.isArray(rawRows)) {
-      return [];
-    }
-
-    const items: EpisodeMemberSummary[] = [];
-    for (const raw of rawRows) {
-      if (!raw || typeof raw !== "object") {
-        continue;
-      }
-      const row: Record<string, unknown> = raw as Record<string, unknown>;
-      const inc: Record<string, unknown> | null =
-        row["incident"] && typeof row["incident"] === "object"
-          ? (row["incident"] as Record<string, unknown>)
-          : null;
-      const memberId: string = toPlainText(row["_id"]);
-      const recordId: string =
-        toPlainText(inc?.["_id"]) || toPlainText(row["incidentId"]);
-      if (!memberId || !recordId) {
-        continue;
-      }
-      const state: Record<string, unknown> | null =
-        inc?.["currentIncidentState"] &&
-        typeof inc["currentIncidentState"] === "object"
-          ? (inc["currentIncidentState"] as Record<string, unknown>)
-          : null;
-      const severity: Record<string, unknown> | null =
-        inc?.["incidentSeverity"] && typeof inc["incidentSeverity"] === "object"
-          ? (inc["incidentSeverity"] as Record<string, unknown>)
-          : null;
-      const prefixed: string = toPlainText(
-        inc?.["incidentNumberWithPrefix"],
-      ).trim();
-      const rawNum: unknown = inc?.["incidentNumber"];
-      const number: string | undefined =
-        prefixed ||
-        (typeof rawNum === "number" || typeof rawNum === "string"
-          ? `#${rawNum}`
-          : undefined);
-      items.push({
-        _id: memberId,
-        recordId,
-        title: toPlainText(inc?.["title"]).trim() || "Untitled incident",
-        number,
-        stateName: toPlainText(state?.["name"]).trim() || undefined,
-        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
-        severityName: toPlainText(severity?.["name"]).trim() || undefined,
-        severityColor:
-          (severity?.["color"] as ColorField | string | null) ?? null,
-        addedAt: toPlainText(row["addedAt"]).trim() || undefined,
-      });
-    }
-    return items;
-  } catch (err: unknown) {
-    if (isSoftPermissionOrNotFound(err)) {
-      return [];
-    }
-    throw err;
-  }
+  return fetchEpisodeMembers(INCIDENT_MEMBERS, projectId, episodeId);
 }
 
 export async function fetchAlertEpisodeMembers(
   projectId: string,
   episodeId: string,
 ): Promise<EpisodeMemberSummary[]> {
-  try {
-    const response: AxiosResponse = await apiClient.post(
-      "/api/alert-episode-member/get-list?skip=0&limit=50",
-      {
-        query: { alertEpisodeId: episodeId },
-        select: {
-          _id: true,
-          alertId: true,
-          addedAt: true,
-          alert: {
-            _id: true,
-            title: true,
-            alertNumber: true,
-            alertNumberWithPrefix: true,
-            currentAlertState: { _id: true, name: true, color: true },
-            alertSeverity: { _id: true, name: true, color: true },
-          },
-        },
-        sort: { addedAt: "DESC" },
-      },
-      { headers: { tenantid: projectId } },
-    );
-
-    const rawRows: unknown = response.data?.data;
-    if (!Array.isArray(rawRows)) {
-      return [];
-    }
-
-    const items: EpisodeMemberSummary[] = [];
-    for (const raw of rawRows) {
-      if (!raw || typeof raw !== "object") {
-        continue;
-      }
-      const row: Record<string, unknown> = raw as Record<string, unknown>;
-      const alertObj: Record<string, unknown> | null =
-        row["alert"] && typeof row["alert"] === "object"
-          ? (row["alert"] as Record<string, unknown>)
-          : null;
-      const memberId: string = toPlainText(row["_id"]);
-      const recordId: string =
-        toPlainText(alertObj?.["_id"]) || toPlainText(row["alertId"]);
-      if (!memberId || !recordId) {
-        continue;
-      }
-      const state: Record<string, unknown> | null =
-        alertObj?.["currentAlertState"] &&
-        typeof alertObj["currentAlertState"] === "object"
-          ? (alertObj["currentAlertState"] as Record<string, unknown>)
-          : null;
-      const severity: Record<string, unknown> | null =
-        alertObj?.["alertSeverity"] &&
-        typeof alertObj["alertSeverity"] === "object"
-          ? (alertObj["alertSeverity"] as Record<string, unknown>)
-          : null;
-      const prefixed: string = toPlainText(
-        alertObj?.["alertNumberWithPrefix"],
-      ).trim();
-      const rawNum: unknown = alertObj?.["alertNumber"];
-      const number: string | undefined =
-        prefixed ||
-        (typeof rawNum === "number" || typeof rawNum === "string"
-          ? `#${rawNum}`
-          : undefined);
-      items.push({
-        _id: memberId,
-        recordId,
-        title: toPlainText(alertObj?.["title"]).trim() || "Untitled alert",
-        number,
-        stateName: toPlainText(state?.["name"]).trim() || undefined,
-        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
-        severityName: toPlainText(severity?.["name"]).trim() || undefined,
-        severityColor:
-          (severity?.["color"] as ColorField | string | null) ?? null,
-        addedAt: toPlainText(row["addedAt"]).trim() || undefined,
-      });
-    }
-    return items;
-  } catch (err: unknown) {
-    if (isSoftPermissionOrNotFound(err)) {
-      return [];
-    }
-    throw err;
-  }
+  return fetchEpisodeMembers(ALERT_MEMBERS, projectId, episodeId);
 }
 
 export async function fetchIncidentEpisodePublicNotes(

@@ -39,11 +39,11 @@ Les modèles, selon la catégorie sous laquelle le sélecteur les range :
 | --- | --- |
 | Surveillance et APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Réponse aux incidents | Incident Dashboard, Alert Dashboard |
-| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recommandés** contient Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard et Metrics Dashboard. Un modèle est un point de départ, pas un lien : une fois le tableau de bord créé, modifiez-le comme vous voulez. Le modèle ne le met plus à jour ensuite.
 
-Chaque modèle d'infrastructure n'affiche que son propre genre de ressource, par le [Type de ressource](/docs/dashboards/variables#telemetry-attribute) de sa variable : un Docker Swarm Dashboard dans un projet sans swarm reste vide, et le dit, plutôt que d'afficher les conteneurs et les journaux de tout le reste.
+Chaque modèle d'infrastructure n'affiche que son propre genre de ressource, par le [Type de ressource](/docs/dashboards/variables#telemetry-attribute) de sa variable : un Docker Swarm Dashboard dans un projet sans swarm reste vide, et le dit, plutôt que d'afficher les conteneurs et les journaux de tout le reste. L'exception, sur l'Active Directory Dashboard, est la liste des modifications de comptes, de groupes et de stratégies : elle affiche les événements de sécurité de tout votre projet.
 
 ## Modifier et enregistrer
 

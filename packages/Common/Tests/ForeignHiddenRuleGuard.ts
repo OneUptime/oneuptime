@@ -104,8 +104,8 @@ const PASS_THROUGH_METHODS: ReadonlySet<string> = new Set<string>([
 
 const CLASS_NAME_PATTERN: RegExp = /class/i;
 
-// Markup the guard reads as views.
-const MARKUP_FILE_PATTERN: RegExp = /\.(ejs|html?)$/i;
+// Markup the guard reads as views (EJS, plain HTML, and Minijinja templates).
+const MARKUP_FILE_PATTERN: RegExp = /\.(ejs|html?|j2)$/i;
 
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
   "node_modules",
@@ -399,11 +399,11 @@ function childDirectoriesNamed(
 
 /*
  * The server-rendered views the guard reads, which load the same Tailwind
- * Play CDN as the React frontends: every feature set's views (Docs, API
+ * styles as the React frontends: every feature set's views (Docs, API
  * Reference, the frontends' index.ejs shells, Identity) and public/ HTML,
- * Common's server views and the website (packages/Home/Views). Deduped by
- * real path, so a symlink or a case-insensitive filesystem cannot read a
- * directory twice.
+ * Common's server views and the website (rust/crates/ou-home/templates).
+ * Deduped by real path, so a symlink or a case-insensitive filesystem cannot
+ * read a directory twice.
  */
 export function listViewRoots(repositoryRoot: string): Array<string> {
   const featureSetDir: string = path.join(
@@ -424,14 +424,22 @@ export function listViewRoots(repositoryRoot: string): Array<string> {
 
   candidates.push(
     ...childDirectoriesNamed(
-      path.join(repositoryRoot, "packages", "Common", "Server"),
-      "views",
-    ),
-    ...childDirectoriesNamed(
-      path.join(repositoryRoot, "packages", "Home"),
+      path.join(repositoryRoot, "packages", "Common"),
       "views",
     ),
   );
+
+  const homeTemplatesDir: string = path.join(
+    repositoryRoot,
+    "rust",
+    "crates",
+    "ou-home",
+    "templates",
+  );
+
+  if (isDirectory(homeTemplatesDir)) {
+    candidates.push(homeTemplatesDir);
+  }
 
   const seen: Set<string> = new Set<string>();
 
@@ -1599,6 +1607,37 @@ export function findEjsTags(source: string): Array<EjsTag> {
   return findEjsTagsWithLines(source, lineStartsOf(source));
 }
 
+const JINJA_TAG_PATTERN: RegExp = /\{(?:\{[\s\S]*?\}|%[\s\S]*?%|#[\s\S]*?#)\}/g;
+
+/*
+ * Every Minijinja tag (`{{ ... }}`, `{% ... %}`, `{# ... #}`) in a `.j2`
+ * template, masked out of HTML class attributes without feeding Jinja syntax
+ * to the TypeScript parser.
+ */
+function findJinjaTagsWithLines(
+  source: string,
+  lineStarts: Array<number>,
+): Array<EjsTag> {
+  const tags: Array<EjsTag> = [];
+
+  for (const match of source.matchAll(JINJA_TAG_PATTERN)) {
+    const start: number = match.index ?? 0;
+    const text: string = match[0];
+
+    tags.push({
+      start,
+      end: start + text.length,
+      text,
+      code: "",
+      outputs: false,
+      isComment: true,
+      codeLine: lineAt(lineStarts, start),
+    });
+  }
+
+  return tags;
+}
+
 function maskTags(source: string, tags: Array<EjsTag>): string {
   let masked: string = "";
   let cursor: number = 0;
@@ -1798,9 +1837,11 @@ interface MarkupReading {
   attributes: Array<ClassAttribute>;
 }
 
-function readMarkup(source: string): MarkupReading {
+function readMarkup(source: string, isJinja: boolean = false): MarkupReading {
   const lineStarts: Array<number> = lineStartsOf(source);
-  const tags: Array<EjsTag> = findEjsTagsWithLines(source, lineStarts);
+  const tags: Array<EjsTag> = isJinja
+    ? findJinjaTagsWithLines(source, lineStarts)
+    : findEjsTagsWithLines(source, lineStarts);
   const masked: string = maskTags(source, tags);
   let tagIndex: number = 0;
 
@@ -1890,7 +1931,10 @@ export function analyzeMarkup(
     return analysis;
   }
 
-  const reading: MarkupReading = readMarkup(source);
+  const reading: MarkupReading = readMarkup(
+    source,
+    fileName.toLowerCase().endsWith(".j2"),
+  );
   const parsedTags: Map<EjsTag, ParsedTag> = new Map<EjsTag, ParsedTag>();
 
   const parsed: (tag: EjsTag) => ParsedTag = (tag: EjsTag): ParsedTag => {

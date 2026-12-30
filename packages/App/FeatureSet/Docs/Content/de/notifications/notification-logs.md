@@ -1,6 +1,6 @@
 # Benachrichtigungsprotokolle
 
-Benachrichtigungsprotokolle listen jede Nachricht auf, die OneUptime für Ihr Projekt gesendet hat, mit einem Tab pro Kanal, und zeigen, was aus jeder wurde: ob sie hinausging, ob sie ankam und, falls nicht, warum. Sie finden sie unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** oder unter **Benachrichtigungsprotokolle** bei einem Vorfall, einer Warnung, einem Wartungsereignis, einer Statusseite oder einer Bereitschaftsrichtlinie, für das, was dazu gesendet wurde.
+Benachrichtigungsprotokolle listen jede Nachricht auf, die OneUptime für Ihr Projekt gesendet hat, mit einem Tab pro Kanal, und zeigen, was aus jeder wurde: ob sie hinausging, ob sie ankam und, falls nicht, warum. Sie finden sie unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** oder unter **Benachrichtigungsprotokolle** bei einem Vorfall, einer Warnung, einem Wartungsereignis, einer Statusseite oder einer Bereitschaftsrichtlinie, für das, was dazu gesendet wurde. In der Nachricht einer Alarmierung steht `[link]` anstelle der Links, die sie bestätigen und eskalieren: Sie sind nur für die Person bestimmt, an die sie ging.
 
 :::cards
 - [Einen Status lesen](#einen-status-lesen): Seine Farbe zeigt, wo die Nachricht ist, und wenn Sie darauf zeigen, sagt er, was er bedeutet.
@@ -83,8 +83,8 @@ Ein Code, der nicht von Twilio stammt, etwa der HTTP-Status, mit dem Ihr SMS- un
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Wird angerufen** | Twilio hat den Anruf getätigt. Der Status ändert sich, sobald Twilio meldet, wie der Anruf endete. |
-| **Erfolg** | Der Anruf wurde angenommen, und **Statusmeldung anzeigen** zeigt, wie lange er dauerte. Ein Anruf, den das eigene SMS- und Anruf-Gateway des Servers angenommen hat, ist **Erfolg**, sobald das Gateway ihn annimmt. |
+| **Wird angerufen** | Der Anbieter hat den Anruf getätigt. Der Status ändert sich, sobald der Anbieter meldet, wie der Anruf endete. |
+| **Erfolg** | Der Anruf wurde angenommen, und **Statusmeldung anzeigen** zeigt, wie lange er dauerte. Ein Anruf, den das eigene SMS- und Anruf-Gateway des Servers angenommen hat, ist **Erfolg**, sobald das Gateway ihn annimmt, es sei denn, das Gateway meldet, wie Anrufe enden. |
 | **Verpasster Anruf** | Es klingelte ohne Antwort: Niemand hat abgenommen. |
 | **Besetzt** | Die Leitung war besetzt, oder der Anruf wurde abgelehnt. |
 | **Mailbox** | Die Mailbox hat einen Bereitschaftsanruf angenommen. **Statusmeldung anzeigen** zeigt, ob eine Nachricht hinterlassen wurde. |
@@ -101,7 +101,7 @@ Telegram meldet nichts mehr, nachdem es eine Nachricht angenommen hat, daher ist
 
 Diese Tabs zeigen **Erfolg** oder **Fehler**, und eine E-Mail kann mehr sagen, wie unten beschrieben. **Erfolg** bedeutet, dass der Mailserver die E-Mail angenommen hat, der Push-Dienst die Benachrichtigung angenommen hat, die Adresse des Webhooks geantwortet hat, dass sie die Anfrage angenommen hat, oder der Arbeitsbereich getan hat, worum er gebeten wurde; eine Push-Benachrichtigung wechselt zu **Fehler**, wenn der Push-Dienst später meldet, dass sie nicht zugestellt wurde.
 
-Wo der Server die Unzustellbarkeitsmeldungen und Spam-Beschwerden seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen)), geht eine über die eigenen Einstellungen des Servers gesendete E-Mail über **Erfolg** hinaus: zu **Zugestellt**, sobald der Mailserver des Empfängers sie annimmt, zu **Unzustellbar**, wenn dieser Server sie endgültig abgelehnt hat, oder zu **Als Spam markiert**, wenn der Empfänger sie so markiert hat. Anderswo, und für eine über den eigenen Mailserver Ihres Projekts gesendete E-Mail, ist **Erfolg** ihr letzter Status.
+Wo der Server die Unzustellbarkeitsmeldungen und Spam-Beschwerden seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen)), geht eine über die eigenen Einstellungen des Servers gesendete E-Mail über **Erfolg** hinaus: zu **Zugestellt**, sobald der Mailserver des Empfängers sie annimmt, zu **Unzustellbar**, wenn dieser Server sie endgültig abgelehnt hat, oder zu **Als Spam markiert**, wenn der Empfänger sie so markiert hat. Eine E-Mail, die der Maildienst nicht gesendet hat oder nicht länger zuzustellen versucht, geht zu **Fehler** über. Anderswo, und für eine über den eigenen Mailserver Ihres Projekts gesendete E-Mail, ist **Erfolg** ihr letzter Status.
 
 **Statusmeldung anzeigen** sagt, warum eine Nachricht **Fehler** oder **Unzustellbar** ist, wie es **Grund** auf dem Tab **Arbeitsbereich** tut.
 

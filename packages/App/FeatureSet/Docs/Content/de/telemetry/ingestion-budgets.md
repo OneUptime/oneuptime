@@ -27,8 +27,8 @@ flowchart TB
 - **Fünf Signale.** Protokolle, Traces, Metriken, Profile und Sicherheitsereignisse haben jeweils ein eigenes Budget. Sitzungswiedergaben haben eigene Limits: siehe [Sitzungswiedergabe](/docs/telemetry/session-replay).
 - **Optionales Gesamtbudget.** Ein Instanzadministrator kann unter **Standard-Gesamtbudget** oder **Gesamtbudget für dieses Projekt** ein gemeinsames Tagesbudget und Ratenlimit für alle Signale zusammen festlegen (angezeigt als Zeile **Alle Signale** und veröffentlicht unter `signal` `total`).
 - **Signalaufteilung durch Projektadministratoren.** Projektinhaber und Projektadministratoren können einzelne Signale innerhalb des Projekttagesbudgets unter **Signalbudgets** auf der Nutzungsseite begrenzen, damit ein lautes Signal nicht das gesamte Budget verbraucht.
-- **Bytes werden dekomprimiert gezählt.** Eine Anfrage zählt mit der dekomprimierten Größe ihres Bodys, Komprimieren ändert also nichts daran, wie viel sie zählt. Ein GB sind 1024³ Bytes und ein MB 1024² Bytes.
-- **Gezählt wird, was ankommt, nicht was gespeichert wird.** Telemetrie, die ein [Drop-Filter](/docs/telemetry/drop-filters-and-scrub-rules) später entfernt, zählt trotzdem, daher kann ein Budget mehr zeigen als die Seite [Telemetrie-Nutzung](/docs/telemetry/usage), die zählt, was gespeichert wurde.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **Die letzte Anfrage wird vollständig gespeichert.** Eine Anfrage, die eintrifft, solange ein Budget noch Platz hat, wird ganz gespeichert, daher kann ein aufgebrauchtes Budget etwas über 100% zeigen.
 - **Nichts wird begrenzt, bevor ein Budget festgelegt ist.** Jede Installation startet ohne Budgets, und ein Projekt ohne Budget wird gar nicht gezählt.
 - **Änderungen erreichen jeden Server innerhalb einer Minute.**
@@ -51,6 +51,8 @@ Gehen Sie im Admin Dashboard zu **Einstellungen → Server → Ingestion-Budgets
 ### Die Tagesbudgets festlegen
 
 Klicken Sie auf der Karte **Standard-Tagesbudgets** auf **Standard-Tagesbudgets bearbeiten**, geben Sie für jedes zu begrenzende Signal eine Anzahl GB ein, etwa unter **Protokolle (GB pro Tag)**, und klicken Sie auf **Änderungen speichern**. Lassen Sie ein Signal für kein Limit leer.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Die Ratenlimits festlegen, wenn Sie sie brauchen
 
@@ -201,7 +203,7 @@ Um bei 90% des Protokollbudgets des Projekts benachrichtigt zu werden, erstellen
 ## Fehlerbehebung
 
 :::details Ein Collector protokolliert 403 für seine Exporte
-Das Tagesbudget des Projekts oder des Schlüssels für dieses Signal ist aufgebraucht, und der Collector verwirft, was er bis zum Zurücksetzen des Budgets nicht senden kann. Sehen Sie sich **Heute verbraucht** auf der Seite Nutzung an. Bitten Sie den Instanzadministrator, das Budget des Projekts zu erhöhen, oder senden Sie weniger: Ein Drop-Filter hilft hier nicht, da er Telemetrie erst entfernt, nachdem sie gezählt wurde.
+Das Tagesbudget des Projekts oder des Schlüssels für dieses Signal ist aufgebraucht, und der Collector verwirft, was er bis zum Zurücksetzen des Budgets nicht senden kann. Sehen Sie sich **Heute verbraucht** auf der Seite Nutzung an. Bitten Sie den Instanzadministrator, das Budget des Projekts zu erhöhen, senden Sie weniger, oder fügen Sie einen Drop-Filter hinzu, damit unwichtige Datensätze nicht gespeichert werden.
 :::
 
 :::details Die Telemetrie eines Teams kommt nicht mehr an, und kein Sender protokolliert einen Fehler
@@ -213,7 +215,7 @@ Er sendet schneller, als ein Ratenlimit erlaubt. Er versucht es nach der Warteze
 :::
 
 :::details „Heute verbraucht“ zeigt mehr als die Seite Telemetrie-Nutzung
-Ein Budget zählt Telemetrie beim Eintreffen, dekomprimiert, einschließlich dessen, was Drop-Filter später entfernen. Die Seite Nutzung zählt, was gespeichert wurde, und zwar am Tag danach.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Die Budgets melden, dass die heutigen Zählungen nicht gelesen werden konnten

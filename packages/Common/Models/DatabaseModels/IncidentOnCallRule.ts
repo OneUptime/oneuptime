@@ -8,8 +8,6 @@ import OnCallRuleBaseModel from "./DatabaseBaseModel/OnCallRuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,15 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -60,9 +49,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-on-call-rule"))
-@Entity({
-  name: "IncidentOnCallRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -103,18 +89,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +109,12 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,18 +140,12 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
       Permission.EditIncidentOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this incident on-call rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -215,11 +177,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     title: "Description",
     description: "Description of this incident on-call rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -244,7 +201,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
       Permission.EditIncidentOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -252,11 +208,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -290,24 +241,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for incidents from these monitors. Leave empty to match incidents from any monitor.",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOnCallRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for incidents from these monitors. Leave empty to match incidents from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -339,24 +273,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only trigger for incidents with these severities. Leave empty to match incidents of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOnCallRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for incidents with these severities. Leave empty to match incidents of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -388,24 +305,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Label,
     title: "Incident Labels",
     description:
-      "Only trigger for incidents that have at least one of these labels. Leave empty to match incidents regardless of incident labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallRuleIncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOnCallRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for incidents that have at least one of these labels. Leave empty to match incidents regardless of incident labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentLabels?: Array<Label> = undefined;
 
@@ -437,24 +337,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOnCallRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only trigger for incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -485,12 +368,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incident Title Pattern",
     description:
-      "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentTitlePattern?: string = undefined;
 
@@ -521,12 +399,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incident Description Pattern",
     description:
-      "Regular expression pattern to match incident descriptions. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regular expression pattern to match incident descriptions. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentDescriptionPattern?: string = undefined;
 
@@ -557,12 +430,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -593,12 +461,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -634,23 +497,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     description:
       "On-call policies to execute when an incident matches this rule.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOnCallRuleOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -679,17 +525,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -715,11 +550,6 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

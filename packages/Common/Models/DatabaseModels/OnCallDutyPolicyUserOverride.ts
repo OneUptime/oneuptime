@@ -7,7 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 
@@ -78,9 +76,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-user-override"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
-@Entity({
-  name: "OnCallDutyPolicyUserOverride",
-})
 @TableMetadata({
   tableName: "OnCallDutyPolicyUserOverride",
   singularName: "User Override",
@@ -95,9 +90,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
  * it read every override, inside the delete (#12212). Partial, so an
  * override that names no one to cover costs no entry.
  */
-@Index(["routeAlertsToUserId"], {
-  where: '"routeAlertsToUserId" IS NOT NULL',
-})
 export default class OnCallDutyPolicyUserOverride extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -128,18 +120,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -164,18 +144,12 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -215,18 +189,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     description:
       "The on-call policy this override applies to. Empty for a global override, which applies to every on-call policy.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -251,7 +213,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -259,11 +220,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     title: "On-Call Policy ID",
     description:
       "ID of the on-call policy this override applies to. Leave it empty for a global override, which applies to every on-call policy.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -297,17 +253,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -337,11 +282,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -384,18 +324,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     description:
       "The user who is away. While the override is in force, alerts that would page this user go to the Route Alerts To User instead. With no Route Alerts To User, they are skipped: each of their turns in an on-call schedule goes to the next person in the rotation who is not away, and teams and escalation rules that name them do not page them until the override ends.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "overrideUserId" })
   public overrideUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -425,18 +353,12 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
    * CASCADE), and the database finds them by this: without an index it read
    * every override, inside the delete (#12212).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Override User ID",
     description:
       "ID of the user who is away. While the override is in force, alerts that would page this user go to the user in Route Alerts To User ID instead. With no Route Alerts To User ID, they are skipped: each of their turns in an on-call schedule goes to the next person in the rotation who is not away.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public overrideUserId?: ObjectID = undefined;
 
@@ -485,18 +407,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     description:
       "The user who covers. While the override is in force, this user gets the alerts that would page the Override User. Leave it empty to skip the Override User instead: each of their turns in an on-call schedule goes to the next person in the rotation who is not away.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "routeAlertsToUserId" })
   public routeAlertsToUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -535,11 +445,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     title: "Route Alerts To User ID",
     description:
       "ID of the user who covers. While the override is in force, this user gets the alerts that would page the user in Override User ID. Leave it empty to skip that user instead: each of their turns in an on-call schedule goes to the next person in the rotation who is not away, and teams and escalation rules that name them do not page them until the override ends.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public routeAlertsToUserId?: ObjectID = undefined;
 
@@ -580,10 +485,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public startsAt?: Date = undefined;
 
   @TableColumn({
@@ -622,10 +523,6 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.EditOnCallDutyPolicyUserOverride,
       Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public endsAt?: Date = undefined;
 }

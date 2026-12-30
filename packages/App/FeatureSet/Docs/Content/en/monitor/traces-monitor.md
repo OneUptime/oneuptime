@@ -94,7 +94,7 @@ If you want successful requests to show as OK, add a trace pipeline under **Trac
 ## How it is evaluated
 
 - **Every minute.** A Traces monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
-- **One number per evaluation.** The monitor counts the spans that match every filter and started within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap.
+- **One number per evaluation.** The monitor counts the spans that match every filter and started within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap. A span counts by when it started, but arrives once it has ended: choose a window longer than the slowest requests you want to catch.
 - **No spans is a count of 0.** A service that stops sending traces produces 0, which is what **Requests stop** looks for.
 - **OneUptime's own downtime is not silence.** While the time window holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria from top to bottom.** The first criteria that matches decides, so put the most severe one first.
@@ -107,7 +107,7 @@ With **Group by Attributes** set, the monitor counts the matching spans per comb
 
 A device that stops sending spans leaves no span in the window to make a group of. So a grouped monitor whose rule can match no span, such as **Fewer than** `1`, also counts each group that sent spans in the week before the window and none in it, as 0. A group quiet for longer than that week drops out, and its alert resolves.
 
-When none of the groups sends a span, the whole app went quiet, not one device: no group alerts, and the open alerts stay open until spans arrive. An ungrouped monitor, such as **App Stopped Reporting**, alerts on that. At most 100 groups are judged in one check, the quiet ones first.
+When none of the groups sends a span, the whole app went quiet, not one device: no group alerts, and the open alerts stay open until spans arrive. An ungrouped monitor, such as **App Stopped Reporting**, alerts on that. Every group is judged on every check, up to 10,000 that sent spans and 10,000 that went quiet. When there are more, nothing opens or resolves for the rest on that check, and the monitor's log says how many they are: narrow the monitor's filters, or group by attributes with fewer values.
 
 ## Criteria
 
@@ -124,7 +124,7 @@ A Traces monitor's criteria have one **Filter Type**: **Span Count**, the number
 | **Anomalously Low** | below that range |
 | **Anomalous** | outside that range, either way |
 
-The anomaly conditions take no **Value**. Pick a **Sensitivity** — Low, Medium (the default) or High — and, in the custom criteria, a **Baseline Window** of 14 (the default), 28, 60 or 90 days. OneUptime turns the count into a per-minute rate and compares it with windows of the same length around the same time in earlier weeks, as far back as the **Baseline Window** goes; what is happening now is never part of that comparison. The baseline covers the monitor's services and span statuses only: its span name and attribute filters are not part of it. Minutes with no spans count too, so a service that is often quiet does not read as unusually low for being quiet. A window reads as unusually high only against the windows that held spans, and only with at least 20, 10 or 5 spans in it at Low, Medium or High sensitivity, so neither a job's usual burst nor a quiet service's first few spans fire. Until the monitor's services have two weeks of history, the criteria is still learning and does not fire.
+The anomaly conditions take no **Value**. Pick a **Sensitivity** — Low, Medium (the default) or High — and, in the custom criteria, a **Baseline Window** of 14 (the default), 28, 60 or 90 days. OneUptime turns the count into a per-minute rate and compares it with windows of the same length around the same time in earlier weeks, as far back as the **Baseline Window** goes; what is happening now is never part of that comparison. The baseline counts with all of the monitor's filters, its span name and attribute filters included. A monitor with one of these needs the stored spans of more than two weeks: where spans are kept for less, the criteria goes on learning and never fires. Minutes with no spans count too, so a service that is often quiet does not read as unusually low for being quiet. A window reads as unusually high only against the windows that held spans, and only with at least 20, 10 or 5 spans in it at Low, Medium or High sensitivity, so neither a job's usual burst nor a quiet service's first few spans fire. Until the monitor's services have two weeks of history, the criteria is still learning and does not fire.
 
 A Traces monitor made in Create Monitor starts on the rule of what you picked under **What should this monitor tell you about?**:
 
@@ -133,7 +133,7 @@ A Traces monitor made in Create Monitor starts on the rule of what you picked un
 | **Too many failed requests** | **Span Status** **Error**, **More than** `10` in **Last 5 minutes** | Creates an alert, which resolves itself |
 | **Requests stop** | **Exactly** `0` in **Last 10 minutes** | Declares an incident, which resolves itself |
 
-A Traces monitor created through the API or Terraform without criteria starts with these criteria:
+A Traces monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two are a start:
 
 | Criteria | Filter | Effect |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Recording an exception does not change a span's status. Filter on **Error**, or 
 :::
 
 :::details An anomaly criteria never fires
-It is still learning: the monitor's services do not have two weeks of history yet within the **Baseline Window**.
+It is still learning: the monitor's services do not have two weeks of history yet within the **Baseline Window**, or the monitor filters by span name or attribute and its spans are not kept for more than two weeks. On a monitor with **Group by Attributes**, anomaly conditions never match; use a threshold there.
 :::
 
 ## Next steps

@@ -73,7 +73,7 @@ OneUptime stores metrics the OpenTelemetry way. PromQL reads them the way Promet
 | A resource attribute `service.name` | The label `resource_service_name`, and `job` |
 | A resource attribute `service.instance.id` | The label `resource_service_instance_id`, and `instance` |
 
-- **Dots and dashes become underscores** in metric and label names. To name a metric or a label exactly as it is stored, quote it, as Prometheus 3 does: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Dots and dashes become underscores** in metric and label names. To name a metric or a label exactly as it is stored, quote it, as Prometheus 3 does: `{"http.requests", "http.route"="/checkout"}`.
 - **The unit is part of the name**, as Prometheus 3 and the OpenTelemetry Collector write it: `s` adds `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` and `%` `_percent`; a gauge in `1` ends in `_ratio` and a counter in `_total`, and a unit in braces, such as `{request}`, adds nothing. The name without its unit finds the metric too, and **Add a metric name** lists each metric with it.
 - **Delta counters are added up** from the start of the query's time range, so `rate()` and `increase()` read them like any other counter.
 - **Exponential histograms** have `_count` and `_sum`, but no buckets.
@@ -145,6 +145,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Points in one series of a range query | 11,000 |
 | Samples one query may read and hold | 5,000,000 |
 | Metric points one selector may read | 1,000,000 |
+| Metrics, labels or values one list holds | 10,000 |
+| Metric points a list of labels or values is made from, the newest first | 10,000,000, or 2 GB |
 | Time a read may take | 30 seconds |
 | Time evaluating may take | 30 seconds |
 | How far back a selector looks for a series' latest sample | 5 minutes |

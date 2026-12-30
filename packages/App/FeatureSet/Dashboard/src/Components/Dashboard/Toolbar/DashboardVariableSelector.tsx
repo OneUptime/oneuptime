@@ -1,17 +1,13 @@
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useState,
-} from "react";
-import DashboardVariable, {
-  DashboardVariableType,
-} from "Common/Types/Dashboard/DashboardVariable";
+import React, { FunctionComponent, ReactElement, useCallback } from "react";
+import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import MetricUtil from "../../Metrics/Utils/Metrics";
 
 import DashboardVariableControl, {
   VariableValueChange,
 } from "Common/UI/Components/Dashboard/DashboardVariableControl";
+import useDashboardVariableValues, {
+  DashboardVariableValues,
+} from "Common/UI/Components/Dashboard/UseDashboardVariableValues";
 
 export type { VariableValueChange } from "Common/UI/Components/Dashboard/DashboardVariableControl";
 
@@ -36,52 +32,30 @@ const SingleVariableSelector: FunctionComponent<SingleVariableSelectorProps> = (
 ): ReactElement => {
   const { variable } = props;
 
-  const [dynamicOptions, setDynamicOptions] = useState<Array<string>>([]);
-  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(false);
-
-  useEffect(() => {
-    let cancelled: boolean = false;
-    if (
-      variable.type === DashboardVariableType.TelemetryAttribute &&
-      variable.attributeKey
-    ) {
-      setIsLoadingOptions(true);
-      MetricUtil.getTelemetryAttributeValues({
-        attributeKey: variable.attributeKey,
-        // Only the values of the kind it picks among (issue #11258).
-        resourceScope: variable.resourceScope,
-      })
-        .then((values: Array<string>) => {
-          if (cancelled) {
-            return;
-          }
-          setDynamicOptions(values);
-        })
-        .catch(() => {
-          if (cancelled) {
-            return;
-          }
-          setDynamicOptions([]);
-        })
-        .finally(() => {
-          if (cancelled) {
-            return;
-          }
-          setIsLoadingOptions(false);
+  const readValues: (searchText: string) => Promise<Array<string>> =
+    useCallback(
+      (searchText: string): Promise<Array<string>> => {
+        return MetricUtil.getTelemetryAttributeValues({
+          attributeKey: variable.attributeKey || "",
+          // Only the values of the kind it picks among (issue #11258).
+          resourceScope: variable.resourceScope,
+          searchText: searchText || undefined,
         });
-    } else {
-      setIsLoadingOptions(false);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [variable.type, variable.attributeKey, variable.resourceScope]);
+      },
+      [variable.attributeKey, variable.resourceScope],
+    );
+  const offered: DashboardVariableValues = useDashboardVariableValues({
+    variable,
+    readValues,
+  });
 
   return (
     <DashboardVariableControl
       variable={variable}
-      dynamicOptions={dynamicOptions}
-      isLoadingOptions={isLoadingOptions}
+      dynamicOptions={offered.values}
+      isLoadingOptions={offered.isLoading}
+      isSearchingOptions={offered.isSearching}
+      onSearchTextChange={offered.onSearchTextChange}
       onVariableValueChange={props.onVariableValueChange}
     />
   );

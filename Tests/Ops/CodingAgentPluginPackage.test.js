@@ -3,13 +3,13 @@
 /**
  * Scripts/MCP/BuildCodingAgentPlugin.js (`npm run build-coding-agent-plugin`)
  * builds the folder OneUptime publishes as its plugin for coding agents, from
- * packages/App/FeatureSet/MCP/CodingAgentPlugin and the ChatGPT package's
+ * Scripts/MCP/CodingAgentPlugin and the ChatGPT package's
  * listing. A maintainer builds it into a clone of the plugin's repository and
  * pushes, so this holds what the build does to a folder: every file the
  * package publishes in its place, byte for byte; nothing left from an earlier
  * build, while the clone's .git stays; and no folder emptied that the build
- * did not write. What the plugin says is held by
- * packages/App/FeatureSet/MCP/Tests/CodingAgentPlugin.test.ts.
+ * did not write. The tools and the arguments its skills name are held to the
+ * server by rust/crates/ou-mcp/tests/integration/published_skills.rs.
  */
 
 const fs = require("fs");
@@ -19,10 +19,9 @@ const { spawnSync } = require("child_process");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Scripts/MCP/BuildCodingAgentPlugin.js";
-const PACKAGE_DIRECTORY = "packages/App/FeatureSet/MCP/CodingAgentPlugin";
-const CHATGPT_DIRECTORY = "packages/App/FeatureSet/MCP/ChatGPTPlugin";
-const BRAND_ICON =
-  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+const PACKAGE_DIRECTORY = "Scripts/MCP/CodingAgentPlugin";
+const CHATGPT_DIRECTORY = "Scripts/MCP/ChatGPTPlugin";
+const BRAND_ICON = "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg";
 
 // The files of the other clients, which Antigravity's validator warns it skips.
 const OTHER_CLIENTS_FILES = [".mcp.json", "mcp.json", "plugin.json"];

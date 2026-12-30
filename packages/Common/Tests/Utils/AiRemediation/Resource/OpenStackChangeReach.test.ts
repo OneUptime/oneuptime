@@ -1,6 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
 import { generatedTexts } from "../../../Helpers/GeneratedTexts";
-import AiResourceType from "../../../../Types/ResourceAiAgent/AiResourceType";
 import {
   OPENSTACK_REACH_LINE_PREFIX,
   OPENSTACK_REACH_MAX_LISTED_INSTANCES,
@@ -14,7 +13,6 @@ import {
   readOpenStackChangeReach,
   renderOpenStackChangeReach,
 } from "../../../../Utils/AiRemediation/Resource/OpenStackChangeReach";
-import { redactResourceCommandOutput } from "../../../../Utils/AiRemediation/Resource/ResourceOutputRedactor";
 
 /*
  * WHAT A PERSON APPROVING A CHANGE IS TOLD IT TOUCHES.
@@ -288,54 +286,6 @@ describe("the round trip", () => {
 
     expect(read?.instanceCount).toBe(1);
     expect(read?.wouldBeRefused).toBeNull();
-  });
-});
-
-describe("past the redactor", () => {
-  function redacted(text: string): string {
-    return redactResourceCommandOutput({
-      resourceType: AiResourceType.OpenStackCloud,
-      program: "openstack",
-      text,
-    });
-  }
-
-  test("plain facts come through untouched", () => {
-    const reach: OpenStackChangeReach = evacuation();
-
-    expect(
-      readOpenStackChangeReach(redacted(renderOpenStackChangeReach(reach))),
-    ).toEqual(reach);
-  });
-
-  test.each([
-    ["password=hunter2"],
-    ["password: hunter2"],
-    ["token=abc123"],
-    ["api_key=abc123"],
-    ["secret hunter2"],
-    ["user:hunter2@host"],
-    ["AKIAIOSFODNN7EXAMPLE"],
-    ["Bearer abc.def.ghi"],
-    ['{"password":"hunter2"}'],
-  ])("a name of %s costs the name, and no fact", (name: string) => {
-    const reach: OpenStackChangeReach = evacuation({
-      instances: [
-        instance(ids(1)[0] as string, { name }),
-        instance(ids(2)[1] as string, { projectId: RESEARCH }),
-      ],
-    });
-    const read: OpenStackChangeReach | null = readOpenStackChangeReach(
-      redacted(renderOpenStackChangeReach(reach)),
-    );
-
-    expect(read?.route).toBe("server evacuate");
-    expect(read?.instanceCount).toBe(2);
-    expect(read?.projectCount).toBe(2);
-    expect(read?.instances.length).toBe(2);
-    expect(read?.instances[0]?.id).toBe(ids(1)[0]);
-    expect(read?.instances[0]?.host).toBe("compute-01");
-    expect(read?.instances[0]?.projectId).toBe(PAYMENTS);
   });
 });
 

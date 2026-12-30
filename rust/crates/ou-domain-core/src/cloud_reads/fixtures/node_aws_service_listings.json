@@ -1,0 +1,403 @@
+{
+ "classicXml": "<DescribeLoadBalancersResponse xmlns=\"http://elasticloadbalancing.amazonaws.com/doc/2012-06-01/\"><DescribeLoadBalancersResult><LoadBalancerDescriptions>\n<member><LoadBalancerName>classic-web</LoadBalancerName><DNSName>classic-web-1.eu-west-1.elb.amazonaws.com</DNSName><Scheme>internet-facing</Scheme><VPCId>vpc-1</VPCId>\n<HealthCheck><Target>HTTP:80/health</Target><Interval>30</Interval></HealthCheck><Subnets><member>subnet-1</member><member>subnet-2</member></Subnets>\n<SecurityGroups><member>sg-1</member></SecurityGroups><AvailabilityZones><member>eu-west-1a</member></AvailabilityZones>\n<Instances><member><InstanceId>i-0abc</InstanceId></member><member><InstanceId>i-0def</InstanceId></member></Instances>\n<ListenerDescriptions><member><Listener><Protocol>HTTP</Protocol><LoadBalancerPort>80</LoadBalancerPort><InstanceProtocol>HTTP</InstanceProtocol><InstancePort>8080</InstancePort></Listener></member>\n<member><Listener><Protocol>TCP</Protocol><LoadBalancerPort>443</LoadBalancerPort></Listener></member></ListenerDescriptions></member>\n<member><DNSName>nameless</DNSName></member></LoadBalancerDescriptions><NextMarker>m-2</NextMarker></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>",
+ "beanXml": "<DescribeEnvironmentsResponse><DescribeEnvironmentsResult><Environments>\n<member><EnvironmentName>shop-prod</EnvironmentName><EnvironmentId>e-1</EnvironmentId><ApplicationName>shop</ApplicationName><EnvironmentArn>arn:aws:elasticbeanstalk:eu-west-1:123456789012:environment/shop/shop-prod</EnvironmentArn>\n<Status>Ready</Status><Health>Green</Health><CNAME>shop-prod.eu-west-1.elasticbeanstalk.com</CNAME><Tier><Name>WebServer</Name><Type>Standard</Type></Tier></member>\n<member><EnvironmentName>no-arn</EnvironmentName></member></Environments><NextToken>t-2</NextToken></DescribeEnvironmentsResult></DescribeEnvironmentsResponse>",
+ "ifaceXml": "<DescribeNetworkInterfacesResponse><networkInterfaceSet>\n<item><description>ELB app/web/50dc6c495c0c9188</description><requesterManaged>true</requesterManaged><subnetId>subnet-1</subnetId><privateIpAddress>10.0.1.10</privateIpAddress>\n<privateIpAddressesSet><item><privateIpAddress>10.0.1.10</privateIpAddress></item><item><privateIpAddress>10.0.1.11</privateIpAddress></item></privateIpAddressesSet>\n<ipv6AddressesSet><item><ipv6Address>2600:1f18::5</ipv6Address></item></ipv6AddressesSet></item>\n<item><description>ELB classic-web</description><requesterManaged>true</requesterManaged><subnetId>subnet-2</subnetId><privateIpAddress>10.0.2.20</privateIpAddress></item>\n<item><description>ELB app/spoof/1</description><requesterManaged>false</requesterManaged><subnetId>subnet-9</subnetId><privateIpAddress>10.9.9.9</privateIpAddress></item>\n<item><description>ELB gwy/gw/1</description><requesterManaged>true</requesterManaged></item>\n<item><description>ELB net/edge/60dc</description><requesterManaged>true</requesterManaged><subnetId>subnet-1</subnetId><privateIpAddress>10.0.1.30</privateIpAddress>\n<nextToken>not-the-answers</nextToken></item>\n</networkInterfaceSet><nextToken>page-2</nextToken></DescribeNetworkInterfacesResponse>",
+ "natXml": "<DescribeNatGatewaysResponse><natGatewaySet><item><natGatewayId>nat-1</natGatewayId><natGatewayAddressSet>\n<item><publicIp>203.0.113.9</publicIp><status>succeeded</status></item><item><publicIp>203.0.113.10</publicIp><status>failed</status></item></natGatewayAddressSet></item>\n<item><natGatewayId>nat-2</natGatewayId></item></natGatewaySet></DescribeNatGatewaysResponse>",
+ "classic": [
+  {
+   "identifier": "classic-web",
+   "properties": {
+    "LoadBalancerName": "classic-web",
+    "DNSName": "classic-web-1.eu-west-1.elb.amazonaws.com",
+    "Scheme": "internet-facing",
+    "VpcId": "vpc-1",
+    "HealthCheck": {
+     "Target": "HTTP:80/health"
+    },
+    "Subnets": [
+     "subnet-1",
+     "subnet-2"
+    ],
+    "SecurityGroups": [
+     "sg-1"
+    ],
+    "AvailabilityZones": [
+     "eu-west-1a"
+    ],
+    "Instances": [
+     "i-0abc",
+     "i-0def"
+    ],
+    "Listeners": [
+     "HTTP:80 -> HTTP:8080",
+     "TCP:443"
+    ]
+   }
+  },
+  null
+ ],
+ "beanstalk": [
+  {
+   "identifier": "arn:aws:elasticbeanstalk:eu-west-1:123456789012:environment/shop/shop-prod",
+   "properties": {
+    "EnvironmentName": "shop-prod",
+    "EnvironmentId": "e-1",
+    "ApplicationName": "shop",
+    "EnvironmentArn": "arn:aws:elasticbeanstalk:eu-west-1:123456789012:environment/shop/shop-prod",
+    "Status": "Ready",
+    "Health": "Green",
+    "CNAME": "shop-prod.eu-west-1.elasticbeanstalk.com",
+    "Tier": {
+     "Name": "WebServer"
+    }
+   }
+  },
+  null
+ ],
+ "interfaces": {
+  "interfaces": [
+   {
+    "loadBalancer": "app/web/50dc6c495c0c9188",
+    "subnetId": "subnet-1",
+    "addresses": [
+     "10.0.1.10",
+     "10.0.1.11",
+     "2600:1f18::5"
+    ]
+   },
+   {
+    "loadBalancer": "classic-web",
+    "subnetId": "subnet-2",
+    "addresses": [
+     "10.0.2.20"
+    ]
+   },
+   {
+    "loadBalancer": "net/edge/60dc",
+    "subnetId": "subnet-1",
+    "addresses": [
+     "10.0.1.30"
+    ]
+   }
+  ],
+  "nextToken": "page-2"
+ },
+ "interfaceOwners": [
+  [
+   "ELB app/web/1",
+   "app/web/1"
+  ],
+  [
+   "ELB  Classic-Web ",
+   "classic-web"
+  ],
+  [
+   "ELB app/two",
+   ""
+  ],
+  [
+   "ELB gwy/x/1",
+   ""
+  ],
+  [
+   "NotELB app/x/1",
+   ""
+  ],
+  [
+   "ELB web_bad",
+   ""
+  ],
+  [
+   "ELB net/edge/60dc",
+   "net/edge/60dc"
+  ]
+ ],
+ "nat": {
+  "nat-1": [
+   "203.0.113.9"
+  ]
+ },
+ "eks": {
+  "identifier": "prod",
+  "properties": {
+   "Name": "prod",
+   "Arn": "arn:aws:eks:eu-west-1:123456789012:cluster/prod",
+   "Version": "1.30",
+   "Status": "ACTIVE",
+   "Endpoint": "https://ABC.gr7.eu-west-1.eks.amazonaws.com",
+   "PlatformVersion": "eks.5",
+   "ResourcesVpcConfig": {
+    "SubnetIds": [
+     "subnet-1",
+     "subnet-2"
+    ],
+    "SecurityGroupIds": [
+     "sg-1"
+    ],
+    "VpcId": "vpc-1",
+    "ClusterSecurityGroupId": "sg-9",
+    "EndpointPublicAccess": true,
+    "EndpointPrivateAccess": false
+   },
+   "KubernetesNetworkConfig": {
+    "ServiceIpv4Cidr": "172.20.0.0/16",
+    "IpFamily": "ipv4"
+   },
+   "Tags": {
+    "env": "prod"
+   }
+  }
+ },
+ "groups": [
+  [
+   "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tcp-ip/1",
+   true,
+   false
+  ],
+  [
+   "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tcp-inst/2",
+   true,
+   true
+  ],
+  [
+   "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tls-unread/3",
+   true,
+   null
+  ],
+  [
+   "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/http/4",
+   false,
+   true
+  ]
+ ],
+ "groupsListed": [
+  {
+   "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tcp-ip/1",
+   "properties": {
+    "Protocol": "TCP",
+    "TargetType": "ip",
+    "LoadBalancerArns": [
+     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc"
+    ],
+    "TargetGroupAttributes": [
+     {
+      "Key": "preserve_client_ip.enabled",
+      "Value": "false"
+     }
+    ]
+   }
+  },
+  {
+   "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tcp-inst/2",
+   "properties": {
+    "Protocol": "TCP",
+    "LoadBalancerArns": [
+     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc"
+    ],
+    "TargetGroupAttributes": []
+   }
+  },
+  {
+   "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/tls-unread/3",
+   "properties": {
+    "Protocol": "TLS",
+    "TargetType": "ip",
+    "LoadBalancerArns": [
+     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/other/70dc"
+    ]
+   }
+  },
+  {
+   "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/http/4",
+   "properties": {
+    "Protocol": "HTTP",
+    "LoadBalancerArns": [
+     "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188"
+    ]
+   }
+  }
+ ],
+ "subnets": [
+  {
+   "identifier": "subnet-1",
+   "properties": {
+    "CidrBlock": "10.0.1.0/24",
+    "Ipv6CidrBlocks": [
+     "2600:1f18::/64"
+    ]
+   }
+  },
+  {
+   "identifier": "subnet-2",
+   "properties": {
+    "SubnetId": "subnet-2",
+    "CidrBlock": "10.0.2.0/24"
+   }
+  }
+ ],
+ "lbs": [
+  {
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+    "properties": {
+     "Type": "application",
+     "LoadBalancerName": "web",
+     "Subnets": [
+      "subnet-1"
+     ]
+    }
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc",
+    "properties": {
+     "Type": "network",
+     "LoadBalancerName": "edge",
+     "Subnets": [
+      "subnet-1",
+      "subnet-3"
+     ]
+    }
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "listed": {
+    "identifier": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/other/70dc",
+    "properties": {
+     "LoadBalancerName": "other",
+     "Subnets": [
+      "subnet-2"
+     ]
+    }
+   }
+  },
+  {
+   "type": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "listed": {
+    "identifier": "classic-web",
+    "properties": {
+     "LoadBalancerName": "classic-web",
+     "Subnets": [
+      "subnet-2"
+     ]
+    }
+   }
+  }
+ ],
+ "interfaceListing": {
+  "interfaces": [
+   {
+    "loadBalancer": "app/web/50dc6c495c0c9188",
+    "subnetId": "subnet-1",
+    "addresses": [
+     "10.0.1.10",
+     "10.0.1.11",
+     "2600:1f18::5"
+    ]
+   },
+   {
+    "loadBalancer": "classic-web",
+    "subnetId": "subnet-2",
+    "addresses": [
+     "10.0.2.20"
+    ]
+   },
+   {
+    "loadBalancer": "net/edge/60dc",
+    "subnetId": "subnet-1",
+    "addresses": [
+     "10.0.1.30"
+    ]
+   }
+  ],
+  "isRead": true
+ },
+ "facts": [
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+   "properties": {
+    "Type": "application",
+    "LoadBalancerName": "web",
+    "Subnets": [
+     "subnet-1"
+    ],
+    "InterfaceAddresses": [
+     "10.0.1.10",
+     "10.0.1.11",
+     "2600:1f18::5"
+    ],
+    "InterfaceSubnets": [
+     "subnet-1"
+    ],
+    "InterfacesRead": true
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/edge/60dc",
+   "properties": {
+    "Type": "network",
+    "LoadBalancerName": "edge",
+    "Subnets": [
+     "subnet-1",
+     "subnet-3"
+    ],
+    "InterfaceAddresses": [
+     "10.0.1.30"
+    ],
+    "InterfaceSubnets": [
+     "subnet-1"
+    ],
+    "InterfacesRead": true,
+    "SubnetCidrBlocks": [
+     "10.0.1.0/24",
+     "2600:1f18::/64"
+    ],
+    "UnreadSubnets": [
+     "subnet-3"
+    ],
+    "ClientIpPreservation": "Off",
+    "TargetGroupsWithoutClientIp": [
+     "tcp-ip"
+    ]
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/other/70dc",
+   "properties": {
+    "LoadBalancerName": "other",
+    "Subnets": [
+     "subnet-2"
+    ],
+    "InterfaceAddresses": [],
+    "InterfaceSubnets": [],
+    "InterfacesRead": true,
+    "SubnetCidrBlocks": [
+     "10.0.2.0/24"
+    ],
+    "ClientIpPreservation": "Unknown"
+   }
+  },
+  {
+   "providerResourceId": "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/classic-web",
+   "properties": {
+    "Subnets": [
+     "subnet-2"
+    ],
+    "InterfaceAddresses": [
+     "10.0.2.20"
+    ],
+    "InterfaceSubnets": [
+     "subnet-2"
+    ],
+    "InterfacesRead": true,
+    "SubnetCidrBlocks": [
+     "10.0.2.0/24"
+    ]
+   }
+  }
+ ]
+}

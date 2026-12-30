@@ -201,7 +201,7 @@ flowchart TB
 | Веб-сайт, API, Ping, IP, Порт, SSL-сертификат, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Только API | `requestHeaders`, `requestType`, `requestBody` |
 | Веб-сайт и API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (клиентский сертификат, ключ и парольная фраза вместе) |
-| Порт, NTP | `monitorDestinationPort` |
+| Порт, NTP | `monitorDestinationPort` (порт монитора порта и его проверка LDAP вместе) |
 | Синтетический монитор, Пользовательский код JavaScript | `customCode` |
 | Синтетический монитор | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-сервер и порт вместе), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | Журналы, События безопасности, Трассировки, ИИ / LLM, Метрики, Исключения, Профили | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (вся конфигурация монитора) |
 | Статус зонда | `probeStatusMonitor.probeIds` |
 
-Мониторы инфраструктуры (Kubernetes, Контейнер Docker, Хост, Контейнер Podman, Proxmox, Docker Swarm, Ceph, Система хранения, IoT-устройство) предлагают свой селектор ресурсов, фильтры (все, кроме Хоста), запросы метрик и временное окно запроса. Их имена перечислены в **Настройки синхронизации шаблона** в шаблоне этого типа.
+Мониторы инфраструктуры (Kubernetes, Контейнер Docker, Хост, Контейнер Podman, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Система хранения, IoT-устройство) предлагают свой селектор ресурсов, фильтры (все, кроме Хоста), запросы метрик и временное окно запроса. Их имена перечислены в **Настройки синхронизации шаблона** в шаблоне этого типа.
 :::
 
 ## Устранение неполадок

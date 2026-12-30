@@ -82,7 +82,10 @@ import { isCustomFieldTemplateVariableName } from "../../../Types/CustomField/Cu
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import IncidentSubscriberAudience from "../../../Types/StatusPage/IncidentSubscriberAudience";
-import { NoteTemplateVariables } from "../../../Utils/Incident/IncidentNoteTemplateVariables";
+import {
+  fillNoteTemplate,
+  NoteTemplateVariables,
+} from "../../../Utils/Incident/IncidentNoteTemplateVariables";
 
 const INCIDENT_ID: ObjectID = new ObjectID(
   "22222222-2222-4222-8222-222222222222",
@@ -202,6 +205,29 @@ describe("fetchIncidentNoteTemplateVariables", () => {
     // And under the older name, for templates saved before the rename.
     expect(variables["customFields.impact"]).toBe("High");
     expect(variables["customFields.estimated_duration"]).toBe("0");
+  });
+
+  // It was saved with a gap for every letter with an accent (#18683).
+  test("a field is filled in under its key and under the one its name gives", async () => {
+    const incident: Incident = buildIncident();
+    incident.customFields = { Größe: 4 };
+    getItemMock.mockResolvedValue(incident as never);
+    getListMock.mockResolvedValue({
+      data: [definition("Größe", "gr_e", CustomFieldType.Number)],
+      count: 1,
+      skip: 0,
+      limit: 1,
+    } as never);
+
+    const variables: NoteTemplateVariables =
+      await fetchIncidentNoteTemplateVariables(INCIDENT_ID);
+
+    expect(
+      fillNoteTemplate(
+        "{{incident.customFields.gr_e}} {{customFields.gr_e}} {{incident.customFields.grosse}} {{customFields.grosse}}",
+        variables,
+      ),
+    ).toBe("4 4 4 4");
   });
 
   test("reads this incident, with the related names the placeholders need", async () => {

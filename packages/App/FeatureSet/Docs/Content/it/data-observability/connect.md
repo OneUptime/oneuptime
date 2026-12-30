@@ -161,6 +161,20 @@ Ogni cinque minuti la Web API fornisce la definizione di ogni tabella, le sue ri
 I controlli vengono eseguiti come SQL di sola lettura sull'endpoint TDS dell'ambiente, sulla porta 1433 o 5558, accedendo come la stessa app. L'endpoint è attivo a meno che un amministratore non l'abbia disattivato. Dove per esso è attivo il controllo di accesso a livello di utente, il ruolo dell'app ha bisogno del privilegio **Allow user to access TDS endpoint**. Il suo SQL non ha espressioni regolari, né `WITH`, né campionamento, quindi lì un controllo legge ogni riga.
 :::
 
+## TLS verso PostgreSQL, Redshift e MySQL
+
+La stringa di connessione dice se OneUptime usa TLS e che cosa controlla. Ovunque una stringa PostgreSQL o Redshift chieda TLS, OneUptime controlla il certificato e l'host che nomina, quindi `sslmode=require` è rigoroso quanto `sslmode=verify-full`, a differenza di `psql`.
+
+| PostgreSQL e Redshift | MySQL e MariaDB | Che cosa fa |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` o `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Si connette con TLS, e solo a un database il cui certificato è attendibile e nomina l'host della stringa di connessione. |
+| | `ssl-mode=VERIFY_CA` con `ssl-ca` | Si connette con TLS, e solo a un database il cui certificato è firmato dall'autorità in `ssl-ca`, qualunque host nomini. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Si connette con TLS e accetta qualsiasi certificato. Qualcuno tra OneUptime e il database potrebbe leggere la password e i dati, quindi usalo solo su una rete di cui ti fidi. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Si connette senza TLS. |
+| Nessuno di questi | Nessuno di questi | Usa TLS dove il database lo offre, con qualsiasi certificato, e altrove si connette senza TLS. |
+
+Un certificato è attendibile quando lo ha firmato un'autorità di certificazione pubblica. Per uno firmato dalla tua autorità, collegati tramite una sonda e indica il file che contiene il certificato dell'autorità, con il suo percorso sulla sonda: aggiungi `sslrootcert=/path/to/ca.pem` a una stringa PostgreSQL o Redshift, oppure `ssl-ca=/path/to/ca.pem` a una MySQL. Se gestisci OneUptime in proprio, puoi invece [fidarti della tua autorità di certificazione](/docs/self-hosted/private-network-access#fidarsi-della-tua-autorità-di-certificazione) per tutte le connessioni in una volta.
+
 ## Cosa viene letto, e ogni quanto
 
 | Cosa | Quando |
@@ -177,7 +191,7 @@ Ogni database ha una pagina **Impostazioni**: scegli **Impostazioni** sulla sua 
 
 - **Modifica dettagli** lo rinomina. Sicurezza dei dati mostra lo stesso nome.
 - **Modifica connessione** gli assegna un nuovo utente, un'altra sonda o un Database Agent. Una stringa di connessione salvata non viene mai più mostrata: lascia vuoto il campo per mantenerla. Passare un database a un Database Agent elimina la sua stringa di connessione salvata, a meno che Sicurezza dei dati non la usi per campionare il contenuto del database.
-- **Interrompi il monitoraggio**, nella sua **Panoramica**, smette di leggerlo per un po' e ne mantiene le tabelle e la loro cronologia. **Monitora di nuovo** riprende.
+- **Interrompi il monitoraggio**, nella sua **Panoramica**, smette di leggerlo per un po' e ne mantiene le tabelle e la loro cronologia. **Monitora di nuovo** riprende. Finché non viene letto di nuovo, le sue tabelle mostrano **Non monitorata** al posto della loro freschezza: nessuna è detta in ritardo, e un prodotto di dati è giudicato dalle altre sue tabelle.
 - **Rimuovi dall'Osservabilità dei dati** smette di leggerlo e dimentica le sue tabelle, i loro controlli e la loro cronologia. Sicurezza dei dati conserva il database, la sua connessione e ciò che hanno trovato le sue scansioni, e il database viene proposto di nuovo in **Database che potresti collegare**.
 - **Elimina database** lo elimina da OneUptime, insieme a ciò che Osservabilità dei dati e Sicurezza dei dati ne conservano. La conferma elenca prima ciò che se ne va.
 

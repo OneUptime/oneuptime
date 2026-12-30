@@ -69,10 +69,11 @@ Con il progetto vengono creati tre stati, in quest'ordine. La creazione è idemp
 | `isAcknowledgedState` | Contrassegna lo stato riconosciuto del progetto: quello in cui **Riconosci** porta un incidente e da cui prende nome il riquadro statistico del riconoscimento. Un incidente in questo stato, in qualsiasi stato successivo, o risolto, è riconosciuto — **Riconosci** non gli viene più offerto, la reperibilità smette di avvisare per lui e il suo SLA viene segnato come con risposta. |
 | `isResolvedState`     | Contrassegna lo stato risolto del progetto: quello in cui **Risolvi** porta un incidente e che mostra il riquadro statistico della risoluzione. Un incidente in questo stato, o in qualsiasi stato successivo, è risolto — esce da **Incidenti attivi** e dalla sezione attiva di una pagina di stato, e il suo SLA viene segnato come risolto. |
 
-Ci si aspetta che un solo stato per progetto abbia ciascun flag — le ricerche prendono il primo nell'ordine. I tre stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni; passateci sopra con il mouse (o raggiungetela con Tab) per leggere che cosa fa OneUptime con quello stato. Possono essere rinominati, ricolorati e trascinati, ma:
+Un progetto ha un solo stato con ciascun flag. I tre stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni; passateci sopra con il mouse (o raggiungetela con Tab) per leggere che cosa fa OneUptime con quello stato. Possono essere rinominati, ricolorati e trascinati, ma:
 
 - **Mantengono il loro ordine.** Lo stato di creazione viene prima di quello riconosciuto, e quello riconosciuto prima di quello risolto. Un trascinamento che lo romperebbe — **Risolto** sopra **Riconosciuto**, ad esempio — viene rifiutato, le righe tornano al loro posto e la pagina dice perché.
 - **Non possono essere eliminati.** Il loro **Elimina** resta nel menu della riga, bloccato, con il motivo. Un'eliminazione di massa li salta e li elenca come non eliminati. Anche l'API si rifiuta di eliminare l'ultimo stato di creazione, riconosciuto o risolto di un progetto.
+- **Mantengono il loro flag, e nessun altro stato lo riceve.** Una modifica inviata tramite l'API, Terraform o un flusso di lavoro che toglierebbe il flag, o lo darebbe anche a un altro stato, viene rifiutata, spiegando il perché: rinominate invece lo stato che lo ha. In un progetto che ha già due stati con lo stesso flag, conta il primo nell'ordine. Entrambi possono ancora essere rinominati, ricolorati e spostati, e a uno dei due si può togliere il flag.
 
 Poiché l'interfaccia legge i nomi degli stati in modo dinamico, rinominare uno stato cambia ciò che vedete ovunque — i riquadri statistici (**Riconosciuto dopo** e **Risolto dopo** con i nomi predefiniti), la conferma **Segna l'incidente come …** di uno stato personalizzato e l'etichetta nell'elenco degli incidenti seguono il nome che avete dato alla riga.
 
@@ -81,7 +82,7 @@ Poiché l'interfaccia legge i nomi degli stati in modo dinamico, rinominare uno 
 Ogni nuovo incidente parte nel vostro stato di creazione e lì aspetta di essere riconosciuto. Quando ne dichiarate uno voi stessi, di solito siete voi a rispondere: ne diventate il Comandante dell'incidente mentre lo dichiarate, e riconoscerlo è solo un clic in più. Un progetto può invece far partire quegli incidenti già riconosciuti.
 
 :::steps
-1. Aprite **Incidenti → Impostazioni → Stato incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Aprite **Incidenti → Impostazioni → Stati e gravità → Stato incidente** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Sotto l'elenco degli stati, attivate **Avvia gli incidenti dichiarati manualmente come confermati**. L'interruttore si salva non appena lo cambiate.
 :::
 
@@ -105,7 +106,7 @@ Uno stato che aggiungete è un passaggio della vostra risposta che i tre predefi
 :::steps
 ### Aprire l'elenco degli stati
 
-Andate in **Incidenti → Impostazioni → Stato incidente**. La scheda **Stati incidente** elenca i vostri stati nel loro ordine, una riga ciascuno: una maniglia per trascinarlo, il suo colore e il suo nome, come **Conta come** un incidente in esso, e la sua descrizione. La frase sotto il titolo lo dice chiaramente: gli incidenti scendono soltanto lungo questo elenco.
+Andate in **Incidenti → Impostazioni → Stati e gravità → Stato incidente**. La scheda **Stati incidente** elenca i vostri stati nel loro ordine, una riga ciascuno: una maniglia per trascinarlo, il suo colore e il suo nome, come **Conta come** un incidente in esso, e la sua descrizione. La frase sotto il titolo lo dice chiaramente: gli incidenti scendono soltanto lungo questo elenco.
 
 ### Creare lo stato
 
@@ -135,13 +136,16 @@ Non potete impostare i tre flag da questo modulo — appartengono alle righe pre
 > [!TIP]
 > Una forma comune è un passaggio di mitigazione tra lo stato riconosciuto e quello risolto — create «Mitigated» e finisce appena sopra **Risolto**, dopo **Riconosciuto**, contando come riconosciuto. Per un passaggio di triage prima che qualcuno abbia riconosciuto l'incidente, trascinatelo sopra **Riconosciuto**.
 
+> [!NOTE]
+> Su OneUptime Cloud, aggiungere o modificare stati e gravità degli incidenti richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare quelli che avete aggiunto.
+
 ## L'ordine è un vincolo reale, non una preferenza di visualizzazione
 
 L'ordine viene applicato quando viene scritto un cambio di stato, non solo quando viene disegnato l'elenco. Un'unica regola vale per ogni cambio di stato di un incidente, di un avviso, di un episodio di incidenti o di avvisi e di un evento di manutenzione, chiunque lo faccia — la dashboard, Slack, Microsoft Teams, l'API, Terraform, un flusso di lavoro o OneUptime stesso — e sia che venga inviato come riga della cronologia degli stati del record sia come aggiornamento del suo stato attuale:
 
 - **Le transizioni all'indietro vengono rifiutate.** Portare un incidente in uno stato che viene prima del suo stato attuale nell'ordine fallisce con un errore che nomina entrambi gli stati: «Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.» Un episodio è vincolato alla stessa regola degli incidenti che raggruppa, con un proprio messaggio di errore («Episode cannot transition to …»), quindi un episodio risolto non viene riportato a uno stato precedente — né, attraverso di esso, i suoi incidenti. Un aggiornamento che riporterebbe indietro un record viene rifiutato prima che venga salvato qualsiasi cosa.
 - **Riselezionare lo stato attuale viene rifiutato.** Mettere un incidente nello stato in cui si trova già fallisce con «Incident state cannot be same as previous state.»
-- **Una riga retrodatata non può duplicare la sua vicina.** Anche inserire una riga della cronologia il cui stato coincide con quello della riga che la segue viene rifiutato.
+- **Una riga retrodatata deve trovare posto tra le sue vicine.** Anche inserire una riga della cronologia viene rifiutato quando la riga che la segue ha lo stesso stato, o uno che nell'ordine viene prima. Uno stato già finito quando lo aggiungete fa parte solo dello storico: i proprietari e gli iscritti alla pagina di stato non ne vengono informati, e il feed e i canali dicono che è stato aggiunto allo storico e da quando a quando è durato.
 - **I pulsanti dell'intestazione seguono la posizione degli stati contrassegnati nell'ordine.** **Riconosci** e **Risolvi** vengono offerti in base a dove si trova lo stato attuale nell'elenco ordinato. Uno stato personalizzato posto *dopo* lo stato risolto non mostra mai un pulsante **Risolvi**, perché un incidente in esso conta già come risolto. Il menu degli stati nell'intestazione e il modulo di cambio di stato in Slack e Microsoft Teams offrono solo gli stati successivi a quello attuale; per un record nell'ultimo stato dell'elenco, Slack e Teams dicono «There is no later state to move this incident to.» invece di aprire un modulo vuoto.
 
 Quindi, quando aggiungete uno stato, mettetelo dove un incidente ci passerebbe davvero. Ordinarlo male non ha solo un aspetto strano: rende impossibili delle transizioni. Spostare uno stato più in basso cambia il modo in cui contano gli incidenti che vi si trovano già, nel momento in cui lo rilasciate.
@@ -150,7 +154,7 @@ Un episodio sposta i suoi incidenti solo dove possono andare. Quando un episodio
 
 Un solo passaggio risale l'elenco: la riapertura da parte di una regola di raggruppamento. Una regola impostata per riaprire gli episodi risolti di recente riapre un episodio risolto quando arriva un incidente corrispondente entro la sua finestra, e riporta l'episodio al vostro stato di creazione. È un passaggio che fa OneUptime stesso — nulla di ciò che inviate può richiederlo — e non riapre gli incidenti dell'episodio.
 
-Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina della cronologia degli stati del record (vedete [La cronologia degli stati](#la-cronologia-degli-stati)). Il record torna allo stato della sua ultima riga rimasta; un episodio di cui eliminate la riga di risoluzione torna aperto, e il suo orario di risoluzione viene cancellato.
+Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina della cronologia degli stati del record (vedete [La cronologia degli stati](#la-cronologia-degli-stati)). Il record torna allo stato della sua ultima riga rimasta; un episodio di cui eliminate la riga di risoluzione torna aperto, e il suo orario di risoluzione viene cancellato. Se a quel punto il record non è più riconosciuto, OneUptime riprende da dove si era fermato: ogni policy di reperibilità avvisa il suo livello successivo, e le persone le cui regole hanno ancora qualcosa da inviare lo ricevono.
 
 Tramite l'API e Terraform l'ordine è la colonna `order`: i numeri più bassi vengono prima. Uno stato creato senza ordine va appena sopra lo stato risolto. Un numero che scrivete viene mantenuto come scritto e non sposta nessun altro stato, così uno stato gestito con Terraform rilegge il numero che gli è stato dato; di due stati con lo stesso numero si mostra prima il più vecchio. Gli stati predefiniti mantengono comunque il loro ordine: una scrittura che metterebbe due di essi allo stesso numero, o fuori ordine, viene rifiutata.
 
@@ -168,18 +172,18 @@ La gravità è obbligatoria quando dichiarate un incidente, ed è obbligatoria s
 
 ## Modificare le gravità
 
-Andate in **Incidenti → Impostazioni → Gravità incidente**. La stessa forma della pagina degli stati — una riga per gravità, dalla più grave, trascinate una riga per cambiarne il grado, **Crea: Gravità incidente** ne aggiunge una in fondo (la meno grave), con **Nome**, **Descrizione** e **Colore** nel modulo, e il colore già scelto come nel modulo degli stati.
+Andate in **Incidenti → Impostazioni → Stati e gravità → Gravità incidente**. La stessa forma della pagina degli stati — una riga per gravità, dalla più grave, trascinate una riga per cambiarne il grado, **Crea: Gravità incidente** ne aggiunge una in fondo (la meno grave), con **Nome**, **Descrizione** e **Colore** nel modulo, e il colore già scelto come nel modulo degli stati.
 
 Il grado conta ovunque OneUptime confronti le gravità: un episodio prende la gravità del suo incidente più grave, e i valori Critical e Warning di una raccomandazione di monitor corrispondono alla vostra prima e alla vostra seconda gravità.
 
 Due differenze rispetto agli stati:
 
-- **Non c'è protezione contro l'eliminazione.** Qualsiasi gravità può essere eliminata, comprese le tre predefinite.
+- **Nessuna è integrata.** Qualsiasi gravità può essere eliminata, comprese le tre predefinite, quando nessun incidente e nessun episodio la ha più: vedete [Archiviare uno stato o una gravità](#archiviare-uno-stato-o-una-gravità).
 - **Non ci sono flag da ereditare, né «Conta come».** Una nuova gravità si comporta esattamente come quelle predefinite — è un'etichetta con un colore e un grado.
 
 Dove la gravità fa più che descrivere: in **Incidenti → Regole → Regole di reperibilità**, il campo **Gravità degli incidenti** di una regola è un criterio di corrispondenza. Elencarvi **Incidente critico** è il modo in cui si esprime «avvisa il team del database per tutto ciò che è critico» — la policy di reperibilità vive sulla regola, non sulla gravità.
 
-**Cambiare la gravità di un incidente** — con **Modifica** sulla scheda **Dettagli dell'incidente** dell'incidente, tramite l'API o Terraform (`incidentSeverityId`), con un flusso di lavoro o con gli strumenti di IA — fa le stesse quattro cose in qualunque modo venga inviata: il feed dell'incidente riceve una voce **Incident updated** che nomina la nuova gravità, le scadenze dello SLA dell'incidente vengono ricalcolate, la sua regola di promemoria viene riabbinata, e le metriche degli incidenti contano un cambio di gravità. Salvare la gravità che l'incidente ha già non fa nulla di tutto ciò, quindi modificare solo il titolo di un incidente lascia le sue scadenze SLA, i suoi promemoria e il conteggio dei cambi di gravità come erano. La gravità di un avviso funziona allo stesso modo per la sua voce di feed e i suoi promemoria.
+**Cambiare la gravità di un incidente** — con **Modifica** sulla scheda **Dettagli dell'incidente** dell'incidente, tramite l'API o Terraform (`incidentSeverityId`), con un flusso di lavoro o con gli strumenti di IA — fa le stesse quattro cose in qualunque modo venga inviata: il feed dell'incidente riceve una voce **Incident updated** che nomina la nuova gravità, le scadenze e lo stato dello SLA dell'incidente vengono ricalcolati, la sua regola di promemoria viene riabbinata, e le metriche degli incidenti contano un cambio di gravità. Salvare la gravità che l'incidente ha già non fa nulla di tutto ciò, quindi modificare solo il titolo di un incidente lascia le sue scadenze SLA, i suoi promemoria e il conteggio dei cambi di gravità come erano. La gravità di un avviso funziona allo stesso modo per la sua voce di feed e i suoi promemoria.
 
 ## Archiviare uno stato o una gravità
 
@@ -214,7 +218,7 @@ Ognuno di questi modi scrive una riga della cronologia. Un cambio di stato fa an
 
 Un incidente è riconosciuto dal momento in cui passa nel vostro stato riconosciuto, in qualsiasi stato successivo — uno stato **Mitigated** o **Investigating** che avete messo sotto **Riconosciuto** — o in uno stato risolto, in qualunque dei cinque modi sopra venga spostato. La colonna **Conta come** della pagina delle impostazioni degli stati mostra quali sono questi stati. Una volta riconosciuto:
 
-- **Riconosci non viene più offerto.** Né nell'intestazione dell'incidente, né nell'app mobile (il suo pulsante e il suo scorrimento), né in Slack o Microsoft Teams, né tramite `acknowledge_incident` del server MCP di OneUptime. Riconoscerlo comunque — da un avviso di reperibilità, da Slack o da Teams — viene rifiutato con «Incident is already acknowledged.» (o «Incident is already resolved.»), invece di riportarlo indietro nel suo elenco.
+- **Riconosci non viene più offerto.** Né nell'intestazione dell'incidente, né nell'app mobile (il suo pulsante e il suo scorrimento), né in Slack o Microsoft Teams, né tramite `acknowledge_incident` del server MCP di OneUptime. Riconoscerlo comunque — da un avviso di reperibilità, da Slack o da Teams — non lo riporta indietro nel suo elenco: la risposta dice chi è arrivato prima e quando, come «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **La reperibilità smette di avvisare per lui.** Un responder che riconosce il proprio avviso dopo che un collega ha riconosciuto l'incidente, o l'ha fatto avanzare, vede il proprio avviso riconosciuto e l'incidente resta dov'è.
 - **Lo SLA viene segnato come con risposta**, al primo spostamento di questo tipo; avanzare poi attraverso stati successivi mantiene quell'ora.
 - **Il tempo di riconoscimento corre fino a quel primo spostamento** — il riquadro statistico della **Panoramica** dell'incidente, la metrica **Time to Acknowledge**, una misurazione che termina quando **L'incidente viene riconosciuto**, e l'MTTA nei riepiloghi di Slack e Microsoft Teams. Un incidente passato direttamente da **Identificato** a **Investigating** è stato riconosciuto allora; uno risolto subito è stato riconosciuto al momento della risoluzione.
@@ -243,7 +247,7 @@ La pagina **Cronologia stato** nel menu laterale dell'incidente è la traccia di
 
 - **La banda** mostra ogni stato come un tratto del suo colore, lungo quanto l'incidente vi è rimasto, così l'andamento dell'incidente si legge a colpo d'occhio. Finché l'incidente è aperto, la banda arriva fino a **Ora**; una volta risolto, termina poco dopo il suo ultimo cambio. Puntate un tratto per vedere quando è iniziato e quanto è durato, e fateci clic per trovarne il cambio nell'elenco. I cambi troppo vicini per distinguerli sono disegnati come un unico tratto a righe: fateci clic, o trascinate sulla banda, per ingrandire, e **Reimposta lo zoom** torna indietro.
 - **Sopra la banda**, ogni stato è elencato con il tempo che l'incidente vi ha trascorso.
-- **Sotto la banda**, ogni cambio è elencato dal più recente, raggruppato per giorno e nel vostro fuso orario: quando è iniziato e finito, quanto è durato, chi l'ha fatto e, sotto, **Iscritti alla pagina di stato:** se la notifica della pagina di stato per quel cambio è stata inviata, saltata o è ancora in attesa, con un link **maggiori dettagli** e — quando l'invio è fallito — un'azione **Riprova**. **Riprova** invia di nuovo il cambio di stato a ogni pagina di stato che l'incidente raggiunge adesso, compresi gli iscritti che l'hanno già ricevuto.
+- **Sotto la banda**, ogni cambio è elencato dal più recente, raggruppato per giorno e nel vostro fuso orario: quando è iniziato e finito, quanto è durato, chi l'ha fatto e, sotto, **Iscritti alla pagina di stato:** se la notifica della pagina di stato per quel cambio è stata inviata, saltata o è ancora in attesa, con un link **maggiori dettagli** e — quando l'invio è fallito — un'azione **Riprova**. **Riprova** invia il cambio di stato solo agli iscritti che non l'hanno ancora ricevuto, a meno che tu non chieda di inviarlo di nuovo a tutti gli iscritti.
 
 Ogni cambio ha due azioni:
 
@@ -252,7 +256,7 @@ Ogni cambio ha due azioni:
 
 **Cronologia** e **Tabella**, nell'intestazione della scheda, passano dalla cronologia alla tabella che era prima la pagina e viceversa: una riga per cambio con **Inizia il**, **Termina il** e **Durata**, filtri, viste salvate e azioni di massa. La scelta resta salvata nel vostro browser, per ogni cronologia di stato. Avvisi, episodi ed eventi di manutenzione disegnano le loro cronologie di stato allo stesso modo. La **Cronologia di stato** di un monitor e di un sito di rete si apre invece sull'ultimo mese, scelto come qualsiasi altro intervallo di tempo, con il periodo precedente e quello successivo a un clic.
 
-Nella dashboard, le righe della cronologia possono essere aggiunte ed eliminate, ma non modificate; un incidente mantiene sempre almeno una riga. Tramite l'API, lo `startsAt` di una riga può essere corretto, e ogni misurazione calcolata dalla cronologia lo segue.
+Nella dashboard, le righe della cronologia possono essere aggiunte ed eliminate, ma non modificate; un incidente mantiene sempre almeno una riga. Tramite l'API, lo `startsAt` di una riga può essere corretto, e ogni misurazione calcolata dalla cronologia lo segue. La riga precedente finisce allora al nuovo orario, che deve trovarsi tra gli inizi delle righe precedente e successiva. Anche lo stato di una riga può essere corretto, con uno che stia tra quelli delle righe precedente e successiva. L'ultima riga mantiene il suo stato, perché l'incidente si trova in quello: eliminate invece quella riga.
 
 > [!WARNING]
 > Eliminare la riga sbagliata riscrive la storia dell'incidente, quindi trattatelo come uno strumento di correzione e non come un'abitudine di pulizia.
@@ -288,6 +292,7 @@ La notifica viene richiesta per ogni riga della cronologia da **Notifica gli isc
 **La riga in coda viene poi saltata quando vale una qualsiasi di queste condizioni:**
 
 - **Il nuovo stato è lo stato di creazione.** Gli iscritti sono già stati informati quando l'incidente è stato dichiarato, quindi la prima riga della cronologia volutamente non invia un secondo messaggio.
+- **Lo stato era già finito quando è stato aggiunto.** Una riga retrodatata seguita da una più recente corregge solo lo storico: l'incidente è in un altro stato.
 - **L'incidente non ha monitor collegati.** Senza risorse, non c'è alcuna pagina di stato su cui collocare l'incidente.
 - **L'incidente non è visibile sulla pagina di stato** (`isVisibleOnStatusPage` è disattivato).
 - **La pagina di stato ha gli incidenti disattivati** (`showIncidentsOnStatusPage` è disattivato). Questo vale per singola pagina di stato — le altre pagine che mostrano lo stesso monitor vengono comunque avvisate.

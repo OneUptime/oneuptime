@@ -27,12 +27,11 @@ import {
   showsSmtpUsername,
 } from "Common/UI/Components/SmtpConfig/SmtpConfigFormFields";
 import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
+import Link from "Common/UI/Components/Link/Link";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import IconProp from "Common/Types/Icon/IconProp";
 import EmailProviderSettingsCard from "./EmailProviderSettingsCard";
 import EmailEventsCard from "./EmailEventsCard";
-import ServerAlertsCard from "./ServerAlertsCard";
-import ServerAlertDestinationsCard from "./ServerAlertDestinationsCard";
 import ServerEmailLogCard from "./ServerEmailLogCard";
 import ServerEmailEnvironmentCard, {
   ServerEmailEnvironmentLoadingCard,
@@ -57,6 +56,8 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import GlobalConfig, {
   EmailServerType,
 } from "Common/Models/DatabaseModels/GlobalConfig";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -122,6 +123,11 @@ export const getEmailServerTypeChoice: (
   );
 };
 
+// The Admin Notification Email is one way to be told of an outage (#18913).
+const OTHER_WAYS_TO_BE_TOLD: string = translationKey(
+  "OneUptime can also tell you of an outage by push, SMS, Slack, Microsoft Teams, PagerDuty or Opsgenie.",
+);
+
 /*
  * How the server signs in to its mail server, as the card says it: the
  * Edit dialog's own sentence (getSmtpSignInSentence), so the two say the
@@ -151,6 +157,7 @@ export const isSettingUpEmailRequested: () => boolean = (): boolean => {
 
 const Settings: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
   // Where email stands, for the test card, read again after a save.
   const checklist: UseServerSetupChecklistResult = useServerSetupChecklist();
 
@@ -738,20 +745,20 @@ const Settings: FunctionComponent = (): ReactElement => {
           ],
           modelId: ObjectID.getZeroObjectID(),
         }}
-      />
-
-      {/*
-       * Where master admins are told when something on the server stops
-       * working, and works again (#6879, #12804): beside the Admin
-       * Notification Email, which is told about everything but email.
-       */}
-      <ServerAlertsCard />
-
-      {/*
-       * Where the same notifications go beside the master admins (#12789):
-       * a webhook, Slack, Teams, PagerDuty, Opsgenie or a OneUptime project.
-       */}
-      <ServerAlertDestinationsCard />
+      >
+        {/* The other ways to be told, on their own page (#18913). */}
+        <p className="mt-4 text-sm text-gray-600">
+          {translator.translateText(OTHER_WAYS_TO_BE_TOLD)}{" "}
+          <Link
+            to={RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_OUTAGE_NOTIFICATIONS] as Route,
+            )}
+            className="text-indigo-600 hover:underline"
+          >
+            {translator.translateText("Outage Notifications")}
+          </Link>
+        </p>
+      </CardModelDetail>
 
       {/*
        * What the server sent, and what it failed to send, through these

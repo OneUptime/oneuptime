@@ -1,0 +1,20 @@
+{#
+  A framework's mark: its official mark where the logo registry has one, a
+  browser window for plain JavaScript in the browser, otherwise its
+  initials, all on the same tile and in the same grey, so a row of cards
+  lines up and reads as one set. A mark is inline SVG in the text's colour
+  (currentColor), as the site's own icons are - never an image, never in
+  the brand's colours - so nothing is fetched to draw it. A wide mark (a
+  wordmark such as Koa's) spans the tile instead of shrinking into a
+  square. It is decorative: the framework's name is always written beside
+  it. size is "lg" (the guide's header) or "md" (a card).
+#}{% set isLarge = (((size is defined and size is not none)) and ((size == "lg"))) %}
+<span class="flex flex-none items-center justify-center bg-white ring-1 ring-inset ring-gray-200 {{ (("h-14 w-14 rounded-2xl shadow-sm") if (isLarge) else ("h-10 w-10 rounded-xl")) }}">
+  {% if mark.logo %}
+  <svg class="{{ ((((("h-8 w-11") if (isLarge) else ("h-6 w-8")))) if (mark.logo.isWide) else (((("h-8 w-8") if (isLarge) else ("h-6 w-6"))))) }} text-gray-700" viewBox="{{ mark.logo.viewBox }}" fill="currentColor" aria-hidden="true" focusable="false" data-mark-logo>{{ mark.logo.shapesHtml | safe }}</svg>
+  {% elif (mark.icon == "browser") %}
+  <svg class="{{ (("h-8 w-8") if (isLarge) else ("h-6 w-6")) }} text-gray-700" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true" data-mark-icon="browser"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8.25V18a2.25 2.25 0 0 0 2.25 2.25h13.5A2.25 2.25 0 0 0 21 18V8.25m-18 0V6a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 6v2.25m-18 0h18M5.25 6h.008v.008H5.25V6ZM7.5 6h.008v.008H7.5V6Zm2.25 0h.008v.008H9.75V6Z" /></svg>
+  {% else %}
+  <span class="font-semibold tracking-tight text-gray-700 {{ (("text-lg") if (isLarge) else ("text-sm")) }}" aria-hidden="true">{{ mark.monogram }}</span>
+  {% endif %}
+</span>

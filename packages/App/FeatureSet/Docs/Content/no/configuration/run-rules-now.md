@@ -71,7 +71,7 @@ Velg regler i tabellen, åpne menyen med massehandlinger og velg **Kjør nå**. 
 - **Regelen brukes på samme måte som ved opprettelse**, inkludert etiketter og eiere som arves fra en hendelses monitorer, verter og tjenester. Der ressursen har en aktivitetsfeed, registrerer feeden hvilken regel som endret den.
 - **Deaktiverte regler kjører ikke.** Aktiver regelen først.
 - **Monitorregler for statussider** legger til monitorene de treffer, og fjerner monitorene de la til tidligere, men ikke lenger treffer. Monitorer som er lagt til siden manuelt, røres aldri.
-- **Én kjøring omfatter opptil 100 000 ressurser.** I et større prosjekt stopper kjøringen og sier fra; kjør regelen på nytt for å fortsette.
+- **Én kjøring omfatter opptil 100 000 ressurser.** I et større prosjekt stopper kjøringen der og sier fra: velg **Fortsett** i dialogen for å fortsette med resten. Regler du kjører fra menyen med massehandlinger, går gjennom hele prosjektet.
 
 ## Neste steg
 

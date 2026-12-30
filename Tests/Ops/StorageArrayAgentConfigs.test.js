@@ -119,7 +119,6 @@ const CONFIGS = {
     // Its syslog has a collector of its own, which publishes the port.
     syslogService: "powerstore-syslog",
     processors: [
-      "batch",
       "filter/powerstore-space-operands",
       "filter/powerstore-space-used-percent",
       "groupbyattrs/powerstore-space-object",
@@ -136,7 +135,6 @@ const CONFIGS = {
           "memory_limiter",
           "transform/powerstore-node-state",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp"],
       },
@@ -150,7 +148,6 @@ const CONFIGS = {
           "filter/powerstore-space-used-percent",
           "transform/powerstore-space-object-labels",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp"],
       },
@@ -178,7 +175,6 @@ const CONFIGS = {
     metricsPath: "/metrics",
     // SnapMirror Behind Schedule's divisor: each relationship's schedule in seconds.
     processors: [
-      "batch",
       "filter/snapmirror-schedule",
       "memory_limiter",
       "resource",
@@ -192,7 +188,6 @@ const CONFIGS = {
           "transform/snapmirror-schedule",
           "filter/snapmirror-schedule",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp"],
       },
@@ -591,21 +586,28 @@ describe("agents/StorageArrayAgent collector configs", () => {
     });
 
     test("never splits a scrape across exports", () => {
-      const { batch } = config(name).processors;
-      expect(batch.send_batch_size).toBe(8192);
-      expect(batch).not.toHaveProperty("send_batch_max_size");
-      expect(configText(name)).toContain("deliberately NO send_batch_max_size");
+      const parsed = config(name);
+      const { batch } = parsed.exporters.otlphttp.sending_queue;
+      expect(parsed.processors.batch).toBeUndefined();
+      expect(batch).toEqual({
+        sizer: "items",
+        flush_timeout: "10s",
+        min_size: 8192,
+        max_size: 0,
+      });
+      expect(configText(name)).toContain("deliberately 0 (no cap)");
     });
 
     test("runs its metrics pipelines into OneUptime, and nothing that would re-identify the batch", () => {
       const parsed = config(name);
       expect(Object.keys(parsed.receivers)).toEqual(["prometheus"]);
       expect(Object.keys(parsed.processors).sort()).toEqual(
-        expected.processors || ["batch", "memory_limiter", "resource"],
+        expected.processors || ["memory_limiter", "resource"],
       );
       /*
-       * Bounded as #11752 bounds the other agents' exporters, with a queue
-       * of 64 requests: each is a whole scrape (#12456).
+       * Bounded as #11752 bounds the other agents' exporters, with a 64 MiB
+       * byte-sized queue and exporter-level batching (max_size 0 so each
+       * scrape stays whole, #18802).
        */
       expect(parsed.exporters).toEqual({
         otlphttp: {
@@ -621,7 +623,14 @@ describe("agents/StorageArrayAgent collector configs", () => {
           sending_queue: {
             enabled: true,
             num_consumers: 4,
-            queue_size: 64,
+            sizer: "bytes",
+            queue_size: 67108864,
+            batch: {
+              sizer: "items",
+              flush_timeout: "10s",
+              min_size: 8192,
+              max_size: 0,
+            },
           },
           headers: {
             "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
@@ -632,7 +641,7 @@ describe("agents/StorageArrayAgent collector configs", () => {
         expected.pipelines || {
           metrics: {
             receivers: ["prometheus"],
-            processors: ["memory_limiter", "resource", "batch"],
+            processors: ["memory_limiter", "resource"],
             exporters: ["otlphttp"],
           },
         },
@@ -640,7 +649,7 @@ describe("agents/StorageArrayAgent collector configs", () => {
       // Every pipeline stamps the array and keeps a scrape whole.
       for (const pipeline of Object.values(parsed.service.pipelines)) {
         expect(pipeline.processors[0]).toBe("memory_limiter");
-        expect(pipeline.processors.slice(-2)).toEqual(["resource", "batch"]);
+        expect(pipeline.processors.at(-1)).toBe("resource");
       }
     });
 
@@ -692,13 +701,11 @@ describe("agents/StorageArrayAgent collector configs", () => {
      * other endpoint as its platform's StorageArrayPlatform.scrapeEndpoints
      * names it (#11000).
      */
-    const extractor = read(
-      "packages/Common/Server/Utils/Telemetry/StorageArray/StorageArrayExtractor.ts",
+    const platformSpec = read(
+      "packages/Common/Types/StorageArray/StorageArrayPlatform.ts",
     );
-    expect(extractor).toContain(
-      'SCRAPE_ENDPOINT_LABEL: string = "scrape_endpoint"',
-    );
-    expect(extractor).toContain('value === "array"');
+    expect(platformSpec).toContain("`scrape_endpoint: <job>`");
+    expect(platformSpec).toContain("`array`");
     // Every platform's folder: Platforms/<Vendor>/<Product>/<Product>Platform.ts.
     const platformsDir = "packages/Common/Types/StorageArray/Platforms";
     const platforms = fs

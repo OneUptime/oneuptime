@@ -84,7 +84,7 @@ import { describeEvidenceTool } from "../../../../App/FeatureSet/Dashboard/src/U
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "../../../Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "../../../Types/AI/ResourceAccessToolNames";
 import AIRunEvent from "../../../Models/DatabaseModels/AIRunEvent";
 import { AIRunEventResultSummary } from "../../../Types/AI/AIChatTypes";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
@@ -256,9 +256,10 @@ describe("infrastructure tool outcomes and evidence", () => {
       RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
     );
     expect(commandNote).toContain(
-      "the resource's AI Logs page (AI → Logs) lists every command OneUptime AI ran there.",
+      "the resource's AI Logs page (AI → Activity) lists every command OneUptime AI ran there.",
     );
     expect(commandNote).not.toContain("AI Insights");
+    expect(commandNote).not.toContain("AI → Logs");
   });
 
   test("leaves the kubectl wording as it was", () => {

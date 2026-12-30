@@ -466,6 +466,8 @@ OneUptime은 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트를 계정
 
 ### 클라우드 계정의 수정
 
+계정 **설정**의 **환경**은 수정이 실행되는 방식을 정하지 않습니다. [근무 시간 외 스케줄](/docs/telemetry/cloud-costs#근무-시간-외-스케줄)과 [절감 AI 규칙](/docs/telemetry/cloud-costs#절감-ai-규칙)만 막습니다. **프로덕션**으로 표시된 계정의 수정은 그 계정의 **AI 에이전트** 페이지를 따릅니다. 사람이 수정을 하나하나 승인하게 하려면 거기서 **승인 요청**을 고르세요.
+
 변경은 읽기와 마찬가지로 ID로 리소스 하나를 지정하며, 계정의 인벤토리가 나열하는 리소스에서만 실행되므로, OneUptime AI는 OneUptime이 존재를 모르는 것을 절대 변경하지 않습니다. 변경하기 전에 에이전트는 변경이 대체할 값(예: 스케일 전의 개수나 롤백 전의 버전)을 읽고, OneUptime은 그 값으로 변경의 실행 취소를 작성하므로, 도움이 되지 않은 수정은 정확히 되돌려집니다. 태그를 보면 코드가 선언한 리소스(CloudFormation 스택, Terraform, Pulumi 등)는 다음 apply가 이전 값으로 되돌릴 것이므로 어떤 모드에서든 수정이 승인을 위한 제안으로만 올라가며, 계획에는 그 리소스를 소유한 코드가 표시됩니다. 변경의 단계는 변경하는 리소스의 종류에 따라 다릅니다:
 
 | 변경 | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 수정이 `outside the targets` 로, 또는 에이전트가 대상을 보호해서(`protects`) 거부됨 | `ONEUPTIME_AI_WRITE_TARGETS` 나 `ONEUPTIME_AI_PROTECTED_TARGETS` 를 조정하거나 그 변경을 사람에게 맡깁니다. |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 에이전트와 OneUptime의 버전이 다릅니다. 서버에 맞는 버전의 에이전트 이미지를 실행합니다. |
 | `pipes and redirects are not supported; run one command` | 예상된 동작입니다. 명령은 셸을 거쳐 실행되지 않습니다. 이 거부는 OneUptime AI에게 명령을 하나씩 실행하라고 알립니다. |
-| `Killed (timeout …)` | 리소스가 제때 응답하지 않았습니다. 출력이 전혀 없다면 에이전트가 리소스에 도달하지 못하는 것이니 둘 사이의 네트워크를 확인합니다. |
+| `Killed (timeout …)` | 리소스가 제때 응답하지 않았습니다. 출력이 전혀 없다면 에이전트가 리소스에 도달하지 못하는 것이니 둘 사이의 네트워크를 확인합니다. 변경은 그래도 실행될 수 있으며, 확인하는 방법은 메시지에 나와 있습니다. |
 | 권한, 역할, cap이 없다는 Proxmox, vCenter, Ceph, 데이터베이스 오류 | 자격 증명이 넘을 수 없는 한계입니다. 메시지가 가리키는 것을 부여하거나([자격 증명과 최소 권한](#자격-증명과-최소-권한) 참조) 그 변경을 사람에게 맡깁니다. |
 | XCP-ng 풀의 에이전트가 아무것도 실행하지 않음. 읽기 토큰이 Xen Orchestra 관리자의 것(`belongs to a Xen Orchestra administrator`)이거나, 역할이 변경을 허용하는 사용자의 것이기 때문 | 토큰의 사용자에게 기본 제공 **Read only** 역할의 사본만 주세요. 수정에는 다른 사용자의 토큰인 `ONEUPTIME_AI_XO_WRITE_TOKEN` 를 씁니다. |
 | XCP-ng 풀의 에이전트가 Xen Orchestra에 연결하지 못함. 인증서에 주소가 없기 때문(`the certificate names no address`) | Xen Orchestra는 스스로 만든 인증서를 쓰는데, 고정 여부와 관계없이 어떤 TLS 클라이언트도 이를 검사할 수 없습니다. 주소를 명시한 인증서를 주고([Xen Orchestra의 인증서](/docs/telemetry/xcp-ng#xen-orchestra의-인증서)) XCP-ng 에이전트의 `install.sh` 를 다시 실행하세요. |

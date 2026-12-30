@@ -1,4 +1,4 @@
-import GroupBy from "../../Server/Types/Database/GroupBy";
+import GroupBy from "./GroupBy";
 import GenericObject from "../GenericObject";
 import Timezone from "../Timezone";
 import AggregationInterval from "./AggregationInterval";

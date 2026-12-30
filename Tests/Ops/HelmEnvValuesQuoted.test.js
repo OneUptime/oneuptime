@@ -926,7 +926,7 @@ describe("the oneuptime chart hands every credential and free-text setting to it
           "ANALYTICS_KEY",
           "BILLING_PRIVATE_KEY",
           "LETS_ENCRYPT_ACCOUNT_KEY",
-          "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
+          "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
         ]),
       );
     },

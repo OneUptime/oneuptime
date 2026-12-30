@@ -1302,8 +1302,12 @@ test.describe("a dialog's first focus waits for its form", () => {
   });
 });
 
+// What Duplicate says of a workflow's copy, on its card and in its dialog.
+const WORKFLOW_COPY: string =
+  "The copy has this workflow's steps, description and labels, and starts off. Variables, Run As, the webhook secret and owners stay with the original.";
+
 test.describe("Duplicate and Reset say what happens", () => {
-  test("Duplicate says the copy opens, and Reset what stops working, never 'Are you sure'", async ({
+  test("Duplicate says what the copy has and what stays, and Reset what stops working, never 'Are you sure'", async ({
     page,
   }: {
     page: Page;
@@ -1311,9 +1315,7 @@ test.describe("Duplicate and Reset say what happens", () => {
     await open(page, "section=dialogs");
 
     await card(page, "Duplicate Workflow").getByTestId("card-button").click();
-    await expect(dialog(page)).toContainText(
-      "The copy opens as soon as it is made.",
-    );
+    await expect(dialog(page)).toContainText(WORKFLOW_COPY);
     await expect(dialog(page)).not.toContainText("Are you sure");
     await screenshot(page, "duplicate-dialog-1280", { fullPage: false });
     await page.getByTestId("modal-footer-close-button").click();
@@ -1334,10 +1336,10 @@ test.describe("Duplicate and Reset say what happens", () => {
       page: Page;
     }) => {
       const words: Record<string, string> = readLocale(language);
-      const duplicate: string = words["The copy opens as soon as it is made."]!;
+      const duplicate: string = words[WORKFLOW_COPY]!;
 
       expect(duplicate).toBeTruthy();
-      expect(duplicate).not.toBe("The copy opens as soon as it is made.");
+      expect(duplicate).not.toBe(WORKFLOW_COPY);
 
       await open(page, `section=dialogs&lang=${language}`);
 
@@ -1372,10 +1374,7 @@ test.describe("a card with nothing under its title keeps its description on a ph
     await open(page, "section=dialogs");
 
     const expectations: Array<[string, string]> = [
-      [
-        "Duplicate Workflow",
-        "Duplicating this workflow will create another workflow exactly like this one.",
-      ],
+      ["Duplicate Workflow", WORKFLOW_COPY],
       ["Reset API Key", "Reset the API Key to a new value."],
       ["Delete Workflow", "This action cannot be undone."],
     ];

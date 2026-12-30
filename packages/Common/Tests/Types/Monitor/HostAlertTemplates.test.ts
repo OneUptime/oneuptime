@@ -1,3 +1,5 @@
+import NotWildcard from "../../../Types/BaseDatabase/NotWildcard";
+import { MAX_WILDCARD_PATTERNS } from "../../../Types/BaseDatabase/WildcardPattern";
 import {
   HOST_RESTARTED_UPTIME_SECONDS,
   HostAlertTemplate,
@@ -17,6 +19,7 @@ import {
   FilterType,
 } from "../../../Types/Monitor/CriteriaFilter";
 import ObjectID from "../../../Types/ObjectID";
+import RollingTime from "../../../Types/RollingTime/RollingTime";
 
 /*
  * Host resource templates. The regression-prone details these tests pin:
@@ -63,7 +66,7 @@ interface HostQueryCase {
   metricAlias: string;
   aggregation: MetricsAggregationType;
   // {} for a metric that is a single series per host.
-  attributes: Record<string, string>;
+  attributes: Record<string, unknown>;
 }
 
 interface HostTemplateCase {
@@ -290,6 +293,30 @@ const HOST_TEMPLATES: Array<HostTemplateCase> = [
     formula: null,
     legendUnit: undefined,
     threshold: 0,
+  },
+  {
+    id: "host-windows-service-stopped",
+    category: "Host",
+    severity: "Warning",
+    /*
+     * The Win32 state of each service that starts with Windows, 4 while it
+     * runs; the ones that stop by themselves are left out by name.
+     */
+    queries: [
+      {
+        metricName: "windows.service.status",
+        metricAlias: "service_status",
+        aggregation: MetricsAggregationType.Max,
+        attributes: {
+          startup_mode: "auto_start",
+          name: expect.any(NotWildcard),
+        },
+      },
+    ],
+    metricAlias: "service_status",
+    formula: null,
+    legendUnit: undefined,
+    threshold: 4,
   },
 ];
 
@@ -525,6 +552,20 @@ describe("HostAlertTemplates", () => {
         tc.metricAlias,
       );
       expect(offlineFilter.value).toBe(tc.threshold);
+
+      expect(offline.data.createIncidents).toBe(true);
+      expect(offline.data.createAlerts).toBe(true);
+      expect(online.data.createIncidents).toBe(false);
+      expect(online.data.createAlerts).toBe(false);
+
+      // A state is one number or another: there is nothing in between.
+      if (tc.id === "host-windows-service-stopped") {
+        expect(offlineFilter.filterType).toBe(FilterType.NotEqualTo);
+        expect(onlineFilter.filterType).toBe(FilterType.EqualTo);
+        expect(onlineFilter.value).toBe(tc.threshold);
+        return;
+      }
+
       /*
        * The healthy criteria recovers at a threshold strictly INSIDE the
        * firing one, so a metric hovering at the boundary cannot satisfy
@@ -558,11 +599,6 @@ describe("HostAlertTemplates", () => {
         expect(offlineFilter.filterType).toBe(FilterType.GreaterThan);
         expect(onlineFilter.filterType).toBe(FilterType.LessThanOrEqualTo);
       }
-
-      expect(offline.data.createIncidents).toBe(true);
-      expect(offline.data.createAlerts).toBe(true);
-      expect(online.data.createIncidents).toBe(false);
-      expect(online.data.createAlerts).toBe(false);
     },
   );
 
@@ -754,6 +790,104 @@ describe("HostAlertTemplates", () => {
     expect(template.summary.toLowerCase()).toContain("linux only");
   });
 
+  describe("host-windows-service-stopped", () => {
+    const template: HostAlertTemplate = getHostAlertTemplateById(
+      "host-windows-service-stopped",
+    )!;
+
+    function leftOutNames(): Array<string> {
+      const monitor: MonitorStepHostMonitor = getHostMonitor(
+        template.getMonitorStep(buildArgs()),
+      );
+      const query: any = (
+        monitor.metricViewConfig.queryConfigs as Array<any>
+      )[0].metricQueryData;
+
+      return query.filterData.attributes["name"].values;
+    }
+
+    // The filter's globs are names, or names with a `*` at the end.
+    function isLeftOut(serviceName: string): boolean {
+      return leftOutNames().some((glob: string): boolean => {
+        return glob.endsWith("*")
+          ? serviceName.startsWith(glob.slice(0, -1))
+          : serviceName === glob;
+      });
+    }
+
+    test("raises one alert per service, named by the attribute that names it", () => {
+      const monitor: MonitorStepHostMonitor = getHostMonitor(
+        template.getMonitorStep(buildArgs()),
+      );
+
+      expect(
+        (monitor.metricViewConfig.queryConfigs as Array<any>)[0].metricQueryData
+          .groupByAttributeKeys,
+      ).toEqual(["name"]);
+      expect(monitor.rollingTime).toBe(RollingTime.Past5Minutes);
+      expect(template.summary.toLowerCase()).toContain("windows only");
+    });
+
+    test("leaves out services by their exact names, or by the start of a name that Windows ends", () => {
+      const names: Array<string> = leftOutNames();
+
+      expect(new Set(names).size).toBe(names.length);
+      expect(names.length).toBeLessThanOrEqual(MAX_WILDCARD_PATTERNS);
+
+      for (const name of names) {
+        expect(name).toMatch(/^[A-Za-z0-9_.]{4,}\*?$/);
+      }
+    });
+
+    test.each([
+      /*
+       * Stopped within half an hour on a Windows Server 2022 or 2025 or a
+       * Windows 11 that nobody used, most of them for longer than the alert
+       * waits.
+       */
+      "AppXSvc",
+      "BITS",
+      "DoSvc",
+      "MapsBroker",
+      "RemoteRegistry",
+      "edgeupdate",
+      "gpsvc",
+      "sppsvc",
+      // Chrome's updater, a service for each version of it.
+      "GoogleUpdaterService140.0.7272.0",
+      "GoogleUpdaterInternalService140.0.7272.0",
+      // One for each person who signs in.
+      "CDPUserSvc_3f2a1",
+      "OneSyncSvc_3f2a1",
+    ])("is silent about %s, which stops by itself", (serviceName: string) => {
+      expect(isLeftOut(serviceName)).toBe(true);
+    });
+
+    test.each([
+      // What a domain controller cannot do without.
+      "NTDS",
+      "DNS",
+      "DFSR",
+      "Kdc",
+      "Netlogon",
+      "W32Time",
+      "ADWS",
+      // What other servers are there for.
+      "Spooler",
+      "W3SVC",
+      "MSSQLSERVER",
+      "MSSQL$SQLEXPRESS",
+      "LanmanServer",
+      "WinRM",
+      "Dhcp",
+      "EventLog",
+      // OneUptime's own.
+      "otelcol-contrib",
+    ])("tells of %s when it stops", (serviceName: string) => {
+      expect(isLeftOut(serviceName)).toBe(false);
+    });
+  });
+
   test("host-running-out-of-inodes raises one alert per mount, as High Filesystem Usage does", () => {
     const template: HostAlertTemplate = getHostAlertTemplateById(
       "host-running-out-of-inodes",
@@ -802,6 +936,7 @@ describe("HostAlertTemplates", () => {
           "host-high-swap",
           "host-running-out-of-inodes",
           "host-systemd-unit-failed",
+          "host-windows-service-stopped",
         ].includes(each.id);
       },
     )) {
@@ -835,6 +970,7 @@ describe("HostAlertTemplates", () => {
       "host-high-load-average",
       "host-high-processes",
       "host-systemd-unit-failed",
+      "host-windows-service-stopped",
     ]);
   });
 

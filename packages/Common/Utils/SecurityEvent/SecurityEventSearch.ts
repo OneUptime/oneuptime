@@ -1,5 +1,6 @@
 import SecurityEvent from "../../Models/AnalyticsModels/SecurityEvent";
-import lookupTable, { writeOwnValue } from "../LookupTable";
+import lookupTable, { readOwnValue, writeOwnValue } from "../LookupTable";
+import EqualTo from "../../Types/BaseDatabase/EqualTo";
 import Includes from "../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../Types/BaseDatabase/IncludesNone";
 import NotEqual from "../../Types/BaseDatabase/NotEqual";
@@ -13,6 +14,7 @@ import {
   SearchToken,
   SearchTokenType,
   SearchValueOperator,
+  joinAttributeConditions,
   parseSearchQuery,
   predicateToQueryValue,
 } from "../../Types/Telemetry/TelemetrySearchQuery";
@@ -175,6 +177,24 @@ export const SECURITY_EVENT_CONTAINS_FIELDS: ReadonlySet<string> =
     "targetResource",
   ]);
 
+type FieldCondition = SearchQueryValue | number | OnWatchlist | NotOnWatchlist;
+
+/*
+ * What a search holds for one column. A list is every condition typed on it,
+ * and an event has to meet them all.
+ */
+export type SecurityEventFieldFilter = FieldCondition | Array<FieldCondition>;
+
+type AttributeCondition = SearchQueryValue | OnWatchlist | NotOnWatchlist;
+
+/*
+ * What a search holds for one source attribute. A list is every condition
+ * typed on it, and an event has to meet them all.
+ */
+export type SecurityEventAttributeFilter =
+  | AttributeCondition
+  | Array<AttributeCondition>;
+
 export interface SecurityEventSearchFilters {
   /*
    * The words that were not part of a filter, joined. Compiled into a
@@ -182,12 +202,9 @@ export interface SecurityEventSearchFilters {
    */
   freeText: string | null;
   /** Column -> compiled predicate. */
-  fields: Record<
-    string,
-    SearchQueryValue | number | OnWatchlist | NotOnWatchlist
-  >;
+  fields: Record<string, SecurityEventFieldFilter>;
   /** Source attribute key -> compiled predicate. */
-  attributes: Record<string, SearchQueryValue | OnWatchlist | NotOnWatchlist>;
+  attributes: Record<string, SecurityEventAttributeFilter>;
 }
 
 export const EMPTY_SECURITY_EVENT_SEARCH_FILTERS: SecurityEventSearchFilters = {
@@ -270,11 +287,122 @@ function compileFieldValue(
   return compiled;
 }
 
+// Whether a condition names the value itself, of which an event has one.
+function namesTheValue(condition: FieldCondition): boolean {
+  return (
+    typeof condition === "string" ||
+    typeof condition === "number" ||
+    condition instanceof EqualTo ||
+    condition instanceof Includes
+  );
+}
+
+// A column condition as a list of conditions holds it: each element must be a query operator.
+function asFieldOperator(condition: FieldCondition): FieldCondition {
+  if (typeof condition === "string") {
+    return new EqualTo<string>(condition);
+  }
+
+  if (typeof condition === "number") {
+    return new EqualTo<number>(condition);
+  }
+
+  return condition;
+}
+
+/*
+ * A condition typed on a column, beside those typed on it before:
+ * `host:web-* -host:web-1` and `severityId:>=3 severityId:<=4` apply
+ * together. Of two that name the value itself the later one is meant: no
+ * event meets both.
+ */
+function addFieldCondition(
+  fields: Record<string, SecurityEventFieldFilter>,
+  column: string,
+  condition: FieldCondition,
+): void {
+  const existing: SecurityEventFieldFilter | undefined = readOwnValue(
+    fields,
+    column,
+  );
+
+  if (existing === undefined) {
+    writeOwnValue(fields, column, condition);
+    return;
+  }
+
+  const all: Array<FieldCondition> = Array.isArray(existing)
+    ? [...existing]
+    : [existing];
+
+  const kept: Array<FieldCondition> = namesTheValue(condition)
+    ? all.filter((other: FieldCondition): boolean => {
+        return !namesTheValue(other);
+      })
+    : all;
+
+  const nextKey: string = JSON.stringify(asFieldOperator(condition));
+  const alreadyPresent: boolean = kept.some(
+    (other: FieldCondition): boolean => {
+      return JSON.stringify(asFieldOperator(other)) === nextKey;
+    },
+  );
+
+  if (!alreadyPresent) {
+    kept.push(condition);
+  }
+
+  writeOwnValue(
+    fields,
+    column,
+    kept.length === 1 ? kept[0]! : kept.map(asFieldOperator),
+  );
+}
+
+/*
+ * A condition typed on a source attribute, beside those typed on it before:
+ * `@dst.port:>=1024 @dst.port:<=2048` is a range, as in the other explorers.
+ * Of two that name the value itself the later one is meant, as for a column:
+ * no event meets both, so a saved hunt would find nothing from then on.
+ *
+ * `@key:value` names the attribute as typed, so it is read and written as the
+ * filter's own key: assigned, a search for `__proto__:x` was dropped and
+ * `@__proto__:*x*` made the compiled filter the map's prototype, so the
+ * search matched as if it had no such filter.
+ */
+function addAttributeCondition(
+  attributes: Record<string, SecurityEventAttributeFilter>,
+  token: SearchToken,
+): void {
+  const condition: AttributeCondition =
+    compileWatchlistSearchValue(token) ||
+    predicateToQueryValue(token.predicate);
+
+  const others: Array<AttributeCondition> = [
+    readOwnValue(attributes, token.key) ?? [],
+  ]
+    .flat()
+    .filter((other: AttributeCondition): boolean => {
+      return !(namesTheValue(condition) && namesTheValue(other));
+    });
+
+  writeOwnValue(
+    attributes,
+    token.key,
+    joinAttributeConditions(
+      ...(others as Array<SearchQueryValue>),
+      condition as SearchQueryValue,
+    ) as SecurityEventAttributeFilter,
+  );
+}
+
 /**
  * Parse a search string into the predicates it stands for.
  *
- * Later tokens on the same key win — a user editing `severity:Low` into
- * `severity:Low severity:High` means the second one.
+ * Each field and attribute holds every condition typed on it that an event
+ * can meet together (`host:web-* -host:web-1`, `severityId:>=3 severityId:<=4`).
+ * Of two exact values typed on the same key, the later one wins (`severity:Low
+ * severity:High` keeps `High`).
  */
 export function parseSecurityEventSearch(
   raw: string,
@@ -284,14 +412,8 @@ export function parseSecurityEventSearch(
     fieldAliases: SECURITY_EVENT_FIELD_ALIASES,
   });
 
-  const fields: Record<
-    string,
-    SearchQueryValue | number | OnWatchlist | NotOnWatchlist
-  > = {};
-  const attributes: Record<
-    string,
-    SearchQueryValue | OnWatchlist | NotOnWatchlist
-  > = {};
+  const fields: Record<string, SecurityEventFieldFilter> = {};
+  const attributes: Record<string, SecurityEventAttributeFilter> = {};
   const freeTextParts: Array<string> = [];
 
   for (const token of tokens) {
@@ -306,21 +428,9 @@ export function parseSecurityEventSearch(
     }
 
     if (token.type === SearchTokenType.Attribute) {
-      if (token.key.length === 0) {
-        continue;
+      if (token.key.length > 0) {
+        addAttributeCondition(attributes, token);
       }
-
-      /*
-       * `@key:value` names the attribute as typed, so it is the filter's
-       * own key (writeOwnValue): assigned, `@__proto__:*x*` made the
-       * compiled filter the map's prototype instead of filtering on it.
-       */
-      writeOwnValue(
-        attributes,
-        token.key,
-        compileWatchlistSearchValue(token) ||
-          predicateToQueryValue(token.predicate),
-      );
       continue;
     }
 
@@ -334,23 +444,12 @@ export function parseSecurityEventSearch(
       token.key.toLowerCase(),
     );
 
-    /*
-     * The key as typed, as the filter's own (writeOwnValue): assigned, a
-     * search for `__proto__:x` was dropped and `__proto__:*x*` made the
-     * compiled filter the map's prototype, so the search matched as if it
-     * had no such filter.
-     */
     if (!column) {
-      writeOwnValue(
-        attributes,
-        token.key,
-        compileWatchlistSearchValue(token) ||
-          predicateToQueryValue(token.predicate),
-      );
+      addAttributeCondition(attributes, token);
       continue;
     }
 
-    fields[column] = compileFieldValue(column, token);
+    addFieldCondition(fields, column, compileFieldValue(column, token));
   }
 
   return {

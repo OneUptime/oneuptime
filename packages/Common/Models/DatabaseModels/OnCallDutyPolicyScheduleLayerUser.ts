@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -78,9 +76,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Layers,
   tableDescription: "Add users to the layers of your on-call schedules.",
 })
-@Entity({
-  name: "OnCallDutyPolicyScheduleLayerUser",
-})
 export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -110,18 +105,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -145,18 +128,12 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -189,18 +166,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     description:
       "Relation to On-Call Schedule where this escalation rule belongs.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -224,18 +189,12 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "On-Call Schedule ID",
     description: "ID of the on-call schedule the layer is in",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -267,18 +226,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     title: "On-Call Schedule Layer",
     description: "Relation to On-Call Schedule Layer where this belongs.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyScheduleLayer;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleLayerId" })
   public onCallDutyPolicyScheduleLayer?: OnCallDutyPolicyScheduleLayer =
     undefined;
 
@@ -303,18 +250,12 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "On-Call Schedule Layer ID",
     description: "ID of the layer the person takes turns on call in",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleLayerId?: ObjectID = undefined;
 
@@ -347,17 +288,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -386,11 +316,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -430,9 +355,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     description:
       "This person's turn in the layer's rotation, lowest first. People who share a turn take it in the order of their IDs. Setting it places this person and moves no other, so a configuration that numbers everyone in a layer ends up exactly as written. Left out when you add someone, they take the layer's last turn.",
   })
-  @Column({
-    type: ColumnType.Number,
-  })
   public order?: number = undefined;
 
   @ColumnAccessControl({
@@ -470,18 +392,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     title: "User",
     description: "User who belongs to this layer.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -517,17 +427,11 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
    * database finds them by this: without an index it read every layer's
    * people, inside the delete (#12212).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "ID of the person who takes turns on call in this layer.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 }

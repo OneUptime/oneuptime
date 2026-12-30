@@ -56,6 +56,8 @@ Chacune de ces actions peut aussi être accordée isolément, de la création d'
 
 Chaque source ouvre des dossiers par défaut, sauf le risque des entités dans les projets créés avant lui : activez-y d'abord **Dossiers de risque** ([Risque des entités](/docs/telemetry/security-entity-risk)). Une connexion ouvre des dossiers pour **Élevé et au-dessus**, sauf si vous choisissez un autre niveau ; les alertes de niveau inférieur sont tout de même importées comme événements. **Vos journaux** fait de même pour les menaces de vos journaux.
 
+Quand plus de menaces arrivent à la fois qu'il ne peut s'ouvrir de dossiers aussitôt, les plus graves ouvrent le leur d'abord et les autres attendent. OneUptime les traite minute après minute, et **Connexions** indique combien attendent encore et depuis quand, sous la **Santé** d'un produit ou sur **Vos journaux**. Au plus 10 000 attendent pour une connexion ou pour **Vos journaux** : au-delà, les moins graves n'ouvrent aucun dossier et sont conservées uniquement comme événements. Parmi les alertes qu'un produit avait déjà quand vous l'avez connecté, seules les 200 plus graves ouvrent des dossiers. Sur une connexion activée, **Importer cette plage de temps** ouvre des dossiers pour les alertes qu'aucune interrogation n'a encore lues ; les plus anciennes sont conservées uniquement comme événements.
+
 ### Comment les détections sont regroupées
 
 Une détection porte sur une entité : la valeur selon laquelle sa règle regroupe, comme l'adresse IP d'une règle de force brute, ou l'indicateur que nomme une correspondance de renseignement sur les menaces. Une détection sans entité reste isolée.
@@ -287,10 +289,10 @@ OneUptime prévient les personnes concernées de sept choses sur un dossier. Per
 | Nouveau dossier de sécurité | Toutes les personnes qui peuvent voir les dossiers du projet, quand un dossier s'ouvre ou monte en priorité, à partir de la priorité qu'elles ont choisie | Par e-mail et par push, pour les dossiers de priorité Élevé et Critique |
 | Dossier de sécurité qui m'est attribué | La personne à qui le dossier est attribué, et les membres de l'équipe à laquelle il est attribué | Par e-mail et par push |
 | Étape de playbook en attente de mon approbation | Les personnes du dossier qui peuvent approuver l'étape : la personne à qui il est attribué et les membres de son équipe. Quand aucune d'elles ne peut l'approuver, toutes les personnes du projet qui le peuvent | Par e-mail et par push |
-| Objectif de réponse d'un dossier de sécurité | Les personnes qui s'occupent du dossier : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, les personnes prévenues des nouveaux dossiers de sa priorité | Par e-mail et par push |
+| Objectif de réponse d'un dossier de sécurité | Les personnes qui s'occupent du dossier : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, ou qu'aucune de ces personnes ne peut le voir, les personnes prévenues des nouveaux dossiers de sa priorité | Par e-mail et par push |
 | Tâche d'un dossier de sécurité qui m'est attribuée | La personne à qui une tâche du dossier est confiée, sauf si elle l'a prise elle-même | Par e-mail et par push |
-| Étape d'un dossier de sécurité qui ne tient plus | Les personnes qui s'occupent du dossier, quand une étape que OneUptime a vue faite ne tient plus : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, les personnes prévenues des nouveaux dossiers à sa priorité | Par e-mail et par push |
-| OneUptime AI a confié un dossier de sécurité à des personnes | Les personnes qui s'occupent du dossier, quand OneUptime AI cesse de le traiter et dit pourquoi : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, les personnes prévenues des nouveaux dossiers à sa priorité | Par e-mail et par push |
+| Étape d'un dossier de sécurité qui ne tient plus | Les personnes qui s'occupent du dossier, quand une étape que OneUptime a vue faite ne tient plus : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, ou qu'aucune de ces personnes ne peut le voir, les personnes prévenues des nouveaux dossiers à sa priorité | Par e-mail et par push |
+| OneUptime AI a confié un dossier de sécurité à des personnes | Les personnes qui s'occupent du dossier, quand OneUptime AI cesse de le traiter et dit pourquoi : la personne à qui il est attribué et les membres de son équipe. Quand personne ne s'en occupe, ou qu'aucune de ces personnes ne peut le voir, les personnes prévenues des nouveaux dossiers à sa priorité | Par e-mail et par push |
 
 - Seules les personnes qui peuvent voir le dossier en sont prévenues : Propriétaire du projet, Administrateur du projet, et les rôles Administrateur de la sécurité, Membre de la sécurité et Lecteur de la sécurité. Un rôle limité à certaines étiquettes n'est prévenu que des dossiers qui portent ces étiquettes.
 - Personne n'est prévenu de ce qu'il a fait lui-même : la personne qui ouvre un dossier à la main, l'attribue ou lance une exécution n'en reçoit pas de notification.
@@ -355,6 +357,8 @@ Tout playbook activé peut aussi être lancé à la main, avec **Exécuter le pl
 - **Seulement pour ces règles de détection** : seulement quand elle vient de l'une de ces règles.
 
 Un playbook désactivé ne s'exécute ni de lui-même ni à la main.
+
+OneUptime garde avec le dossier ce que celui-ci doit lancer. Si la base de données ne répond pas ou si le serveur redémarre à ce moment-là, il réessaie pendant environ 40 minutes, et chaque playbook ne se lance malgré tout qu'une fois. Un playbook qui n'a pas pu être lancé est nommé dans la **Chronologie** du dossier : lancez-le avec **Exécuter le playbook**.
 
 ### Étapes
 
@@ -428,6 +432,8 @@ Une étape peut attendre jusqu'à cinq résultats : choisissez chacun dans **Ex�
 ### Envoyer un webhook
 
 **Envoyer un webhook** envoie le dossier en JSON à son **URL du webhook**, signé pour que le destinataire puisse vérifier qu'il vient de OneUptime. Un destinataire dont le certificat est auto-signé, ou signé par votre propre AC, est refusé tant que l'étape ne lui fait pas confiance : rien n'est envoyé, et l'étape échoue en disant quoi changer. Sous **Plus de champs**, collez le certificat qui l'a signé dans **Certificat de l'AC** : celui de l'AC, ou celui du destinataire lui-même s'il est auto-signé. L'étape vérifie alors le certificat du destinataire par rapport à lui, nom d'hôte et dates de validité compris, si bien qu'un serveur qui se fait seulement passer pour le destinataire est toujours refusé. N'activez **Autoriser les certificats auto-signés** que si vous ne pouvez pas en coller un : l'étape ne vérifie alors aucun certificat, si bien que toute personne sur le chemin réseau pourrait lire le dossier et modifier la réponse. Les deux sont désactivés par défaut, et l'un comme l'autre ne s'applique qu'à la requête de cette étape, jamais à une autre étape, à une autre requête de OneUptime ni à la connexion à un proxy sortant. Un destinataire doté d'un tel certificat se trouve généralement sur votre propre réseau, qu'un playbook n'atteint que si un administrateur auto-hébergé autorise les adresses de réseau privé pour les webhooks : voir [Webhooks et flux de travail](/docs/self-hosted/private-network-access#webhooks-et-flux-de-travail).
+
+Chaque requête porte `X-OneUptime-Signature` : `sha256=` suivi du HMAC-SHA256 du corps brut, en hexadécimal, calculé avec le secret propre à l'étape. Vous voyez ce secret une seule fois : quand vous enregistrez une nouvelle étape, ou la première fois que vous ouvrez **Secret de signature** dans le menu de l'étape. Donnez-le au destinataire et faites-lui vérifier l'en-tête avant de faire confiance à une requête : [Webhooks](/docs/notifications/notification-methods#webhooks) montre la vérification en code. Ensuite, **Secret de signature** indique comment le secret se termine, et **Renouveler le secret** en crée un nouveau, qui signe toutes les requêtes à partir de ce moment. Seules les personnes qui peuvent modifier le playbook peuvent l'ouvrir ou le renouveler.
 
 ### Répondre avec OneUptime
 
@@ -574,7 +580,7 @@ L'étape dit pourquoi, juste à côté. Le plus souvent, votre application n'env
 :::
 
 :::details Un playbook ne s'est pas exécuté
-Vérifiez qu'il est activé, que son réglage **Déclencheur** convient (avec Dossier ouvert, il ne s'exécute qu'une fois, à l'ouverture d'un dossier), et que le dossier remplit ses conditions **Pour les dossiers d'au moins**, **Seulement pour les détections de** et **Seulement pour ces règles de détection**. Un dossier ouvert à la main n'a pas de détection, donc un playbook limité à une source ou à des règles ne s'exécute pas dessus.
+Regardez d'abord la **Chronologie** du dossier : un playbook que OneUptime n'a pas pu lancer y est nommé, et vous le lancez avec **Exécuter le playbook**. Vérifiez qu'il est activé, que son réglage **Déclencheur** convient (avec Dossier ouvert, il ne s'exécute qu'une fois, à l'ouverture d'un dossier), et que le dossier remplit ses conditions **Pour les dossiers d'au moins**, **Seulement pour les détections de** et **Seulement pour ces règles de détection**. Un dossier ouvert à la main n'a pas de détection, donc un playbook limité à une source ou à des règles ne s'exécute pas dessus.
 :::
 
 :::details Une étape de confinement a échoué

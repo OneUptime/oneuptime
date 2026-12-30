@@ -94,7 +94,7 @@ Si quieres que las solicitudes exitosas se muestren como OK, añade un pipeline 
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de trazas no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
-- **Un número por evaluación.** El monitor cuenta los spans que coinciden con todos los filtros y empezaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
+- **Un número por evaluación.** El monitor cuenta los spans que coinciden con todos los filtros y empezaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan. Un span cuenta por cuándo empezó, pero llega cuando ha terminado: elige una ventana más larga que las solicitudes más lentas que quieras detectar.
 - **Sin spans, el recuento es 0.** Un servicio que deja de enviar trazas produce 0, que es lo que busca **Las solicitudes dejan de llegar**.
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criterios de arriba abajo.** Decide el primer criterio que coincide, así que pon primero el más grave.
@@ -107,7 +107,7 @@ Con **Agrupar por atributos** definido, el monitor cuenta los spans coincidentes
 
 Un dispositivo que deja de enviar spans no deja en la ventana ningún span con el que formar un grupo. Por eso, un monitor agrupado cuya regla puede coincidir sin ningún span, como **Menos de** `1`, también cuenta como 0 cada grupo que envió spans en la semana anterior a la ventana y ninguno en ella. Un grupo en silencio durante más de esa semana desaparece, y su alerta se resuelve.
 
-Cuando ninguno de los grupos envía un span, es toda la aplicación la que se ha quedado en silencio, no un dispositivo: ningún grupo alerta, y las alertas abiertas siguen abiertas hasta que lleguen spans. Un monitor sin agrupar, como **App Stopped Reporting**, alerta en ese caso. Como máximo se evalúan 100 grupos en cada comprobación, primero los que están en silencio.
+Cuando ninguno de los grupos envía un span, es toda la aplicación la que se ha quedado en silencio, no un dispositivo: ningún grupo alerta, y las alertas abiertas siguen abiertas hasta que lleguen spans. Un monitor sin agrupar, como **App Stopped Reporting**, alerta en ese caso. Cada grupo se evalúa en cada comprobación, hasta 10.000 que enviaron spans y 10.000 que se quedaron en silencio. Cuando hay más, en esa comprobación nada se abre ni se resuelve para el resto, y el registro del monitor dice cuántos son: acota los filtros del monitor o agrupa por atributos con menos valores.
 
 ## Criterios
 
@@ -124,7 +124,7 @@ Los criterios de un monitor de trazas tienen un único **Tipo de filtro**: **Nú
 | **Anómalamente bajo** | por debajo de ese rango |
 | **Anómalo** | fuera de ese rango, en cualquier sentido |
 
-Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia solo abarca los servicios y los estados de span del monitor: sus filtros de nombre de span y de atributos no forman parte de ella. Los minutos sin spans también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron spans, y solo con al menos 20, 10 o 5 spans con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni los primeros spans de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
+Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia cuenta con todos los filtros del monitor, incluidos los de nombre de span y de atributos. Un monitor con alguno de estos necesita los spans almacenados de más de dos semanas: donde se conservan menos tiempo, el criterio sigue aprendiendo y nunca se dispara. Los minutos sin spans también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron spans, y solo con al menos 20, 10 o 5 spans con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni los primeros spans de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
 
 Un monitor de trazas creado en Crear monitor empieza con la regla de lo que elegiste en **¿Sobre qué debe avisarte este monitor?**:
 
@@ -133,7 +133,7 @@ Un monitor de trazas creado en Crear monitor empieza con la regla de lo que eleg
 | **Demasiadas solicitudes fallidas** | **Estado del span** **Error**, **Más de** `10` en **Últimos 5 minutos** | Crea una alerta, que se resuelve sola |
 | **Las solicitudes dejan de llegar** | **Exactamente** `0` en **Últimos 10 minutos** | Declara un incidente, que se resuelve solo |
 
-Un monitor de trazas creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de trazas creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Registrar una excepción no cambia el estado de un span. Filtra por **Error**, o
 :::
 
 :::details Un criterio de anomalía nunca se dispara
-Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial dentro de la **Ventana de referencia**.
+Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial dentro de la **Ventana de referencia**, o el monitor filtra por nombre de span o atributo y sus spans no se conservan más de dos semanas. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
 :::
 
 ## Próximos pasos

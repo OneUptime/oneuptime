@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,14 +14,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -51,21 +41,6 @@ import {
  * A bigint column read as a number: Postgres hands a bigint back as a
  * string, so a value past 2 GiB never overflows on the way in.
  */
-const BIG_NUMBER_COLUMN_TRANSFORMER: ValueTransformer = {
-  to: (value: number | null | undefined): string | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return Math.trunc(value).toString();
-  },
-  from: (value: string | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    const parsed: number = parseInt(value, 10);
-    return isNaN(parsed) ? null : parsed;
-  },
-};
 
 const READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
@@ -94,21 +69,12 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a Kubernetes object (pod, node, deployment, etc.) as last reported by the kubernetes-agent. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "kubernetesClusterId", "kind", "namespaceKey", "name"], {
-  unique: true,
-})
 /*
  * What needs attention in a cluster (healthSeverity set): what its Overview
  * reads every time it refreshes. Partial, so it holds the few objects that
  * need someone rather than the whole inventory; "deletedAt" IS NULL as the
  * read always carries it. Built online in its own migration (OnlineDdl).
  */
-@Index(["kubernetesClusterId"], {
-  where: '"healthSeverity" IS NOT NULL AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "KubernetesResource",
-})
 export default class KubernetesResource extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -122,18 +88,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Project",
     description: "Relation to Project this resource belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -147,11 +101,6 @@ export default class KubernetesResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this resource belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -167,18 +116,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Kubernetes Cluster",
     description: "Cluster this resource lives in.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -186,18 +123,12 @@ export default class KubernetesResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Kubernetes Cluster ID",
     description: "ID of the Kubernetes Cluster this resource lives in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -214,11 +145,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Kubernetes resource kind in singular PascalCase (e.g. Pod, Node, Deployment).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -233,12 +159,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Namespace Key",
     description:
       "Kubernetes namespace, or empty string for cluster-scoped resources. Kept non-null so the upsert unique index works.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "",
   })
   public namespaceKey?: string = undefined;
 
@@ -255,11 +175,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Kubernetes resource name (metadata.name). Kubernetes allows DNS-subdomain names up to 253 characters, so this is a 500-char column rather than the usual 100.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -273,11 +188,6 @@ export default class KubernetesResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "UID",
     description: "Kubernetes metadata.uid — stable identity across restarts.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public uid?: string = undefined;
 
@@ -294,11 +204,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Pod.status.phase (Running / Pending / Failed / Succeeded / Unknown). Null for non-Pod kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public phase?: string = undefined;
 
   @ColumnAccessControl({
@@ -314,10 +219,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "True if Node.status.conditions[type=Ready].status == True. Null for non-Node kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isReady?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -331,10 +232,6 @@ export default class KubernetesResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Has Memory Pressure",
     description: "Node MemoryPressure condition. Null for non-Node kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public hasMemoryPressure?: boolean = undefined;
 
@@ -350,10 +247,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Has Disk Pressure",
     description: "Node DiskPressure condition. Null for non-Node kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public hasDiskPressure?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -368,10 +261,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Has PID Pressure",
     description: "Node PIDPressure condition. Null for non-Node kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public hasPidPressure?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -384,10 +273,6 @@ export default class KubernetesResource extends BaseModel {
     type: TableColumnType.JSON,
     title: "Labels",
     description: "Kubernetes metadata.labels.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public labels?: JSONObject = undefined;
 
@@ -403,10 +288,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Kubernetes metadata.annotations, except kubectl.kubernetes.io/last-applied-configuration (a second copy of the whole manifest) and any value longer than 4,096 characters.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public annotations?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -420,10 +301,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Owner References",
     description: "Kubernetes metadata.ownerReferences array.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public ownerReferences?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -436,10 +313,6 @@ export default class KubernetesResource extends BaseModel {
     type: TableColumnType.JSON,
     title: "Spec",
     description: "Kubernetes spec block, verbatim from the last snapshot.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public spec?: JSONObject = undefined;
 
@@ -456,10 +329,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For Pods: count of entries in spec.containers, cached so the overview page can SUM it without scanning JSONB. Null for non-Pod kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public containerCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -472,10 +341,6 @@ export default class KubernetesResource extends BaseModel {
     type: TableColumnType.JSON,
     title: "Status",
     description: "Kubernetes status block, verbatim from the last snapshot.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public status?: JSONObject = undefined;
 
@@ -499,11 +364,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "A hash of the labels, annotations, owner references and spec of the object's last snapshot. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public specFingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -517,11 +377,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Status Fingerprint",
     description:
       "A hash of the status of the object's last snapshot. Used by OneUptime only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public statusFingerprint?: string = undefined;
 
@@ -544,13 +399,6 @@ export default class KubernetesResource extends BaseModel {
       "When the object first appeared, or its labels, annotations, owner references or spec last changed. Used by OneUptime only.",
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-    default: () => {
-      return "now()";
-    },
-  })
   public specChangedAt?: Date = undefined;
 
   /*
@@ -572,11 +420,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "The object's metadata.resourceVersion in the snapshot last written in full. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public resourceVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -590,10 +433,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Snapshot Written At",
     description:
       "When the object's last snapshot was written in full, with its log record. Used by OneUptime only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public snapshotWrittenAt?: Date = undefined;
 
@@ -616,10 +455,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "How often, in minutes, the agent sends this object when it does not change, when the agent says so. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public refreshIntervalMinutes?: number = undefined;
 
   /*
@@ -640,11 +475,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Whether the object needed attention when last seen: critical or warning, empty when it did not.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public healthSeverity?: string = undefined;
 
   @ColumnAccessControl({
@@ -659,11 +489,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Controller Deployment Name",
     description:
       "For Pod kinds: the Deployment that ultimately owns this Pod (one hop above the ReplicaSet). Populated from `resource.k8s.deployment.name` on the metric stream so the Deployments list view can SUM by this column without inventorying ReplicaSets. Null for non-Pod kinds and for Pods not owned by a Deployment.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public controllerDeploymentName?: string = undefined;
 
@@ -680,11 +505,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For Pod kinds: the CronJob that ultimately owns this Pod (one hop above the Job). Populated from `resource.k8s.cronjob.name` on the metric stream. Null for non-Pod kinds and Pods not owned by a CronJob.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public controllerCronJobName?: string = undefined;
 
   @ColumnAccessControl({
@@ -699,28 +519,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest CPU Percent",
     description:
       "Most recent CPU utilization percent for this resource (Pod or Node). Stored as decimal so sub-percent precision survives the round trip. Can exceed 100 when the resource consumes more than one core. Null until the first metric arrives.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestCpuPercent?: number = undefined;
 
@@ -737,25 +535,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Most recent memory usage (bytes) for this resource (Pod or Node). Stored as bigint so values past 2 GiB don't overflow. Same lifecycle as latestCpuPercent.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -770,28 +549,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest Memory Percent",
     description:
       "Most recent memory usage as a percent of the resource's node allocatable memory (Pod or Node). Stored as decimal — mirrors latestCpuPercent — so the workload/namespace list views can SUM a per-pod percentage. Null until the first metric arrives or while the node's allocatable memory is still unknown.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryPercent?: number = undefined;
 
@@ -817,11 +574,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For PersistentVolumeClaim kinds: the size of the claim's filesystem, in bytes, as the kubelet last measured it (k8s.volume.capacity). Null until a running pod has mounted the claim and the kubernetes-agent reported it. For Node kinds: the size of the node's root filesystem (k8s.node.filesystem.capacity).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
-  })
   public latestVolumeCapacityBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -836,11 +588,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest Volume Available Bytes",
     description:
       "For PersistentVolumeClaim kinds: the bytes still free to write on the claim's filesystem, as the kubelet last measured them (k8s.volume.available). For Node kinds: on the node's root filesystem (k8s.node.filesystem.available). Used is capacity minus this.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
   })
   public latestVolumeAvailableBytes?: number = undefined;
 
@@ -857,11 +604,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For PersistentVolumeClaim kinds: the inodes (files and directories) the claim's filesystem can hold, as the kubelet last measured it (k8s.volume.inodes). Null for a volume that reports none.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
-  })
   public latestVolumeInodes?: number = undefined;
 
   @ColumnAccessControl({
@@ -876,11 +618,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest Volume Free Inodes",
     description:
       "For PersistentVolumeClaim kinds: the inodes still free on the claim's filesystem (k8s.volume.inodes.free). A filesystem with free bytes but no free inodes can no longer create a file.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
   })
   public latestVolumeInodesFree?: number = undefined;
 
@@ -903,10 +640,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For PersistentVolumeClaim and Node kinds: when the kubelet last measured the claim's or the node's disk, as the latest volume and filesystem columns hold it. Null until the first reading.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public latestVolumeMeasuredAt?: Date = undefined;
 
   /*
@@ -927,11 +660,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For PersistentVolumeClaim kinds: the bytes used on the claim's filesystem at an earlier reading, a half hour to six hours before the latest. How fast the claim is filling is the growth since then.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
-  })
   public latestVolumeUsedBaselineBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -946,10 +674,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest Volume Used Baseline At",
     description:
       "For PersistentVolumeClaim kinds: when the baseline reading of the claim's used bytes was taken.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public latestVolumeUsedBaselineAt?: Date = undefined;
 
@@ -972,11 +696,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "For Node kinds: the size of the node's image filesystem, where container images and the files containers write live, when it is a disk of its own (container.filesystem.capacity). Null when it is the node's root filesystem.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
-  })
   public latestImageFsCapacityBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -991,11 +710,6 @@ export default class KubernetesResource extends BaseModel {
     title: "Latest Image Filesystem Available Bytes",
     description:
       "For Node kinds: the bytes still free to write on the node's image filesystem, when it is a disk of its own (container.filesystem.available).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: BIG_NUMBER_COLUMN_TRANSFORMER,
   })
   public latestImageFsAvailableBytes?: number = undefined;
 
@@ -1012,10 +726,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Observed timestamp of the latest metric point mirrored onto this row: CPU and memory for Pods and Nodes, volume usage for PersistentVolumeClaims. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public metricsUpdatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1031,10 +741,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Agent-observed timestamp of the most recent snapshot for this resource. Also acts as the monotonic guard for upserts.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1048,10 +754,6 @@ export default class KubernetesResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Resource Creation Timestamp",
     description: "Kubernetes metadata.creationTimestamp of this object.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public resourceCreationTimestamp?: Date = undefined;
 
@@ -1068,17 +770,6 @@ export default class KubernetesResource extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1090,11 +781,6 @@ export default class KubernetesResource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

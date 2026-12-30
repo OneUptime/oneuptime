@@ -25,7 +25,7 @@ En kontos forbrug er det, den blev faktureret for, én dag ad gangen. Det indeho
 
 ## Før du begynder
 
-- Rollen Projektejer eller Projektadministrator. Kun de kan forbinde, ændre eller fjerne en konto; alle, der læser projektets telemetri, ser forbindelserne og forbruget.
+- Rollen Projektejer, Projektadministrator eller AI-/LLM-administrator. Kun de kan forbinde, ændre eller fjerne en konto; alle, der læser projektets telemetri, ser forbindelserne og forbruget.
 - Legitimationsoplysninger til kontoen fra en, der administrerer den. Hver udbyders afsnit nedenfor fortæller hvilke, og hvor de oprettes.
 - Intet at installere: OneUptime kalder udbyderens API fra sine egne servere.
 
@@ -38,7 +38,7 @@ En kontos forbrug er det, den blev faktureret for, én dag ad gangen. Det indeho
 
 ### Indsæt legitimationsoplysningerne
 
-Under **Loginoplysninger** udfylder du det, udbyderen beder om. Hemmeligheder gemmes krypteret og vises aldrig igen, hverken i Dashboardet eller via API'et. **Navn** og de indstillinger, de fleste lader være, ligger under **Flere felter**.
+Under **Loginoplysninger** udfylder du det, udbyderen beder om. Hemmeligheder gemmes krypteret og vises aldrig igen, hverken i Dashboardet eller via API'et. **Navn** og de indstillinger, de fleste lader være, ligger under **Flere felter**. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller dens cloud, skal den indtastes igen.
 
 ### Test dem
 

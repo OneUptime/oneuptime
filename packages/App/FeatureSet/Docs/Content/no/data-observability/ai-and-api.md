@@ -41,11 +41,24 @@ Begge fungerer med en skrivebeskyttet innlogging, og svarer som personen eller A
 | `POST /api/data-observability/pipelines/<pipeline ID>/circuit-breaker` | Hvordan circuit breakeren til en pipeline står, slik siden **Circuit breaker** viser den: når den sist ble spurt, og siden når og hvorfor den har stoppet pipelinen | En API-nøkkel |
 | `POST /api/data-observability/alerts/<alert ID>/lineage` | Opphavet til et datavarsel, slik siden dets tegner det, med veien til varselet som forårsaket det, og til varslene det forårsaket, og for et varsel fra en kontroll av én kolonne dets `column` og kolonnene hver pil fører | En API-nøkkel |
 | `POST /api/data-observability/lineage/expand` | De neste tabellene et kort i et opphavsdiagram ikke tegner, slik et valg av tallet tegner dem: kortet som `nodeId` med sin `side`, og det som er tegnet som `focusNodeId`, `tables` og `dataDashboardIds` | En API-nøkkel |
-| `POST /api/data-observability/lineage/map` | Prosjektets opphavskart, slik siden **Opphavskart** tegner det: tjenestene, tabellene, pipelines og dashbordene som skriver og leser dataene dine, og pilene mellom dem, de sist sette først; send `{ "dataStoreId": "<database ID>" }` eller `{ "search": "orders" }` for å begynne med én database eller et søk i hele prosjektet | En API-nøkkel |
+| `POST /api/data-observability/lineage/map` | Prosjektets opphavskart, slik siden **Opphavskart** tegner det: tjenestene, tabellene, pipelines og dashbordene som skriver og leser dataene dine, Power BI-datasettene og datakildene bak en rapport som ikke bygger på noen overvåket tabell, og pilene mellom dem, de sist sette først; send `{ "dataStoreId": "<database ID>" }` eller `{ "search": "orders" }` for å begynne med én database eller et søk i hele prosjektet; og hvert BI-verktøy som har dashbord som ikke bygger på noen overvåket tabell, med årsaken (`biToolsOffTables`) | En API-nøkkel |
 | `POST /api/data-observability/checks/apply` | Få prosjektets sjekker til å samsvare med en fil, slik `oneuptime data-checks apply` gjør, med `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | En API-nøkkel |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | «data as of»-merket til et dataprodukt | Merkets eget token |
 
-Tabeller, sjekker, avstemminger, pipelines, dataprodukter, BI-tilkoblinger og datavarehusjobber er også vanlige ressurser i [API-et](/docs/api-reference/api-reference), som leses og endres med en API-nøkkel som har de tilsvarende tillatelsene, og i MCP-serveren og arbeidsflytene.
+Tabeller, sjekker, avstemminger, pipelines, dataprodukter, BI-tilkoblinger og datavarehusjobber er også vanlige ressurser i [API-et](/docs/api-reference/api-reference), som leses og endres med en API-nøkkel som har de tilsvarende tillatelsene, og i MCP-serveren og arbeidsflytene. Når en sjekk, en avstemming eller et dataprodukt lagres der, opprettes også det som hører til, som når det lagres i dashbordet: en monitor, de to sjekkene til en avstemming, SLO-en til et dataprodukt, med tillatelsene til den som lagrer. En Power BI-tilkobling med **Alert on Failed Refreshes** slått på får monitoren sin på samme måte. Kan noe av det ikke opprettes, lagres posten likevel: svaret har årsaken i headeren `X-OneUptime-Write-Warning`, og en arbeidsflyt skriver den i loggen sin.
+
+## Arbeidsflyter
+
+**Datasjekk**, **Pipeline**, **Dataprodukt** og **Avstemming** er utløsere for arbeidsflyter, hver med **Ved oppretting**, **Ved oppdatering**, **Ved oppretting eller oppdatering** og **Ved sletting**. Velg dem i panelet **Legg til utløser**, under **OneUptime-ressurser**.
+
+- **Datasjekk → Ved oppdatering**, med **Helse** under **Felt som overvåkes**, kjører når en sjekk begynner å feile, ikke lenger kan kjøre eller består igjen.
+- **Pipeline → Ved oppdatering**, med **Tilstand for siste kjøring** under **Felt som overvåkes**, kjører når en kjøring starter, og når den slutter. Overvåk **Circuit breaker stoppet** for å få vite at circuit breakeren har stoppet pipelinen, eller lar den kjøre igjen.
+- **Dataprodukt → Ved oppdatering**, med **Status** under **Felt som overvåkes**, kjører når et dataprodukt er for sent ute, eller er i rute igjen.
+- **Avstemming → Ved oppdatering**, med **Status** under **Felt som overvåkes**, kjører når to tabeller glir fra hverandre, eller stemmer overens igjen.
+
+OneUptime ser på dataene dine om og om igjen. Det som endres ved hver kjøring, starter bare en arbeidsflyt som overvåker akkurat det feltet: når en sjekk sist kjørte, hva den leste og hvordan det gikk, tilstanden, antallet, tidspunktene og varigheten til kjøringene av en pipeline, hvor gamle dataene i et dataprodukt er og når det sist ble kontrollert, og verdiene en avstemming sammenlignet. En arbeidsflyt uten **Felt som overvåkes** kjører for alle andre endringer, og når en kjøring av en pipeline feiler etter en som ble fullført, eller fullføres etter en som feilet.
+
+Se [Utløsere for arbeidsflyter](/docs/workflows/triggers) for feltene hver utløser sender videre.
 
 ## Målinger
 

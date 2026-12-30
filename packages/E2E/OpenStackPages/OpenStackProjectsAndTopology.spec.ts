@@ -42,6 +42,43 @@ async function writesOf(page: Page): Promise<Array<WrittenRule>> {
   });
 }
 
+/*
+ * Add Owners asks with the one Owners picker every owners form has: the
+ * project's people and its teams in one list (#13790), where a Teams and a
+ * Users dropdown were - the Users one listed the User model, which offers a
+ * member only their own account. Opens it, picks each name, and closes it
+ * with Escape (which the list keeps from closing the dialog).
+ */
+function addOwnersDialog(page: Page): Locator {
+  return page.getByRole("dialog", { name: "Add Owners", exact: true });
+}
+
+async function pickOwners(page: Page, names: Array<string>): Promise<void> {
+  await addOwnersDialog(page)
+    .getByRole("button", { name: "Add owner", exact: true })
+    .click();
+
+  const list: Locator = page.getByRole("dialog", {
+    name: "Add owner",
+    exact: true,
+  });
+
+  for (const name of names) {
+    await list.getByRole("option").filter({ hasText: name }).click();
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+
+  for (const name of names) {
+    await expect(
+      addOwnersDialog(page).getByTestId("people-chip").filter({
+        hasText: name,
+      }),
+    ).toBeVisible();
+  }
+}
+
 async function openProject(page: Page, name: string): Promise<void> {
   await openCloudPage(page, "projects", "estate=tenants");
   const row: Locator = await projectRow(page, name);
@@ -267,9 +304,29 @@ test.describe("One project's page", () => {
     await openProject(page, "acme-payments");
     await page.getByTestId("openstack-scoped-rule-add").first().click();
 
-    const dialog: Locator = page.getByRole("dialog");
-    await dialog.getByRole("combobox").first().click();
-    await page.getByRole("option", { name: /Platform/ }).click();
+    const dialog: Locator = addOwnersDialog(page);
+    await expect(dialog).toBeVisible();
+
+    // One Owners picker: the project's people and its teams, no Users dropdown.
+    await expect(dialog.getByRole("combobox")).toHaveCount(0);
+    await dialog
+      .getByRole("button", { name: "Add owner", exact: true })
+      .click();
+    const list: Locator = page.getByRole("dialog", {
+      name: "Add owner",
+      exact: true,
+    });
+    await expect(
+      list.getByRole("option").filter({ hasText: "Sam Patel" }),
+    ).toBeVisible();
+    await expect(
+      list.getByRole("option").filter({ hasText: "Platform" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+
+    await pickOwners(page, ["Sam Patel", "Platform"]);
+    await screenshot(page, "add-owners-1280");
     await dialog.getByRole("button", { name: /^(Save|Submit)/ }).click();
 
     await expect
@@ -289,6 +346,14 @@ test.describe("One project's page", () => {
     });
     expect(written[0]!.data).not.toHaveProperty("openStackDomainId");
     expect(written[0]!.data).not.toHaveProperty("openStackCloudNamePattern");
+
+    // The people never came from the User model: only the project's memberships.
+    const record: FixtureRecord = await fixtureRecord(page);
+    expect(
+      record.listRequests.some((request: { modelName?: string }) => {
+        return request.modelName === "User";
+      }),
+    ).toBe(false);
 
     // And it is what the card lists from then on.
     await expect(
@@ -345,11 +410,10 @@ test.describe("Domains", () => {
       .first()
       .click();
 
-    const dialog: Locator = page.getByRole("dialog");
+    const dialog: Locator = addOwnersDialog(page);
     await dialog.getByRole("combobox").first().click();
     await page.getByRole("option", { name: "Acme", exact: true }).click();
-    await dialog.getByRole("combobox").nth(1).click();
-    await page.getByRole("option", { name: /Platform/ }).click();
+    await pickOwners(page, ["Platform"]);
     await dialog.getByRole("button", { name: /^(Save|Submit)/ }).click();
 
     await expect

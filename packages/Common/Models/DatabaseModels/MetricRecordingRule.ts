@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import RecordingRuleDefinition from "../../Types/Metrics/RecordingRuleDefinition";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/metric-recording-rule"))
-@Entity({
-  name: "MetricRecordingRule",
-})
 @TableMetadata({
   tableName: "MetricRecordingRule",
   singularName: "Metric Recording Rule",
@@ -93,18 +87,6 @@ export default class MetricRecordingRule extends BaseModel {
     title: "Project",
     description: "Relation to the project this recording rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -125,18 +107,12 @@ export default class MetricRecordingRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this recording rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -169,11 +145,6 @@ export default class MetricRecordingRule extends BaseModel {
     title: "Name",
     description: "Friendly name for this rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -204,11 +175,6 @@ export default class MetricRecordingRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "What this recording rule computes and why.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -247,11 +213,6 @@ export default class MetricRecordingRule extends BaseModel {
     description:
       "Name of the new metric this rule writes (e.g. http.error_rate). Leave it out and it is made from the rule's name - HTTP error rate becomes http_error_rate, with _2, _3 and so on added when another recording rule of the project already writes it. Keep it unique per project.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public outputMetricName?: string = undefined;
 
   @ColumnAccessControl({
@@ -283,10 +244,6 @@ export default class MetricRecordingRule extends BaseModel {
     description:
       "Sources (aliased input metrics), arithmetic expression, and optional group-by attribute.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public definition?: RecordingRuleDefinition = undefined;
 
   @ColumnAccessControl({
@@ -311,7 +268,6 @@ export default class MetricRecordingRule extends BaseModel {
       Permission.EditProjectMetricRecordingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -320,11 +276,6 @@ export default class MetricRecordingRule extends BaseModel {
     description: "Whether this rule is evaluated by the recording rule cron.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -359,10 +310,6 @@ export default class MetricRecordingRule extends BaseModel {
     description:
       "The end of the last minute this rule has written into its metric. Null means it has not run yet.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public computedUntil?: Date = undefined;
 
   @ColumnAccessControl({
@@ -396,11 +343,6 @@ export default class MetricRecordingRule extends BaseModel {
       "Not read when rules are evaluated: every enabled rule is evaluated each minute, on its own, whatever this holds. The dashboard lists rules by name.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sortOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -424,17 +366,6 @@ export default class MetricRecordingRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -455,11 +386,6 @@ export default class MetricRecordingRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

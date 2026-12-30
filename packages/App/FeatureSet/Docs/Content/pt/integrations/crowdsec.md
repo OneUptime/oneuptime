@@ -276,7 +276,7 @@ As listas são do CrowdSec: você pode usá-las nas suas próprias ferramentas, 
 | **Sign in to the Local API** | `POST /v1/watchers/login` aceita a máquina e a senha dela, ou o certificado do cliente dela, e nomeia a máquina com que fez login. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` responde, e quantos endereços e intervalos elas contêm. Uma Local API anterior à 1.6.8, que não tem nenhuma, passa. |
 | **Block with CrowdSec** | Só com **Bloquear endereços com o CrowdSec** ativada: a máquina consegue ler de volta as decisões do OneUptime, e quantas estão em vigor. A verificação não altera nada. |
-| **Background workers**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, que salvam o que o CrowdSec envia, e o armazenamento de eventos de segurança responde. |
+| **Background workers**, **Security event storage** | O lado do próprio OneUptime: um processo pega os jobs da fila Worker, que colocam seus bloqueios no CrowdSec, e o armazenamento de eventos de segurança, onde os alertas do CrowdSec são salvos, responde. |
 | **Alerts received** | Para uma conexão salva: quando chegou o último alerta. Nenhum ainda é um aviso, que explica como enviar um alerta de teste. |
 
 Um teste nunca bane nem remove nada. **Copiar relatório** copia a lista de verificações como JSON, sem a senha nem tokens.
@@ -317,7 +317,7 @@ Passe o mouse sobre o **Aplicado por** dele: ele nomeia uma lista de permissão 
 :::
 
 :::details O CrowdSec envia os alertas, mas nenhum é salvo
-O que o CrowdSec envia é salvo pelos workers em segundo plano: em uma instalação auto-hospedada com `DISABLE_QUEUE_WORKERS=true` no aplicativo e sem um deployment separado de workers, os alertas são recebidos e nunca salvos. **Testar conexão** mostra isso como uma verificação **Background workers** que falhou. Defina como `false`, ou rode o deployment de workers (Helm: `worker.enabled: true`).
+O OneUptime salva o que o CrowdSec envia dentro da própria requisição que o traz, com ou sem workers em segundo plano: nada é salvo depois. Quando não consegue salvar um alerta, ele responde `503` com `Retry-After`, e **Testar conexão** mostra uma verificação **Security event storage** que falhou. Em uma instalação auto-hospedada, verifique se o ClickHouse está rodando e se o aplicativo consegue alcançá-lo.
 :::
 
 ## Próximos passos

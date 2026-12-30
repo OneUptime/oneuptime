@@ -13,7 +13,7 @@ Er is geen DISA STIG voor OneUptime. Deze gids volgt wat STIG- en SRG-beoordelin
 
 ## De containers met minimale rechten draaien
 
-De App, de worker en de telemetrie-writer draaien als de gebruiker `node` van de image, UID 1000. Vertel dat aan Kubernetes, en neem weg wat ze nooit gebruiken:
+De App, de worker en de telemetrie-writer draaien als UID 1000, en de sonde als UID 65532. Vertel dat aan Kubernetes, en neem weg wat ze nooit gebruiken:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Stel hetzelfde in onder `worker` en `telemetryWriter` als u die draait. Elke service neemt zijn eigen `podSecurityContext` en `containerSecurityContext`; die op het hoogste niveau gelden voor elke service die er zelf geen instelt. Probeer de instellingen eerst op een stagingcluster, met uw eigen admission policies.
 
-Twee containers starten met opzet als root:
+Eén container start met opzet als root:
 
 | Container | Waarom | Wat hem beperkt |
 | --- | --- | --- |
-| Sonde | Hij voert elke synthetische browsercontrole uit als een andere gebruiker met weinig rechten, en alleen root kan naar die gebruiker overschakelen. | Standaard `probeContainerSecurityContext`: geen escalatie van rechten, elke capability geschrapt behalve de zes die hij nodig heeft, en het seccomp-profiel `RuntimeDefault`. |
 | Ingress-gateway (nginx) | Het is het enige toegangspunt dat de installatie serveert. | Uw netwerkbeleid en het Pod Security-niveau van Kubernetes dat u op de namespace ervan afdwingt. |
 
 ## Het verkeer binnen uw grenzen houden
@@ -65,11 +64,32 @@ Een statuspagina trekt de meeste bezoekers terwijl er iets plat ligt, wanneer de
 - **Verplicht stellen.** Zet **SSO vereisen om aan te melden** aan voor de hele server in **Admin Dashboard > Instellingen > Single sign-on**: elk project vereist dan SSO van iedereen behalve hoofdbeheerders, en de aanmeldpagina biedt alleen SSO aan.
 - **Inloglinks.** De inlogpagina biedt aan mensen een link te e-mailen die hen zonder hun wachtwoord aanmeldt; tweefactorauthenticatie blijft gelden. Zet **Inloggen met een gemailde link toestaan** uit onder **Admin Dashboard > Instellingen > Authenticatie** om de optie van de pagina te halen en al verstuurde links te stoppen. Zie [Inloggen met een gemailde link](/docs/introduction/your-account#inloggen-met-een-gemailde-link).
 - **Twee factoren.** Wie zich met een wachtwoord aanmeldt, kan een authenticator-app of een beveiligingssleutel als tweede factor toevoegen.
-- **Twee factoren voor hoofdbeheerders.** Zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**, en elke hoofdbeheerder die zich aanmeldt met een wachtwoord of een gemailde link, moet daarnaast een tweede stap doorlopen, ook wie later hoofdbeheerder wordt. Aanzetten meldt de hoofdbeheerders zonder tweede factor af, behalve in de sessie waarin het werd aangezet, en elk van hen stelt bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Zolang het aanstaat, kan geen hoofdbeheerder die van zichzelf uitzetten. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
+- **Twee factoren voor hoofdbeheerders.** Zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**, en elke hoofdbeheerder die zich aanmeldt met een wachtwoord of een gemailde link, moet daarnaast een tweede stap doorlopen, ook wie later hoofdbeheerder wordt. Aanzetten meldt de hoofdbeheerders zonder tweede factor af, behalve in de sessie waarin het werd aangezet, en elk van hen stelt bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Zolang het aanstaat, kan geen hoofdbeheerder die van zichzelf uitzetten. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor. Alleen als ze zich aanmelden met een gemailde link, doorlopen ook zij een tweede stap.
 - **Accounts.** Maak accounts aan en verwijder ze vanuit uw identiteitsprovider met [SCIM](/docs/identity/scim) (Enterprise Edition), zodat iemand die vertrekt de toegang verliest wanneer zijn account verdwijnt.
 - **Uitnodigingssuggesties.** Terwijl mensen een adres typen om uit te nodigen, stelt OneUptime de eigen mensen van hun project voor, en biedt het elk account op de server alleen aan hoofdbeheerders aan. Laat **Elk account op deze server voorstellen** uit in **Admin Dashboard > Instellingen > Authenticatie** als de server meer dan één organisatie host: staat het aan, dan toont het iedereen die mensen voor een project mag uitnodigen de naam en het e-mailadres van elk account op de server.
 - **Sessies.** Beperk hoe lang een aanmelding duurt, en hoe lang die ongebruikt mag blijven, met [Sessieduur](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Minimale rechten.** Geef elke persoon, elk team en elke API-sleutel alleen de machtigingen die nodig zijn, en elke API-sleutel een vervaldatum. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index).
+
+### Een hoofdbeheerder weer binnenlaten
+
+Een hoofdbeheerder die de tweede stap of het wachtwoord kwijt is, vraagt een andere hoofdbeheerder om die te resetten. De enige komt weer binnen met één opdracht, uitgevoerd waar OneUptime draait:
+
+:::tabs
+@tab Docker Compose
+Vanuit de map waarin OneUptime is geïnstalleerd:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+De opdracht verwijdert de authenticator-apps, passkeys, beveiligingssleutels en back-upcodes van het account, beëindigt de sessies ervan en toont een link om een nieuw wachtwoord mee te kiezen. De link werkt één keer, binnen een dag, voor wie hem heeft. Werd er eerder om een tweede stap gevraagd, dan blijft dat zo: het account stelt bij de volgende aanmelding een nieuwe in. De opdracht werkt alleen voor hoofdbeheerders en wordt vastgelegd in het [auditlogboek](/docs/configuration/audit-logs) (Enterprise Edition) van hun projecten.
+
+Bij de zelfstandige snelstart voert u `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` uit.
 
 ## Vastleggen wat er gebeurt
 
@@ -86,7 +106,7 @@ Geef de chart de wachtwoorden en sleutels die hij nodig heeft als Kubernetes-sec
 Elk van deze instellingen kan in plaats daarvan uit een bestand komen. Stel `NAME_FILE` in op het pad van het bestand, zoals `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, en OneUptime leest `NAME` uit het bestand, zonder de spaties en regeleinden eromheen:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` en `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, en de wachtwoorden van Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` en `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, en de wachtwoorden van Valkey: `VALKEY_PASSWORD` en `VALKEY_SENTINEL_PASSWORD`
 - De e-mailgeheimen van de server: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` en `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` en `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, zoals voorheen
@@ -211,7 +231,7 @@ Gebruik bij HashiCorp Vault de CSI-provider ervan. De Vault Agent Injector heeft
 
 ## Gegevens in rust beschermen
 
-OneUptime bewaart de configuratie in PostgreSQL, telemetrie in ClickHouse, en de cache en de wachtrijen in Valkey. Versleutel de volumes die ze gebruiken met uw opslagplatform. Maak er back-ups van, en test het terugzetten: de Enterprise Edition maakt back-ups van PostgreSQL en ClickHouse naar S3-compatibele opslag die u zelf beheert, zoals [Back-ups](/docs/installation/backups) beschrijft.
+OneUptime bewaart de configuratie en de takenwachtrijen in PostgreSQL, telemetrie in ClickHouse, en de cache in Valkey. Versleutel de volumes die ze gebruiken met uw opslagplatform. Maak er back-ups van, en test het terugzetten: de Enterprise Edition maakt back-ups van PostgreSQL en ClickHouse naar S3-compatibele opslag die u zelf beheert, zoals [Back-ups](/docs/installation/backups) beschrijft.
 
 ClickHouse houdt ook eigen registraties bij. Het schrijft elke query die het uitvoert naar `system.query_log`, met de waarden ingevuld, en op de logniveaus `debug` en `trace` schrijft het de voorwaarden die het plant naar zijn serverlog en `system.text_log`. De beveiligingsscans versturen de woorden waarnaar ze zoeken zo dat geen van deze registraties ze bevat, op elk logniveau. De leesacties die de waarden van een persoon vergelijken, versturen die op dezelfde manier, en op een cluster blijven ze ook buiten de query die elke shard krijgt en opschrijft: een adres waarnaar iemand zoekt naast het token waarachter een opschoonregel het verbergt, de e-mails, adressen, URL's en hashes van een beveiligingszaak, de waarden die in threat intelligence worden opgezocht, de vermeldingen van een volglijst, de adressen waarvan het netwerkverkeer wordt gelezen, een metrieknaam die een waarde bevat, en de patronen van een gegevenstype, ook die van uzelf. Als u ClickHouse op zijn oudere analyzer zet (`enable_analyzer = 0`), kunnen de `trace`-regels van sommige versies, waaronder 24.8, nog steeds een waarde tonen die een van deze leesacties via een index opzoekt. Andere leesacties versturen hun waarden zoals ze zijn, zoals de tekst van een zoekopdracht in logs of een adres dat in een filter is getypt. De eigen ClickHouse van OneUptime logt op `warning` en bewaart zijn systeemlogs een beperkte tijd. Draait u uw eigen ClickHouse, doe dan hetzelfde: stel `<logger><level>warning</level></logger>` in, en een TTL op `system.query_log` en `system.text_log`, zoals de bestanden in [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) doen.
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## Cryptografie en FIPS 140
 
-De images van OneUptime zijn geen FIPS 140-gevalideerde builds. De services ervan draaien op Node.js, waarvan de cryptografie komt van de OpenSSL waarmee het is gebouwd: Node.js gebruikt alleen een FIPS 140-gevalideerde module als het daartegen is gebouwd en in FIPS-modus is gestart, en de images van OneUptime zijn niet zo gebouwd. PostgreSQL, ClickHouse en Valkey gebruiken hun eigen cryptografische bibliotheken. Uw nodes in FIPS-modus draaien verandert niets aan wat er in de containers draait.
+De images van OneUptime zijn geen FIPS 140-gevalideerde builds. De services ervan zijn gebouwd met de cryptografische bibliotheken die ze gebruiken, zoals OpenSSL en AWS-LC, en geen daarvan is een FIPS 140-gevalideerde module. PostgreSQL, ClickHouse en Valkey gebruiken hun eigen cryptografische bibliotheken. Uw nodes in FIPS-modus draaien verandert niets aan wat er in de containers draait.
 
 Waar FIPS 140-gevalideerde cryptografie vereist is:
 
@@ -287,7 +307,7 @@ Waar FIPS 140-gevalideerde cryptografie vereist is:
 Wanneer de nginx-ingress van OneUptime TLS beëindigt (voor statuspagina's op eigen domeinen of voor het adres van uw installatie met `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), gebruikt deze standaard `TLSv1.2 TLSv1.3` en geeft voorrang aan hybride post-kwantum ML-KEM-sleuteluitwisselingsgroepen boven klassieke ECDHE-fallback:
 
 - **Standaard hybride groepen:** `X25519MLKEM768`, `SecP256r1MLKEM768` en `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM gecombineerd met klassieke X25519 / NIST P-256 / P-384), met automatische fallback naar `X25519`, `prime256v1`, `secp384r1` en `secp521r1` voor clients die geen hybride groepen aanbieden.
-- **Strikt TLS 1.3 of aangepaste groepen:** Stel `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) in om TLS 1.2 uit te schakelen, of overschrijf `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) om de OpenSSL-groepenlijst aan te passen. Verouderde protocollen (`TLSv1`, `TLSv1.1`, `SSLv3`) worden nooit geaccepteerd.
+- **Strikt TLS 1.3 of aangepaste groepen:** Stel `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) in om TLS 1.2 uit te schakelen, of overschrijf `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) om de OpenSSL-groepenlijst aan te passen. Verouderde protocollen (`TLSv1`, `TLSv1.1`, `SSLv3`) worden nooit geaccepteerd. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **Waarneembaarheid en verificatie:** Elke HTTPS-regel in het toegangslogboek van de ingress legt `tls_proto`, `tls_cipher` en `tls_group` (`$ssl_curve`) vast, zodat u kunt controleren hoeveel verkeer hybride ML-KEM onderhandelt ten opzichte van klassieke ECDHE. U kunt een live eindpunt ook testen met OpenSSL 3.5+:
 
 ```bash

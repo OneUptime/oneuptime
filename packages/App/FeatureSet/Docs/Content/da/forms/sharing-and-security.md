@@ -45,7 +45,7 @@ En skabelons link er formularens link: det virker, så længe formularen står p
 
 ### Slå en formular fra
 
-For at holde op med at tage imod indsendelser uden at slette formularen skal du slå **Modtager indsendelser** fra. Linket viser så "Denne formular er ikke tilgængelig. Den kan være slået fra, eller linket kan være forældet.", og kortet **Delingslink** minder dig om, at formularen er slået fra. Slå den til igen, så virker det samme link igen. Formularens brugerdefinerede domæner viser den samme besked, mens den er slået fra.
+For at holde op med at tage imod indsendelser uden at slette formularen skal du slå **Modtager indsendelser** fra. Linket viser så "Denne formular er ikke tilgængelig. Den kan være slået fra, eller linket kan være forældet.", og kortet **Delingslink** minder dig om, at formularen er slået fra. Slå den til igen, så virker det samme link igen. Formularens brugerdefinerede domæner viser den samme besked, mens den er slået fra. De anmodninger, den allerede har taget imod, er stadig åbne for [dem, der følger dem](/docs/forms/follow-ups).
 
 ### Takkebeskeden
 
@@ -162,7 +162,7 @@ Hver linje er en af disse:
 | --- | --- | --- |
 | En IPv4-adresse | `203.0.113.7` | |
 | En IPv6-adresse | `2001:db8::7` | Matcher, uanset hvordan den er skrevet, med versaler eller med sine nuller skrevet ud. |
-| Et IPv4-interval, i CIDR-notation | `10.0.0.0/8` | IPv6-intervaller understøttes ikke — angiv hver IPv6-adresse på sin egen linje. |
+| Et IPv4- eller IPv6-interval, i CIDR-notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-intervaller afvises — lad listen stå tom for at tillade alle netværk. |
 
 En IPv4-adresse skal skrives som en sådan: skrevet på IPv6-måden, som `::ffff:203.0.113.7`, afvises den. Listen tjekkes, hver gang den gemmes — fra dashboardet, API'en, Terraform eller en arbejdsgang —, og en linje, der aldrig kan matche, afvises med en besked, der nævner den. Lad listen være tom for at tillade alle netværk. Så snart den har en post, afvises en anmodning, hvis adresse ikke kan fastslås.
 
@@ -210,7 +210,7 @@ Når din OneUptime-instans har hCaptcha slået til, viser formularen en captcha,
 
 En selvhostet installation kan få ClamAV til at scanne hver fil, folk sender, for malware, før den gemmes: en formulars filer og de filer, folk uploader, mens de er logget ind eller med en API-nøgle. Sæt `CLAMAV_HOST` (og `CLAMAV_PORT`, `3310` som standard) til en ClamAV-dæmon. Med Docker Compose starter `COMPOSE_PROFILES=clamav` og `CLAMAV_HOST=clamav` i `config.env` den ClamAV, der følger med OneUptime; med Helm slår du `clamav.enabled` til. En fil, som ClamAV markerer, afvises med navnet på filen, og intet fra indsendelsen gemmes. Så længe ClamAV ikke svarer, afvises hver fil med "Filer kan ikke tjekkes for virus lige nu, så de blev ikke modtaget. Prøv igen om et par minutter." (503), så ingen fil gemmes uden at være tjekket. Uden `CLAMAV_HOST` scannes filer ikke, som før.
 
-Den ClamAV, der følger med OneUptime, henter sine signaturer fra `database.clamav.net`, når den starter, og holder dem opdateret: en forbindelse ud af dit netværk. På et netværk uden internetadgang peger du `CLAMAV_HOST` (`clamav.host` i Helm-chartet) på en ClamAV-dæmon, du selv kører og holder opdateret fra et spejl inde i netværket: se [Air-gapped installation](/docs/installation/air-gapped#hvad-der-stadig-forbinder-sig-udad). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+Den ClamAV, der følger med OneUptime, henter sine signaturer fra `database.clamav.net`, når den starter, og holder dem opdateret: en forbindelse ud af dit netværk. På et netværk uden internetadgang angiver du `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` på Docker Compose) for at hente dem fra et internt CVD-spejl (med `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE` til HTTPS-spejle med en intern CA), sætter `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) med forudindlæste signaturer i `clamav.existingSignaturesPvc`, eller peger `CLAMAV_HOST` (`clamav.host` i Helm-chartet) på din egen ClamAV-dæmon: se [Air-gapped installation](/docs/installation/air-gapped#hvad-der-stadig-forbinder-sig-udad).
 
 ## Fejlfinding
 
@@ -265,7 +265,7 @@ Det er med vilje: hændelser fra en formular oprettes skjulte, og vedligeholdels
 :::
 
 :::details Ingen blev tilkaldt
-En formulars hændelse kører de vagtpolitikker, dens indstillinger og dens skabelon nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse; en formulars advarsel de politikker, dens indstillinger nævner, og hvad dine vagtregler for advarsler tilføjer. Uden nogen af dem tilkaldes ingen. En advarsel, der starter i en senere tilstand, som **Bekræftet**, tilkalder med vilje ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser eller advarsler — på en etiket, formularen altid tilføjer, for eksempel.
+En formulars hændelse kører de vagtpolitikker, dens indstillinger nævner, eller dens skabelons, når de ingen nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse; en formulars advarsel de politikker, dens indstillinger nævner, og hvad dine vagtregler for advarsler tilføjer. Uden nogen af dem tilkaldes ingen. En advarsel, der starter i en senere tilstand, som **Bekræftet**, tilkalder med vilje ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser eller advarsler — på en etiket, formularen altid tilføjer, for eksempel.
 :::
 
 ## Næste trin

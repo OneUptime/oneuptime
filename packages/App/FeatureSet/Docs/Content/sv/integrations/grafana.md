@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En egenvärdad installation har sin egen värd i stället för `oneuptime.com`.
 :::
 
-Varje larm i en avisering öppnar sin egen incident, upp till **Max antal incidenter per förfrågan** (`100` om du inte ändrar det), och varje larms egen `status` avgör när dess incident löses. Grafanas `fingerprint` identifierar ett larm utifrån dess etiketter, så det är värdet att gruppera efter. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
+Varje larm i en avisering öppnar sin egen incident, och varje larms egen `status` avgör när dess incident löses. Högst **Max antal incidenter per förfrågan** larm i en avisering läses (`100` om du inte ändrar det). När fler än 50 av dem behöver en ny incident samtidigt får de första 50 sin egen, och en incident till öppnas för resten: beskrivningen namnger dem, och den löses med det sista av dem. Grafanas `fingerprint` identifierar ett larm utifrån dess etiketter, så det är värdet att gruppera efter. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
 
 > [!WARNING]
 > Gruppera inte efter en etikett som alla larm i en avisering delar. Grafanas standardpolicy för aviseringar grupperar larm efter `grafana_folder` och `alertname`, så alla larm i en avisering har samma `alertname`: att gruppera efter `requestBody.alerts[*].labels.alertname` slår ihop hela aviseringen till en incident.

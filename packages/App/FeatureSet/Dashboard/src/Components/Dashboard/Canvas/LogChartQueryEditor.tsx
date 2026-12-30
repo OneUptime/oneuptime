@@ -32,6 +32,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   ParsedLogFilterExpression,
+  joinAttributeFilters,
   parseLogFilterExpression,
 } from "../Utils/TelemetryFilterExpression";
 
@@ -79,6 +80,9 @@ function toFilterDictionary(
       value instanceof QueryOperator
     ) {
       legacyFilters[key] = value;
+    } else if (Array.isArray(value)) {
+      // Several filters on one attribute: a row each (joinsRowsOnOneKey).
+      legacyFilters[key] = value as unknown as DictionaryEntryValue;
     }
   }
 
@@ -271,10 +275,8 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
       nextArguments["severityFilters"] = parsed.severityFilters;
     }
 
-    const mergedAttributes: Dictionary<DictionaryEntryValue> = {
-      ...toFilterDictionary(args),
-      ...parsed.attributeFilters,
-    };
+    const mergedAttributes: Dictionary<DictionaryEntryValue> =
+      joinAttributeFilters(toFilterDictionary(args), parsed.attributeFilters);
 
     if (Object.keys(mergedAttributes).length > 0) {
       nextArguments["attributeFilters"] =
@@ -351,6 +353,7 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
           keyPlaceholder="attribute (e.g. deployment.environment)"
           valuePlaceholder="value"
           enableOperators={true}
+          joinsRowsOnOneKey={true}
           onKeySelected={(attributeKey: string): void => {
             void loadAttributeValues(attributeKey);
           }}

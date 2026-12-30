@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Seul ce qui était actif est dessiné.** Une vue montre les services et les ressources qui ont remonté des données dans la période, et les connexions observées pendant celle-ci. Activez **Afficher les inactifs** pour dessiner aussi ceux qui sont restés silencieux.
-- **Les appels sont comptés sur une fenêtre récente.** OneUptime cherche les appels entre services toutes les 10 minutes, et les chiffres de trafic couvrent les 15 dernières minutes, pas toute la période.
+- **Les appels sont comptés sur une fenêtre récente.** OneUptime cherche les appels entre services toutes les 10 minutes, et les chiffres de trafic couvrent les 15 dernières minutes, pas toute la période. Une connexion sans appel pendant ces minutes reste sur la carte, en gris, et l'indique.
 - **La vue réseau est en direct.** Elle montre vos équipements tels qu'ils sont connectés maintenant, elle n'a donc pas de période.
 
 ## Avant de commencer
@@ -84,7 +84,7 @@ Cliquez sur une flèche pour voir son débit de requêtes, son taux d'erreur et 
 
 ## Ouvrir la carte propre à une ressource
 
-Un vCenter, un pool XCP-ng, un cluster Kubernetes, un hôte, un hôte Docker ou Podman, un cluster Docker Swarm, Proxmox ou Ceph et une baie de stockage ont chacun leur propre page **Topologie**. Elle dessine cette ressource en détail, à partir de son propre inventaire : ce qui se trouve dans quoi, chaque élément coloré selon son état, et chaque incident et alerte ouverts sur l'élément qu'ils concernent.
+Un vCenter, un pool XCP-ng, un cluster Kubernetes, un hôte, un hôte Docker ou Podman, un cluster Docker Swarm, Proxmox ou Ceph, un cloud OpenStack et une baie de stockage ont chacun leur propre page **Topologie**. Elle dessine cette ressource en détail, à partir de son propre inventaire : ce qui se trouve dans quoi, chaque élément coloré selon son état, et chaque incident et alerte ouverts sur l'élément qu'ils concernent.
 
 - **Lisez-la comme un arbre.** La ressource est en haut, et les éléments de chaque élément sont dessinés à sa droite, reliés à lui par une ligne qui devient rouge ou orange là où quelque chose demande votre attention. Les éléments qui contiennent un problème s'ouvrent d'eux-mêmes, le bouton rond d'un élément l'ouvre ou le ferme, et les touches fléchées parcourent la carte.
 - **Trouvez ce qui demande votre attention.** **Attention requise** ne garde que les éléments en difficulté et le chemin vers chacun, et la recherche trouve un élément n'importe où dans la ressource.

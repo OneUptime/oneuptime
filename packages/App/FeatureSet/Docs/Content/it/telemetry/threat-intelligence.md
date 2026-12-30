@@ -79,7 +79,7 @@ Entro un paio di minuti la riga del feed mostra **Ultima interrogazione**, e **R
 | **Gravità incidente** | Come **Gravità avviso**, per gli incidenti. |
 | **Scrivi un Detection Finding in caso di corrispondenza** | Attivo per impostazione predefinita: ogni corrispondenza scrive una risultanza nel flusso di eventi. |
 
-Token, chiavi e password di un feed vengono cifrati e non sono più mostrati dopo il salvataggio. Per cambiarli, scegli **Aggiorna le credenziali** nella riga del feed e poi **Token bearer**, **Nome utente e password** o **Nessun accesso**, che cancella quanto salvato: la tua scelta sostituisce l'accesso del feed, quindi salvare un token cancella una password salvata, e viceversa. Un elenco non offre il token. Per un feed CrowdSec, **Aggiorna le credenziali** chiede solo una nuova **Chiave API del bouncer**, e la sua interrogazione successiva rilegge ogni decisione.
+Token, chiavi e password di un feed vengono cifrati e non sono più mostrati dopo il salvataggio. Per cambiarli, scegli **Aggiorna le credenziali** nella riga del feed e poi **Token bearer**, **Nome utente e password** o **Nessun accesso**, che cancella quanto salvato: la tua scelta sostituisce l'accesso del feed, quindi salvare un token cancella una password salvata, e viceversa. Un elenco non offre il token. Per un feed CrowdSec, **Aggiorna le credenziali** chiede solo una nuova **Chiave API del bouncer**, e la sua interrogazione successiva rilegge ogni decisione. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Come viene interrogato un feed
 
@@ -87,7 +87,7 @@ Ogni interrogazione chiede gli oggetti aggiunti dalla precedente, tramite il cur
 
 Le interrogazioni si identificano con lo user agent `OneUptime/<version> (+https://oneuptime.com)`. Se il firewall del fornitore risponde `403`, chiedigli di consentirlo: molti firewall bloccano le richieste che sembrano uno script senza nome.
 
-Un feed disattivato non viene né interrogato né confrontato. Gli indicatori che ha già continuano a marcare i nuovi eventi finché non scadono.
+Un feed disattivato non viene né interrogato né confrontato. Gli indicatori che ha già continuano a marcare i nuovi eventi finché non scadono. Quando un feed viene eliminato, anche i suoi indicatori smettono di corrispondere.
 
 ### Come viene letto un elenco
 
@@ -154,6 +154,7 @@ Un indicatore può indicare un intervallo di indirizzi IPv4 o IPv6: il `198.51.1
 
 - Un indicatore corrisponde dal suo `valid_from` al suo `valid_until`. Senza `valid_until`, resta attivo 365 giorni da `valid_from`, e interrogarlo di nuovo non lo prolunga.
 - Un indicatore revocato, o aggiornato con un `valid_until` nel passato, smette di corrispondere appena l'aggiornamento viene interrogato. Lo stesso vale per un valore che il fornitore toglie da un pattern aggiornato.
+- Quando la **Confidenza minima** o la **Confidenza** di un feed cambia, il feed rilegge la sua fonte dall'inizio, e il nuovo valore vale per tutti i suoi indicatori. Quelli sotto il nuovo minimo smettono di corrispondere.
 - I valori vengono salvati in minuscolo e confrontati senza badare a maiuscole e minuscole.
 
 La tabella **Indicatori** elenca gli indicatori come sono salvati, con uno **Stato** **Attivo**, **Scaduto** o **Revocato**. Un indicatore interrogato di nuovo può comparire due volte per un po', e una riga scaduta o revocata resta in elenco finché la pulizia dello spazio di archiviazione non la rimuove, fino a circa un mese dopo la scadenza. Il confronto controlla sempre validità e revoca, quindi una riga così non corrisponde mai.
@@ -192,11 +193,13 @@ La marcatura conosce solo gli indicatori che esistono quando arriva un evento: g
 
 ### Confrontati ogni minuto
 
-Ogni minuto, gli indicatori attivi di ogni feed abilitato vengono confrontati con gli eventi il cui orario dell'evento cade dopo il controllo precedente del feed. Così si cattura la threat intelligence arrivata dopo che un evento è stato marcato.
+Ogni minuto, gli indicatori attivi di ogni feed abilitato vengono confrontati con gli eventi arrivati dopo il controllo precedente del feed, fino a mezzo minuto fa, anche se sono avvenuti fino a un giorno prima. Così si cattura la threat intelligence arrivata dopo che un evento è stato marcato.
 
-- Il primo controllo copre gli ultimi 15 minuti. Dopo un'interruzione, il controllo successivo recupera al massimo le ultime 24 ore.
-- Ogni finestra viene controllata una volta. La threat intelligence che arriva dopo il controllo della sua finestra vale solo per gli eventi successivi.
-- Un evento che arriva in ritardo, con un orario precedente al controllo precedente, viene comunque marcato all'arrivo, ma non confrontato.
+- Il primo controllo copre gli ultimi 15 minuti. Dopo un'interruzione, i controlli recuperano al massimo le ultime 24 ore.
+- Ogni evento viene controllato una volta. La threat intelligence che arriva dopo vale solo per gli eventi successivi.
+- Un controllo che non riesce, perché i suoi eventi non si possono leggere o un caso, un avviso o un incidente non si può scrivere, viene rifatto ogni minuto e non apre nulla due volte. Ciò che viene rifiutato tre volte, o non riesce ancora dopo un'ora, viene abbandonato, e l'**Ultimo errore di corrispondenza** del feed dice per un giorno che cosa manca.
+- Un evento che arriva più di un giorno dopo essere avvenuto viene marcato all'arrivo, ma non confrontato.
+- Finché gli eventi arrivati attendono di essere salvati, i controlli attendono con loro, come fanno le esecuzioni delle regole di rilevamento: vedi [Eventi di sicurezza](/docs/telemetry/security-events).
 - Ogni controllo registra ogni valore di indicatore corrispondente come Detection Finding, fino a 10.000 per feed. Avvisi, incidenti e casi si aprono per i 100 valori visti nel maggior numero di eventi; gli altri condividono un caso sul feed, e il **Ultimo errore di corrispondenza** del feed dice quanti hanno corrisposto.
 
 ### Cosa fa una corrispondenza

@@ -145,7 +145,7 @@ Elk verzoek in een test heeft een deadline van 20 seconden. Een test importeert 
 
 ## Beveiligingsgebeurtenissen naar Elastic Security sturen
 
-OneUptime kan wat het vindt ook naar Elasticsearch sturen, als Elastic Common Schema (ECS)-documenten in een datastream, zodat de waarschuwingen, tijdlijnen en detectieregels van Elastic Security de detecties van OneUptime naast die van jezelf zien. Een detectie is een document met `event.kind` `alert`, en elke andere gebeurtenis heeft `event.kind` `event`.
+OneUptime kan wat het vindt ook naar Elasticsearch sturen, als Elastic Common Schema (ECS)-documenten in een datastream, zodat de waarschuwingen, tijdlijnen en detectieregels van Elastic Security de detecties van OneUptime naast die van jezelf zien. Een detectie is een document met `event.kind` `alert`, en elke andere gebeurtenis heeft `event.kind` `event`. Een gebeurtenis met een `event.category` heeft ook een `event.type`, zoals `start` voor een aanmelding, `end` voor een afmelding, `connection` voor een netwerkverbinding en `denied` voor een verbinding die is geblokkeerd.
 
 :::steps
 ### Een API-sleutel maken die mag schrijven
@@ -154,7 +154,7 @@ Open in Kibana **Stack Management → API keys**, klik op **Create API key**, ge
 
 ### De bestemming toevoegen
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Elastic Security onder **SIEM** en klik op **Volgende**. Vul de **Elasticsearch-URL** in, het Elasticsearch-eindpunt van de deployment en niet dat van Kibana, en plak de sleutel in **API-sleutel**. **Datastream** is optioneel: leeg gelaten gaan documenten naar `logs-oneuptime.security-default`, die Elasticsearch bij de eerste schrijfactie maakt.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Elastic Security onder **SIEM** en klik op **Volgende**. Vul de **Elasticsearch-URL** in, het Elasticsearch-eindpunt van de deployment en niet dat van Kibana, en plak de sleutel in **API-sleutel**. **Datastream** is optioneel: leeg gelaten gaan documenten naar `logs-oneuptime.security-default`, die Elasticsearch bij de eerste schrijfactie maakt. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Een testgebeurtenis verzenden en beginnen met verzenden
 
@@ -182,7 +182,11 @@ De rechten van de sleutel, voor de standaarddatastream:
 ```
 
 - Documenten gaan in batches van maximaal 500, elk met de eigen id van zijn gebeurtenis, zodat een gebeurtenis die twee keer wordt verzonden één keer wordt opgeslagen.
-- Een document dat Elasticsearch niet kan mappen, wordt weggelaten en genoemd in **Fout bekijken**, en een document dat het nu niet kan aannemen (`429`), wordt opnieuw verzonden.
+- Een document dat Elasticsearch nu niet kan aannemen (`429`), wordt opnieuw geprobeerd.
+- Een document dat Elasticsearch niet kan mappen, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt het na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Elasticsearch niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Elasticsearch antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
+- Een gebeurtenis die meer dan een dag nadat ze gebeurde binnenkomt, bijvoorbeeld van een laptop die offline was, wordt niet verzonden. **Fout bekijken** zegt hoeveel dat er waren en wanneer ze binnenkwamen.
 - Waarschuwingen die OneUptime uit Elastic Security heeft geïmporteerd, worden nooit naar Elastic Security teruggestuurd.
 
 ## Problemen oplossen

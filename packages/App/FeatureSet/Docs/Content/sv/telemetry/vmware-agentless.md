@@ -92,7 +92,7 @@ Ett sparat lösenord skickas bara någonsin till den adress, genom den sond och 
 
 | Inställning | Standard | Anmärkningar |
 |---|---|---|
-| Insamlingsintervall | 2 minuter | Från 1 till 60 minuter. Samla in från en stor vCenter mer sällan för att skona den. |
+| Insamlingsintervall | 2 minuter | Från 1 till 60 minuter. Samla in från en stor vCenter mer sällan för att skona den. En vCenter som samlas in mer sällan än var 5:e minut får statusen **Frånkopplad** först när två insamlingar i rad saknas, inte efter 15 minuter, och dess monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) väntar lika länge. |
 | Samtidiga insamlingar | 4 per sond | En insamling som är långsammare än sitt intervall hoppas över, staplas aldrig. |
 | Största insamling | Ungefär 48 MiB | Större vCenter kräver VMware-agenten. |
 | Anslutningstest | 90 sekunder till start | Ett test som ingen sond plockar upp i tid, eller som pågår längre än 2 minuter, besvaras som misslyckat. |

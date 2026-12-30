@@ -84,7 +84,7 @@ flowchart TB
 
 过滤器只会缩小带有对应标签的指标系列：`openstack_nova_up` 没有项目，因此项目过滤器对它不起作用。
 
-请把窗口设置为所读内容至少三次收集的长度：计算、网络、卷和 placement 为 6 分钟，身份和镜像为 15 分钟。更短的窗口容纳不了足够多次收集，**所有值** 就无法表示一段持续时间。
+请把窗口设置为所读内容至少三次收集的长度：计算、网络、卷和 placement 为 6 分钟，身份和镜像为 15 分钟。更短的窗口容纳不了足够多次收集，**所有值** 就无法表示一段持续时间。如果[探测器](/docs/telemetry/openstack-agentless)收集云的间隔超过 5 分钟，两次收集之间的检查不会改变任何状态，**Cloud Stopped Reporting** 会在连续缺少两次收集后触发。
 
 ## 身份属性
 
@@ -308,7 +308,10 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 | 路由器 | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | 网络 | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | 项目 | `openstack limits show --absolute --project <project>` |
-| 裸金属节点 | `openstack baremetal node show <node>`，处理完之后再运行 `openstack baremetal node maintenance unset <node>` |
+| Kubernetes 集群 | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| 裸金属节点 | `openstack baremetal node show <node>` |
+
+节点上的工作完成后，用 `openstack baremetal node maintenance unset <node>` 让它退出维护。这条命令会更改节点，因此事件不会建议它。
 
 ## 收集的指标
 
@@ -735,7 +738,9 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 
 生命周期检查每 30 分钟报告一次，而模板读取多次收集。因此，最近一次运行的发现，会随着每分钟的 API 检查被重复报告，直到出现新的一次运行。事件在一次运行失败后的几分钟内打开，并在下一次通过的运行后的几分钟内关闭，无论间隔是多少。失败运行的事件会写明出错的步骤，以及 Nova 或 Cinder 给出的故障信息，内容读取自运行所报告的数据。故障信息是自由文本，所以不是标签：下一次以不同方式失败的启动，仍属于同一个事件。
 
-沉默不等于恢复。早于两个半间隔的结论不再被重复报告，探测器停止后也不再报告任何内容，所以打开的事件会保持打开，而不是被判定为已解决。
+沉默不等于恢复。早于两个半间隔的结论不再被重复报告，探测器停止后也不再报告任何内容，所以打开的事件会保持打开，而不是被判定为已解决。新的间隔从最近一次运行开始计算，该次运行的发现会一直被报告，直到下一次运行有足够的时间完成。
+
+在 Keystone 不签发令牌期间，检查无法读取目录，而云的区域和服务正是由目录给出的。此时，对于目录最后一次给出的每个区域，`openstack_check_token_success` 都为 0；如果还没有任何检查获得过令牌，则对云清单中的每个区域为 0。在知道任何区域之前，它是一个不带 `openstack.region.name` 的序列，并会创建一个事件。没有响应的服务会继续显示为 0，证书也会继续倒计时，因此针对它们打开的内容会保持打开，直到某次检查重新获得令牌。
 
 ### 基于这些指标系列构建
 
@@ -778,7 +783,7 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 | 2 | 检查 _监视器名称_ 是否在线 | 第一个查询有数据 | 将监视器标记为**运行正常**。 |
 
 > [!IMPORTANT]
-> `0` 也是数据，所以经常为零的指标（例如重启次数或错误数）不会使监视器离线。若要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持其状态，已打开的事件也保持打开：沉默不等于恢复。OneUptime 自身没有接收数据的时间从不算作无数据：窗口中包含这段时间的检查会改为等待，详见[OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
+> `0` 也是数据，所以经常为零的指标（例如重启次数或错误数）不会使监视器离线。若要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持其状态，已打开的事件也保持打开：沉默不等于恢复。单个资源在其他资源仍上报时变得沉默也是如此，直到它重新上报、被归档或已沉默 24 小时。OneUptime 自身没有接收数据的时间从不算作无数据：窗口中包含这段时间的检查会改为等待，详见[OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## Terraform
 

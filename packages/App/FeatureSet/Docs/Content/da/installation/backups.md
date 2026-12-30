@@ -25,7 +25,8 @@ flowchart TB
 - **Kontrolleret.** Før en sikkerhedskopi tæller, skal dumpet på destinationen have den størrelse, der blev skrevet, `pg_restore` skal kunne læse dumpets indholdsfortegnelse tilbage fra destinationen, og ClickHouses registrering af sin sikkerhedskopi skal være der. Det viser, at dumpet er et helt `pg_dump`-arkiv, ikke at dets data kan gendannes: det viser en [gendannelsesøvelse](#gendannelsesøvelser). Dumpets SHA-256 gemmes sammen med sikkerhedskopien, og en gendannelse tjekker den, før den erstatter noget. En sikkerhedskopi, der fejler eller annulleres, sletter det, den har skrevet, så destinationen kun rummer hele sikkerhedskopier.
 - **Krypteret.** Sikkerhedskopier sendes til lageret over HTTPS, medmindre du angiver et `http://`-endpoint. Amazon S3, Google Cloud Storage, Azure Blob Storage og Cloudflare R2 krypterer alt, hvad de gemmer; på andet lager skal du slå bucketens kryptering af data i hvile til. Destinationens loginoplysninger gemmes krypteret og vises aldrig igen.
 - **Én ad gangen.** Én sikkerhedskopiering, gendannelse eller gendannelsesøvelse kører på hele installationen ad gangen. De andre venter på deres tur: en planlagt sikkerhedskopiering, der skal køre, mens en anden kører, starter, så snart den er færdig.
-- **Kører igen efter en genstart.** Når OneUptime genstarter under en planlagt sikkerhedskopiering, som en opgradering gør, slettes det, sikkerhedskopieringen havde skrevet, og den kører igen 10 minutter senere. Den kører igen én gang: bliver også den kørsel afbrudt, kører den næste sikkerhedskopiering efter tidsplanen.
+- **Kører igen efter en genstart.** Når OneUptime genstarter under en planlagt sikkerhedskopiering, som en opgradering gør, kører sikkerhedskopieringen igen 10 minutter senere. Den kører igen én gang: bliver også den kørsel afbrudt, kører den næste sikkerhedskopiering efter tidsplanen. Det, den afbrudte sikkerhedskopiering skrev, slettes, når der ikke er kommet noget til i 6 timer, da ClickHouse stadig kan være ved at skrive det.
+- **En destination til hver installation.** En server, der kører på en kopi af denne installations database, for eksempel for at prøve en opgradering, har de samme backupindstillinger: den sikkerhedskopierer til den samme destination og sletter gamle sikkerhedskopier der. Slå dens planlagte sikkerhedskopier fra, eller giv den sin egen destination.
 
 Hver sikkerhedskopi er en mappe for sig i destinationens mappe (`oneuptime/backups/`, medmindre du vælger en anden), opkaldt efter det tidspunkt, den startede, i UTC:
 
@@ -124,6 +125,8 @@ En nøgle til Amazon S3 eller andet S3-kompatibelt lager skal have `s3:PutObject
 | **Mappe** | Under **Flere felter**. Står den tom, gemmes sikkerhedskopier i `oneuptime/backups/`. |
 
 Amazon S3 krypterer hver fil, det gemmer, og OneUptime beder om det (SSE-S3) for hver fil, det skriver.
+
+En bucket med Object Lock og en standardopbevaringsperiode virker også: med tilladelserne ovenfor kan OneUptimes nøgle ikke ændre eller fjerne en fil, før den periode er slut, så dine sikkerhedskopier er i sikkerhed selv for en, der overtager denne server. **Behold sikkerhedskopier i (dage)** tager stadig gamle sikkerhedskopier af listen, men i sådan en bucket skjuler det kun deres filer. Amazon S3 beholder dem, og tager betaling for dem, indtil bucketens opbevaringsperiode er slut, og en livscyklusregel for bucketen sletter ikke-aktuelle versioner. Vil du have en sikkerhedskopi tilbage, skal du fjerne sletningsmarkørerne for dens filer i Amazon S3 og derefter vælge **Find sikkerhedskopier**.
 
 ### Cloudflare R2
 

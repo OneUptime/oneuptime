@@ -242,30 +242,30 @@ A mail service taking an email is not the email arriving: a mailbox deleted afte
 - An on-call page's email that bounced is written on the page as not delivered: the on-call policy can then page its next level at once, and an address whose last pages bounced no longer counts as reaching its person. See [How the levels page people](/docs/on-call/escalation-rules#how-the-levels-page-people).
 - The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. An email that the mail service did not send, or stopped trying to deliver (a full mailbox, an address on its suppression list), moves to **Error**, with the service's reason. It counts as not delivered and not as a bounce, and its on-call page is written as not delivered too. While the mail service still tries, nothing changes.
 
 To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
 
 | Mail service | In the mail service | Save under **Edit Email Events** |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
+| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. With a configuration set, choose **Rejects** too. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced, Dropped and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
 | Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
 | Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
 
 An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
 
 ## Be told when email or the probes stop
 
-When the server's email stops working, every global probe stops reporting, a global probe falls behind (its monitors checked, or its network devices polled, less often than set), or the App replicas stop handing the probes their work (they answer most probe requests for it busy, for minutes), OneUptime tells the master admins, and once more when it is right again. A server whose probes are all custom ones is told of the App replicas too. Choose where in the **Outage Notifications** card on the same page:
+When the server's email stops working, every global probe stops reporting, a global probe falls behind (its monitors checked, or its network devices polled, less often than set), or the App replicas stop handing the probes their work (they answer most probe requests for it busy, for minutes), OneUptime tells the master admins, and once more when it is right again. A server whose probes are all custom ones is told of the App replicas too. Choose where in the **Outage Notifications** card, under **OneUptime Health** in the Admin Dashboard:
 
 - **Push to Master Admins' Devices** sends a push notification to every device a master admin signed in to the OneUptime app on. It is on until you turn it off.
 - **Text This Number** sends an SMS through the server's own SMS settings.
 - The **Admin Notification Email** hears about everything but email itself.
 - When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. That a thing works again is told at OneUptime's next look, within 5 minutes. Any other change waits until an hour after the last message about the same thing, and a thing that stays broken is told once a day, with for how long. Project members are never told.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. That a thing works again is told at OneUptime's next look, within 5 minutes. Any other change waits until an hour after the last message about the same thing, and a thing that stays broken is told once a day, with for how long. Project members are told only when their project is added under **Alert Destinations**, below.
 
 A message about the App replicas names them, says for how long they have refused the probes their work, and how many probes they refused. They are said to hand the work out again only once none has refused for half an hour, so a replica that keeps stopping and starting is told of once. OneUptime Health in the Admin Dashboard lists them under **Probe scheduling**, with when they began, in your time zone and on your clock.
 
@@ -282,6 +282,8 @@ The server's own Slack and Microsoft Teams apps are told of too when one stops w
 A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. When the Enterprise Edition's scheduled backups stop, the message says why, and when a master admin turned them off it is sent once, not every day. What a capacity email already told every master admin is not emailed to them again.
 
 Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
+
+When OneUptime itself stops, or its PostgreSQL does, no outage notification goes out. To hear of that, [have it send a heartbeat](/docs/self-hosted/monitor-oneuptime#before-you-start) to another OneUptime or to OneUptime Cloud.
 
 ### A weekly summary
 
@@ -305,11 +307,15 @@ Under **Alert Destinations**, below the **Outage Notifications** card, add up to
 - **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
 - **A project on this server**.
 
+A destination hears what needs fixing, and when it is over. A warning that a limit is near, such as a disk that is 80% full, goes to the master admins alone, by email.
+
 Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, Microsoft Teams app, custom notification channels, background work, Valkey or PostgreSQL connections.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+A OneUptime project gets an alert for each thing, at the project's most severe alert severity that is not archived, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over. When somebody resolves it before that, the next reminder, a day later at the latest, opens a new one. The API key of a project on another OneUptime needs the permissions **Project Member** and **Create Label**, the second to make the label.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered. It also says when an alert had to be opened without its label or without its on-call policy, because that is archived or gone. Such an alert may page nobody, so the master admins' own email gets the message too.
+
+When you delete or switch off something that is broken, such as a global probe, it is over too: each destination resolves what it has open about it and says why. Nobody is told that it works again.
 
 #### A webhook's events
 

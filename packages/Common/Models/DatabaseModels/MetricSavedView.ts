@@ -7,8 +7,6 @@ import TelemetrySavedViewType from "../../Types/Telemetry/TelemetrySavedViewType
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -30,9 +27,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/metric-saved-view"))
-@Entity({
-  name: "MetricSavedView",
-})
 @TableMetadata({
   tableName: "MetricSavedView",
   singularName: "Metric Saved View",
@@ -100,18 +94,6 @@ export default class MetricSavedView extends BaseModel {
     title: "Project",
     description: "Relation to the project this saved metric view belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -133,18 +115,12 @@ export default class MetricSavedView extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this saved metric view belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,11 +156,6 @@ export default class MetricSavedView extends BaseModel {
     title: "Name",
     description: "Friendly name for this saved metric view.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -207,17 +178,6 @@ export default class MetricSavedView extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this saved metric view.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -237,11 +197,6 @@ export default class MetricSavedView extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this saved metric view.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -278,10 +233,6 @@ export default class MetricSavedView extends BaseModel {
     description:
       "Serialized metrics explorer view state (search, filters, time range, page size) for this saved view.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public query?: TelemetrySavedViewState = undefined;
 
   @ColumnAccessControl({
@@ -309,7 +260,6 @@ export default class MetricSavedView extends BaseModel {
       Permission.TelemetryMember,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -318,11 +268,6 @@ export default class MetricSavedView extends BaseModel {
     description: "Whether this saved metric view should be applied by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isDefault?: boolean = undefined;
 
@@ -359,11 +304,6 @@ export default class MetricSavedView extends BaseModel {
     title: "View Type",
     description:
       "Which surface this saved view belongs to ('list' or 'explorer'). Null means 'list' — rows created before this column existed all came from the metric list page.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public viewType?: TelemetrySavedViewType = undefined;
 }

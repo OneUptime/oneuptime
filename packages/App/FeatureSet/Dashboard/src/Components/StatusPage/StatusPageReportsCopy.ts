@@ -119,6 +119,11 @@ export const StatusPageReportsCopy: {
   notScheduled: string;
   covering: string;
   previousCalendarPeriod: string;
+  // Above them, while the last report did not reach every subscriber.
+  undeliveredTitle: string;
+  undeliveredTriedAgain: string;
+  undeliveredGivenUp: string;
+  undeliveredUnknown: string;
   // The preview under the first report's date.
   previewNextReport: string;
   previewNoSchedule: string;
@@ -152,6 +157,16 @@ export const StatusPageReportsCopy: {
   ),
   covering: translationKey("Covering {{dates}}"),
   previousCalendarPeriod: translationKey("The previous whole calendar period"),
+  undeliveredTitle: translationKey("A report did not reach every subscriber"),
+  undeliveredTriedAgain: translationKey(
+    "The report due {{date}} has not gone to everyone. OneUptime tries again every minute until the next one is due.",
+  ),
+  undeliveredGivenUp: translationKey(
+    "The report due {{date}} did not go to everyone. OneUptime stopped trying when the next one was due.",
+  ),
+  undeliveredUnknown: translationKey(
+    "Couldn't check whether the last report reached every subscriber. {{error}}",
+  ),
   previewNextReport: translationKey("Next report: {{date}}"),
   previewNoSchedule: translationKey("Set a first report date to schedule one."),
   previewTimezone: translationKey(
@@ -203,6 +218,8 @@ export const STATUS_PAGE_REPORTS_SWITCH_TEST_ID: string =
   "status-page-reports-switch";
 export const STATUS_PAGE_REPORT_SCHEDULE_TEST_ID: string =
   "status-page-report-schedule";
+export const STATUS_PAGE_UNDELIVERED_REPORT_TEST_ID: string =
+  "status-page-undelivered-report";
 export const STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID: string =
   "status-page-report-schedule-details";
 export const REPORT_SCHEDULE_PREVIEW_TEST_ID: string =

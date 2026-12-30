@@ -28,8 +28,8 @@ flowchart TB
 
 | Fonte | Nell'API | Da dove viene | Quanto resta |
 | --- | --- | --- | --- |
-| **Rilevato** | `discovered` | Gli attributi di risorsa OpenTelemetry, letti all'arrivo della telemetria: un servizio, un host, un oggetto Kubernetes o una macchina virtuale che invia telemetria. | Registrato di nuovo a ogni batch. Rimosso quando resta in silenzio più a lungo della finestra del suo tipo (vedi sotto). |
-| **Replicato** | `inventory` | Un record che un poller di OneUptime mantiene: dispositivi di rete, risorse cloud, dispositivi IoT, funzioni serverless, applicazioni RUM, host Docker, host Podman e i dispositivi importati dalla connessione a un gestore dei dispositivi. Copiato ogni 15 minuti; un dispositivo gestito, ogni volta che viene letta la sua connessione. | Finché esiste il suo record. Elimina il record e l'elemento se ne va con lui. |
+| **Rilevato** | `discovered` | Gli attributi di risorsa OpenTelemetry, letti all'arrivo della telemetria: un servizio, un host, un oggetto Kubernetes o una macchina virtuale che invia telemetria. | Registrato di nuovo a ogni batch. Rimosso quando resta in silenzio più a lungo della finestra del suo tipo, oppure archiviato se ci hai scritto qualcosa (vedi sotto). |
+| **Replicato** | `inventory` | Un record che un poller di OneUptime mantiene: dispositivi di rete, risorse cloud, dispositivi IoT, funzioni serverless, applicazioni RUM, host Docker, host Podman e i dispositivi importati dalla connessione a un gestore dei dispositivi. Copiato ogni 15 minuti; un dispositivo gestito, ogni volta che viene letta la sua connessione. | Finché esiste il suo record. Elimina il record e l'elemento se ne va con lui, oppure viene archiviato se ci hai scritto qualcosa. |
 | **Aggiunto da te** | `manual` | Aggiunto da te, per qualcosa che OneUptime non può vedere: un'API di terze parti, un database gestito da un fornitore, un'appliance in un rack. | Finché non lo elimini. Niente lo fa scadere. |
 
 Un elemento scoperto o replicato non può essere rinominato né cambiare tipo: la sua fonte sovrascriverebbe la modifica al passaggio successivo. La pagina **Impostazioni** dell'elemento indica invece dove fare una modifica duratura. Quello che puoi sempre aggiungere a qualsiasi elemento, qualunque sia la sua fonte, sono i valori dei campi personalizzati: vedi [Campi personalizzati dell'inventario](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Un elemento scoperto ha un battito. Ogni volta che arriva telemetria per lui, la
 | **Recente** | Visto nell'ultimo giorno. |
 | **Non aggiornato** | Non visto da più di un giorno. La pagina **In silenzio** li elenca. |
 
-Ogni tre ore, OneUptime rimuove gli elementi scoperti rimasti in silenzio più a lungo della finestra del loro tipo, archiviati compresi, e i loro valori dei campi personalizzati se ne vanno con loro. Gli elementi replicati e quelli che hai aggiunto non vengono mai rimossi in questo modo.
+Ogni tre ore, OneUptime rimuove gli elementi scoperti rimasti in silenzio più a lungo della finestra del loro tipo, archiviati compresi. Un elemento che contiene qualcosa che hai scritto (il valore di un campo personalizzato, una descrizione o una relazione aggiunta tramite l'API) viene invece archiviato, e torna nell'elenco appena arriva di nuovo la sua telemetria. Gli elementi replicati e quelli che hai aggiunto non vengono mai rimossi in questo modo.
 
 | Tipo di elemento | Rimosso dopo questo tempo senza telemetria |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime trova l'elemento di un dispositivo per il suo nome in Esper, poi per i
 
 Un dispositivo Android che non contatta Esper da 30 minuti è **Offline**, e dice quanto tempo è passato dal suo ultimo contatto; un iPhone, un iPad o un'Apple TV, che contatta Esper quando il servizio push di Apple lo risveglia, spesso a ore di distanza, è **Offline** dopo un giorno. Lo **Stato** del suo elemento segue il suo ultimo contatto, o la sua telemetria quando è più recente, quindi un dispositivo silenzioso da un giorno compare nella pagina **In silenzio**.
 
-Un dispositivo rimosso da Esper viene contrassegnato come **Rimosso**, e il suo elemento viene archiviato: esce dall'elenco e resta in attesa in **Avanzato → Archiviato**. Un dispositivo che torna in Esper torna nell'elenco. 30 giorni dopo la sua uscita, il dispositivo viene eliminato, e con lui il suo elemento, a meno che non gli sia stato aggiunto qualcosa, dalla telemetria o da te.
+Un dispositivo rimosso da Esper viene contrassegnato come **Rimosso**, e il suo elemento viene archiviato: esce dall'elenco e resta in attesa in **Avanzato → Archiviato**. Un dispositivo che torna in Esper torna nell'elenco. 30 giorni dopo la sua uscita, il dispositivo viene eliminato, e con lui il suo elemento, a meno che non lo segnali anche la telemetria o che tu ci abbia scritto qualcosa. Un elemento in cui hai scritto qualcosa resta in **Avanzato → Archiviato** finché non lo elimini. Se in seguito il dispositivo torna in Esper, quell'elemento è di nuovo il suo, e torna nell'elenco con tutto ciò che hai scritto.
 
 ### Ricevere un avviso quando un dispositivo smette di comunicare
 
@@ -187,7 +187,7 @@ Vai su **Prodotti → Risorse → Inventario**, poi su **Dispositivi gestiti**, 
 
 Un dispositivo contatta Intune circa ogni otto ore, e il suo ultimo contatto è l'ultima volta che l'ha fatto: un dispositivo che non lo fa da un giorno è **Offline**. Le sue app sono quelle che Intune vi ha rilevato, che Microsoft Graph elenca solo nella sua versione beta: per un dispositivo personale, le app gestite da Intune. I gruppi di Intune sono gruppi di Microsoft Entra, che questa autorizzazione non legge, quindi il gruppo di un dispositivo è la sua categoria di dispositivo. Non viene letto nulla sull'utente di un dispositivo.
 
-Intune dà a un dispositivo il nome che gli ha dato il suo proprietario, quindi due dispositivi possono avere lo stesso nome: ogni iPhone che nessuno ha rinominato si chiama `iPhone`. Un nome che hanno due dispositivi di una connessione non è di nessuno dei due nell'inventario: ciascuno prende invece il nome dal suo numero di serie, e riprende il suo nome appena nessun altro dispositivo lo ha.
+Intune dà a un dispositivo il nome che gli ha dato il suo proprietario, quindi due dispositivi possono avere lo stesso nome: ogni iPhone che nessuno ha rinominato si chiama `iPhone`. L'inventario mette il numero di serie dietro a un nome che ha anche un altro dispositivo, da qualunque gestore dei dispositivi provengano: `iPhone (F2LXK1ABCD)`. Appena nessun altro dispositivo ha quel nome, il dispositivo torna a chiamarsi solo così.
 
 Per ricevere un avviso quando un dispositivo smette di comunicare, fai clic su **Configura gli avvisi** nella riga della connessione e crea **Intune Device Stopped Checking In**. Apre un avviso per ogni dispositivo che non contatta Intune da più di un giorno, con il nome del dispositivo. Un portatile spento per un fine settimana appare allo stesso modo, quindi alza la soglia del monitor se un giorno è troppo poco per i tuoi. **Intune Security Patch Out of Date** genera un avviso per ogni dispositivo Android il cui livello patch di sicurezza risale a più di 90 giorni fa, come il modello di Esper. **Intune Low Battery**, **Intune Storage Nearly Full** e **Intune Connection Stopped Reading** generano avvisi come i modelli di Esper. Intune conosce solo la batteria di un iPhone o di un iPad, com'era al suo ultimo contatto, quindi **Intune Low Battery** avvisa su questi.
 
@@ -206,7 +206,7 @@ Vai su `Groups & Settings`, poi su `Configurations`, poi su `OAuth Client Manage
 
 ### Collega il server
 
-Vai su **Prodotti → Risorse → Inventario**, poi su **Dispositivi gestiti**, fai clic su **Collega un gestore dei dispositivi** e scegli **Workspace ONE UEM**. Inserisci l'**URL dell'API REST**, che mostra `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API`, come `https://as1234.awmdm.com`. Lascia **Client OAuth** in **Accedi con**, inserisci il **Client ID** e il **Client Secret**, e scegli la **Regione** del servizio token del tuo data center. **Collega** prova il client prima di salvare qualsiasi cosa: dice quanti dispositivi importerà una lettura, oppure cosa non va e come correggerlo.
+Vai su **Prodotti → Risorse → Inventario**, poi su **Dispositivi gestiti**, fai clic su **Collega un gestore dei dispositivi** e scegli **Workspace ONE UEM**. Inserisci l'**URL dell'API REST**, che mostra `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API`, come `https://as1234.awmdm.com`. Lascia **Client OAuth** in **Accedi con**, inserisci il **Client ID** e il **Client Secret**, e scegli la **Regione** del servizio token del tuo data center. **Collega** prova il client prima di salvare qualsiasi cosa: dice quanti dispositivi importerà una lettura, oppure cosa non va e come correggerlo. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare la regione la richiede di nuovo.
 :::
 
 Un server Workspace ONE on-premise non ha un servizio token: scegli **Account amministratore** in **Accedi con**, e inserisci il **Nome utente** e la **Password** di un amministratore con il ruolo di sola lettura e la **Chiave API REST** dalle stesse impostazioni REST API, dove deve essere consentita l'autenticazione di base. OneUptime Cloud legge solo server su internet pubblico, quindi un server su una rete privata viene letto da un OneUptime self-hosted.
@@ -280,7 +280,7 @@ Archiviare toglie un elemento dall'elenco mentre conserva la sua identità, la s
 Per archiviare elementi, selezionali in **Tutti gli elementi** e archiviali in un colpo solo, oppure apri un elemento e usa la scheda **Archivia** della sua pagina **Impostazioni**. Gli elementi archiviati si trovano in **Inventario → Avanzato → Archiviato**, dove puoi selezionarli e ripristinarli.
 
 > [!NOTE]
-> Quando un dispositivo replicato viene rimosso dal suo record di origine, OneUptime rimuove anche il suo elemento, a meno che l'elemento porti valori di campi personalizzati che hai inserito. Quei valori sono l'unica copia e non c'è modo di annullare, quindi l'elemento viene archiviato invece che eliminato. Lo troverai in **Avanzato → Archiviato** con tutto ciò che hai scritto intatto.
+> OneUptime non elimina mai un elemento che contiene qualcosa che hai scritto: valori di campi personalizzati, una descrizione o una relazione aggiunta tramite l'API. È l'unica copia e non c'è modo di annullare, quindi quando il record dell'elemento viene eliminato o la sua telemetria si interrompe, l'elemento viene archiviato invece che eliminato. Lo troverai in **Avanzato → Archiviato** con tutto ciò che hai scritto intatto, finché non lo elimini.
 
 ## Relazioni e topologia
 

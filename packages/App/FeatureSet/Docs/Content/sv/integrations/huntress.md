@@ -91,7 +91,7 @@ Det är ett arbetsflöde som alla andra, så du kan ändra vad det gör: larma b
 
 ### Allvarlighetsgrader
 
-Huntress ger varje incidentrapport en av tre allvarlighetsgrader. Utlösarens **Id för incidentallvarlighet** är den incidentallvarlighetsgrad som rapporten öppnas med: den som dess inställning väljer, annars ordningen på dina incidentallvarlighetsgrader, så som **Incidenter → Inställningar → Incidentallvar** listar dem:
+Huntress ger varje incidentrapport en av tre allvarlighetsgrader. Utlösarens **Id för incidentallvarlighet** är den incidentallvarlighetsgrad som rapporten öppnas med: den som dess inställning väljer, annars ordningen på dina incidentallvarlighetsgrader, så som **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentallvar** listar dem:
 
 | Allvarlighetsgrad i Huntress | Vad Huntress menar med den | Inställning | Incidentallvarlighetsgrad när inställningen är tom |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Utlösaren öppnas på Huntress: dess URL, en bock vid varje konfigurationssteg 
 
 | Värde | Vad det innehåller |
 | --- | --- |
-| **Händelse** | `created`, `comment-added` eller `closed`. En rapport som redan är stängd eller avfärdad är `closed`, oavsett vilken händelse som kom med den. |
+| **Händelse** | `created`, `comment-added` eller `closed`. En kommentar är `comment-added` oavsett rapportens status. Varje annan händelse för en rapport som redan är stängd eller avfärdad är `closed`. |
 | **Rapport-ID** | Rapportens nummer i Huntress. |
 | **Allvarlighetsgrad** | `critical`, `high` eller `low`. |
 | **Status** | Rapportens status i Huntress, till exempel `sent`, `closed` eller `dismissed`. |
@@ -174,7 +174,7 @@ Arbetsflödet har tagits bort eller arkiverats, dess utlösare är inte längre 
 :::
 
 :::details Ingen incident öppnades
-Öppna arbetsflödets körningar och rapportens körning. Om **Incident från ett annat verktyg** misslyckades med `This project has no incident severities to put the incident at.` lägger du till en under **Incidenter → Inställningar → Incidentallvar**.
+Öppna arbetsflödets körningar och rapportens körning. Om **Incident från ett annat verktyg** misslyckades med `This project has no incident severities to put the incident at.` lägger du till en under **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentallvar**.
 :::
 
 :::details Ingen larmades

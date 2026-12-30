@@ -41,7 +41,6 @@ import ProductLogo, {
 import { ONEUPTIME_LOGO } from "../../../UI/Components/ProductLogo/OneUptimeLogoImages";
 import { declaredValue } from "../Styles/ThemeStylesheet";
 import PublicFormLogo from "../../../UI/Components/PublicForm/PublicFormLogo";
-import Container from "../../../UI/Container";
 import {
   getPoweredByLink,
   getProductBranding,
@@ -224,19 +223,6 @@ describe("the page title", () => {
     );
 
     expect(document.title).toBe("Acme | Project - Incidents");
-  });
-
-  test("Container names the product too", () => {
-    setBranding(ACME);
-
-    render(
-      <Container title="Status">
-        <div />
-        <div />
-      </Container>,
-    );
-
-    expect(document.title).toBe("Acme | Status");
   });
 });
 

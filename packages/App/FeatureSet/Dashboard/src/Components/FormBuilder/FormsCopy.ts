@@ -687,7 +687,7 @@ export const FormsCopy: {
   editIpAllowlist: "Edit IP Allowlist",
   ipAllowlistTitle: "IP Allowlist",
   ipAllowlistDescription:
-    "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.",
+    "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.",
   ipAllowlistEmpty: "Any network",
   ipAllowlistNoAddress:
     "The list holds no address, so no network can open the form.",
@@ -730,13 +730,9 @@ export const FormsCopy: {
   deleteSubmissionDescription:
     "Its answers and the submitter's name and email are removed. What it created, and its private note, are kept.",
 
-  /*
-   * A custom domain shows one form, so the copy gets none of this form's:
-   * "everything this form has" promised them. At most 150 characters, as
-   * every dialog description (ShortDescriptionsGuard).
-   */
+  // Said on the Duplicate card and in its dialog (FormDuplicatePlan).
   duplicateFormNote:
-    "The copy has everything but this form's custom domains, and a link of its own. It starts turned off: turn it on from its Share page when ready.",
+    "The copy has this form's questions and settings, with a new link, and starts off. Domains, SSO, private users and submissions stay with the original.",
 
   // The picture of a file question on its card.
   inputFile: "Drop a file here or choose one",

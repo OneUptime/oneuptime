@@ -94,7 +94,7 @@ const LOCALE_DIRS: Readonly<Record<string, string>> = {
   "Status page": path.join(APPS_DIR, "StatusPage/src/Locales"),
   "Public dashboards": path.join(APPS_DIR, "PublicDashboard/src/Locales"),
   "API reference": path.join(APPS_DIR, "APIReference/Locales"),
-  Server: path.join(COMMON_DIR, "Server/Locales"),
+  Server: path.resolve(COMMON_DIR, "../../rust/locales"),
 };
 
 const DOCS_NAV_DIR: string = path.join(APPS_DIR, "Docs/Locales");

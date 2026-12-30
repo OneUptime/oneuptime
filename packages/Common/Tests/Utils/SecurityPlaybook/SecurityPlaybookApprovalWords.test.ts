@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import {
   SECURITY_PLAYBOOK_ACTIONS,
   SecurityPlaybookActionDefinition,

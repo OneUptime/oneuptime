@@ -206,6 +206,15 @@ export const SECURITY_BLOCKLIST_FEED_SENTENCES: {
   ),
 };
 
+/*
+ * What a block says that a full feed has no place for: a reason the server
+ * writes on the block's row (SecurityBlockReason), worded here for the
+ * Dashboard.
+ */
+export const SECURITY_BLOCKLIST_FEED_FULL_REASON: string = translationKey(
+  "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.",
+);
+
 // A sentence filled in English, as the server answers.
 export function fillSecurityBlocklistFeedSentence(
   sentence: SecurityBlocklistFeedSentence,

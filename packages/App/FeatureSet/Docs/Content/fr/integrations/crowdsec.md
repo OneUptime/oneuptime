@@ -276,7 +276,7 @@ Les listes appartiennent à CrowdSec : vous pouvez les utiliser dans vos propres
 | **Sign in to the Local API** | `POST /v1/watchers/login` accepte la machine et son mot de passe, ou son certificat client, et nomme la machine sous laquelle elle s'est connectée. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` répond, et combien d'adresses et de plages elles contiennent. Une Local API antérieure à 1.6.8, qui n'en a pas, réussit. |
 | **Block with CrowdSec** | Seulement avec **Bloquer des adresses avec CrowdSec** activé : la machine peut relire les décisions de OneUptime, et combien sont en vigueur. La vérification ne modifie rien. |
-| **Background workers**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, qui stockent ce qu'envoie CrowdSec, et le stockage des événements de sécurité répond. |
+| **Background workers**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, qui placent vos blocages dans CrowdSec, et le stockage des événements de sécurité, où vont les alertes de CrowdSec, répond. |
 | **Alerts received** | Pour une connexion enregistrée : quand la dernière alerte est arrivée. Aucune pour l'instant est un avertissement, avec la façon d'envoyer une alerte de test. |
 
 Un test ne bannit et ne supprime jamais rien. **Copier le rapport** copie la liste des vérifications en JSON, sans le mot de passe ni les jetons.
@@ -317,7 +317,7 @@ Survolez son **Appliqué sur** : il nomme une liste d'autorisation qui contient 
 :::
 
 :::details CrowdSec envoie ses alertes, mais aucune n'est stockée
-Ce qu'envoie CrowdSec est stocké par les workers d'arrière-plan : sur une installation auto-hébergée avec `DISABLE_QUEUE_WORKERS=true` sur l'application et sans déploiement de workers séparé, les alertes sont reçues et jamais stockées. **Tester la connexion** le montre comme une vérification **Background workers** en échec. Réglez-le sur `false`, ou lancez le déploiement des workers (Helm : `worker.enabled: true`).
+OneUptime stocke ce qu'envoie CrowdSec dans la requête même qui l'apporte, que des workers d'arrière-plan tournent ou non : rien n'est stocké plus tard. Quand il ne peut pas stocker une alerte, il répond `503` avec `Retry-After`, et **Tester la connexion** montre une vérification **Security event storage** en échec. Sur une installation auto-hébergée, vérifiez que ClickHouse tourne et que l'application peut le joindre.
 :::
 
 ## Étapes suivantes

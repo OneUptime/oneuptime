@@ -61,10 +61,10 @@ The feed's page opens with its secret, shown once: OneUptime keeps only its hash
 A feed's URL is `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, and the feed's page shows it filled in for your firewall. With `?comments=1`, the list reads:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 A feed serves the active blocks whose action is **Block**. It never serves a challenge, which a firewall cannot do, and a feed that serves IPv4 only or IPv6 only leaves the other addresses out. The nftables file leaves out an address that a range in the list already holds, since nftables refuses overlapping entries in a set.
@@ -96,6 +96,8 @@ A block counts as enforced at a feed once a firewall has fetched a list that hol
 Ten minutes without a fetch, and the chip says the firewall has not fetched the feed since: the firewall may still block the address, but OneUptime cannot tell. So have your firewall fetch the feed every five minutes or more often. A firewall that fetches less often, such as OPNsense, still blocks between its fetches, and OneUptime calls the block enforced there only for the ten minutes after each.
 
 A block that expires or is lifted is gone from the next fetch, and its chip waits for a firewall to fetch the list without it. When OneUptime cannot read which addresses are protected, the feed answers `503 Service Unavailable` with `Retry-After: 60` rather than a list that might hold one, and the firewall keeps the list it has.
+
+A feed serves at most 20,000 addresses and ranges. When more are blocked, it serves those that a person blocked first, then the newest, and its chip in **Enforced At** says that it is full on each block it has no room for.
 
 ## When a firewall stops reading
 

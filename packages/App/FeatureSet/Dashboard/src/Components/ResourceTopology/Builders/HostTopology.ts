@@ -1,6 +1,7 @@
 import EntityRelationshipType from "Common/Types/Telemetry/EntityRelationshipType";
 import EntityType from "Common/Types/Telemetry/EntityType";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import PageMap from "../../../Utils/PageMap";
 import { isEntityActive } from "../../Topology/TopologyActivity";
 import { SERVICE_STATUS_LABELS } from "../../Topology/ServiceMapViewModel";
@@ -220,9 +221,13 @@ export function getHostTopologyRootState(data: {
     assessment.state === "not-reporting"
       ? [
           text(
-            translationKey(
-              "Nothing has arrived from this host's agent for more than 15 minutes.",
-            ),
+            data.health.collectionMethod === HostCollectionMethod.Probe
+              ? translationKey(
+                  "The probe has not read this host for more than 15 minutes.",
+                )
+              : translationKey(
+                  "Nothing has arrived from this host's agent for more than 15 minutes.",
+                ),
           ),
         ]
       : assessment.fleetReasons.map(toTopologyText);

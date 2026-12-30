@@ -161,6 +161,20 @@ A cada cinco minutos, a Web API dá a definição de cada tabela, as linhas dela
 As verificações rodam como SQL somente leitura no endpoint TDS do ambiente, na porta 1433 ou 5558, conectadas como o mesmo aplicativo. O endpoint fica ativado, a menos que um administrador o tenha desativado. Onde o controle de acesso no nível do usuário estiver ativado para ele, a função do aplicativo precisa do privilégio **Allow user to access TDS endpoint**. O SQL dele não tem expressões regulares, nem `WITH`, nem amostra, então uma verificação ali lê todas as linhas.
 :::
 
+## TLS para PostgreSQL, Redshift e MySQL
+
+A string de conexão diz se o OneUptime usa TLS e o que ele verifica. Sempre que uma string do PostgreSQL ou do Redshift pede TLS, o OneUptime verifica o certificado e o host que ele nomeia; por isso `sslmode=require` é tão rigoroso quanto `sslmode=verify-full`, diferente do que acontece no `psql`.
+
+| PostgreSQL e Redshift | MySQL e MariaDB | O que faz |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` ou `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Conecta com TLS, e só a um banco de dados cujo certificado é confiável e nomeia o host da string de conexão. |
+| | `ssl-mode=VERIFY_CA` com `ssl-ca` | Conecta com TLS, e só a um banco de dados cujo certificado foi assinado pela autoridade em `ssl-ca`, seja qual for o host que ele nomeia. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Conecta com TLS e aceita qualquer certificado. Alguém entre o OneUptime e o banco de dados poderia ler a senha e os dados, então use isto só em uma rede em que você confia. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Conecta sem TLS. |
+| Nenhum destes | Nenhum destes | Usa TLS onde o banco de dados o oferece, com qualquer certificado, e conecta sem TLS nos demais casos. |
+
+Um certificado é confiável quando uma autoridade certificadora pública o assinou. Para um assinado pela sua própria autoridade, conecte por meio de uma sonda e informe o arquivo que contém o certificado da autoridade, pelo caminho dele na sonda: adicione `sslrootcert=/path/to/ca.pem` a uma string do PostgreSQL ou do Redshift, ou `ssl-ca=/path/to/ca.pem` a uma do MySQL. Se você mesmo opera o OneUptime, pode em vez disso [confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora) para todas as conexões de uma vez.
+
 ## O que é lido, e com que frequência
 
 | O quê | Quando |
@@ -177,7 +191,7 @@ Cada banco de dados tem uma página **Configurações**: escolha **Configuraçõ
 
 - **Editar detalhes** o renomeia. A Segurança de dados mostra o mesmo nome.
 - **Alterar conexão** dá a ele um novo login, outra sonda ou um Database Agent. Uma string de conexão salva nunca mais é exibida: deixe o campo vazio para mantê-la. Passar um banco de dados para um Database Agent exclui a string de conexão salva dele, a menos que a Segurança de dados amostre o conteúdo do banco de dados com ela.
-- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça.
+- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça. Até ser lido de novo, as tabelas dele mostram **Não monitorada** no lugar da atualidade delas: nenhuma é dada como atrasada, e um produto de dados é julgado pelas suas outras tabelas.
 - **Remover da Observabilidade de dados** deixa de lê-lo e esquece as tabelas dele, as verificações delas e o histórico delas. A Segurança de dados mantém o banco de dados, a conexão dele e o que as varreduras encontraram, e ele volta a ser oferecido em **Bancos de dados que você pode conectar**.
 - **Excluir banco de dados** o exclui do OneUptime, com o que a Observabilidade de dados e a Segurança de dados guardam dele. A confirmação lista antes o que será excluído.
 

@@ -45,7 +45,7 @@ Le lien d'un modèle est le lien du formulaire : il fonctionne tant que le formu
 
 ### Désactiver un formulaire
 
-Pour ne plus accepter de soumissions sans supprimer le formulaire, désactivez **Accepte les soumissions**. Le lien affiche alors "Ce formulaire n'est pas disponible. Il a peut-être été désactivé, ou le lien n'est plus à jour.", et la carte **Lien de partage** vous rappelle que le formulaire est désactivé. Réactivez-le et le même lien fonctionne à nouveau. Les domaines personnalisés du formulaire affichent le même message tant qu'il est désactivé.
+Pour ne plus accepter de soumissions sans supprimer le formulaire, désactivez **Accepte les soumissions**. Le lien affiche alors "Ce formulaire n'est pas disponible. Il a peut-être été désactivé, ou le lien n'est plus à jour.", et la carte **Lien de partage** vous rappelle que le formulaire est désactivé. Réactivez-le et le même lien fonctionne à nouveau. Les domaines personnalisés du formulaire affichent le même message tant qu'il est désactivé. Les demandes déjà reçues restent ouvertes aux [personnes qui les suivent](/docs/forms/follow-ups).
 
 ### Le message de remerciement
 
@@ -162,7 +162,7 @@ Chaque ligne est l'une de celles-ci :
 | --- | --- | --- |
 | Une adresse IPv4 | `203.0.113.7` | |
 | Une adresse IPv6 | `2001:db8::7` | Correspond quelle que soit son écriture, en majuscules ou avec ses zéros écrits en entier. |
-| Une plage IPv4, en notation CIDR | `10.0.0.0/8` | Les plages IPv6 ne sont pas prises en charge — listez chaque adresse IPv6 sur sa propre ligne. |
+| Une plage IPv4 ou IPv6, en notation CIDR | `10.0.0.0/8`, `2001:db8::/32` | Les plages `/0` sont refusées — laissez la liste vide pour autoriser tous les réseaux. |
 
 Une adresse IPv4 doit être écrite comme telle : écrite à la manière IPv6, comme `::ffff:203.0.113.7`, elle est refusée. La liste est vérifiée à chaque enregistrement — depuis le tableau de bord, l'API, Terraform ou un flux de travail —, et une ligne qui ne pourrait jamais correspondre est refusée avec un message qui la nomme. Laissez la liste vide pour autoriser tous les réseaux. Dès qu'elle a une entrée, une requête dont l'adresse ne peut pas être établie est refusée.
 
@@ -210,7 +210,7 @@ Quand votre instance OneUptime a activé hCaptcha, le formulaire affiche un capt
 
 Une installation auto-hébergée peut faire analyser par ClamAV chaque fichier envoyé avant de le stocker : les fichiers d'un formulaire, et ceux que les personnes téléversent une fois connectées ou avec une clé d'API. Indiquez dans `CLAMAV_HOST` (et `CLAMAV_PORT`, `3310` par défaut) l'adresse d'un démon ClamAV. Avec Docker Compose, `COMPOSE_PROFILES=clamav` et `CLAMAV_HOST=clamav` dans `config.env` démarrent le ClamAV fourni avec OneUptime ; avec Helm, activez `clamav.enabled`. Un fichier signalé par ClamAV est refusé, avec son nom, et rien de l'envoi n'est stocké. Tant que ClamAV ne répond pas, chaque fichier est refusé avec "Les fichiers ne peuvent pas être analysés contre les virus pour le moment, ils n'ont donc pas été acceptés. Veuillez réessayer dans quelques minutes." (503), si bien qu'aucun fichier n'est stocké sans avoir été vérifié. Sans `CLAMAV_HOST`, les fichiers ne sont pas analysés, comme avant.
 
-Le ClamAV fourni avec OneUptime télécharge ses signatures depuis `database.clamav.net` au démarrage et les tient à jour : une connexion vers l'extérieur de votre réseau. Sur un réseau sans accès à Internet, indiquez dans `CLAMAV_HOST` (`clamav.host` dans le chart Helm) un démon ClamAV à vous, tenu à jour depuis un miroir à l'intérieur de ce réseau : voir [Installation isolée (air-gapped)](/docs/installation/air-gapped#ce-qui-se-connecte-encore-vers-lextérieur). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+Le ClamAV fourni avec OneUptime télécharge ses signatures depuis `database.clamav.net` au démarrage et les tient à jour : une connexion vers l'extérieur de votre réseau. Sur un réseau sans accès à Internet, définissez `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` avec Docker Compose) pour les récupérer depuis un miroir interne de signatures CVD (avec `ssl.trustedCaBundle` ou `TRUSTED_CA_CERTIFICATES_FILE` pour les miroirs HTTPS à CA interne), définissez `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) avec des signatures préchargées dans `clamav.existingSignaturesPvc`, ou indiquez dans `CLAMAV_HOST` (`clamav.host` dans le chart Helm) un démon ClamAV à vous : voir [Installation isolée (air-gapped)](/docs/installation/air-gapped#ce-qui-se-connecte-encore-vers-lextérieur).
 
 ## Dépannage
 
@@ -265,7 +265,7 @@ C'est voulu : les incidents d'un formulaire sont déclarés masqués, et les év
 :::
 
 :::details Personne n'a été alerté
-L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres et son modèle, et ce que vos règles d'astreinte ajoutent, comme tout autre incident ; l'alerte d'un formulaire, les politiques que nomment ses paramètres et ce que vos règles d'astreinte des alertes ajoutent. Sans rien de cela, personne n'est alerté. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne, et c'est voulu. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents ou à ses alertes — par une étiquette que le formulaire ajoute toujours, par exemple.
+L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres, ou celles de son modèle quand ils n'en nomment aucune, et ce que vos règles d'astreinte ajoutent, comme tout autre incident ; l'alerte d'un formulaire, les politiques que nomment ses paramètres et ce que vos règles d'astreinte des alertes ajoutent. Sans rien de cela, personne n'est alerté. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne, et c'est voulu. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents ou à ses alertes — par une étiquette que le formulaire ajoute toujours, par exemple.
 :::
 
 ## Étapes suivantes

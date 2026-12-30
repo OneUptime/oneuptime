@@ -133,8 +133,8 @@ See [Private Network Access](/docs/self-hosted/private-network-access) for how a
 What the provider receives, and what the model can do with it:
 
 - **Only what you put in the block.** OneUptime sends a fixed safety instruction, then the block's **System Instructions**, **Prompt** and **Context**, with their references filled in. **Context** goes last, after a marker, and the safety instruction tells the model that everything after the marker is untrusted data, even text that looks like instructions.
-- **Nothing else.** The trigger's data, the workflow's history, other blocks' outputs, project records, telemetry and secrets are never attached. They leave OneUptime only when you reference them in one of those three settings.
-- **Text, and no tools.** The model can't query OneUptime, make HTTP requests or change data. A provider's additional parameters pass only an allowlist of generation-only tuning fields: they can't replace the messages, add tools, web search or other data sources, ask for anything but text or for several answers, stream, have the provider keep the request, or raise the block's output limit. Fields OneUptime doesn't know are dropped.
+- **Nothing else.** The trigger's data, the workflow's history, other blocks' outputs, project records, telemetry and secrets are never attached. They leave OneUptime only when you reference them in one of those three settings. With **Use Observability Tools** on, what the model looks up, such as logs and incidents, goes to the provider too.
+- **Text, and no tools unless you turn them on.** The model can't make HTTP requests or change data. It can query OneUptime only with **Use Observability Tools** on, and only read. A provider's additional parameters pass only an allowlist of generation-only tuning fields: they can't replace the messages, add tools, web search or other data sources, ask for anything but text or for several answers, have the provider keep the request, or raise the block's output limit. Fields OneUptime doesn't know are dropped.
 - **The model is your administrator's choice.** If generation has to stay offline, pick a model that doesn't retrieve anything on its own on the provider's side.
 
 What is logged:
@@ -214,7 +214,7 @@ By default a workflow runs with the permissions above, and most workflows never 
 
 - Default: the permissions above.
 - Project Owner: what a **Project Owner** can do in this project, including changing who is on a team and what a team may do. Only a Project Owner can choose it.
-- A custom role: exactly what one of the project's custom roles allows. Only someone who could give that role to a team can choose it.
+- A custom role: exactly what one of the project's custom roles allows. Only someone who could give that role to a team can choose it. A **Run Runbook** step then starts only the runbooks that role may run, and a **Propose an OpenStack fix** step needs what approving a fix does: permission to start runbook executions in the project.
 
 Whatever it runs as, a step never reads settings that hold credentials, never sees private incidents, alerts or episodes, and never changes API keys, single sign-on or SCIM settings. When it gives a team a permission or a role, it can give only what it has itself, and if it lacks something, the run log names the permission.
 
@@ -253,6 +253,8 @@ The window rolls: every run the project records, by hand or from a trigger, coun
 | A **Sleep** block               | 30 days at most    | —                               |
 
 The runner checks the deadline before and after every block, and marks an overdue run **Timeout** as soon as control returns. It can't interrupt a block mid-way, so blocks that wait on the network have time limits of their own: a Generate Text with AI request gives up after at most 60 seconds, and an OAuth 2.0 token request after 20. A wait on a **Sleep** block doesn't count toward a run's time: the run is put aside and gets a fresh 2 minutes when it wakes.
+
+A **Run Custom JavaScript** block can use up to 128 MB of memory. A script that needs more than 2 MB takes the rest from what the server has for all scripts, 512 MB. When other scripts hold that, it waits until they end. The wait doesn't count toward the block's 5 seconds, but it does toward the run's 2 minutes.
 
 ## Limit on calling other workflows
 

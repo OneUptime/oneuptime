@@ -69,17 +69,17 @@ Verwenden Sie auf der Seite **Test-SMS senden** und **Testanruf starten**, um di
 
 ### Projektbezogene Überschreibungen
 
-Projekte können eigene Zugangsdaten für SMS- oder Sprachanbieter verwenden, ohne andere Projekte auf demselben Server zu beeinflussen. Öffnen Sie **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle**, fügen Sie eine Anbieterkonfiguration hinzu und legen Sie **Verwenden für** auf **Nur SMS**, **Nur Anrufe** oder **Anrufe und SMS** fest.
+Projekte können eigene Zugangsdaten für SMS- oder Sprachanbieter verwenden, ohne andere Projekte auf demselben Server zu beeinflussen. Öffnen Sie **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle**, fügen Sie eine Anbieterkonfiguration hinzu und legen Sie **Verwenden für** auf **Nur SMS**, **Nur Anrufe** oder **Anrufe und SMS** fest. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ## Umgebungs- und Helm-Überschreibungen
 
-Für GitOps-, Terraform- oder Kubernetes-Bereitstellungen, die Zugangsdaten in Secrets statt in PostgreSQL speichern, können Sie `GLOBAL_SMS_PROVIDER` und `GLOBAL_CALL_PROVIDER` unabhängig voneinander setzen. Wenn diese Variablen gesetzt sind, zeigt das Admin Dashboard den aktiven Anbieter als über die Umgebungskonfiguration verwaltet an.
+Für GitOps-, Terraform- oder Kubernetes-Bereitstellungen, die Zugangsdaten in Secrets statt in PostgreSQL speichern, können Sie `GLOBAL_SMS_PROVIDER` und `GLOBAL_CALL_PROVIDER` unabhängig voneinander setzen. Solange eine davon gesetzt ist, zeigt das Admin Dashboard den Anbieter, den sie nennt, und was an dessen Einstellungen nicht stimmt. Geändert wird er nicht dort: Ändern Sie die Variable und starten Sie OneUptime neu.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Cloud- und lokale Anbieter melden den asynchronen Zustellungsstatus sowie intera
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Nicht zutreffend | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Das Admin Dashboard liest diese Meldungen für den eigenen Anbieter des Servers. Wurden innerhalb einer Stunde fünf SMS an drei oder mehr Nummern nicht zugestellt, obwohl der Anbieter sie angenommen hat, meldet es, dass SMS fehlschlagen, bis eine SMS von derselben Nummer zugestellt wird. Anrufe, die nicht verbunden werden konnten, zählen genauso. Bei Twilio zählt auch der Fehlercode: siehe [Zustellung und Callbacks getrennt testen](/docs/self-hosted/twilio-integration#4-zustellung-und-callbacks-getrennt-testen).
 
 ## Nächste Schritte
 

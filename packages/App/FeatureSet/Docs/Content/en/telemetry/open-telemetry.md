@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -409,7 +407,7 @@ Each key's page, under **Project Settings → Telemetry & APM → Ingestion Keys
 | **Pinned Service Name** | When set, replaces `service.name` on everything sent with this key over OTLP/HTTP. |
 | **Enabled** | Turn it off to stop accepting data sent with the key at once, without deleting it. |
 | **Expires At** | After this date the key is refused. Empty means it never expires. |
-| **Requests Per Minute Limit** | The most OTLP/HTTP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
+| **Requests Per Minute Limit** | The most OTLP requests per minute the key is accepted for, across every client that uses it. Empty means no limit on a Server key, and 6,000 on a Browser key. |
 | **Last Used At** | When data was last accepted with the key. Use it to find keys that are safe to rotate or delete. |
 
 **Reset Secret Key** on the key's page replaces the secret. Every application and collector that sends with the old one is refused until you update it. For Browser keys, rotating a key safely and what each refusal means, see [Ingestion Keys](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ The body scan suits plain-text logs such as raw stdout, journald or syslog that 
 
 Detection is on by default. On a self-hosted installation, turn it off by setting `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` on the `app` service — and on the `worker` too, if you run the Helm chart's dedicated worker.
 
+## Running totals and deltas
+
+An OpenTelemetry SDK sends counters and histograms as running totals unless you tell it otherwise: each export holds everything since your process started. With this variable, each export holds what happened since the one before it, a delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime reads both. What differs is what a chart and a [Metrics monitor](/docs/monitor/metrics-monitor) can tell you:
+
+| Metric | As running totals | As deltas |
+| --- | --- | --- |
+| A histogram, such as a request duration | The average, the count and the percentiles of a time range are those of what was measured in it. The lowest and the highest value are read from the buckets. | The same, with the exact lowest and highest value. |
+| A counter, such as orders placed | A chart draws the total since the start. **Convert to per-second rate** in the [Metrics Explorer](/docs/telemetry/metrics-explorer) shows how fast it grows. | **Sum** is how many there were in each step of the chart. |
+
+A web page should send deltas, as in [Browser Setup](/docs/rum/browser-setup#add-logs-and-metrics), because its tab may sleep for hours between two exports. Keep running totals when your collector also sends the metrics to Prometheus, which expects them.
+
 ## Troubleshooting
 
 :::details No data appears, and the exporter logs `401`
@@ -460,7 +475,7 @@ The SDK is probably exporting over gRPC to an HTTP endpoint, or to `localhost`. 
 :::
 
 :::details The collector logs `Exporting failed` with `413`
-A batch is larger than the size limit. Lower the batch size, for example `send_batch_max_size: 1000` on the `batch` processor. If you self-host behind your own proxy, also check that proxy's body-size limit.
+A batch is larger than the size limit. Lower the batch size, for example `max_size: 1000` under `sending_queue.batch` on the exporter. If you self-host behind your own proxy, also check that proxy's body-size limit.
 :::
 
 :::details Data arrives under the wrong service, or under Unknown Service

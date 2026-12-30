@@ -241,7 +241,8 @@ Also smoke-test the relevant user flows on native devices or suitable builds,
 especially sign-in/SSO return links, session restoration, notifications, and the
 features changed since the last store release. Mocked tests and JS exports do not
 verify native push delivery or OS permission behavior. If using local Docker
-services, read `HOST` from `config.env` and wait for hot reload before testing.
+services, read `HOST` from `config.env`, and build the services you changed again
+before testing (`npm run build --services=app && npm run dev --services=app`).
 Record any native coverage that was unavailable.
 
 The broad `npm run fix` once spent over an hour and stalled parsing an unrelated

@@ -2,7 +2,11 @@ import {
   CHECK_NOT_WRITTEN_REFUSAL,
   CustomSqlRefusal,
   DATA_CHECK_REFUSALS_WITH_VALUES,
+  DataBiToolRefusal,
+  DataCheckAlertRefusal,
   DataCheckFromSentenceRefusal,
+  DataMonitorLeftRefusal,
+  DataProductRefusal,
   DataReconciliationRefusal,
   MongoPipelineRefusal,
   RULE_NOT_A_CHECK_REFUSAL,
@@ -37,6 +41,10 @@ const FIXED_REFUSALS: Array<string> = [
   ...Object.values(CustomSqlRefusal),
   ...Object.values(MongoPipelineRefusal),
   ...Object.values(DataReconciliationRefusal),
+  ...Object.values(DataMonitorLeftRefusal),
+  ...Object.values(DataCheckAlertRefusal),
+  ...Object.values(DataProductRefusal),
+  ...Object.values(DataBiToolRefusal),
 ];
 
 const ALL_KEYS: Array<string> = [
@@ -61,6 +69,17 @@ describe("the English the server sends is what it always sent", () => {
       "Custom SQL must start with SELECT or WITH.",
       "Custom SQL may only read.",
       "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.",
+      "Custom SQL has unbalanced parentheses.",
+      "Take the zero character (NUL) out of the query: databases read it in two ways.",
+      "Write a quote inside a text twice (''), not with a backslash before it: databases read a backslash in two ways.",
+      "Take out the comment that begins with /*! or /*M!: some databases run what is in it.",
+      "Take out the comment inside a comment: databases read it in two ways.",
+      "Begin a comment with -- and a blank: without the blank, or with # or //, databases read it in two ways.",
+      "Begin a comment after a currency sign ($) or an unfinished number (5e) on a new line: databases read -- there in two ways.",
+      "End each line with a line feed (LF or CR LF): databases read a carriage return (CR) alone in two ways.",
+      "Write a text between single quotes ('), not between dollar signs ($$).",
+      "Close every square bracket, and leave quotes and comments out of them: databases read those in two ways.",
+      "The query holds a quote, a square bracket or a comment that does not end.",
       "A custom check needs an aggregation pipeline.",
       "The aggregation pipeline is too long.",
       'A MongoDB custom check is an aggregation pipeline as JSON: [{ "$match": ... }, { "$count": "value" }].',
@@ -69,6 +88,18 @@ describe("the English the server sends is what it always sent", () => {
       "The reconciliation's source needs a table.",
       "The reconciliation's target needs a table.",
       "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+      "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
+      "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
+      "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
+      "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
+      "You do not have permission to change its monitor. The monitor was left as it is.",
+      "You do not have permission to delete its monitor. The monitor was left as it is.",
+      "Data check not found.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.",
+      "Data product not found.",
+      "This project is missing an operational or degraded monitor status, or an incident or alert severity. Add them in Settings, then save the data product again.",
+      "No such BI tool in this project.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.",
     ]);
   });
 
@@ -134,6 +165,13 @@ describe("the Dashboard can say each in the reader's language", () => {
       expect(words[CustomSqlRefusal.notARead]).toContain("SELECT");
       expect(words[CustomSqlRefusal.notARead]).toContain("WITH");
       expect(words[CustomSqlRefusal.dataverseNoWith]).toContain("SELECT");
+      expect(words[CustomSqlRefusal.backslash]).toContain("''");
+      expect(words[CustomSqlRefusal.commentThatRuns]).toContain("/*!");
+      expect(words[CustomSqlRefusal.commentThatRuns]).toContain("/*M!");
+      expect(words[CustomSqlRefusal.commentStart]).toContain("--");
+      expect(words[CustomSqlRefusal.commentAfterSign]).toContain("5e");
+      expect(words[CustomSqlRefusal.lineEnd]).toContain("CR LF");
+      expect(words[CustomSqlRefusal.dollarQuote]).toContain("$$");
       expect(words[MongoPipelineRefusal.notJson]).toContain(
         '[{ "$match": ... }, { "$count": "value" }]',
       );

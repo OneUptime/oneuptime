@@ -27,8 +27,11 @@ import React, {
 } from "react";
 import AttachmentList from "../../../Components/Attachment/AttachmentList";
 import { getModelIdString } from "../../../Utils/ModelId";
-import SubscriberNotificationStatus from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
+import SubscriberNotificationStatus, {
+  ResendNotificationOptions,
+} from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import IncidentPostmortemPublication from "Common/Types/StatusPage/IncidentPostmortemPublication";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -187,34 +190,40 @@ const IncidentPostmortem: FunctionComponent<
     });
   };
 
-  const handleResendPostmortemNotification: () => Promise<void> =
-    async (): Promise<void> => {
-      try {
-        // Reset the notification status to Pending so the worker can pick it up again
-        await ModelAPI.updateById({
-          id: modelId,
-          modelType: Incident,
-          data: {
-            subscriberNotificationStatusOnPostmortemPublished:
-              StatusPageSubscriberNotificationStatus.Pending,
-            subscriberNotificationStatusMessageOnPostmortemPublished:
-              "Notification queued for resending",
-          },
-        });
+  const handleResendPostmortemNotification: (
+    options: ResendNotificationOptions,
+  ) => Promise<void> = async (
+    options: ResendNotificationOptions,
+  ): Promise<void> => {
+    try {
+      // Reset the notification status to Pending so the worker can pick it up again
+      await ModelAPI.updateById({
+        id: modelId,
+        modelType: Incident,
+        data: {
+          subscriberNotificationStatusOnPostmortemPublished:
+            StatusPageSubscriberNotificationStatus.Pending,
+          subscriberNotificationStatusMessageOnPostmortemPublished:
+            "Notification queued for resending",
+        },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
+      });
 
-        // Refresh the data to show updated status
-        refresh();
-      } catch (err) {
-        setErrorWhatFailed(
-          getDialogWhatFailed(
-            translator,
-            translator.translateText("Resend notification") ||
-              "Resend notification",
-          ) || "",
-        );
-        setError(API.getFriendlyMessage(err));
-      }
-    };
+      // Refresh the data to show updated status
+      refresh();
+    } catch (err) {
+      setErrorWhatFailed(
+        getDialogWhatFailed(
+          translator,
+          translator.translateText("Resend notification") ||
+            "Resend notification",
+        ) || "",
+      );
+      setError(API.getFriendlyMessage(err));
+    }
+  };
 
   return (
     <>

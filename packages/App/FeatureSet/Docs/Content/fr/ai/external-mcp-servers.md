@@ -48,7 +48,7 @@ La liste des serveurs dit comment va chacun : **Connecté**, **Connexion impossi
 | **En-têtes personnalisés** | Les en-têtes que vous saisissez, avec chaque requête | Un nom et une valeur par en-tête, comme `X-API-Key`. 10 au plus. |
 | **Identifiants client OAuth** | Un jeton qu'il demande à votre fournisseur d'identité, envoyé comme jeton bearer, et redemandé avant son expiration | **URL du jeton**, **ID client** et **Secret client**, sur une étape à part ; **Portée** et **Public cible (audience)** dans **Plus de champs** |
 
-Le jeton, les valeurs des en-têtes et le secret client sont stockés chiffrés et plus jamais affichés, pas même aux personnes qui les ont enregistrés. Une modification les laisse vides ; laissez-en un vide pour garder ce qui est stocké. La page du serveur affiche les noms des en-têtes qu'il envoie, jamais leurs valeurs. Changer l'**Authentification** supprime les secrets qu'utilisait l'ancienne façon de se connecter.
+Le jeton, les valeurs des en-têtes et le secret client sont stockés chiffrés et plus jamais affichés, pas même aux personnes qui les ont enregistrés. Une modification les laisse vides ; laissez-en un vide pour garder ce qui est stocké. La page du serveur affiche les noms des en-têtes qu'il envoie, jamais leurs valeurs. Changer l'**Authentification** supprime les secrets qu'utilisait l'ancienne façon de se connecter. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'URL ou l'URL du jeton le redemande.
 
 Ne mettez jamais de jeton ni de mot de passe dans l'**URL** : toute personne qui peut lire le serveur lit son adresse, et un nom d'utilisateur ou un mot de passe dedans est refusé.
 
@@ -133,7 +133,7 @@ Chaque règle IA peut nommer les serveurs MCP que OneUptime AI peut utiliser pou
 - **Aucun choisi** — tous les serveurs activés du projet.
 - **Certains choisis** — seulement ceux-là. Sur une règle IA qui corrige sans demander, nommer ses serveurs est aussi ce qui permet à OneUptime AI de faire leurs modifications sans demander.
 
-Quand plusieurs règles qui investiguent correspondent, OneUptime AI peut utiliser chaque serveur que l'une d'elles autorise ; si les règles ne peuvent pas être lues, l'investigation n'utilise aucun serveur MCP. Une investigation que quelqu'un lance sur un incident ou une alerte qu'aucune règle ne cible peut tous les utiliser. Chaque règle correspondante qui corrige élabore sa propre correction par ses serveurs, et les règles qui n'en nomment aucun partagent une correction par tous.
+Quand plusieurs règles qui investiguent correspondent, OneUptime AI peut utiliser chaque serveur que l'une d'elles autorise ; si les règles ne peuvent pas être lues, l'investigation n'utilise aucun serveur MCP. Une investigation que quelqu'un lance sur un incident ou une alerte qu'aucune règle ne cible peut tous les utiliser. Chaque règle correspondante qui corrige élabore sa propre correction par ses serveurs, et les règles qui n'en nomment aucun partagent une correction par tous. Une correction par l'agent IA sur un cluster ou un hôte peut lire par chaque serveur qu'autorise une règle correspondante qui corrige avec OneUptime AI.
 
 ## Sécurité
 

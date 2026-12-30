@@ -79,7 +79,7 @@ Within a minute or two the feed's row shows **Last Polled**, and **Last Poll Sum
 | **Incident Severity** | Like **Alert Severity**, for incidents. |
 | **Write Detection Finding on Match** | On by default: each match writes a finding into the event stream. |
 
-A feed's tokens, keys and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round. A list offers no token. A CrowdSec feed's **Update Credentials** asks for a new **Bouncer API Key** alone, and its next poll reads every decision again.
+A feed's tokens, keys and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round. A list offers no token. A CrowdSec feed's **Update Credentials** asks for a new **Bouncer API Key** alone, and its next poll reads every decision again. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### How a feed is polled
 
@@ -87,7 +87,7 @@ Each poll asks for the objects added since the previous one, through TAXII's `ad
 
 Polls name themselves with the user agent `OneUptime/<version> (+https://oneuptime.com)`. If the provider's firewall answers `403`, ask them to allow it: many firewalls block requests that look like an unnamed script.
 
-A disabled feed is neither polled nor matched. The indicators it already has keep tagging new events until they expire.
+A disabled feed is neither polled nor matched. The indicators it already has keep tagging new events until they expire. When you delete a feed, its indicators stop matching too.
 
 ### How a list is read
 
@@ -154,6 +154,7 @@ An indicator can name a range of IPv4 or IPv6 addresses: a list's `198.51.100.0/
 
 - An indicator matches from its `valid_from` until its `valid_until`. With no `valid_until`, it stays active for 365 days from `valid_from`, and polling it again doesn't extend that.
 - A revoked indicator, or one updated with a `valid_until` in the past, stops matching as soon as the update is polled. So does a value the provider drops from an updated pattern.
+- When you change a feed's **Minimum Confidence** or **Confidence**, it reads its source again from the start, and the new value applies to all its indicators. Those below the new minimum stop matching.
 - Values are stored in lowercase and matched whatever their case.
 
 The **Indicators** table lists indicators as they are stored, with a **Status** of **Active**, **Expired** or **Revoked**. A re-polled indicator can show twice for a while, and an expired or revoked row stays listed until storage cleanup removes it, up to about a month after it expires. Matching always checks validity and revocation, so such a row never matches.
@@ -192,11 +193,13 @@ Tagging knows only the indicators that exist when an event arrives: events are n
 
 ### Matched every minute
 
-Every minute, each enabled feed's active indicators are matched against the events whose event time falls since the feed's previous check. This catches intel that arrived after an event was tagged.
+Every minute, each enabled feed's active indicators are matched against the events that arrived since the feed's previous check, up to half a minute ago, even if they happened up to a day before. This catches intel that arrived after an event was tagged.
 
-- The first check covers the last 15 minutes. After an outage, the next check catches up on at most the last 24 hours.
-- Each window is checked once. Intel that arrives after its window was checked applies only to later events.
-- An event that arrives late, with a time from before the previous check, is still tagged as it arrives, but not matched.
+- The first check covers the last 15 minutes. After an outage, the checks catch up on at most the last 24 hours.
+- Each event is checked once. Intel that arrives after that applies only to later events.
+- A check that fails, because its events cannot be read or a case, an alert or an incident cannot be written, is done again every minute and opens nothing twice. What is refused three times, or still fails after an hour, is given up, and the feed's **Last Match Error** says for a day what is missing.
+- An event that arrives more than a day after it happened is tagged as it arrives, but not matched.
+- While events that arrived wait to be stored, the checks wait with them, as the runs of detection rules do: see [Security events](/docs/telemetry/security-events).
 - Each check records every matched indicator value as a finding, up to 10,000 per feed. Alerts, incidents and cases open for the 100 values seen in the most events; the rest share one case about the feed, and the feed's **Last Match Error** says how many matched.
 
 ### What a match does

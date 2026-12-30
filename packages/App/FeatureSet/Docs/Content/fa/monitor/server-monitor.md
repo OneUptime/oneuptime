@@ -16,7 +16,7 @@
 
 عامل به‌عنوان یک سرویس سیستمی اجرا می‌شود. هر ۳۰ ثانیه گزارشی جمع می‌کند و آن را، امضاشده با کلید محرمانه مانیتور، به نشانی OneUptime شما می‌فرستد. OneUptime اعداد را به‌عنوان متریک‌های مانیتور ذخیره می‌کند و گزارش را با معیارهای مانیتور می‌سنجد.
 
-سکوت جداگانه بررسی می‌شود. OneUptime هر دقیقه معیارهای **آنلاین بودن** هر مانیتور سرور / VM را که ۳ دقیقه یا بیشتر گزارشی نفرستاده دوباره ارزیابی می‌کند، و سروری که بیش از مقدار مجاز معیارهایش (به‌طور پیش‌فرض ۳ دقیقه) ساکت بماند آفلاین به حساب می‌آید. مانیتوری که معیار **آنلاین بودن** ندارد، فقط به این دلیل که عامل ساکت شده، آفلاین علامت‌گذاری نمی‌شود. در این سکوت فقط زمانی شمرده می‌شود که OneUptime در حال دریافت بوده است: زمانی که خود OneUptime در حال راه‌اندازی دوباره، ارتقا یا جبران عقب‌ماندگی بوده شمرده نمی‌شود، همان‌طور که [وقتی OneUptime داده دریافت نمی‌کند](/docs/monitor/when-oneuptime-is-not-receiving) توضیح می‌دهد.
+سکوت جداگانه بررسی می‌شود. OneUptime هر دقیقه معیارهای **آنلاین بودن** هر مانیتور سرور / VM را که ۳ دقیقه یا بیشتر گزارشی نفرستاده دوباره ارزیابی می‌کند، و سروری که بیش از مقدار مجاز معیارهایش (به‌طور پیش‌فرض ۳ دقیقه) ساکت بماند آفلاین به حساب می‌آید. مانیتوری که معیار **آنلاین بودن** ندارد، فقط به این دلیل که عامل ساکت شده، آفلاین علامت‌گذاری نمی‌شود. آنچه معیارهای دیگر باز کرده‌اند در این مدت باز می‌ماند: حادثه‌ای دربارهٔ پر شدن دیسک با گزارشی بعدی برطرف می‌شود، نه با سکوت. در این سکوت فقط زمانی شمرده می‌شود که OneUptime در حال دریافت بوده است: زمانی که خود OneUptime در حال راه‌اندازی دوباره، ارتقا یا جبران عقب‌ماندگی بوده شمرده نمی‌شود، همان‌طور که [وقتی OneUptime داده دریافت نمی‌کند](/docs/monitor/when-oneuptime-is-not-receiving) توضیح می‌دهد.
 
 ```mermaid title="مانیتور Server / VM چگونه داده‌اش را می‌گیرد"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - یک مانیتور سرور / VM در پروژه شما.
 - مجوز ویرایش مانیتورها. کلید محرمانه، و فرمان‌های راه‌اندازی که آن را در خود دارند، فقط به کسانی نشان داده می‌شوند که می‌توانند مانیتورها را ویرایش کنند.
 - دسترسی root (Linux، macOS) یا Administrator (Windows) روی سرور. عامل خودش را به‌عنوان یک سرویس سیستمی نصب می‌کند.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - اتصال HTTPS خروجی از سرور به نشانی OneUptime شما، مستقیم یا از راه یک پراکسی HTTP.
 
 ## اتصال عامل
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-عامل هنگام اجرا کلید محرمانه را با OneUptime بررسی می‌کند و بی‌درنگ نخستین گزارشش را می‌فرستد. تا وقتی به OneUptime دسترسی ندارد، دوباره تلاش می‌کند: پس از ۵ ثانیه و سپس هر بار با فاصله‌ای دو برابر، تا حداکثر هر ۵ دقیقه یک بار.
+عامل هنگام اجرا کلید محرمانه را با OneUptime بررسی می‌کند و بی‌درنگ نخستین گزارشش را می‌فرستد. تا وقتی به OneUptime دسترسی ندارد، دوباره تلاش می‌کند: پس از ۵ ثانیه و سپس هر بار با فاصله‌ای دو برابر، تا حدود هر دقیقه یک بار.
 
 ### بررسی کنید که گزارش می‌دهد
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## مرجع عامل
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### فرمان‌ها
 
@@ -209,6 +216,8 @@ oneuptime-infrastructure-agent start
 
 مقدارهایی که سیستم‌عامل فراهم نمی‌کند حذف می‌شوند، و معیاری روی مقداری که در گزارش نیست برقرار نمی‌شود: مقدار ناموجود ۰ نیست. زبانه **متریک‌ها** مانیتور نمودار در دسترس بودن، CPU، حافظه، مصرف و I/O دیسک، میانگین‌های بار، swap، ترافیک و خطاهای شبکه، اتصال‌ها، مدت روشن‌بودن و تعداد فرایندها را رسم می‌کند.
 
+در macOS، ولوم‌های یک دیسک فضای آزاد آن را مشترک دارند؛ بنابراین میزان استفادهٔ هر ولوم، مانند `/`، همان میزان استفادهٔ کل دیسک است. در آنجا `df` فقط فایل‌های همان یک ولوم را استفاده‌شده حساب می‌کند.
+
 ## معیارهای مانیتورینگ
 
 معیارها تعیین می‌کنند مانیتور کی آنلاین، دچار افت یا آفلاین است و کی هشدار یا حادثه باز می‌کند. هر فیلتر در یک معیار یک **نوع فیلتر**، یک **شرط فیلتر** و در بیشتر انواع یک مقدار دارد.
@@ -264,7 +273,7 @@ oneuptime-infrastructure-agent start
 
 :::details عامل گزارش نمی‌دهد
 - بررسی کنید سرویس در حال اجرا باشد: `sudo oneuptime-infrastructure-agent status`.
-- لاگ آن را بخوانید: `sudo oneuptime-infrastructure-agent logs -n 50`. خطی با `Metrics successfully pushed to OneUptime server` یعنی OneUptime گزارشی دریافت کرده است، نه اینکه آن را پذیرفته است: OneUptime پیش از بررسی کلید محرمانه پاسخ می‌دهد. رسم‌شدن نمودارهای سرور در زبانه **متریک‌ها** مانیتور نشان می‌دهد که گزارش‌ها پذیرفته شده‌اند.
+- لاگ آن را بخوانید: `sudo oneuptime-infrastructure-agent logs -n 50`. خطی با `Metrics successfully pushed to OneUptime server` یعنی OneUptime کلید محرمانه را بررسی کرده و گزارشی را پذیرفته است. همین که OneUptime گزارش را پردازش کند، زبانه **متریک‌ها** مانیتور نمودارهای سرور را رسم می‌کند.
 - عامل هنگام اجرا کلید محرمانه را بررسی می‌کند و اگر OneUptime آن را رد کند، با ثبت `Secret key is invalid` در لاگ خارج می‌شود. کلید را با کلیدی مقایسه کنید که در صفحه **تنظیمات** مانیتور، زیر **بازنشانی کلید محرمانه مانیتور سرور** آمده است. تا وقتی OneUptime در دسترس نیست، عامل `The secret key could not be verified with OneUptime yet` را در لاگ ثبت می‌کند و دوباره تلاش می‌کند.
 - مطمئن شوید سرور می‌تواند از راه HTTPS به نشانی OneUptime شما برسد و هیچ دیواره آتشی اتصال‌های خروجی را مسدود نمی‌کند.
 :::

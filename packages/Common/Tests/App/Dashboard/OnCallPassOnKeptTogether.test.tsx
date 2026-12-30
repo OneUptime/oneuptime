@@ -523,7 +523,7 @@ describe("the dialog draws them", () => {
       }),
     ).toEqual([
       "This will immediately page Platform leads (Level 2 of 3), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
 
     for (const paragraph of paragraphs) {

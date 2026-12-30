@@ -104,6 +104,9 @@ const BUNDLED_DATASTORE_PASSWORDS = [
     hostSettings: ["VALKEY_HOST", "REDIS_HOST"],
     // The compose service, and the network alias it answers to as well.
     bundledHosts: ["valkey", "redis"],
+    // Empty VALKEY_HOST runs single-node in-process cache without Valkey, so
+    // still replace the public placeholder in case --profile ha is enabled later.
+    allowEmptyHost: true,
   },
 ];
 
@@ -247,9 +250,14 @@ const datastorePasswordDecisions = (settings) => {
       return { entry: entry, decision: "nothing" };
     }
 
+    const host = effectiveValue(settings, entry.hostSettings);
+
     return {
       entry: entry,
-      decision: isBundledDatastore(settings, entry) ? "generate" : "external",
+      decision:
+        (entry.allowEmptyHost && !host) || isBundledDatastore(settings, entry)
+          ? "generate"
+          : "external",
     };
   });
 };

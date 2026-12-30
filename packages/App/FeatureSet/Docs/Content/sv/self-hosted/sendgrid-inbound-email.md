@@ -101,14 +101,12 @@ Sätt variablerna för inkommande e-post, med samma hemlighet som i Destination 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ Skicka ett e-postmeddelande till monitorns adress, med ett ämne som matchar des
 
 | Variabel | Helm-värde | Beskrivning | Krävs | Standard |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | Leverantören av inkommande e-post. SendGrid är den enda. | Nej | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | Underdomänen som är konfigurerad för inkommande e-post. Inkommande e-post är av tills den är satt. | Ja | Tom |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Hemlighet som det sista segmentet i webhookens URL måste matcha: `/incoming-email/sendgrid/YOUR_SECRET`. Varje e-postmeddelande avvisas så länge den är tom eller en platshållare. | Ja | Tom |
 

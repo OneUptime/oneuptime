@@ -95,20 +95,17 @@ describe("Decimal", () => {
    * reaches the transformer may be a Decimal, a string, or a plain number
    * depending on how far the request body got through deserialization.
    */
-  describe("getDatabaseTransformer().to", () => {
-    const transformer: ReturnType<typeof Decimal.getDatabaseTransformer> =
-      Decimal.getDatabaseTransformer();
-
+  describe("toDatabase", () => {
     test("stores a Decimal instance as its string form", () => {
-      expect(transformer.to(new Decimal(125.5))).toBe("125.5");
+      expect(Decimal.toDatabase(new Decimal(125.5))).toBe("125.5");
     });
 
     test("stores a raw string", () => {
-      expect(transformer.to("125.5")).toBe("125.5");
+      expect(Decimal.toDatabase("125.5" as unknown as Decimal)).toBe("125.5");
     });
 
     test("stores a raw number", () => {
-      expect(transformer.to(125.5)).toBe("125.5");
+      expect(Decimal.toDatabase(125.5 as unknown as Decimal)).toBe("125.5");
     });
 
     /*
@@ -116,14 +113,13 @@ describe("Decimal", () => {
      * A truthiness check used to send it to null, which the column rejects.
      */
     test("stores zero rather than turning it into null", () => {
-      expect(transformer.to(0)).toBe("0");
-      expect(transformer.to("0")).toBe("0");
-      expect(transformer.to(new Decimal(0))).toBe("0");
+      expect(Decimal.toDatabase(0 as unknown as Decimal)).toBe("0");
+      expect(Decimal.toDatabase("0" as unknown as Decimal)).toBe("0");
+      expect(Decimal.toDatabase(new Decimal(0))).toBe("0");
     });
 
-    test("keeps undefined distinct from null so a column DEFAULT applies", () => {
-      expect(transformer.to(undefined)).toBeUndefined();
-      expect(transformer.to(null)).toBeNull();
+    test("returns null for null", () => {
+      expect(Decimal.toDatabase(null as unknown as Decimal)).toBeNull();
     });
   });
 });

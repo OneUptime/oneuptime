@@ -1,0 +1,41 @@
+[package]
+name = "ou-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic native Rust codegen for OpenAPI 3.1/3.0, 32-shard Terraform Provider (Protocol 6.0), and Crossplane Upjet v2 provider from ou-schema-ir"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+clap.workspace = true
+flate2.workspace = true
+hex.workspace = true
+http.workspace = true
+moka = { workspace = true, features = ["sync"] }
+ou-db-pg.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-mcp.workspace = true
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-ch.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tower.workspace = true
+uuid.workspace = true

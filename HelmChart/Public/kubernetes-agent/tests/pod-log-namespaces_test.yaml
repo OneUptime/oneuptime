@@ -1,0 +1,96 @@
+# Which namespaces' pod logs are read: what namespaceFilters.rules say, in both
+# log modes. What the log tailer reads with these values is tested in
+# rust/crates/ou-agent/src/k8s_logs/tests/following.rs
+# (the_rules_of_the_chart_say_whose_lines_arrive).
+suite: the namespaces whose pod logs are read
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  - it: leaves out kube-system by default (log tailer)
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_INCLUDE
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_EXCLUDE
+            value: kube-system
+
+  - it: leaves out no namespace when no rule does (log tailer)
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+      namespaceFilters.rules: []
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_INCLUDE
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_EXCLUDE
+            value: ""
+
+  - it: reads kube-system when a rule includes it (log tailer)
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+      namespaceFilters.rules:
+        - action: include
+          namespaces: [kube-system]
+          scopes: [podLogs]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_INCLUDE
+            value: kube-system
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NAMESPACE_EXCLUDE
+            value: ""
+
+  - it: leaves out kube-system by default (node collector)
+    template: templates/configmap-daemonset.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n    include:\\n      - /var/log/pods/\\*/\\*/\\*\\.log\\n    exclude:\\n(?:      [^\\n]*\\n)*      - /var/log/pods/kube-system_\\*/\\*/\\*\\.log\\n"
+
+  - it: leaves out no namespace when no rule does (node collector)
+    template: templates/configmap-daemonset.yaml
+    set:
+      namespaceFilters.rules: []
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n    include:\\n      - /var/log/pods/\\*/\\*/\\*\\.log\\n"
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "/var/log/pods/kube-system_"
+
+  - it: reads kube-system when a rule includes it (node collector)
+    template: templates/configmap-daemonset.yaml
+    set:
+      namespaceFilters.rules:
+        - action: include
+          namespaces: [kube-system]
+          scopes: [podLogs]
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: "\\n    include:\\n      - /var/log/pods/kube-system_\\*/\\*/\\*\\.log\\n    exclude:\\n"

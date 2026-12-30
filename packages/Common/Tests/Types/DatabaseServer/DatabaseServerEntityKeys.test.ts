@@ -20,7 +20,6 @@ import {
   DatabaseCallerContext,
   DatabaseEndpoint,
 } from "../../../Types/DatabaseServer/DatabaseEndpoint";
-import { resolveDatabaseCallTarget } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import EntityType from "../../../Types/Telemetry/EntityType";
 import { describe, expect, test } from "@jest/globals";
 import { createHash } from "crypto";
@@ -199,18 +198,12 @@ describe("keys are engine-agnostic", () => {
   });
 
   test("OpenSearch reached by an Elasticsearch client joins its row", () => {
-    const span: ReturnType<typeof resolveDatabaseCallTarget> =
-      resolveDatabaseCallTarget({
-        getAttribute: (key: string): unknown => {
-          return (
-            {
-              "db.system.name": "elasticsearch",
-              "server.address": "search.prod",
-            } as Record<string, unknown>
-          )[key];
-        },
-        caller: VM,
-      });
+    const endpoint: DatabaseEndpoint | null = canonicalizeDatabaseEndpoint({
+      system: "elasticsearch",
+      address: "search.prod",
+      caller: VM,
+      purpose: "client-call",
+    });
     expect(
       getDatabaseServerSignalEntityKeys({
         projectId: PROJECT,
@@ -218,7 +211,7 @@ describe("keys are engine-agnostic", () => {
         dbSystem: "opensearch",
         memberEntityKeys: null,
       }),
-    ).toContain(keyForDatabaseEndpoint(PROJECT, span!.endpoint));
+    ).toContain(keyForDatabaseEndpoint(PROJECT, endpoint!));
   });
 });
 
@@ -690,42 +683,26 @@ describe("getDatabaseServerSignalEntityKeys", () => {
     });
 
     // Ingest side: an app in the same namespace calls "pg-main-rw".
-    const inCluster: ReturnType<typeof resolveDatabaseCallTarget> =
-      resolveDatabaseCallTarget({
-        getAttribute: (key: string): unknown => {
-          return (
-            {
-              "db.system.name": "postgresql",
-              "server.address": "pg-main-rw",
-            } as Record<string, unknown>
-          )[key];
-        },
-        caller: {
-          kubernetesNamespace: "shop",
-          kubernetesClusterName: "prod-eu",
-          isEphemeral: true,
-        },
-      });
+    const inCluster: DatabaseEndpoint | null = canonicalizeDatabaseEndpoint({
+      system: "postgresql",
+      address: "pg-main-rw",
+      caller: {
+        kubernetesNamespace: "shop",
+        kubernetesClusterName: "prod-eu",
+        isEphemeral: true,
+      },
+      purpose: "client-call",
+    });
     // A direct exporter without k8s attributes uses the FQDN.
-    const direct: ReturnType<typeof resolveDatabaseCallTarget> =
-      resolveDatabaseCallTarget({
-        getAttribute: (key: string): unknown => {
-          return (
-            {
-              "db.system.name": "postgresql",
-              "server.address": "pg-main-ro.shop.svc.cluster.local",
-            } as Record<string, unknown>
-          )[key];
-        },
-        caller: { isEphemeral: true },
-      });
+    const direct: DatabaseEndpoint | null = canonicalizeDatabaseEndpoint({
+      system: "postgresql",
+      address: "pg-main-ro.shop.svc.cluster.local",
+      caller: { isEphemeral: true },
+      purpose: "client-call",
+    });
 
-    expect(pageKeys).toContain(
-      keyForDatabaseEndpoint(PROJECT, inCluster!.endpoint),
-    );
-    expect(pageKeys).toContain(
-      keyForDatabaseEndpoint(PROJECT, direct!.endpoint),
-    );
+    expect(pageKeys).toContain(keyForDatabaseEndpoint(PROJECT, inCluster!));
+    expect(pageKeys).toContain(keyForDatabaseEndpoint(PROJECT, direct!));
     expect(pageKeys).toContain(podKey);
   });
 
@@ -743,24 +720,18 @@ describe("getDatabaseServerSignalEntityKeys", () => {
       dbSystem: "postgresql",
       memberEntityKeys: null,
     });
-    const fromStaging: ReturnType<typeof resolveDatabaseCallTarget> =
-      resolveDatabaseCallTarget({
-        getAttribute: (key: string): unknown => {
-          return (
-            {
-              "db.system.name": "postgresql",
-              "server.address": "pg",
-            } as Record<string, unknown>
-          )[key];
-        },
-        caller: {
-          kubernetesNamespace: "shop",
-          kubernetesClusterName: "staging",
-          isEphemeral: true,
-        },
-      });
+    const fromStaging: DatabaseEndpoint | null = canonicalizeDatabaseEndpoint({
+      system: "postgresql",
+      address: "pg",
+      caller: {
+        kubernetesNamespace: "shop",
+        kubernetesClusterName: "staging",
+        isEphemeral: true,
+      },
+      purpose: "client-call",
+    });
     expect(pageKeys).not.toContain(
-      keyForDatabaseEndpoint(PROJECT, fromStaging!.endpoint),
+      keyForDatabaseEndpoint(PROJECT, fromStaging!),
     );
   });
 

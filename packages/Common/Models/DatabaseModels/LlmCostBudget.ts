@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import Service from "./Service";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -22,32 +19,12 @@ import ObjectID from "../../Types/ObjectID";
 import LlmBudgetSpendSource from "../../Types/LlmObservability/LlmBudgetSpendSource";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
-import { ValueTransformer } from "typeorm/decorator/options/ValueTransformer";
 
 /*
  * Postgres returns `decimal` columns as strings; without a transformer every
  * arithmetic comparison downstream silently becomes a string comparison.
  * Same convention as ServiceLevelObjectiveBurnRateRule / NetworkInterface.
  */
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return isNaN(parsed) ? null : parsed;
-  },
-};
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -65,14 +42,6 @@ const decimalTransformer: ValueTransformer = {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_LLMCOSTBUDGET_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "LlmCostBudget",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -140,18 +109,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Project",
     description: "Relation to the project this LLM cost budget belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -172,18 +129,12 @@ export default class LlmCostBudget extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this LLM cost budget belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -217,11 +168,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Name",
     description: "Friendly name for this budget.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -253,11 +199,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Description",
     description: "Description of what this budget covers.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -282,7 +223,6 @@ export default class LlmCostBudget extends BaseModel {
       Permission.EditProjectLlmCostBudget,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -290,11 +230,6 @@ export default class LlmCostBudget extends BaseModel {
     description: "Whether this budget is evaluated.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -327,11 +262,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Daily Budget (USD)",
     description:
       "Daily LLM spend budget in USD, evaluated over the UTC day. Spend and percent-used are published as metrics for monitors to alert on.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public dailyBudgetInUSD?: number = undefined;
 
@@ -366,18 +296,6 @@ export default class LlmCostBudget extends BaseModel {
     description:
       "Optional service scope. When set, only LLM spend of this telemetry service counts against the budget. Leave empty for a project-wide budget.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -402,7 +320,6 @@ export default class LlmCostBudget extends BaseModel {
       Permission.EditProjectLlmCostBudget,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -410,11 +327,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Service ID",
     description:
       "Optional telemetry service ID scoping this budget. Null means the budget is project-wide.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -448,11 +360,6 @@ export default class LlmCostBudget extends BaseModel {
     description:
       "Optional provider filter, e.g. openai, anthropic, aws.bedrock (matches the span's gen_ai provider). Leave empty to count every provider.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public llmSystem?: string = undefined;
 
   @ColumnAccessControl({
@@ -484,11 +391,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "LLM Model",
     description:
       "Optional model filter, e.g. gpt-4o (matches the span's requested model exactly). Leave empty to count every model.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public llmModel?: string = undefined;
 
@@ -531,12 +433,6 @@ export default class LlmCostBudget extends BaseModel {
     defaultValue: LlmBudgetSpendSource.Calls,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: LlmBudgetSpendSource.Calls,
-  })
   public spendSource?: LlmBudgetSpendSource = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +455,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Current Day Spend (USD)",
     description:
       "LLM spend accrued so far in the current UTC day, in USD. Computed by the worker.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public currentDaySpendInUSD?: number = undefined;
 
@@ -589,10 +480,6 @@ export default class LlmCostBudget extends BaseModel {
     description:
       "The last time the worker evaluated this budget. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public spendLastEvaluatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -616,17 +503,6 @@ export default class LlmCostBudget extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this budget.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -647,11 +523,6 @@ export default class LlmCostBudget extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this budget.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

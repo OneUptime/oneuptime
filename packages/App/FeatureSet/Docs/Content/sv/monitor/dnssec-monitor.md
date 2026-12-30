@@ -97,6 +97,8 @@ Kriterier avgör när zonen räknas som online, försämrad eller offline, och o
 | **DNSSEC-konsensus bland upplösare (AD-flagga)** | **Sant**, **Falskt** | Varje upplösare i **Upplösare** returnerar AD-flaggan. |
 | **DNSSEC-namnservrar är konsekventa** | **Sant**, **Falskt** | Varje auktoritativ namnserver svarar med samma SOA-serienummer. Alltid **Sant** så länge **Kontrollera namnserverkonsekvens** är avstängt. |
 
+En kontroll som misslyckas, till exempel för att tiden tar slut, har inte läst zonen. **DNSSEC-kedjan är giltig** är då **Falskt**, och incidenten säger varför kontrollen misslyckades; de andra filtren matchar varken **Sant** eller **Falskt**.
+
 Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste matcha eller om **Valfri** av dem räcker. Ett kriteriums **Åtgärder** avgör vad det gör: ändrar monitorns status, skapar ett larm, deklarerar en incident eller flera av dessa.
 
 ### Standardkriterier

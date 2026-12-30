@@ -117,7 +117,7 @@ Ladda ned collectorn, konfigurationen och enheten och installera dem till `/opt/
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime skriver också de swaphastigheter som varje VM och resurspool bedöms 
 
 ### VM:ars strömtillstånd
 
-Mottagaren skickar inget mätvärde för en VM:s strömtillstånd. Den skickar `vcenter.vm.cpu.*` **bara för påslagna VM:ar**, så OneUptime härleder tillståndet ur det som kom in i varje insamling: En VM som rapporterade CPU-mätvärden är **Powered on**; en som bara rapporterade minnes- och diskanvändning är **Avstängd** (eller pausad: vSphere skiljer inte på de två här). VM-mallar har inget strömtillstånd. Detta läser **en hel insamling i taget**, och därför har den medföljande processorn `batch` en stor `send_batch_size` och med avsikt ingen `send_batch_max_size`: En insamling som delas över två exporter skulle nollställa inventariets räknare och "stänga av" VM:ar. Behåll batch-inställningarna som de levereras.
+Mottagaren skickar inget mätvärde för en VM:s strömtillstånd. Den skickar `vcenter.vm.cpu.*` **bara för påslagna VM:ar**, så OneUptime härleder tillståndet ur det som kom in i varje insamling: En VM som rapporterade CPU-mätvärden är **Powered on**; en som bara rapporterade minnes- och diskanvändning är **Avstängd** (eller pausad: vSphere skiljer inte på de två här). VM-mallar har inget strömtillstånd. Detta läser **en hel insamling i taget**, och därför har exportörens medföljande `sending_queue.batch` en stor `min_size` och med avsikt `max_size: 0` (ingen övre gräns): En insamling som delas över två exporter skulle nollställa inventariets räknare och "stänga av" VM:ar. Behåll batch-inställningarna som de levereras.
 
 ## vCenter i OneUptime
 
@@ -447,7 +447,7 @@ Kör installationskommandona igen: De laddar ned den version som den här OneUpt
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -531,7 +531,7 @@ Loggen läses som containerns, så punkterna nedan gäller. En tjänst som hela 
 :::
 
 :::details vCenter visas som frånkopplat
-Ett vCenter blir frånkopplat när OneUptime inte har tagit emot något från det på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då OneUptime själv inte tog emot data räknas inte. Kontrollera att collectorn körs, att dess loggar inte visar några exportfel och att en insamling blir klar inom `VCENTER_COLLECTION_INTERVAL` (se punkten om stora inventarier nedan). vCenter blir anslutet igen med sina nästa data.
+Ett vCenter blir frånkopplat när OneUptime inte har tagit emot något från det på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då OneUptime själv inte tog emot data räknas inte. Kontrollera att collectorn körs, att dess loggar inte visar några exportfel och att en insamling blir klar inom `VCENTER_COLLECTION_INTERVAL` (se punkten om stora inventarier nedan). vCenter blir anslutet igen med sina nästa data. Ett vCenter som en [sond samlar in](/docs/telemetry/vmware-agentless) mer sällan än var 5:e minut blir frånkopplat först när två insamlingar i rad saknas.
 :::
 
 :::details x509- eller TLS-fel
@@ -547,7 +547,7 @@ Rollen Read-Only tilldelades på vCenter-objektet utan **Propagate to children**
 :::
 
 :::details Alla VM:ar visas som avstängda
-En VM:s strömtillstånd härleds ur `vcenter.vm.cpu.*`-datapunkter som kommer in i samma insamling som dess minnes- och diskdatapunkter (se [VM:ars strömtillstånd](#vmars-strömtillstånd)). Om du ändrade processorn `batch` och lade till en `send_batch_max_size` delas ett stort inventarium över flera exporter, och CPU-datapunkterna hamnar i en annan begäran än resten: Återställ de medföljande batch-inställningarna.
+En VM:s strömtillstånd härleds ur `vcenter.vm.cpu.*`-datapunkter som kommer in i samma insamling som dess minnes- och diskdatapunkter (se [VM:ars strömtillstånd](#vmars-strömtillstånd)). Om du ändrade `sending_queue.batch` och angav en `max_size` skild från noll delas ett stort inventarium över flera exporter, och CPU-datapunkterna hamnar i en annan begäran än resten: Återställ de medföljande batch-inställningarna.
 :::
 
 :::details En värd visar Svarar inte eller Ingen användning rapporterad

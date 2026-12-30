@@ -10,7 +10,7 @@ Lineage sagt, aus welchen Tabellen jede Tabelle erstellt wird und welche Pipelin
 | **dbt** | Woraus jedes Modell erstellt wird, jeden Build als Lauf und das Ergebnis jedes Tests |
 | **Fivetran und Airbyte** | Jeden Sync als Lauf seines Connectors, und die Rohtabellen, die er lädt |
 | **Jobs in Ihren Traces** | Ein Kubernetes CronJob oder eine zeitgesteuerte Funktion, ihre Läufe und die Tabellen, die ihre Datenbankaufrufe gelesen und geschrieben haben |
-| **Views** | Eine View wird aus den Tabellen erstellt, auf denen sie definiert ist (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, materialisierte Views von ClickHouse, Databricks, MongoDB) |
+| **Views** | Eine View wird aus den Tabellen erstellt, auf denen sie definiert ist (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, Views und materialisierte Views von ClickHouse, Databricks, MongoDB) |
 | **Abfrageverlauf** | Eine Abfrage, die eine Tabelle gelesen und eine andere geschrieben hat (der Zugriffsverlauf von Snowflake, die Jobs von BigQuery, das Abfrageprotokoll von Redshift, das Abfrageprotokoll von ClickHouse, die Lineage-Tabelle von Databricks) |
 
 Der Tab **Datenherkunft** einer Tabelle zeigt die Tabellen, aus denen sie erstellt wird, die Pipelines, die in sie schreiben, mit ihrem letzten Lauf, und die Tabellen, die aus ihr erstellt werden. Jede Kante sagt, wo sie gesehen wurde.
@@ -38,7 +38,7 @@ Jeder Pfeil ist etwas, das OneUptime aufgezeichnet hat, nie eine Vermutung. Die 
 
 Suchen Sie nach einer Tabelle, einem Dienst, einer Pipeline oder einem Dashboard, um zu behalten, was passt, und alles stromaufwärts und stromabwärts davon. Wählen Sie eine Karte aus, um ihre gesamte Datenherkunft hervorzuheben, zu sehen, woher sie stammt und wohin sie fließt, und ihre Seite zu öffnen; **Nur die zugehörige Datenherkunft anzeigen** lässt nur diese auf der Karte. Mit den Schaltern neben der Suche lassen Sie Dienste, Pipelines oder Dashboards weg. **Liste** zeigt jeden Pfeil als Zeile und ist das, was ein Smartphone öffnet.
 
-Eine Karte zeichnet bis zu 400 Karten, die zuletzt gesehenen Datenflüsse zuerst; hat Ihr Projekt mehr, sagt die Karte das. Dieselbe Karte liefert `POST /api/data-observability/lineage/map`, für alle, die Datenobjekte lesen dürfen, und ihre API-Schlüssel. Eine Karte mit mehr sagt, wie viele Tabellen sie ausgelassen hat, jede einmal gezählt, und kann anderswo beginnen: Wählen Sie eine Datenbank, um die Datenflüsse ihrer Tabellen, die auf ihnen aufbauenden Dashboards und die Karten, die sie verbinden, zu zeichnen, oder geben Sie einen Namen ein und wählen Sie **Ganzes Projekt durchsuchen**, um die Datenflüsse aller Tabellen, Pipelines, Dienste, Dashboards, Datasets und Datenquellen zu zeichnen, deren Name ihn enthält, wie alt sie auch sind. **Ganze Karte anzeigen** geht zurück. Um die Karte der API anderswo beginnen zu lassen, senden Sie `{ "dataStoreId": "<database ID>" }` oder `{ "search": "orders" }`.
+Eine Karte zeichnet bis zu 400 Karten, die zuletzt gesehenen Datenflüsse zuerst; hat Ihr Projekt mehr, sagt die Karte das. Dieselbe Karte liefert `POST /api/data-observability/lineage/map`, für alle, die Datenobjekte lesen dürfen, und ihre API-Schlüssel. Eine Karte mit mehr sagt, wie viele Tabellen sie ausgelassen hat, jede einmal gezählt, und kann anderswo beginnen: Wählen Sie eine Datenbank, um die Datenflüsse ihrer Tabellen zu zeichnen, wählen Sie ein BI-Tool, um seine Dashboards und Quellen zu zeichnen, oder geben Sie einen Namen ein und wählen Sie **Ganzes Projekt durchsuchen**, um die Datenflüsse aller Tabellen, Pipelines, Dienste, Dashboards, Datasets und Datenquellen zu zeichnen, deren Name ihn enthält, wie alt sie auch sind. **Ganze Karte anzeigen** geht zurück. Um die Karte der API anderswo beginnen zu lassen, senden Sie `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` oder `{ "search": "orders" }`.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ Die eigentliche Folge schlechter Daten ist das Dashboard, das jemand öffnet. F�
 
 Hightouch und Census sind Reverse-ETL-Werkzeuge: Ein Sync, der eine Tabelle in ein CRM kopiert, hängt von dieser Tabelle ab wie ein Dashboard, wird also auf dieselbe Weise gelesen und bei den Warnungen der Tabelle genannt.
 
-Gelesen werden nur die Namen und Links der Dashboards, die Tabellen, die sie abfragen, und bei Power BI, wer sie öffnet und wie ihre Aktualisierungen verliefen: nie ihre Daten.
+Gelesen werden nur die Namen und Links der Dashboards, die Tabellen, die sie abfragen, und bei Power BI, wer sie öffnet und wie ihre Aktualisierungen verliefen: nie ihre Daten. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Aufrufe und Aktualisierungen in Power BI
 
@@ -120,7 +120,7 @@ Aufrufe und Aktualisierungen auf Kapazitäten brauchen nichts über den Admin-AP
 
 ### Warnungen bei fehlgeschlagenen Aktualisierungen
 
-Aktivieren Sie **Alert on Failed Refreshes**, wenn Sie ein Power-BI-Tool hinzufügen oder bearbeiten (bei einem neuen ist es bereits aktiviert), und OneUptime führt für das Tool einen Monitor unter **Monitore**, benannt nach dem Tool. Der Monitor öffnet eine Warnung für jedes Dataset, dessen letzte Aktualisierung fehlgeschlagen ist oder abgebrochen wurde, mit dem Dataset und seinem Arbeitsbereich im Titel der Warnung, und löst sie auf, sobald eine spätere Aktualisierung abgeschlossen ist. Ein später veröffentlichtes Dataset wird überwacht, sobald es gelesen wird. Wenn Sie den Schalter ausschalten oder das Tool entfernen, wird der Monitor entfernt; bis dahin ist er ein gewöhnlicher Monitor, mit seinen Besitzern, Bereitschaftsrichtlinien und Wartungsfenstern.
+Aktivieren Sie **Alert on Failed Refreshes**, wenn Sie ein Power-BI-Tool hinzufügen oder bearbeiten (bei einem neuen ist es bereits aktiviert), und OneUptime führt für das Tool einen Monitor unter **Monitore**, benannt nach dem Tool. Der Monitor öffnet eine Warnung für jedes Dataset, dessen letzte Aktualisierung fehlgeschlagen ist oder abgebrochen wurde, mit dem Dataset und seinem Arbeitsbereich im Titel der Warnung, und löst sie auf, sobald eine spätere Aktualisierung abgeschlossen ist. Ein später veröffentlichtes Dataset wird überwacht, sobald es gelesen wird. Wenn Sie den Schalter ausschalten oder das Tool entfernen, wird der Monitor entfernt; bis dahin ist er ein gewöhnlicher Monitor, mit seinen Besitzern, Bereitschaftsrichtlinien und Wartungsfenstern. Der Monitor wird mit den Berechtigungen dessen angelegt, der das Tool speichert, auch über die API, wo der Schalter bei einem neuen Tool ausgeschaltet ist. Konnte er nicht angelegt werden, sagt die Liste der BI-Tools, dass es noch niemand erfährt, und **Warnung einrichten** legt ihn an.
 
 Fehlgeschlagene Aktualisierungen verwenden nicht die Pipeline-Monitore. Ein Dataset, dessen Aktualisierung fehlgeschlagen ist, zeigt weiterhin die Daten seiner letzten abgeschlossenen Aktualisierung, bis eine spätere abgeschlossen ist. Daher bleibt seine Warnung bis dahin offen, während die Warnung eines fehlgeschlagenen Laufs eine Stunde nach dem Lauf erlischt. Außerdem werden Aktualisierungen einmal pro Stunde gelesen: Eine Aktualisierung, die bis zu einer Stunde nach ihrem Ende gelesen wird, läge oft außerhalb der Stunde, die **Pipeline Run Failed** betrachtet, ein halbstündlich aktualisiertes Dataset würde immer wieder zu **Pipeline Is Late**, und eine beendete, aber noch nicht gelesene Aktualisierung sähe nach **Pipeline Run Unusually Long** aus.
 
@@ -153,7 +153,7 @@ Eine fehlschlagende Prüfung oder eine verspätete Tabelle benachrichtigt ihre E
 - Eine verspätete Tabelle stoppt sie ebenfalls, sobald **Stoppen, wenn eine gelesene Tabelle verspätet ist** auf der Seite **Schutzschalter** der Pipeline eingeschaltet ist. Für jede Pipeline ist es ausgeschaltet, denn eine verspätete Tabelle kann auch nur einen ruhigen Tag bedeuten.
 - Eine Prüfung, die nicht laufen konnte oder noch nicht gelaufen ist, und eine Tabelle ohne Prüfungen stoppen nichts.
 
-Der Schritt fragt mit einem Projekt-API-Schlüssel, der Data Observability lesen darf, und nennt die Pipeline als `namespace/name`, nur mit ihrem Namen oder mit ihrer ID. Der Schutzschalter liest die Tabellen, die die Pipeline liest, aus ihrer Datenherkunft. Eine Anfrage kann zusätzlich `tables` nennen, oder nur diese, jeweils als `schema.table`, nur mit ihrem Namen oder mit ihrer ID; ein Name, der zu keiner Tabelle passt, kommt in `notFound` zurück und zählt nie als Tabelle, die bestanden hat. Beurteilt werden nur die Tabellen, die der API-Schlüssel lesen darf.
+Der Schritt fragt mit einem Projekt-API-Schlüssel, der Data Observability lesen darf, und nennt die Pipeline als `namespace/name`, nur mit ihrem Namen oder mit ihrer ID. Der Schutzschalter liest die Tabellen, die die Pipeline liest, aus ihrer Datenherkunft. Eine Anfrage kann zusätzlich `tables` nennen, oder nur diese, jeweils als `schema.table`, nur mit ihrem Namen oder mit ihrer ID; ein Name, der zu keiner Tabelle passt, kommt in `notFound` zurück und zählt nie als Tabelle, die bestanden hat. Eine Tabelle, die die Pipeline zuletzt mehr als 30 Tage vor ihrem letzten Lauf gelesen hat, wird nicht mehr beurteilt; nennen Sie sie in `tables`, wenn die Pipeline sie noch ab und zu liest. Beurteilt werden nur die Tabellen, die der API-Schlüssel lesen darf.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Veraltet eine Tabelle, veralten auch alle Tabellen, die aus ihr erstellt werden.
 
 - Sie beginnt im Zustand **Bestätigt**, sodass niemand für ein Problem zweimal alarmiert wird, und erholt sich von selbst, sobald ihre Daten es tun.
 - Ihr Feed und ihre Karte **Daten** sagen, welche Warnung sie verursacht hat, und sie schließt sich der Episode der Ursache an.
+
+Wurde für die Ursache niemand alarmiert, alarmiert die neue Warnung wie jede andere. Eine Warnung zu einer ganzen Datenbank gilt nur dann als Ursache, wenn sie sagt, dass die Datenbank nicht mehr gelesen wird, wie es **Table Health Stopped Reporting** tut.
 
 Die Karte **Daten** der Ursache listet ihren **Auswirkung auf nachgelagerte Daten** auf: jede Warnung, die sie verursacht hat. Die Karte einer Tabellenwarnung zeigt außerdem die Dienste, die in die Tabelle schreiben, mit ihren fehlgeschlagenen Schreibvorgängen sowie ihren Deployments und anderen Änderungen am Tag vor der Warnung.
 

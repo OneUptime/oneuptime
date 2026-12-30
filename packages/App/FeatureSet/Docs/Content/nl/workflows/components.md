@@ -109,7 +109,7 @@ Sluit **Succes** aan op de blokken die het antwoord gebruiken, en **Fout** op ee
 
 ## Slack
 
-Post een bericht in een Slack-kanaal via een inkomende webhook.
+Post een bericht in een Slack-kanaal via de Slack-verbinding van je project of een inkomende webhook.
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Post een bericht in een Slack-kanaal via een inkomende webhook.
 | **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
 | **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
-**Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Deze blokken posten via de webhook in hun instellingen, niet via de Slack-verbinding van je project.
+**Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Met een **Gekoppeld Slack-kanaal** post het blok via de Slack-verbinding van je project, zonder via de webhook in zijn instellingen.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Post een bericht in een Microsoft Teams-kanaal. Het blok heet **Bericht naar Tea
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Gekoppeld Teams-team** | Optioneel. Een team uit je gekoppelde Microsoft Teams-werkruimte, of een team-ID, gebruikt bij een gekoppeld Teams-kanaal. |
 | **Gekoppeld Teams-kanaal** | Optioneel. Een kanaal uit je gekoppelde Microsoft Teams-werkruimte, of een kanaalnaam of ID. Laat leeg om hieronder een Teams Incoming Webhook URL te gebruiken. |
-| **Teams-webhook-URL voor inkomende berichten** | De kanaalwebhook om in te posten, een `https`-URL op `office.com`, `office365.com`, `logic.azure.com` of `environment.api.powerplatform.com`. De handleiding van Microsoft laat zien hoe je [er een maakt met Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-webhook-URL voor inkomende berichten** | De kanaalwebhook om in te posten, een `https`-URL op `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` of `environment.api.powerplatform.com`. De handleiding van Microsoft laat zien hoe je [er een maakt met Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Berichttekst**               | De tekst om te versturen. Een bericht dat groter is dan een inkomende webhook aanneemt (ongeveer 12.000 tekens, gemeten zoals het wordt verstuurd) wordt afgekapt en eindigt met "… (truncated — see OneUptime for the full text)".             |
 | **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
 | **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
@@ -295,7 +295,7 @@ return {
 
 Een later blok leest de korte titel als `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-De code draait in een sandbox met `args`, `console.log` (geschreven naar het logboek van de uitvoering), `axios` voor HTTP-verzoeken, `crypto` en `sleep`. Ze heeft geen bestandssysteem en geen proces, en haar verzoeken vallen onder dezelfde adresregels als het API-blok. Ze heeft standaard 5 seconden; een zelf gehoste installatie wijzigt dat met `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+De code draait in een sandbox met `args`, `console.log` (geschreven naar het logboek van de uitvoering), `axios` voor HTTP-verzoeken, `crypto` en `sleep`. Ze heeft geen bestandssysteem en geen proces, en haar verzoeken vallen onder dezelfde adresregels als het API-blok. Ze heeft standaard 5 seconden; een zelf gehoste installatie wijzigt dat met `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. De taal zelf is volledig, op [wat met opzet is weggelaten](/docs/monitor/custom-code-monitor#modules-die-in-het-script-beschikbaar-zijn) na.
 
 **Succes** gaat af met de teruggegeven **Waarde**, en **Fout** als de code een fout gooit of door haar tijd heen is, met de melding in **Fout**. Gebruik voor zwaardere scripts een [Runbook](/docs/runbooks/index).
 
@@ -725,7 +725,7 @@ Een query is altijd beperkt tot het project waarin de workflow draait. Je kunt d
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Een sleutel die geen kolom is, wordt genegeerd in plaats van geweigerd — het logboek van de uitvoering noemt de sleutels die zijn weggelaten, dus kijk daar als een veld niet aankomt. **Velden om door te geven**, bij de Find-componenten en de triggers, kies je uit een lijst; **Bewerken als JSON** toont daar dezelfde kolomsleutels met de waarde `true`: `{"_id": true, "name": true}`. De velden van een gekoppeld record staan onder zijn sleutel, zoals in `{"monitor": {"name": true}}`: `{"monitor": true}` geeft alleen de ID ervan door.
+Bij de Create-componenten wordt een sleutel die geen kolom is weggelaten en noemt het logboek van de uitvoering hem, dus kijk daar als een veld niet aankomt. Een Update met zo'n sleutel wordt geweigerd, en het logboek van de uitvoering noemt de sleutel. **Velden om door te geven**, bij de Find-componenten en de triggers, kies je uit een lijst; **Bewerken als JSON** toont daar dezelfde kolomsleutels met de waarde `true`: `{"_id": true, "name": true}`. De velden van een gekoppeld record staan onder zijn sleutel, zoals in `{"monitor": {"name": true}}`: `{"monitor": true}` geeft alleen de ID ervan door.
 
 **Aangepaste velden** zijn één kolom, `customFields`, met de waarde van elk aangepast veld onder de naam van het veld. De Update-componenten wijzigen alleen de aangepaste velden die je noemt, en alle andere houden hun waarde:
 

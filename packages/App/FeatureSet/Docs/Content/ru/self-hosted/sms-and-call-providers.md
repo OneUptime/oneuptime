@@ -69,17 +69,17 @@ flowchart TB
 
 ### Переопределения на уровне проекта
 
-Проекты могут использовать собственные учётные данные провайдеров SMS или голосовой связи, не затрагивая другие проекты на том же сервере. Откройте **Настройки проекта > Уведомления > Каналы уведомлений**, добавьте конфигурацию провайдера и задайте в поле **Использовать для** значение **Только SMS**, **Только звонки** или **Звонки и SMS**.
+Проекты могут использовать собственные учётные данные провайдеров SMS или голосовой связи, не затрагивая другие проекты на том же сервере. Откройте **Настройки проекта > Уведомления > Каналы уведомлений**, добавьте конфигурацию провайдера и задайте в поле **Использовать для** значение **Только SMS**, **Только звонки** или **Звонки и SMS**. Сохранённые учётные данные отправляются только по тому адресу, для которого были введены: при изменении адреса они запрашиваются снова.
 
 ## Переопределения через переменные окружения и Helm
 
-Для развёртываний через GitOps, Terraform или Kubernetes, где учётные данные хранятся в Secrets, а не в PostgreSQL, задайте `GLOBAL_SMS_PROVIDER` и `GLOBAL_CALL_PROVIDER` независимо друг от друга. Когда они заданы, Admin Dashboard показывает, что активный провайдер управляется конфигурацией окружения.
+Для развёртываний через GitOps, Terraform или Kubernetes, где учётные данные хранятся в Secrets, а не в PostgreSQL, задайте `GLOBAL_SMS_PROVIDER` и `GLOBAL_CALL_PROVIDER` независимо друг от друга. Пока одна из них задана, Admin Dashboard показывает указанного в ней провайдера и ошибки в его настройках. Там он не меняется: измените переменную и перезапустите OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Не применимо | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Admin Dashboard читает эти отчёты для собственного провайдера сервера. Когда в течение часа пять SMS на три или больше номеров не доставлены, хотя провайдер их принял, Admin Dashboard сообщает, что SMS не работают, пока SMS с того же номера не будет доставлено. Звонки, которые не удалось соединить, считаются так же. Для Twilio учитывается и код ошибки: см. [Проверяйте доставку и обратные вызовы отдельно](/docs/self-hosted/twilio-integration#4-проверяйте-доставку-и-обратные-вызовы-отдельно).
 
 ## Следующие шаги
 

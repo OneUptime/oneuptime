@@ -4,6 +4,7 @@ import OneUptimeDate from "../../../Types/Date";
 import { MaterializedShift } from "../../../Types/OnCallDutyPolicy/MaterializedShift";
 import ScheduleTimelineUtil, {
   SCHEDULE_TIMELINE_ROUTE,
+  ScheduleTimelinePolicyShiftsJson,
   ScheduleTimelineResponse,
   ScheduleTimelineShiftJson,
   TIMELINE_DEFAULT_SPAN_DAYS,
@@ -674,6 +675,63 @@ describe("parseResponse", () => {
       overrideEndsAt: "2026-09-18T09:00:00.000Z",
       onCallDutyPolicyId: null,
     });
+  });
+
+  test("the shifts of one policy only parse beside the schedule's own, in order, the unreadable skipped", () => {
+    const parsed: ScheduleTimelineResponse = ScheduleTimelineUtil.parseResponse(
+      {
+        schedules: [
+          {
+            scheduleId: "sched-1",
+            shifts: [validShift],
+            policyShifts: [
+              {
+                policyId: "policy-1",
+                policyName: "Payments",
+                shifts: [
+                  {
+                    ...validShift,
+                    shiftKey: "late",
+                    start: "2026-09-18T09:00:00.000Z",
+                    end: "2026-09-19T09:00:00.000Z",
+                  },
+                  { ...validShift, shiftKey: "early" },
+                  { ...validShift, start: "not a date" },
+                ],
+              },
+              { policyId: "policy-2", shifts: [validShift] },
+              { policyId: "policy-3", policyName: "No shift", shifts: [] },
+              { policyName: "No id", shifts: [validShift] },
+              null,
+              "policy",
+            ],
+          },
+          // From a server from before it, and with nothing to say.
+          { scheduleId: "sched-2", shifts: [validShift] },
+          { scheduleId: "sched-3", shifts: [validShift], policyShifts: [] },
+        ],
+      },
+    );
+
+    expect(
+      parsed.schedules[0]?.policyShifts?.map(
+        (policy: ScheduleTimelinePolicyShiftsJson) => {
+          return [
+            policy.policyId,
+            policy.policyName,
+            policy.shifts.map((item: ScheduleTimelineShiftJson) => {
+              return item.shiftKey;
+            }),
+          ];
+        },
+      ),
+    ).toEqual([
+      ["policy-1", "Payments", ["early", "late"]],
+      ["policy-2", "Unnamed policy", [validShift["shiftKey"]]],
+    ]);
+    expect(parsed.schedules[0]?.shifts).toHaveLength(1);
+    expect(parsed.schedules[1]).not.toHaveProperty("policyShifts");
+    expect(parsed.schedules[2]).not.toHaveProperty("policyShifts");
   });
 
   test("owner team ids that are not strings are dropped", () => {

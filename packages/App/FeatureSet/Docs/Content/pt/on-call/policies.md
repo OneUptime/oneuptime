@@ -36,7 +36,7 @@ Uma política não aciona ninguém até que algo a execute. Cada incidente, aler
 | --- | --- | --- |
 | O próprio registro | O campo **Política de plantão** ao criar um incidente ou alerta, um modelo de incidente, ou a seção recolhida **Plantão** dos critérios de um monitor | [Declarar um incidente](/docs/incidents/declaring-incidents) |
 | Regras de plantão | **Incidentes → Regras → Regras de plantão** e **Alertas → Regras → Regras de plantão** adicionam as políticas de cada regra que corresponde | [Regras de plantão de incidente](/docs/incidents/settings#regras-de-plantão-de-incidente) |
-| Regras de agrupamento | Uma regra de agrupamento executa suas políticas quando abre um episódio | [Episódios de alertas e regras de agrupamento](/docs/alerts/episodes) |
+| Regras de agrupamento | Uma regra de agrupamento executa suas políticas quando abre ou reabre um episódio | [Episódios de alertas e regras de agrupamento](/docs/alerts/episodes) |
 | À mão | **Executar política de plantão**, no menu **Ações** de um feed, ou em uma mensagem do Slack ou do Microsoft Teams | [O feed do incidente](/docs/incidents/notes-owners-and-feed#o-feed-do-incidente) |
 | Chat e workflows | `/oneuptime page` no Slack ou no Microsoft Teams, e a etapa **Page an On-Call Policy** de um workflow | [Paging](/docs/workflows/components#paging) |
 
@@ -93,7 +93,7 @@ As **Funções de incidente** de um incidente dizem quem trabalha nele. Uma pol�
 
 Todas as pessoas que a política acionar depois sobre um incidente ou um episódio de incidentes recebem essa função nele, em todos os níveis e sempre que aciona de novo, desde que sejam membros do projeto. Quem ela aciona como observador não recebe. Quem já tem a função a mantém como está, e uma função que aceita uma só pessoa, como **Comandante do incidente**, vai para a primeira pessoa acionada enquanto ninguém a tiver. O feed do incidente nomeia a política que a adicionou, e ela não recebe nenhuma mensagem à parte sobre a função: o acionamento já a informou do incidente.
 
-É assim que a pessoa de plantão da equipe dona de um serviço aparece nos incidentes dele. Crie uma função como "Responsável pelo serviço" em **Incidentes → Configurações → Funções de incidente**, escolha-a na política que aciona a equipe de pagamentos e faça os monitores de pagamentos executarem essa política, pelos critérios deles ou por uma regra de plantão. Quem estiver de plantão para pagamentos aparece então como "Responsável pelo serviço" do incidente, e quem mudar o estado dele primeiro, ao confirmá-lo, continua se tornando o **Comandante do incidente**, mesmo que uma política tenha lhe dado outra função ao acioná-lo.
+É assim que a pessoa de plantão da equipe dona de um serviço aparece nos incidentes dele. Crie uma função como "Responsável pelo serviço" em **Incidentes → Configurações → Campos e fluxo de trabalho → Funções de incidente**, escolha-a na política que aciona a equipe de pagamentos e faça os monitores de pagamentos executarem essa política, pelos critérios deles ou por uma regra de plantão. Quem estiver de plantão para pagamentos aparece então como "Responsável pelo serviço" do incidente, e quem mudar o estado dele primeiro, ao confirmá-lo, continua se tornando o **Comandante do incidente**, mesmo que uma política tenha lhe dado outra função ao acioná-lo.
 
 A linha **Função das pessoas acionadas** do cartão diz qual função a política dá, e **Mais configurações** a nomeia enquanto está recolhido. Arquivar a função não impede a política de dá-la, e a caixa de diálogo de arquivamento da função conta a política entre o que a usa: escolha **Nenhuma função** para parar. Excluir a função faz a política voltar a **Nenhuma função**.
 
@@ -113,7 +113,7 @@ Uma política iniciada à mão é aquela iniciada com **Executar política de pl
 
 ## Testar uma política
 
-**Testar esta política**, nas regras de escalonamento de uma política, aciona o primeiro nível como teste, sem nenhum incidente por trás: cada mensagem diz TEST, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Ative **Percorrer todos os níveis de escalonamento** para acionar cada nível por vez, com no máximo 2 minutos de intervalo, até que alguém confirme. Antes de enviar qualquer coisa, a caixa de diálogo lista quem o teste aciona e como, e quanto custa no OneUptime Cloud.
+**Testar esta política**, nas regras de escalonamento de uma política, aciona o primeiro nível como teste, sem nenhum incidente por trás: cada mensagem diz TEST, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Ative **Percorrer todos os níveis de escalonamento** para acionar cada nível por vez, com no máximo 2 minutos de intervalo, até que alguém confirme. Em **Gravidade**, escolha o que o teste representa: um incidente, um episódio de incidente, um alerta ou um episódio de alerta, em uma das suas gravidades. Ele chega a cada pessoa como diz o **Como me contatar** dela para isso. Antes de enviar qualquer coisa, a caixa de diálogo lista quem o teste aciona e como, e quanto custa no OneUptime Cloud.
 
 **Enviar chamada de teste** fica desativado enquanto o teste não alcançaria ninguém: cada pessoa que ele aciona optou por não receber essa gravidade, não tem nenhuma regra para ela nem nada a que recorrer, ou só tem métodos não verificados ou desativados no projeto. Uma linha abaixo da lista diz o porquê. Quando só um nível seguinte pode ser alcançado, a linha oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
@@ -121,7 +121,7 @@ Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de
 
 ### Fazer um simulado em um monitor
 
-**Fazer um simulado**, no cartão **Quando cair** de um monitor, ensaia uma das suas falhas: um incidente ou alerta que um dos seus critérios abre, ou o incidente que uma regra de incidente de alertas declara a partir desse alerta. Ele testa cada política de plantão que essa falha acionaria, cada uma como **Testar esta política** a testa, e nada público acontece: nenhum incidente ou alerta é criado, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Antes de enviar qualquer coisa, a caixa de diálogo nomeia a falha, cada política e quem essa política aciona agora. Para um incidente declarado, ela nomeia também a regra e quanto tempo o alerta fica aberto antes: o simulado testa as políticas do incidente na hora, sem essa espera.
+**Fazer um simulado**, no cartão **Quando cair** de um monitor, ensaia uma das suas falhas: um incidente ou alerta que um dos seus critérios abre, ou o incidente que uma regra de incidente de alertas declara a partir desse alerta. Ele testa cada política de plantão que essa falha acionaria, cada uma como **Testar esta política** a testa, e nada público acontece: nenhum incidente ou alerta é criado, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Quando uma regra de agrupamento abre um episódio para esse incidente ou alerta, as políticas do episódio também são testadas. Uma que só o episódio aciona segue o que o **Como me contatar** de cada pessoa diz para episódios, e a caixa de diálogo informa isso. Antes de enviar qualquer coisa, a caixa de diálogo nomeia a falha, cada política e quem essa política aciona agora. Para um incidente declarado, ela nomeia também a regra e quanto tempo o alerta fica aberto antes: o simulado testa as políticas do incidente na hora, sem essa espera.
 
 Um simulado aciona o primeiro nível de cada política. Em **Mais campos**, ative **Percorrer todos os níveis de escalonamento** para acionar os níveis de cada política por vez, com no máximo 2 minutos de intervalo, até que alguém confirme: a caixa de diálogo lista então cada nível que cada política alcança e quanto o percurso custa no máximo. Quando ninguém nos primeiros níveis pode ser alcançado, mas um nível seguinte pode, a linha abaixo da lista oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
@@ -152,7 +152,7 @@ flowchart TB
 | **Executando** | A execução está acionando. O OneUptime a avança a cada minuto. Uma etapa que falha por um momento, por exemplo porque não foi possível alcançar o banco de dados, é tentada de novo um minuto depois, depois de 2 e 4 minutos, e então a cada 5 minutos. |
 | **Execução concluída** | Alguém confirmou, o incidente ou alerta foi resolvido, todas as regras e repetições foram usadas, ou a política foi arquivada. |
 | **Execução concluída - ninguém foi notificado** | A execução passou por todas as regras sem acionar ninguém: em geral um agendamento sem ninguém de plantão, ou um nível sem destinatários. |
-| **Erro** | A execução falhou: uma etapa falhou de um jeito que uma nova tentativa não consegue corrigir, como uma regra de escalonamento excluída, ou falhou 10 tentativas seguidas, ao longo de cerca de 37 minutos. **Ver mensagem de status** diz por quê. |
+| **Erro** | A execução falhou: uma etapa falhou 10 tentativas seguidas, ao longo de cerca de 37 minutos, seja qual for o motivo. **Ver mensagem de status** diz por quê. Uma regra de escalonamento excluída não encerra a execução: a regra seguinte aciona. |
 
 Você encontra registros de execução em três lugares:
 
@@ -167,6 +167,8 @@ Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a c
 Arquivar tira uma política de serviço e mantém tudo: abra as **Configurações** da política e clique em **Arquivar** no cartão de arquivamento dela, ou selecione políticas na lista e escolha **Arquivar**.
 
 - Uma política arquivada não aciona ninguém. Os incidentes e alertas que a usam a pulam, e uma execução que ainda esteja escalonando para no próximo passo.
+- Ninguém fica de plantão por ela. As pessoas que ela acionava não recebem mensagens sobre seus turnos por ela, **Plantão → Prontidão** deixa de fora quem nenhuma outra política aciona, e o [tempo de plantão](/docs/on-call/readiness#tempo-de-plantão-do-usuário) delas por ela termina. Tudo isso recomeça assim que ela é desarquivada.
+- Regras, modelos, orçamentos e critérios de monitor que a têm a mantêm. Ela não pode ser adicionada a outros até ser desarquivada.
 - Ela sai da lista **Políticas de plantão** e vai para **Plantão → Avançado → Políticas arquivadas**, onde **Desarquivar** a coloca de volta em serviço. Ela mantém o nome: quem cria uma nova política com esse nome é orientado a desarquivar esta em vez disso.
 
 **Excluir política**, em **Avançado**, exclui a política junto com suas regras de escalonamento e substituições de usuário. A exclusão pela lista pede confirmação antes e sugere arquivar no lugar.

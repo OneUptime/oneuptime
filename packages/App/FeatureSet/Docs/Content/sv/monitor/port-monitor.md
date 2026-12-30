@@ -27,6 +27,8 @@ sequenceDiagram
 
 Sonden öppnar bara TCP-anslutningar: en tjänst som bara lyssnar på UDP, som en SNMP-agent, kan inte kontrolleras med en portmonitor.
 
+En katalogserver som har hängt sig tar fortfarande emot anslutningar. För Active Directory, OpenLDAP och andra kataloger kan monitorn också [kräva ett LDAP-svar](#katalogservrar).
+
 När en kontroll misslyckas spårar sonden också vägen till värden och slår upp dess namn, och bifogar det den hittade till resultatet som **Nätverksväg vid felet**, så att du ser var vägen bröts. En sond som har förlorat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din tjänst som offline.
 
 ## Innan du börjar
@@ -68,6 +70,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 | --- | --- | --- |
 | **Värdnamn eller IP-adress** | Ingen | Värden, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Ange bara värden, utan `http://`. |
 | **Port** | Ingen | TCP-porten som det ansluts till, från `1` till `65535`. |
+| **Kräv ett LDAP-svar** | Av | Om [katalogen bakom porten](#katalogservrar) måste svara. Visas för portarna `389`, `636`, `3268` och `3269`. |
 | **Begärandetimeout (sekunder)** (under **Fler fält**) | `60` | Hur lång tid ett försök får ta, DNS-uppslaget och TCP-anslutningen tillsammans. Maxvärdet är 60 sekunder. |
 | **Återförsök vid misslyckande** (under **Fler fält**) | Sondens standard, oftast `3` | Hur många gånger ett misslyckat försök görs om. Maxvärdet är 3. |
 
@@ -80,14 +83,30 @@ Vanliga portar:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP över TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Många värdleverantörer blockerar utgående SMTP. På en sond som inte kan skicka ping, vilket är hur en sond märker att den körs hos en sådan leverantör, räknas en kontroll av port `25` som når tidsgränsen som online. För att pålitligt kontrollera port `25` på en e-postserver kör du monitorn på en [anpassad sond](/docs/probe/custom-probe) som får ansluta till den.
+> Många värdleverantörer blockerar utgående SMTP, och bakom en sådan spärr ser alla e-postservrar ut att ligga nere. När en kontroll av port `25` på en offentlig adress når tidsgränsen på en sond som inte kan skicka ping provar sonden därför e-postservrarna hos Google, Microsoft och Apple. Kontrollen räknas som online bara om ingen av dem heller svarar och sonden inte har nått någon offentlig e-postserver sedan den startade. För att pålitligt kontrollera port `25` på en e-postserver kör du monitorn på en [anpassad sond](/docs/probe/custom-probe) som får ansluta till den.
+
+## Katalogservrar
+
+En katalogserver som har hängt sig tar fortfarande emot anslutningar, så dess port ser online ut medan ingen kan logga in. Med **Kräv ett LDAP-svar** påslaget är porten online först när katalogen bakom den har svarat. Kryssrutan visas under porten för `389` och `636`, och för `3268` och `3269`, portarna för den globala katalogen i ett Active Directory.
+
+När porten har tagit emot anslutningen frågar sonden efter katalogens rotpost, vilket inte kräver någon inloggning. Ett avslag räknas också som ett svar, till exempel från en katalog som inte visar något före en inloggning. Kontrollen misslyckas när:
+
+- Inget svar kommer inom **Begärandetimeout (sekunder)**, som omfattar DNS-uppslaget, anslutningen och svaret tillsammans. Då är **Är begärandetimeout** också sant.
+- Servern stänger anslutningen utan att svara, eller skickar något som inte är LDAP.
+- Katalogen svarar att den är för upptagen eller inte tillgänglig.
+
+På portarna `636` och `3269` frågar sonden över TLS 1.2 eller senare, och på alla andra portar utan TLS. Den kontrollerar inte certifikatet: det gör en [SSL-certifikatmonitor](/docs/monitor/ssl-certificate-monitor). [Anslutningstiderna](#anslutningstider) omfattar inte svaret.
+
+På en anpassad sond som är för gammal för att fråga misslyckas kontrollen och säger det: [uppdatera den](/docs/probe/custom-probe#uppdatera-en-sond).
 
 ## Anslutningstider
 
@@ -108,7 +127,7 @@ Kriterier avgör när porten räknas som online, försämrad eller offline, och 
 
 | Filter | Villkor | Vad det kontrollerar |
 | --- | --- | --- |
-| **Är online** | **Sant**, **Falskt** | Om porten tog emot en anslutning. |
+| **Är online** | **Sant**, **Falskt** | Om porten tog emot en anslutning, och katalogen bakom den svarade om monitorn [kräver det](#katalogservrar). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Hela anslutningstiden, inklusive DNS-uppslaget för ett värdnamn. |
 | **DNS-uppslagstid för port (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | DNS-uppslaget före det första TCP-försöket. Det har inget värde när målet är en IP-adress. |
 | **TCP-anslutningstid för port (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Från det första TCP-försöket tills anslutningen tas emot, inklusive växling mellan IPv6 och IPv4. |

@@ -7,7 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -20,7 +19,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who owns an SLO decides who hears about it, so adding or removing an owning
@@ -81,10 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Signal,
   tableDescription: "Add teams as owners to your Service Level Objectives.",
 })
-@Entity({
-  name: "ServiceLevelObjectiveOwnerTeam",
-})
-@Index(["serviceLevelObjectiveId", "teamId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["serviceLevelObjectiveId", "teamId", "projectId"],
   "This team is already an owner of this service level objective.",
@@ -114,18 +108,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "project-id-5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -144,7 +126,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -152,11 +133,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,18 +161,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
       "Team that is the owner. All users in this team will receive notifications. ",
     example: "team-id-7a9d1e2f-b3c4-5d6e-9f0a-1b2c3d4e5f6a",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -215,7 +179,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -223,11 +186,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     title: "Team ID",
     description: "ID of the team that owns the service level objective",
     example: "7a9d1e2f-b3c4-5d6e-9f0a-1b2c3d4e5f6a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -256,18 +214,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
       "Relation to Service Level Objective Resource in which this object belongs",
     example: "slo-id-3c5e7f9a-d1b2-4e6a-8f9c-0d1e2f3a4b5c",
   })
-  @ManyToOne(
-    () => {
-      return ServiceLevelObjective;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceLevelObjectiveId" })
   public serviceLevelObjective?: ServiceLevelObjective = undefined;
 
   @ColumnAccessControl({
@@ -293,11 +239,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     title: "Service Level Objective ID",
     description: "ID of the service level objective the team owns",
     example: "3c5e7f9a-d1b2-4e6a-8f9c-0d1e2f3a4b5c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceLevelObjectiveId?: ObjectID = undefined;
 
@@ -326,17 +267,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "user-id-9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -362,11 +292,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -385,7 +310,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -394,11 +318,6 @@ export default class ServiceLevelObjectiveOwnerTeam extends BaseModel {
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

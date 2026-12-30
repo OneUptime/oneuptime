@@ -14,6 +14,7 @@ import {
   CLICKHOUSE_DISK_FORECAST_HEALTHY_FROM_DAYS,
   CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
   InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
   InstanceCapacityTrendPoint,
   POSTGRES_CONNECTIONS_SCOPE,
   POSTGRES_DISK_SCOPE,
@@ -481,7 +482,8 @@ export interface InstanceCapacityResult {
   state: InstanceCapacityState;
   /*
    * Unknown only: nothing is left to measure (a server with no global
-   * probe at all), so an open notification resolves instead of being held.
+   * probe at all, or without a Valkey), so an open notification resolves
+   * instead of being held.
    */
   isNotApplicable?: boolean | undefined;
   // What the words describe; none when the check could not read anything.
@@ -585,7 +587,7 @@ export const INSTANCE_CAPACITY_STATES: Readonly<
 };
 
 // The Valkeys by the names the doctor gives them.
-export const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
+const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
   Record<InstanceCapacityValkey, string>
 > = {
   [InstanceCapacityValkey.Valkey]: translationKey("Valkey"),
@@ -596,6 +598,7 @@ export const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
 export const INSTANCE_CAPACITY_MEASURES: {
   valkeyUsage: string;
   valkeyNoLimit: string;
+  valkeyNotUsed: string;
   queueWaited: string;
   queueNoneWaiting: string;
   postgresUsage: string;
@@ -617,6 +620,7 @@ export const INSTANCE_CAPACITY_MEASURES: {
   valkeyNoLimit: translationKey(
     "{{instance}} has no memory limit: it uses {{used}}, and can grow until the server it runs on runs out of memory.",
   ),
+  valkeyNotUsed: translationKey("This OneUptime runs without Valkey."),
   queueWaited: translationKey(
     "The oldest job in the {{queue}} queue has waited {{waited}}.",
   ),
@@ -687,13 +691,13 @@ export const INSTANCE_CAPACITY_LIMITS: {
    * Master Admin Alert there too (ServerAlerts).
    */
   valkeyCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   queueCritical: translationKey(
     "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   ),
   postgresConnectionsCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   // Behind PgBouncer (#12913): how long a client waits in its pool.
   pgbouncerNearLimit: translationKey(
@@ -706,7 +710,7 @@ export const INSTANCE_CAPACITY_LIMITS: {
     "Critical from {{critical}}: master admins are emailed again.",
   ),
   clickhouseDiskCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   // When it fills counts too (#12799): the email goes out days ahead.
   clickhouseDiskForecast: translationKey(
@@ -725,7 +729,8 @@ export const INSTANCE_CAPACITY_FORECASTS: {
   lessThanADay: string;
   full: string;
   diskFull: string;
-  diskSettles: string;
+  telemetrySettles: string;
+  telemetryNotGrowing: string;
   notGrowing: string;
   notEnoughHistory: string;
 } = {
@@ -738,10 +743,15 @@ export const INSTANCE_CAPACITY_FORECASTS: {
   lessThanADay: translationKey("less than a day"),
   full: translationKey("It is at its limit."),
   diskFull: translationKey("It is full."),
-  // A disk whose retention deletes as much as comes in, or will before it fills.
-  diskSettles: translationKey(
-    "At its retention, it settles at about {{settles}} of {{total}}.",
+  /*
+   * A ClickHouse disk on which retention deletes as much telemetry as comes
+   * in, or will before it fills. PostgreSQL, images and backups are on the
+   * same disk on Docker Compose, and no partition tells of them (#13066).
+   */
+  telemetrySettles: translationKey(
+    "Telemetry stops growing at its retention. The disk then holds about {{settles}} of {{total}}, if nothing else on it grows.",
   ),
+  telemetryNotGrowing: translationKey("Telemetry on this disk is not growing."),
   notGrowing: translationKey("It is not growing."),
   notEnoughHistory: translationKey(
     "There is not enough history yet to say when it reaches its limit.",
@@ -2283,9 +2293,9 @@ export default class InstanceCapacityUtil {
 
   /*
    * A forecast as a sentence: a ClickHouse disk's in its own words - it
-   * fills at so many bytes a day, or settles where its retention holds it
-   * - and any other limit's at its growth of the last two weeks. Null for
-   * no forecast.
+   * fills at so many bytes a day, or its telemetry stops growing where its
+   * retention holds it - and any other limit's at its growth of the last
+   * two weeks. Null for no forecast.
    */
   public static getForecastSentence(data: {
     forecast: InstanceCapacityForecast | null | undefined;
@@ -2310,15 +2320,20 @@ export default class InstanceCapacityUtil {
             : INSTANCE_CAPACITY_FORECASTS.full,
         );
       case "not-growing":
+        if (forecast.basis !== InstanceCapacityForecastBasis.Partitions) {
+          return translator.translateTemplate(
+            INSTANCE_CAPACITY_FORECASTS.notGrowing,
+          );
+        }
+
         if (
-          isDisk &&
           typeof forecast.settlesAt === "number" &&
           typeof data.totalBytes === "number" &&
           forecast.settlesAt > 0 &&
           forecast.settlesAt < data.totalBytes
         ) {
           return translator.translateTemplate(
-            INSTANCE_CAPACITY_FORECASTS.diskSettles,
+            INSTANCE_CAPACITY_FORECASTS.telemetrySettles,
             {
               settles: InstanceCapacityUtil.formatBytes(
                 forecast.settlesAt,
@@ -2333,7 +2348,7 @@ export default class InstanceCapacityUtil {
         }
 
         return translator.translateTemplate(
-          INSTANCE_CAPACITY_FORECASTS.notGrowing,
+          INSTANCE_CAPACITY_FORECASTS.telemetryNotGrowing,
         );
       case "not-enough-history":
         return translator.translateTemplate(
@@ -2705,6 +2720,15 @@ export default class InstanceCapacityUtil {
       // Connected global probes, none of them with a monitor to check.
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.probeNoMonitors,
+      );
+    }
+
+    if (
+      result.check === InstanceCapacityCheck.ValkeyMemory &&
+      result.isNotApplicable
+    ) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.valkeyNotUsed,
       );
     }
 

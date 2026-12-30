@@ -276,6 +276,14 @@ const CALLS: PluralTemplate = {
 
 export const CALL_RATE_PER_MINUTE: string = translationKey("{{rate}}/min");
 
+/*
+ * What a connection says that stays on a map for the whole range, while the
+ * minutes its figures would cover had no calls.
+ */
+export const NO_CALLS_LATELY: string = translationKey(
+  "No calls counted in the latest 15 minutes",
+);
+
 // A per-minute figure as `language` writes it; English shortens thousands.
 function writePerMinute(perMinute: number, language: string): string {
   if (isEnglishDateLanguage(language)) {

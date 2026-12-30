@@ -879,7 +879,7 @@ describe("the Admin Dashboard's menu", () => {
     });
 
     // Every page of it, each an entry: the menu is its only way in.
-    expect(entries).toHaveLength(19);
+    expect(entries).toHaveLength(20);
     expect(
       entries.map((entry: { page: string; entry: string }) => {
         return { ...entry, titled: titles.get(entry.page) };

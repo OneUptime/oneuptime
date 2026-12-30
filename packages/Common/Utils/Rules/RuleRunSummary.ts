@@ -173,6 +173,8 @@ export default class RuleRunSummary {
     ruleType: RuleRunType;
     result: RuleRunResult;
     nouns?: RuleRunResourceNouns | undefined;
+    // Whether a run that stopped can go on from there, with the dialog's Continue.
+    canContinue?: boolean | undefined;
   }): string {
     const meta: RuleRunTypeMetadata = RuleRunTypeUtil.getMetadata(
       data.ruleType,
@@ -300,8 +302,12 @@ export default class RuleRunSummary {
         `The run stopped after evaluating ${resources(
           result.resourcesEvaluated,
           meta,
-        )} so that it stays bounded. Run the rule again to continue - ${meta.resourcePlural} it already updated are skipped.`,
+        )} so that it stays bounded.`,
       );
+
+      if (data.canContinue) {
+        lines.push("Select Continue to go on with the rest.");
+      }
     }
 
     return lines.join(" ");

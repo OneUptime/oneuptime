@@ -191,12 +191,16 @@ export const WEBSITE_DOWN_COPY: {
   whoNobodyPicked: string;
   whoSave: string;
   whoExistingHelp: string;
+  whoExistingHelpEmailOff: string;
   whoExistingHelpNotOwner: string;
   policyMadeElsewhere: string;
   policyDeleted: string;
   policyArchived: string;
   whoOwnerOnlyHelp: string;
+  whoOwnerOnlyHelpEmailOff: string;
   whoOwnerOnlyHelpNotOwner: string;
+  turnOnMonitorStatusEmail: string;
+  openNotificationSettings: string;
   noEmail: string;
   noEmailForAdmin: string;
   noEmailWithoutApp: string;
@@ -331,6 +335,9 @@ export const WEBSITE_DOWN_COPY: {
   whoExistingHelp: translationKey(
     "This project already pages people through its on-call policies and on-call rules, so they decide who is paged when this monitor opens an incident. You own this monitor, so you are also emailed when it goes down.",
   ),
+  whoExistingHelpEmailOff: translationKey(
+    "This project already pages people through its on-call policies and on-call rules, so they decide who is paged when this monitor opens an incident. You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down.",
+  ),
   /*
    * The same for someone who does not own the monitor: one the setup could
    * not make them the owner of says nothing of an email (#7409).
@@ -374,9 +381,14 @@ export const WEBSITE_DOWN_COPY: {
   whoOwnerOnlyHelp: translationKey(
     "You own this monitor, so you are emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
   ),
+  whoOwnerOnlyHelpEmailOff: translationKey(
+    "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
+  ),
   whoOwnerOnlyHelpNotOwner: translationKey(
     "You do not own this monitor, so you are not emailed when it goes down: add yourself on its Owners page. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
   ),
+  turnOnMonitorStatusEmail: translationKey("Turn on Monitor status changed"),
+  openNotificationSettings: translationKey("Open Notification Settings"),
   noEmail: translationKey(
     "This server cannot send email yet, so nobody is emailed. A page can still reach you by SMS, a phone call or the mobile app once you add one to your notification methods. Ask your server's admin to set up email.",
   ),
@@ -1137,17 +1149,21 @@ export const describeFirstCheck: (data: {
 
 /*
  * What the step says when it makes no policy, read from whether the person
- * owns the monitor (#7409): "You own this monitor, so you are emailed" only
- * when they do. Null while that is still being read. A project whose
+ * owns the monitor (#7409) and whether their "Monitor status changed" email
+ * switch is on (#20954): "You own this monitor, so you are emailed" only
+ * when both hold. Null while that is still being read. A project whose
  * policies decide says so either way; someone who may not set paging up is
- * told the email is theirs, or how to make it theirs.
+ * told the email is theirs, that Monitor status changed is off, or how to
+ * own the monitor.
  */
 export const getWhoIsToldHelp: (data: {
   mode: WhoIsToldMode;
   isMonitorOwner: boolean | null;
+  isMonitorStatusEmailOn?: boolean | null | undefined;
 }) => string | null = (data: {
   mode: WhoIsToldMode;
   isMonitorOwner: boolean | null;
+  isMonitorStatusEmailOn?: boolean | null | undefined;
 }): string | null => {
   if (data.mode === WhoIsToldMode.CreatePolicy) {
     return null;
@@ -1159,30 +1175,44 @@ export const getWhoIsToldHelp: (data: {
       : null;
   }
 
-  if (data.mode === WhoIsToldMode.ExistingPolicy) {
-    return data.isMonitorOwner
-      ? WEBSITE_DOWN_COPY.whoExistingHelp
-      : WEBSITE_DOWN_COPY.whoExistingHelpNotOwner;
+  if (!data.isMonitorOwner) {
+    return data.mode === WhoIsToldMode.ExistingPolicy
+      ? WEBSITE_DOWN_COPY.whoExistingHelpNotOwner
+      : WEBSITE_DOWN_COPY.whoOwnerOnlyHelpNotOwner;
   }
 
-  return data.isMonitorOwner
-    ? WEBSITE_DOWN_COPY.whoOwnerOnlyHelp
-    : WEBSITE_DOWN_COPY.whoOwnerOnlyHelpNotOwner;
+  if (data.isMonitorStatusEmailOn === null) {
+    return data.mode === WhoIsToldMode.ExistingPolicy
+      ? WEBSITE_DOWN_COPY.whoExistingHelpNotOwner
+      : null;
+  }
+
+  if (data.isMonitorStatusEmailOn === true) {
+    return data.mode === WhoIsToldMode.ExistingPolicy
+      ? WEBSITE_DOWN_COPY.whoExistingHelp
+      : WEBSITE_DOWN_COPY.whoOwnerOnlyHelp;
+  }
+
+  return data.mode === WhoIsToldMode.ExistingPolicy
+    ? WEBSITE_DOWN_COPY.whoExistingHelpEmailOff
+    : WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff;
 };
 
 /*
  * The step's line once it is done and no policy of this run pages anyone:
- * the project's policies, or the monitor's owner - or, for someone who
- * owns nothing here, what the server does anyway (the summary's words).
+ * the project's policies, or the monitor's owner when Monitor status changed
+ * email is on - or that the switch is off, or what the server does anyway.
  */
 export const getWhoIsToldDoneLine: (data: {
   translator: Translator;
   mode: WhoIsToldMode;
   isMonitorOwner: boolean | null;
+  isMonitorStatusEmailOn?: boolean | null | undefined;
 }) => string = (data: {
   translator: Translator;
   mode: WhoIsToldMode;
   isMonitorOwner: boolean | null;
+  isMonitorStatusEmailOn?: boolean | null | undefined;
 }): string => {
   if (data.mode === WhoIsToldMode.ExistingPolicy) {
     return (
@@ -1192,13 +1222,21 @@ export const getWhoIsToldDoneLine: (data: {
     );
   }
 
-  return data.isMonitorOwner === true
-    ? data.translator.translateText(
-        "You are emailed as the monitor's owner.",
-      ) || ""
-    : data.translator.translateText(
-        "Project Owners are emailed about incidents nobody owns.",
-      ) || "";
+  if (data.isMonitorOwner === true) {
+    return data.isMonitorStatusEmailOn === true
+      ? data.translator.translateText(
+          "You are emailed as the monitor's owner.",
+        ) || ""
+      : data.translator.translateText(
+          "Monitor status changed is off in your notification settings, so you are not emailed.",
+        ) || "";
+  }
+
+  return (
+    data.translator.translateText(
+      "Project Owners are emailed about incidents nobody owns.",
+    ) || ""
+  );
 };
 
 /*
@@ -1313,6 +1351,8 @@ export interface WebsiteDownSummaryFacts {
   // Who the policy pages first: people's and teams' names.
   policyResponders: Array<string>;
   isMonitorOwner: boolean;
+  // Whether "Monitor status changed" email is enabled for this owner (#20954).
+  isMonitorStatusEmailOn?: boolean | undefined;
   /*
    * Who the monitor tells, in When this goes down's words, for a project
    * whose own policies and rules decide who is paged (#7055): its owners
@@ -1424,13 +1464,17 @@ export const getWebsiteDownSummaryRows: (
 
   if (facts.isMonitorOwner) {
     told.push(
-      facts.canSendEmail
+      !facts.canSendEmail
         ? translator.translateText(
-            "You own this monitor, so you are emailed when its status changes.",
-          ) || ""
-        : translator.translateText(
             "You own this monitor, but this server cannot send email yet, so nobody is emailed.",
-          ) || "",
+          ) || ""
+        : facts.isMonitorStatusEmailOn === true
+          ? translator.translateText(
+              "You own this monitor, so you are emailed when its status changes.",
+            ) || ""
+          : translator.translateText(
+              "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+            ) || "",
     );
   }
 

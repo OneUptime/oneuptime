@@ -162,6 +162,7 @@ Varje element i `monitor_steps` är en sak att kontrollera:
 | `monitor_destination` | string | Webbplats, API, Ping, IP, Port, SSL-certifikat, NTP | URL:en, värdnamnet eller IP-adressen som ska kontrolleras. Kräver `monitor_destination_type`. |
 | `monitor_destination_type` | string | samma | `URL`, `Hostname` eller `IP`, efter vad monitortypen tar: en URL för webbplats-, API- och SSL-certifikatmonitorer; ett värdnamn eller en IP-adress för Ping-, IP-, Port- och NTP-monitorer. |
 | `port` | number | Port, NTP | TCP-porten som ska kontrolleras, till exempel `443`. För NTP den UDP-port som tidsservern svarar på: `123` när den inte är angiven. |
+| `require_ldap_answer` | bool | Port | Kräv ett [LDAP-svar](/docs/monitor/port-monitor#katalogservrar) när porten har tagit emot anslutningen. |
 | `request_type` | string | Webbplats, API | HTTP-metoden: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` eller `PATCH`. Servern använder `GET` när den inte är angiven. |
 | `request_headers` | map(string) | Webbplats, API | Headrar som ska skickas: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Begärans body, som text. |

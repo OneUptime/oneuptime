@@ -45,7 +45,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n        - batch\\n"
+          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n      exporters:\\n"
 
   - it: stays off for a release upgraded with --reuse-values from values that predate it
     set:
@@ -74,7 +74,7 @@ tests:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  filter/ebpf-unlinked-client:\\n    error_mode: ignore\\n    traces:\\n      span:\\n        - 'resource\\.attributes\\[\"telemetry\\.distro\\.name\"\\] == \"opentelemetry-ebpf-instrumentation\" and kind == SPAN_KIND_CLIENT and parent_span_id == SpanID\\(0x0000000000000000\\) and attributes\\[\"db\\.system\\.name\"\\] == nil and attributes\\[\"db\\.system\"\\] == nil and attributes\\[\"messaging\\.system\"\\] == nil and attributes\\[\"gen_ai\\.operation\\.name\"\\] == nil and attributes\\[\"gen_ai\\.system\"\\] == nil and attributes\\[\"mcp\\.method\\.name\"\\] == nil'\\n(?:\\n|  [#a-z])"
 
-  - it: runs it right after the database filter, before batch
+  - it: runs it right after the database filter, before export
     set:
       ebpf.dropUnlinkedClientCalls: true
     asserts:
@@ -83,7 +83,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n        - batch\\n"
+          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n      exporters:\\n"
 
   - it: runs it before the user's span filters and the sampler, so neither works on spans about to be dropped
     set:
@@ -97,7 +97,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n(?: *#[^\\n]*\\n)*        - filter/telemetry\\n(?: *#[^\\n]*\\n)*        - probabilistic_sampler\\n        - batch\\n"
+          pattern: "\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-db\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n(?: *#[^\\n]*\\n)*        - filter/telemetry\\n(?: *#[^\\n]*\\n)*        - probabilistic_sampler\\n      exporters:\\n"
 
   - it: leaves the database filter exactly as it is
     set:
@@ -146,7 +146,7 @@ tests:
       - template: templates/configmap-deployment.yaml
         matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n        - batch\\n"
+          pattern: "\\n    traces:\\n      receivers:\\n        - otlp\\n      processors:\\n        - memory_limiter\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *#[^\\n]*\\n)*        - filter/ebpf-unlinked-client\\n      exporters:\\n"
 
   - it: never touches messaging spans — PRODUCER and CONSUMER are not CLIENT, and a CLIENT one names its messaging.system
     set:

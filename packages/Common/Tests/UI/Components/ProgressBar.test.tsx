@@ -118,8 +118,18 @@ describe("formatProgressPercent", () => {
     expect(formatProgressPercent(33, "en")).toBe("33%");
   });
 
+  test("writes the places asked for, with the language's own mark before them", () => {
+    expect(formatProgressPercent(91.24, "en", 1)).toBe("91.2%");
+    expect(formatProgressPercent(85, "en", 1)).toBe("85.0%");
+    expect(formatProgressPercent(91.24, "de", 1)).toBe("91,2\u00a0%");
+    expect(formatProgressPercent(91.24, "fa", 1)).toBe(
+      "\u06f9\u06f1\u066b\u06f2\u066a",
+    );
+  });
+
   test("falls back to the number and a sign for a language Intl does not know", () => {
     expect(formatProgressPercent(15, "not a language")).toBe("15%");
+    expect(formatProgressPercent(91.24, "not a language", 1)).toBe("91.2%");
   });
 });
 

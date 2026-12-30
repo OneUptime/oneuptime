@@ -104,6 +104,8 @@ Todos los demás tipos, excepto Manual, se crean desde el paso **Criterios**.
 
 Una plantilla de monitor, y los enlaces que crean un monitor en otras partes de OneUptime (en un gráfico de métricas, un dispositivo de red o una regla de detección), abren **Crear monitor** con el tipo elegido y el resto rellenado. Haga clic en **Cambiar** para elegir otro tipo. El formulario de una plantilla usa el mismo selector de tipo: consulte [Plantillas de monitor](/docs/monitor/monitor-templates).
 
+Para crear otro monitor como uno que ya tiene, haga clic en **Duplicar** en el menú de su fila en **Monitores**, o en **Duplicar Monitor** en su página **Ajustes**. La copia tiene los ajustes, las dependencias y las sondas del original, cada una activada o desactivada como allí. Empieza con la supervisión desactivada, para no alertar dos veces por el mismo problema. Los propietarios y el vínculo con una plantilla se quedan en el original, igual que su acceso a los [secretos de monitor](/docs/monitor/monitor-secrets): elija también la copia en cada secreto que usen sus comprobaciones.
+
 Cada tipo de monitor tiene su propia página con sus ajustes, sus criterios predeterminados y ejemplos. Buenos lugares para seguir:
 
 :::cards

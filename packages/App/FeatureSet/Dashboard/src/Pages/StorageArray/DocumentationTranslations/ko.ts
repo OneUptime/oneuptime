@@ -86,8 +86,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **모든 작업은 시리즈에 `scrape_endpoint: <endpoint>` 레이블을 붙입니다**. 그래서 OneUptime은 배치가 어떤 객체의 전체 목록인지 압니다. 삭제된 객체가 인벤토리에서 빠지는 방식입니다. 레이블은 기본 제공된 그대로 두세요.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **볼륨별·호스트별 지연 시간은 세 가지 차원을 유지합니다**(`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`). `metric_relabel_configs` 규칙이 QoS, 큐, SAN, 서비스 시간 분석을 버리는데, 이 분석은 큰 어레이의 시리즈 수를 몇 배로 늘리기 때문입니다. 어레이 전체의 분석은 유지됩니다.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **`send_batch_max_size`는 쓰지 않습니다.** OneUptime은 한 번의 전체 스크레이프로 인벤토리를 다시 만들므로, `batch` 프로세서는 스크레이프를 나누지 않습니다.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **배치 크기 상한 없음 (`max_size: 0`).** OneUptime은 한 번의 전체 스크레이프로 인벤토리를 다시 만들므로, 익스포터의 `sending_queue.batch`는 스크레이프를 나누지 않습니다.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "에이전트가 실행하는 전체 `otel-collector-config.yaml`입니다. `${env:...}` 값은 `.env` 파일이 제공합니다:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

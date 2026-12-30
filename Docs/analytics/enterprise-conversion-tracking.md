@@ -38,7 +38,7 @@ conversation, so `/enterprise/self-hosted` books through the same Cal embed as
 `meeting_booked` is a **browser** event. It means: Cal's embed reported a
 successful booking on a OneUptime marketing page, and the page fired the event.
 It is emitted through `window.oneUptimeTrackMeetingBooked`, defined in
-`packages/Home/Views/head-basic.ejs`.
+`rust/crates/ou-home/templates/head-basic.html.j2`.
 
 Read it for what it is. The browser can be blocked, can double-fire, and can be
 forged, and a booking made through a Cal link that is not one of the
@@ -72,7 +72,7 @@ Cal fires the booking under more than one action name — the older
 `bookingSuccessful` and the newer `bookingSuccessfulV2` — and `embed.js` is
 loaded unpinned from `app.cal.com`, so which one arrives is Cal's decision on
 any given day. Every booking page therefore subscribes through
-`window.oneUptimeOnCalBookingSuccess` (`packages/Home/Views/head-basic.ejs`), which takes
+`window.oneUptimeOnCalBookingSuccess` (`rust/crates/ou-home/templates/head-basic.html.j2`), which takes
 both names and latches on the first to arrive, so one booking stays one
 `meeting_booked`.
 
@@ -91,7 +91,7 @@ a refusal, a field to fix or a network failure is not one; one sent inquiry
 is one event. The inquiry itself reaches the partner inbox by email, and that
 inbox is the source of truth for how many there were.
 
-The form's script (`packages/Home/Views/resellers.ejs`) sends it to PostHog,
+The form's script (`rust/crates/ou-home/templates/resellers.html.j2`) sends it to PostHog,
 and to the `dataLayer`, where the GTM container's key event trigger
 (`gtm-key-events.json`) forwards it to GA4: import the container again after
 a change to that trigger, or GTM drops the event while PostHog still counts

@@ -457,9 +457,9 @@ const ALL_STEP_TYPES: RunbookStepType[] = [
 ];
 
 /*
- * JavaScript runs inside an isolated-vm sandbox on the step's Runner.
- * No fs / network / process access — pure compute only. Use console.log()
- * and `return value` to surface results on the execution.
+ * JavaScript runs inside the Runner's own JavaScript sandbox (ou-sandbox),
+ * with no file or process access, and HTTP to public addresses only. Use
+ * console.log() and `return value` to surface results on the execution.
  */
 const JAVASCRIPT_EXAMPLES: Array<ScriptExample> = [
   {
@@ -1895,9 +1895,8 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
           help: (
             <TranslatedSentence
-              template="Runs in an {{sandbox}} sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps."
+              template="Runs in the Runner's own JavaScript sandbox, with no file or process access. It can call public APIs with {{axios}}. Use {{returnValue}} to hand a result to the next steps."
               slots={{
-                sandbox: <code>isolated-vm</code>,
                 axios: <code>axios</code>,
                 returnValue: <code>return value</code>,
               }}

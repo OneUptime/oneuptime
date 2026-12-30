@@ -94,7 +94,7 @@ Om du vill att lyckade förfrågningar ska visas som OK, lägger du till en spå
 ## Så utvärderas den
 
 - **Varje minut.** En spårningsmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
-- **Ett tal per utvärdering.** Monitorn räknar de spans som matchar alla filter och startade inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
+- **Ett tal per utvärdering.** Monitorn räknar de spans som matchar alla filter och startade inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar. Ett span räknas efter när det startade, men kommer in först när det har avslutats: välj ett fönster som är längre än de långsammaste förfrågningarna du vill upptäcka.
 - **Inga spans är ett antal på 0.** En tjänst som slutar skicka spårningar ger 0, och det är vad **Förfrågningar uteblir** letar efter.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsfönstret innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier uppifrån och ned.** Det första kriteriet som matchar avgör, så lägg det allvarligaste överst.
@@ -107,7 +107,7 @@ Med **Gruppera efter attribut** angivet räknar monitorn de matchande spansen pe
 
 En enhet som slutar skicka spans lämnar ingen span i fönstret att bilda en grupp av. Därför räknar en grupperad monitor vars regel kan matcha när det inte finns några spans, till exempel **Färre än** `1`, också som 0 varje grupp som skickade spans veckan före fönstret men inga i det. En grupp som har varit tyst längre än den veckan faller bort, och dess larm löses.
 
-När ingen av grupperna skickar en span har hela appen tystnat, inte en enhet: ingen grupp larmar, och de öppna larmen förblir öppna tills det kommer spans. En ogrupperad monitor, till exempel **App Stopped Reporting**, larmar om det. Högst 100 grupper bedöms i en kontroll, de tysta först.
+När ingen av grupperna skickar en span har hela appen tystnat, inte en enhet: ingen grupp larmar, och de öppna larmen förblir öppna tills det kommer spans. En ogrupperad monitor, till exempel **App Stopped Reporting**, larmar om det. Varje grupp bedöms vid varje kontroll, upp till 10 000 som har skickat spans och 10 000 som har tystnat. Är de fler öppnas eller löses inget för resten vid den kontrollen, och monitorns logg säger hur många de är: begränsa monitorns filter, eller gruppera efter attribut med färre värden.
 
 ## Kriterier
 
@@ -124,7 +124,7 @@ En spårningsmonitors kriterier har en enda **Filtertyp**: **Antal spans**, anta
 | **Onormalt låg** | under det intervallet |
 | **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 
-Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen omfattar bara monitorns tjänster och spannstatusar: dess filter på spannamn och attribut ingår inte. Minuter utan spann räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll spann, och bara med minst 20, 10 eller 5 spann vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första spann löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
+Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen räknar med alla monitorns filter, även dess filter på spannamn och attribut. En monitor med något av dem behöver de lagrade spannen för mer än två veckor: där de sparas kortare tid fortsätter kriteriet att lära sig och löser aldrig ut. Minuter utan spann räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll spann, och bara med minst 20, 10 eller 5 spann vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första spann löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
 
 En spårningsmonitor som skapats i Skapa monitor börjar med regeln för det du valde under **Vad ska den här övervakningen berätta om?**:
 
@@ -133,7 +133,7 @@ En spårningsmonitor som skapats i Skapa monitor börjar med regeln för det du 
 | **För många misslyckade förfrågningar** | **Span-status** **Fel**, **Fler än** `10` under **Senaste 5 minuterna** | Skapar ett larm, som löser sig själv |
 | **Förfrågningar uteblir** | **Exakt** `0` under **Senaste 10 minuterna** | Deklarerar en incident, som löser sig själv |
 
-En spårningsmonitor som skapats via API:et eller Terraform utan kriterier börjar med dessa kriterier:
+En spårningsmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två är en början:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Att registrera ett undantag ändrar inte en spans status. Filtrera på **Fel**, 
 :::
 
 :::details Ett avvikelsekriterium utlöses aldrig
-Det lär sig fortfarande: monitorns tjänster har ännu inte två veckors historik inom **Baslinjefönster**.
+Det lär sig fortfarande: monitorns tjänster har ännu inte två veckors historik inom **Baslinjefönster**, eller så filtrerar monitorn på spannamn eller attribut och dess spann sparas inte i mer än två veckor. På en monitor med **Gruppera efter attribut** matchar avvikelsevillkor aldrig; använd ett tröskelvärde där.
 :::
 
 ## Nästa steg

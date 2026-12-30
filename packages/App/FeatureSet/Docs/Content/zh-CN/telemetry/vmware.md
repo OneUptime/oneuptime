@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime 还会根据接收器发送的数据，写入它用来判断每个 VM 
 
 ### VM 电源状态
 
-接收器不会发送 VM 的电源状态指标。它 **只为已开机的 VM** 发送 `vcenter.vm.cpu.*`，因此 OneUptime 会根据每次收集中到达的内容推断状态：报告了 CPU 指标的 VM 为 **Powered on**；只报告了内存和磁盘使用量的 VM 为 **已关机**（或已挂起：vSphere 在这里不区分两者）。VM 模板没有电源状态。这种推断 **一次读取一整次收集**，所以随附的 `batch` 处理器设置了很大的 `send_batch_size`，并且有意不设置 `send_batch_max_size`：一次收集如果被拆分到两次导出中，就会把清单计数清零并把 VM“关机”。请保持随附的 batch 设置不变。
+接收器不会发送 VM 的电源状态指标。它 **只为已开机的 VM** 发送 `vcenter.vm.cpu.*`，因此 OneUptime 会根据每次收集中到达的内容推断状态：报告了 CPU 指标的 VM 为 **Powered on**；只报告了内存和磁盘使用量的 VM 为 **已关机**（或已挂起：vSphere 在这里不区分两者）。VM 模板没有电源状态。这种推断 **一次读取一整次收集**，所以导出器随附的 `sending_queue.batch` 设置了很大的 `min_size`，并且有意设置了 `max_size: 0`（无上限）：一次收集如果被拆分到两次导出中，就会把清单计数清零并把 VM“关机”。请保持随附的 batch 设置不变。
 
 ## OneUptime 中的 vCenter
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter 显示为已断开
-当 OneUptime 在 15 分钟内没有从 vCenter 收到任何数据时，vCenter 会变为已断开；OneUptime 每 5 分钟检查一次，并且它自身未在接收数据的时间不计入在内。请检查 Collector 是否在运行、其日志是否没有导出错误，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 内完成（参见下面关于大型清单的条目）。收到下一批数据后，vCenter 会重新变为已连接。
+当 OneUptime 在 15 分钟内没有从 vCenter 收到任何数据时，vCenter 会变为已断开；OneUptime 每 5 分钟检查一次，并且它自身未在接收数据的时间不计入在内。请检查 Collector 是否在运行、其日志是否没有导出错误，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 内完成（参见下面关于大型清单的条目）。收到下一批数据后，vCenter 会重新变为已连接。如果[探测器](/docs/telemetry/vmware-agentless)收集某个 vCenter 的间隔超过 5 分钟，则只有在连续缺少两次收集后，它才会变为已断开。
 :::
 
 :::details x509 或 TLS 错误
@@ -547,7 +547,7 @@ Read-Only 角色是在没有 **Propagate to children** 的情况下授予 vCente
 :::
 
 :::details 所有 VM 都显示为已关机
-VM 的电源状态是根据与其内存和磁盘数据点在同一次收集中到达的 `vcenter.vm.cpu.*` 数据点推断的（参见 [VM 电源状态](#vm-电源状态)）。如果你修改了 `batch` 处理器并添加了 `send_batch_max_size`，大型清单就会被拆分到多次导出中，CPU 数据点会落到与其余数据不同的请求里：请恢复随附的 batch 设置。
+VM 的电源状态是根据与其内存和磁盘数据点在同一次收集中到达的 `vcenter.vm.cpu.*` 数据点推断的（参见 [VM 电源状态](#vm-电源状态)）。如果你修改了 `sending_queue.batch` 并设置了非零的 `max_size`，大型清单就会被拆分到多次导出中，CPU 数据点会落到与其余数据不同的请求里：请恢复随附的 batch 设置。
 :::
 
 :::details 主机显示无响应或未报告使用量

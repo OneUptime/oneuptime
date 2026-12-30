@@ -1,11 +1,11 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import WorkflowDuplicatePlan from "../../../Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import DuplicateModel from "Common/UI/Components/DuplicateModel/DuplicateModel";
 import ExportModelCard from "Common/UI/Components/ImportExport/ExportModelCard";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Navigation from "Common/UI/Utils/Navigation";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
@@ -49,39 +49,12 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   return (
     <Fragment>
-      <DuplicateModel
+      <DuplicateModel<Workflow>
+        plan={WorkflowDuplicatePlan}
         modelId={modelId}
-        modelType={Workflow}
-        /*
-         * isEnabled is deliberately not duplicated. The copy is created with
-         * the graph already attached, so its trigger is live from the moment
-         * it is enabled - duplicating an enabled workflow would immediately
-         * start a second copy of the same automation. The duplicate lands
-         * disabled and is turned on once it has been edited, which matches
-         * both a new workflow and an imported one.
-         */
-        fieldsToDuplicate={{
-          description: true,
-          graph: true,
-          labels: true,
-        }}
         navigateToOnSuccess={RouteUtil.populateRouteParams(
           new Route(RouteMap[PageMap.WORKFLOWS]?.toString()),
         )}
-        fieldsToChange={[
-          {
-            field: {
-              name: true,
-            },
-            title: "New Workflow Name",
-            fieldType: FormFieldSchemaType.Text,
-            required: true,
-            placeholder: "New Workflow Name",
-            validation: {
-              minLength: 2,
-            },
-          },
-        ]}
       />
 
       <div className="mt-5">

@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,7 +17,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * THE TEAMS THAT OWN A TEAM: what TeamOwnerUser is for people, for teams.
@@ -73,10 +71,6 @@ const TEAM_OWNER_WRITERS: Array<Permission> = [
   tableDescription:
     "Add teams as owners to your teams. The members of an owning team look after who is in the owned team and what it may do.",
 })
-@Entity({
-  name: "TeamOwnerTeam",
-})
-@Index(["ownedTeamId", "teamId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["ownedTeamId", "teamId", "projectId"],
   "This team is already an owner of this team.",
@@ -94,18 +88,6 @@ export default class TeamOwnerTeam extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -119,11 +101,6 @@ export default class TeamOwnerTeam extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,18 +116,6 @@ export default class TeamOwnerTeam extends BaseModel {
     title: "Owned Team",
     description: "The team the owning team owns",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "ownedTeamId" })
   public ownedTeam?: Team = undefined;
 
   @ColumnAccessControl({
@@ -164,11 +129,6 @@ export default class TeamOwnerTeam extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Owned Team ID",
     description: "ID of the team the owning team owns",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public ownedTeamId?: ObjectID = undefined;
 
@@ -185,18 +145,6 @@ export default class TeamOwnerTeam extends BaseModel {
     description:
       "Team that owns the team. Every member of this team is an owner of it.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -210,11 +158,6 @@ export default class TeamOwnerTeam extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Team ID",
     description: "ID of the team that owns the team",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -231,17 +174,6 @@ export default class TeamOwnerTeam extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -254,11 +186,6 @@ export default class TeamOwnerTeam extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

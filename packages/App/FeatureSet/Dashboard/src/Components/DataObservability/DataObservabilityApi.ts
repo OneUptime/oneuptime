@@ -33,6 +33,8 @@ import {
   DataObservabilityAiAppTable,
   DataObservabilitySourceSuggestion,
   DataObservabilitySpendSummary,
+  DataObservabilityStoragePathsRequest,
+  DataObservabilityStoragePathsResponse,
   DataObservabilityStoragePathStore,
   DataObservabilityTableErrors,
   DataObservabilityStoreSummary,
@@ -468,16 +470,26 @@ export default class DataObservabilityApi {
       : []) as unknown as Array<DataObservabilityStoreSummary>;
   }
 
-  public static async getStoragePaths(): Promise<
-    Array<DataObservabilityStoragePathStore>
-  > {
-    const response: JSONObject = (await post(
+  // A page of the buckets by name, those a search finds: the Storage Paths page.
+  public static async getStoragePaths(
+    request: DataObservabilityStoragePathsRequest,
+  ): Promise<DataObservabilityStoragePathsResponse> {
+    const response: JSONObject = await post(
       DATA_OBSERVABILITY_API_ROUTES.storagePaths,
-    )) as JSONObject;
-
-    return (Array.isArray(response["stores"])
+      request as unknown as JSONObject,
+    );
+    const stores: Array<DataObservabilityStoragePathStore> = (Array.isArray(
+      response["stores"],
+    )
       ? response["stores"]
       : []) as unknown as Array<DataObservabilityStoragePathStore>;
+    const count: unknown = response["count"];
+
+    return {
+      stores,
+      // During an update a server may answer that does not count them yet.
+      count: typeof count === "number" ? count : stores.length,
+    };
   }
 
   public static async saveStoragePaths(

@@ -11,6 +11,11 @@ Die Produktanalyse zählt die Menschen, die eine RUM-Anwendung nutzen, wie ihre 
 - [Benutzerbindung](#benutzerbindung): Wer zurückkam, Kohorte für Kohorte.
 :::
 
+## Bevor Sie beginnen
+
+- Eine RUM-Anwendung mit [Sitzungswiedergabe](/docs/telemetry/session-replay): Ihr Recorder zeichnet die Sitzungen auf, die diese Seiten zählen, und sendet die Ereignisse.
+- **Den Growth-Tarif, auf OneUptime Cloud.** In einem niedrigeren Tarif öffnen sich diese Seiten nicht, und es wird keine Sitzung aufgezeichnet. Die Ereignisse, die Ihre App sendet, werden trotzdem angenommen und stehen hier, sobald das Projekt in diesem Tarif ist. Ein selbst gehosteter Server braucht keinen Tarif.
+
 ## Wie Personen gezählt werden
 
 Das Seitenmenü einer Anwendung hat einen Abschnitt **Produktanalyse**: **Benutzer**, **Sitzungen**, **Ereignisse**, **Trichter**, **Benutzerbindung**, **Benutzerflüsse** und **Analyseeinstellungen**. **Benutzer** und **Sitzungen** zählen die Sitzungen, die die Sitzungswiedergabe aufzeichnet: Sie beginnen also, wenn der Recorder der Anwendung beginnt, und eine Sitzung, die die Wiedergaberichtlinie nicht aufzeichnet, wird nicht gezählt. Auf einer Installation, die von einer Version ohne Produktanalyse aktualisiert wurde, kopiert das Upgrade die Sitzungen hinein, die die Sitzungswiedergabe noch aufbewahrte, sodass sie mit der ältesten noch aufbewahrten Aufzeichnung beginnen. Jede Sitzung zählt für eine Person oder für niemanden:

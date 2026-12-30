@@ -9,7 +9,6 @@ import TableAccessControl from "../../Types/Database/AccessControl/TableAccessCo
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +19,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A TEAM THAT OWNS A WORKSPACE NOTIFICATION RULE. A rule with owning teams is
@@ -91,10 +89,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Teams that own a workspace notification rule: only their members, and Project Admins, can change or delete it.",
 })
-@Entity({
-  name: "WorkspaceNotificationRuleOwningTeam",
-})
-@Index(["workspaceNotificationRuleId", "teamId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["workspaceNotificationRuleId", "teamId", "projectId"],
   "This team already owns this workspace notification rule.",
@@ -128,18 +122,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,7 +145,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -171,11 +152,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -208,18 +184,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     description:
       "Team that owns the rule. Its members, with this team's permissions, change and delete the rule.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -243,7 +207,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -251,11 +214,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     title: "Team ID",
     description: "ID of the team that owns the rule",
     example: "f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -287,18 +245,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     title: "Workspace Notification Rule",
     description: "The workspace notification rule the team owns",
   })
-  @ManyToOne(
-    () => {
-      return WorkspaceNotificationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workspaceNotificationRuleId" })
   public workspaceNotificationRule?: WorkspaceNotificationRule = undefined;
 
   @ColumnAccessControl({
@@ -329,11 +275,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     title: "Workspace Notification Rule ID",
     description: "ID of the workspace notification rule the team owns",
     example: "a7b8c9d0-e1f2-4a3b-4c5d-6e7f8a9b0c1d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public workspaceNotificationRuleId?: ObjectID = undefined;
 
@@ -366,17 +307,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -406,11 +336,6 @@ export default class WorkspaceNotificationRuleOwningTeam extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

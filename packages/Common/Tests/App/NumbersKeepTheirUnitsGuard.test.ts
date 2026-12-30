@@ -2,10 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import {
-  getServerTranslator,
-  SERVER_LOCALES,
-} from "../../Server/Utils/ServerTranslation";
+import { getServerTranslator, SERVER_LOCALES } from "../Helpers/ServerLocales";
 import {
   NoBreakLocaleTree,
   withNoBreakSpacesInLocale,

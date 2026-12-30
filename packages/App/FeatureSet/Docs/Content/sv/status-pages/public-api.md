@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Är sidan<br/>offentlig?"}
     IP -->|"Nej"| E403["403: IP-adress<br/>blockerad"]
-    P -->|"Nej"| S{"Inloggad, eller<br/>upplåst med<br/>lösenordet?"}
+    P -->|"Nej"| S{"Inloggad, lösenord<br/>eller API-nyckel?"}
     P -->|"Ja"| OK["200 med JSON"]
     S -->|"Ja"| OK
     S -->|"Nej"| E401["401: inte<br/>autentiserad"]
 ```
 
-En privat sida svarar bara en webbläsare som har loggat in på den eller låst upp den med dess lösenord: API:et läser samma session som sidan. Använd en offentlig sida för ett skript. Se [Begränsa vem som kan se sidan](/docs/status-pages/index#begränsa-vem-som-kan-se-sidan).
+En privat sida svarar en webbläsare som har loggat in på den eller låst upp den med dess lösenord, eller en server-side request med en projekt-API-nyckel i `ApiKey`-headern. Se [Begränsa vem som kan se sidan](/docs/status-pages/index#begränsa-vem-som-kan-se-sidan).
 
 Ett välformat ID som ingen statussida har går samma väg som en privat sida och får svaret `401`. Om en offentlig sida svarar `401`, kontrollera ID:t.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Innan du börjar
 
@@ -65,12 +76,12 @@ Där en sökväg nedan säger `{statusPageIdOrDomain}` kan du skicka sidans ID e
 Endpoints följer sidans egna inställningar, i kortet **Vad din statussida visar** (se [Välja vad som visas på sidan](/docs/status-pages/index#välja-vad-som-visas-på-sidan)):
 
 - En lista som är avstängd avvisar sin endpoint, till exempel med `Incidents are not enabled on this status page.`
-- Varje lista sträcker sig så långt bakåt som dess inställning **Visa de senaste … dagarna** (14 som standard). Incidentlistan tar dessutom med varje incident som inte är löst än, och listan över schemalagt underhåll varje händelse som ännu inte har börjat eller pågår.
-- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och en episod som `404`.
+- Varje lista sträcker sig så långt bakåt som dess inställning **Visa de senaste … dagarna** (14 som standard). Incidentlistan tar dessutom med varje incident som inte är löst än, episodlistan varje episod som inte är löst än, och listan över schemalagt underhåll varje händelse som ännu inte har börjat eller pågår.
+- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och det gör även en episod som är privat eller dold på statussidor. En episod där ingen av incidenterna finns på sidan får svaret `404`.
 
 **Vilka incidenter en sida returnerar.** Incidentendpointen returnerar incidenterna på sidans monitorer, minus de som är begränsade till andra statussidor, och minus varje incident som inte är begränsad till den här sidan om sidan bara visar incidenter som är begränsade till den (se [En statussida per målgrupp](/docs/status-pages/one-status-page-per-audience)). Vilka sidor en incident är begränsad till ingår aldrig i svaret.
 
-**Hur en sida ordnar sina incidenter.** Översikten och incident- och episodlistorna anger sidans läge i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly` eller `EpisodesOnly`, eller `None` i översikten för en sida som inte visar någotdera. Så länge sidan visar både incidenter och episoder har varje episod i `episodes` och `activeEpisodes` även `incidents`: de av episodens incidenter som sidan visar, nyast först, var och en med sitt `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` och `monitors`. En incident som läses via sitt ID har då `partOfEpisodes`: varje episod den ingår i, med dess `_id` och `title`. När incidenterna grupperas per episod, med **Visa incidenter grupperade per episod** på, ritar sidan en episod som ett enda kort och utelämnar dess incidenter ur incidentkorten, och en episod utan någon av dem utelämnas ur listorna; `incidents` och `activeIncidents` innehåller fortfarande varje incident som sidan visar, så en läsare som bortser från episoder missar ingen. Överallt där en incident eller en episod anger sina `monitors` är det bara sidans egna. När **Visa relaterade incidenter på episoder** är av utelämnas `incidents` (inga enskilda incidenttitlar skickas på episoden); medan **Visa incidenter grupperade per episod** är på bär varje episod i stället `incidentIds` så att läsare fortfarande kan fälla in dessa incidenter i episodkortet.
+**Hur en sida ordnar sina incidenter.** Översikten och incident- och episodlistorna anger sidans läge i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly` eller `EpisodesOnly`, eller `None` i översikten för en sida som inte visar någotdera. Så länge sidan visar både incidenter och episoder och **Visa relaterade incidenter på episoder** är på har varje episod i `episodes` och `activeEpisodes` även `incidents`: de av episodens incidenter som sidan visar, nyast först, var och en med sitt `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` och `monitors`. En incident som läses via sitt ID har då `partOfEpisodes`: varje episod den ingår i, med dess `_id` och `title`. När incidenterna grupperas per episod, med **Visa incidenter grupperade per episod** på, ritar sidan en episod som ett enda kort och utelämnar dess incidenter ur incidentkorten, och en episod utan någon av dem utelämnas ur listorna; `incidents` och `activeIncidents` innehåller fortfarande varje incident som sidan visar, så en läsare som bortser från episoder missar ingen. Överallt där en incident eller en episod anger sina `monitors` är det bara sidans egna. När **Visa relaterade incidenter på episoder** är av utelämnas `incidents` (inga enskilda incidenttitlar skickas på episoden); medan **Visa incidenter grupperade per episod** är på bär varje episod i stället `incidentIds` så att läsare fortfarande kan fälla in dessa incidenter i episodkortet.
 
 ## Läs översikten
 
@@ -407,10 +418,12 @@ Ett fel svarar med en statuskod och JSON-innehåll som säger varför:
 
 | Status | När |
 | ------ | ---- |
-| `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, eller drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar. |
-| `401` | Sidan är privat, och requesten har varken en inloggad session eller lösenordet till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
+| `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar, eller `ApiKey`-headern är ogiltig, utgången eller inaktiverad. |
+| `401` | Sidan är privat, och requesten har varken en inloggad session, lösenord eller `ApiKey`-header till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | Sidans IP-tillåtelselista innehåller inte anroparens adress. |
-| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod som sidan inte visar får också svaret `404`. |
+| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, sidan är arkiverad, eller `ApiKey`-headern tillhör ett annat projekt. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andra sätt att läsa en statussida
 

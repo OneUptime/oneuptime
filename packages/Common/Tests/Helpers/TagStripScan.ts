@@ -46,6 +46,7 @@ export const SKIPPED_FOLDER_NAMES: ReadonlySet<string> = new Set<string>([
   "node_modules",
   "build",
   "dist",
+  "target",
   "coverage",
   "playwright-report",
   "test-results",

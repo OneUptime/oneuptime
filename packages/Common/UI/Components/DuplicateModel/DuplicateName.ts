@@ -13,8 +13,8 @@ import { getCopyName, getCopyNameSearchText } from "../Forms/Utils/UniqueName";
 /*
  * THE NAME A COPY STARTS WITH.
  *
- * Duplicate (DuplicateModel, on the Settings page of a dashboard, a
- * monitor, an on-call schedule and a workflow) asks for the copy's name.
+ * Duplicate (useDuplicateDialog, in the lists and on the Settings pages of
+ * monitors, dashboards, workflows and the like) asks for the copy's name.
  * It used to ask with an empty field, so the copy was named from scratch -
  * or, as often, after its original, which a dashboard's or a workflow's
  * name cannot be (unique in the project, @UniqueColumnBy("projectId")): the
@@ -33,7 +33,7 @@ import { getCopyName, getCopyNameSearchText } from "../Forms/Utils/UniqueName";
  *
  * The server's check still decides. A name taken by a record the user
  * cannot read, or taken between the lookup and the save, is refused in the
- * dialog, where the name can be changed (DuplicateModel keeps it open).
+ * dialog, where the name can be changed (useDuplicateDialog keeps it open).
  * A lookup that fails costs only the numbering: the original's name, read
  * on its own, still gives "<name> 2"; an original whose name cannot be read
  * leaves the field empty, as it always was.
@@ -88,6 +88,65 @@ const readName: (
   return typeof value === "string" ? value : "";
 };
 
+export type FetchCopyNameFunction = <TBaseModel extends BaseModel>(data: {
+  modelType: { new (): TBaseModel };
+  // The column records of this kind are named by.
+  nameColumn: string;
+  // The name of the record being copied.
+  name: string;
+  modelAPI?: typeof ModelAPI | undefined;
+}) => Promise<string>;
+
+/**
+ * The name a copy of a record named `name` starts with: numbered past the
+ * project's names that could clash, looked up now. A lookup that fails costs
+ * only the numbering. "" for a record without a name.
+ */
+export const fetchCopyName: FetchCopyNameFunction = async <
+  TBaseModel extends BaseModel,
+>(data: {
+  modelType: { new (): TBaseModel };
+  nameColumn: string;
+  name: string;
+  modelAPI?: typeof ModelAPI | undefined;
+}): Promise<string> => {
+  const name: string = data.name.trim();
+
+  if (!name) {
+    return "";
+  }
+
+  let existingNames: Array<string> = [];
+
+  // Every name that could clash with a numbered one contains this text.
+  const query: Query<TBaseModel> = {
+    [data.nameColumn]: new Search<string>(getCopyNameSearchText(name)),
+  } as unknown as Query<TBaseModel>;
+
+  try {
+    const result: ListResult<TBaseModel> = await (
+      data.modelAPI || ModelAPI
+    ).getList<TBaseModel>({
+      modelType: data.modelType,
+      query,
+      select: {
+        [data.nameColumn]: true,
+      } as Select<TBaseModel>,
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      sort: {},
+    });
+
+    existingNames = (result.data || []).map((record: TBaseModel): string => {
+      return readName(record, data.nameColumn);
+    });
+  } catch {
+    existingNames = [];
+  }
+
+  return getCopyName({ name, existingNames });
+};
+
 export type FetchDuplicateNameFunction = <TBaseModel extends BaseModel>(data: {
   modelType: { new (): TBaseModel };
   // The record being copied.
@@ -108,51 +167,25 @@ export const fetchDuplicateName: FetchDuplicateNameFunction = async <
   modelId: ObjectID;
   nameColumn: string;
 }): Promise<string> => {
-  const select: Select<TBaseModel> = {
-    [data.nameColumn]: true,
-  } as Select<TBaseModel>;
-
   let name: string = "";
 
   try {
     const original: TBaseModel | null = await ModelAPI.getItem<TBaseModel>({
       modelType: data.modelType,
       id: data.modelId,
-      select,
+      select: {
+        [data.nameColumn]: true,
+      } as Select<TBaseModel>,
     });
 
-    name = readName(original, data.nameColumn).trim();
+    name = readName(original, data.nameColumn);
   } catch {
     return "";
   }
 
-  if (!name) {
-    return "";
-  }
-
-  let existingNames: Array<string> = [];
-
-  // Every name that could clash with a numbered one contains this text.
-  const query: Query<TBaseModel> = {
-    [data.nameColumn]: new Search<string>(getCopyNameSearchText(name)),
-  } as unknown as Query<TBaseModel>;
-
-  try {
-    const result: ListResult<TBaseModel> = await ModelAPI.getList<TBaseModel>({
-      modelType: data.modelType,
-      query,
-      select,
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      sort: {},
-    });
-
-    existingNames = (result.data || []).map((record: TBaseModel): string => {
-      return readName(record, data.nameColumn);
-    });
-  } catch {
-    existingNames = [];
-  }
-
-  return getCopyName({ name, existingNames });
+  return await fetchCopyName<TBaseModel>({
+    modelType: data.modelType,
+    nameColumn: data.nameColumn,
+    name: name,
+  });
 };

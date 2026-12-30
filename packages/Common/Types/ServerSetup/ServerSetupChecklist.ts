@@ -293,6 +293,7 @@ export enum ServerSetupBackupMadeBy {
 export const SERVER_SETUP_ADMIN_PATHS: {
   setup: string;
   email: string;
+  outageNotifications: string;
   authentication: string;
   users: string;
   callAndSms: string;
@@ -304,6 +305,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
 } = {
   setup: "/admin/setup",
   email: "/admin/settings/smtp",
+  outageNotifications: "/admin/health/outage-notifications",
   authentication: "/admin/settings/authentication",
   // Who is a master admin, and who has two-factor authentication on.
   users: "/admin/users",
@@ -385,12 +387,12 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
   {
     /*
      * Who is told when the server's email stops working (#12787): set on
-     * the Emails page's Outage Notifications card, which sends a test.
+     * OneUptime Health's Outage Notifications page, which sends a test.
      */
     id: ServerSetupCheckId.OutageNotifications,
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("Outage notifications"),
-    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+    adminPath: SERVER_SETUP_ADMIN_PATHS.outageNotifications,
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },
@@ -934,6 +936,12 @@ export interface ServerSetupCheckResult {
    * days (Backups only, #12907).
    */
   isRestoreUnproven?: boolean | undefined;
+  /*
+   * A Kubernetes install's backups said nothing since the server moved on
+   * from a release before 18.8.0, whose command for this is gone (Backups
+   * only, #18753).
+   */
+  isBackupCommandChanged?: boolean | undefined;
   /*
    * Each app, where it stands and why it fails (Slack and Microsoft Teams
    * only, #12944): what the row says under it, and OneUptime Health's
@@ -1742,36 +1750,6 @@ export default class ServerSetupChecklistUtil {
     };
   }
 
-  /*
-   * The Backups step alone, from the facts it reads, as the whole
-   * checklist answers it: for outage notifications (BackupAlerts, #12788),
-   * which read only those, so the step and the notification never disagree
-   * on them. The schedule that made the backups is one of them (#12900):
-   * left out, a scheduled backup that succeeded was done however old it
-   * was, and a schedule that stopped was told to nobody (#13089). The whole
-   * checklist reads one more, which BackupAlerts' words do not say: what
-   * restoring them proved (#12907). A restore not proven is said by the
-   * step and OneUptime Health alone.
-   */
-  public static getBackupsCheck(
-    facts: Pick<
-      ServerSetupFacts,
-      | "lastBackup"
-      | "lastScriptBackup"
-      | "hasScheduledBackups"
-      | "backupSchedule"
-      | "installKind"
-      | "choices"
-    >,
-    now: Date,
-  ): ServerSetupCheckResult {
-    // evaluateBackups, and the result it builds, read no other fact.
-    return ServerSetupChecklistUtil.evaluateBackups(
-      facts as ServerSetupFacts,
-      now,
-    );
-  }
-
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {
@@ -2432,6 +2410,9 @@ export default class ServerSetupChecklistUtil {
                 : {}),
               ...(row["isRestoreUnproven"] === true
                 ? { isRestoreUnproven: true }
+                : {}),
+              ...(row["isBackupCommandChanged"] === true
+                ? { isBackupCommandChanged: true }
                 : {}),
             }
           : {}),

@@ -29,7 +29,7 @@ Haz clic en **Crear Runbook**, escribe un **Nombre** y, si quieres, una **Descri
 
 ### Añadir pasos
 
-En **Inicia tu runbook**, elige el tipo del primer paso; debajo del último paso, **Añadir otro paso** ofrece los mismos siete tipos. Cada paso se abre con su **Título** y lo que necesita su tipo; el resto, como su **Descripción** y los tiempos de espera, queda plegado en **Más campos**. En cuanto el runbook tiene un paso, **Añadir paso**, en la parte superior de la tarjeta, añade un paso Manual.
+En **Inicia tu runbook**, elige el tipo del primer paso. En cuanto el runbook tiene un paso, **Añadir paso**, debajo del último, abre los mismos siete tipos, cada uno con lo que hace: elige uno para añadirlo al final. Cada paso se abre con su **Título** y lo que necesita su tipo; el resto, como su **Descripción** y los tiempos de espera, queda plegado en **Más campos**.
 
 ### Ordenar los pasos
 
@@ -74,7 +74,7 @@ Un elemento de lista de comprobación para una persona: sus **Instrucciones** di
 
 ### JavaScript
 
-Un fragmento de JavaScript que se ejecuta en un sandbox `isolated-vm` en un [agente de runbook](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
+Un fragmento de JavaScript que se ejecuta en el sandbox de JavaScript de un [agente de runbook](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
 
 | Campo | Qué hace | Predeterminado |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Un script de bash que se ejecuta con `bash -c <script>` en un [agente de runbook
 | **Tiempo de espera de ejecución** | Cuánto tiempo deja el Runner que se ejecute el script antes de matarlo con `SIGKILL`. Auméntalo para los pasos que tardan minutos con razón. | 30 segundos |
 | **Tiempo de espera de reclamación** | Cuánto tiempo espera el Worker a que el Runner reclame el trabajo. | 2 minutos |
 
-El script se ejecuta dentro del contenedor del Runner, con las herramientas que trae su imagen, como `curl`, `wget` y el cliente `ssh`, y con el acceso de red del host en el que se ejecuta. Por ejemplo, para comprobar un servicio al que solo llega tu red:
+El script se ejecuta dentro del contenedor del Runner, con el acceso de red del host en el que se ejecuta. Por ejemplo, para comprobar un servicio al que solo llega tu red:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Un paso se ejecuta como el usuario `node` (UID 1000) de la imagen, cuya carpeta personal es `/home/node`: monta las claves y el kubeconfig que usan tus pasos en `/home/node/.ssh` y `/home/node/.kube`, legibles para ese usuario. La imagen tiene los comandos básicos de Debian, además de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` y `xz`.
 
 Si el Runner elegido está desconectado cuando la ejecución llega a este paso, el paso espera hasta el **tiempo de espera de reclamación** (2 minutos por defecto) y luego falla por tiempo agotado. Añade un agente en **Runbooks → Agentes de runbook** antes de confiar en un paso Bash.
 

@@ -13,7 +13,7 @@ OneUptime 用の DISA STIG はありません。このガイドは、STIG と SR
 
 ## コンテナーを最小権限で動かす
 
-App、ワーカー、テレメトリライターは、イメージの `node` ユーザー (UID 1000) として動きます。それを Kubernetes に伝え、使うことのないものを取り除きます:
+App、ワーカー、テレメトリライターは UID 1000 で、プローブは UID 65532 で動きます。それを Kubernetes に伝え、使うことのないものを取り除きます:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 `worker` と `telemetryWriter` を動かす場合は、その下にも同じものを設定します。各サービスは独自の `podSecurityContext` と `containerSecurityContext` を受け取ります。最上位のものは、何も設定していないすべてのサービスに適用されます。まずステージングのクラスターで、自分の admission ポリシーとともに設定を試してください。
 
-二つのコンテナーは、意図的に root で起動します:
+一つのコンテナーは、意図的に root で起動します:
 
 | コンテナー | 理由 | 何がそれを制限するか |
 | --- | --- | --- |
-| プローブ | 合成モニターの各ブラウザーチェックを別々の低権限ユーザーとして実行します。そのユーザーに切り替えられるのは root だけです。 | 既定の `probeContainerSecurityContext`: 権限昇格なし、必要な六つを除くすべてのケーパビリティを削除、`RuntimeDefault` の seccomp プロファイル。 |
 | Ingress ゲートウェイ (nginx) | インストールを提供する唯一の入り口です。 | 自分のネットワークポリシーと、その名前空間に適用する Kubernetes の Pod Security レベル。 |
 
 ## トラフィックを境界の内側に保つ
@@ -65,11 +64,32 @@ app:
 - **必須にする。** **Admin Dashboard > 設定 > シングルサインオン** で、サーバー全体の **サインインに SSO を必須にする** をオンにします: すべてのプロジェクトで、マスター管理者以外の全員に SSO が必須になり、サインインページには SSO だけが表示されます。
 - **サインインリンク。** サインインページでは、パスワードなしでサインインできるリンクをメールで送ることができます。2 要素認証は引き続き適用されます。ページから外し、送信済みのリンクも止めるには、 **Admin Dashboard > 設定 > 認証** の **メールで送信したリンクでのサインインを許可** をオフにします。[メールで届いたリンクでサインインする](/docs/introduction/your-account#メールで届いたリンクでサインインする) を参照してください。
 - **二要素。** パスワードでサインインする人は、二つ目の要素として認証アプリやセキュリティキーを追加できます。
-- **マスター管理者の二要素。** **Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにすると、パスワードやメールで送られたリンクでサインインするマスター管理者は全員、二つ目のステップも求められます。後からマスター管理者になった人も同じです。オンにすると、二つ目の要素を持たないマスター管理者はサインアウトされ (オンにしたセッションを除く)、各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。オンの間、マスター管理者は自分の二要素認証をオフにできません。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。
+- **マスター管理者の二要素。** **Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにすると、パスワードやメールで送られたリンクでサインインするマスター管理者は全員、二つ目のステップも求められます。後からマスター管理者になった人も同じです。オンにすると、二つ目の要素を持たないマスター管理者はサインアウトされ (オンにしたセッションを除く)、各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。オンの間、マスター管理者は自分の二要素認証をオフにできません。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。メールで送られたリンクでサインインするときだけは、二つ目のステップも求められます。
 - **アカウント。** [SCIM](/docs/identity/scim) (Enterprise Edition) で ID プロバイダーからアカウントを作成、削除すると、組織を離れた人はアカウントの削除とともにアクセスを失います。
 - **招待の候補。** 招待するアドレスを入力すると、OneUptime はそのプロジェクト自身のメンバーを候補に表示し、サーバー上のすべてのアカウントはマスター管理者にだけ表示します。サーバーが複数の組織をホストしている場合は、**Admin Dashboard > 設定 > 認証** の **このサーバーのすべてのアカウントを候補に表示** をオフのままにしてください: オンにすると、プロジェクトに人を招待できる誰にでも、サーバー上のすべてのアカウントの名前とメールアドレスが表示されます。
 - **セッション。** [セッションの長さ](/docs/self-hosted/session-length) (Enterprise Edition) で、サインインが続く時間と、使われないまま置いておける時間を制限します。
 - **最小権限。** 各ユーザー、チーム、API キーには必要な権限だけを与え、各 API キーには有効期限を設定します。[権限](/docs/permissions/index) を参照してください。
+
+### マスター管理者が再び入れるようにする
+
+二つ目のステップやパスワードを失ったマスター管理者は、別のマスター管理者にリセットを依頼します。マスター管理者が一人しかいない場合は、OneUptime が動いている場所で次のコマンドを実行すると、再び入れるようになります:
+
+:::tabs
+@tab Docker Compose
+OneUptime をインストールしたフォルダーで:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+このコマンドは、そのアカウントの認証アプリ、パスキー、セキュリティキー、バックアップコードを削除し、セッションを終了して、新しいパスワードを選ぶためのリンクを表示します。リンクは一日以内に一度だけ、それを持っている人なら誰でも使えます。以前から二つ目のステップが求められていた場合は、これからも求められ、次回のサインイン時に新しく設定します。コマンドが使えるのはマスター管理者に対してだけで、そのプロジェクトの [監査ログ](/docs/configuration/audit-logs) (Enterprise Edition) に記録されます。
+
+スタンドアロン・クイックスタートでは、`docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` を実行します。
 
 ## 起きたことを記録する
 
@@ -86,7 +106,7 @@ app:
 これらの設定はそれぞれ、代わりにファイルから読み取ることもできます。`ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret` のように `NAME_FILE` にファイルのパスを設定すると、OneUptime は `NAME` をそのファイルから、前後の空白と改行を除いて読み取ります:
 
 - `ENCRYPTION_SECRET`、`ENCRYPTION_SECRET_PREVIOUS`、`ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD` と Valkey のパスワード: `VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`、`VALKEY_QUEUE_PASSWORD`、`VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD` と Valkey のパスワード: `VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`
 - サーバーのメールのシークレット: `GLOBAL_EMAIL_SMTP_PASSWORD`、`GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`、`GLOBAL_EMAIL_SENDGRID_API_KEY`、`GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`、`GLOBAL_EMAIL_MAILGUN_API_KEY`、`GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN`、`GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`、`VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`
 - これまでどおり `DATABASE_PASSWORD`
@@ -211,7 +231,7 @@ HashiCorp Vault では、その CSI プロバイダーを使ってください�
 
 ## 保存データを保護する
 
-OneUptime は、構成を PostgreSQL に、テレメトリを ClickHouse に、キャッシュとキューを Valkey に保持します。それらが使うボリュームは、ストレージプラットフォームで暗号化してください。バックアップを取り、復元をテストします: [バックアップ](/docs/installation/backups) にあるとおり、Enterprise Edition は PostgreSQL と ClickHouse を、自分で運用する S3 互換ストレージにバックアップします。
+OneUptime は、構成とジョブのキューを PostgreSQL に、テレメトリを ClickHouse に、キャッシュを Valkey に保持します。それらが使うボリュームは、ストレージプラットフォームで暗号化してください。バックアップを取り、復元をテストします: [バックアップ](/docs/installation/backups) にあるとおり、Enterprise Edition は PostgreSQL と ClickHouse を、自分で運用する S3 互換ストレージにバックアップします。
 
 ClickHouse は独自の記録も保持します。実行するすべてのクエリを値を埋めた状態で `system.query_log` に書き込み、`debug` と `trace` のログレベルでは、計画した条件をサーバーログと `system.text_log` に書き込みます。セキュリティスキャンは、探す語句がどのログレベルでもこれらの記録に残らないように送ります。個人の値を比較する読み取りも同じように値を送り、クラスターでは、各シャードに送られて記録されるクエリにも値が残りません: 対象は、誰かが検索したアドレスと、スクラブルールがそれを隠すトークン、セキュリティケースのメール、アドレス、URL、ハッシュ、脅威インテリジェンスで照会した値、ウォッチリストのエントリ、ネットワークトラフィックを読み取るアドレス、値を含むメトリクス名、そして独自のものを含むデータ型のパターンです。ClickHouse を古いアナライザー (`enable_analyzer = 0`) に設定すると、24.8 を含む一部のバージョンの `trace` 行には、これらの読み取りの一つがインデックスで照会した値がまだ表示されることがあります。ログ検索のテキストやフィルターに入力したアドレスなど、そのほかの読み取りは値をそのまま送ります。OneUptime 自身の ClickHouse は `warning` でログを記録し、システムログを限られた期間だけ保持します。独自の ClickHouse を動かす場合も同じようにしてください: [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) のファイルと同じく、`<logger><level>warning</level></logger>` を設定し、`system.query_log` と `system.text_log` に TTL を設定します。
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 暗号と FIPS 140
 
-OneUptime のイメージは、FIPS 140 検証済みのビルドではありません。サービスは Node.js で動き、その暗号は Node.js のビルドに使われた OpenSSL によるものです: Node.js が FIPS 140 検証済みのモジュールを使うのは、それに対してビルドされ、FIPS モードで起動されたときだけで、OneUptime のイメージはそのようにはビルドされていません。PostgreSQL、ClickHouse、Valkey は、それぞれ独自の暗号ライブラリを使います。ノードを FIPS モードで動かしても、コンテナーの中で動くものは変わりません。
+OneUptime のイメージは、FIPS 140 検証済みのビルドではありません。サービスは、OpenSSL や AWS-LC など、使用する暗号ライブラリを組み込んでビルドされていますが、そのいずれも FIPS 140 検証済みのモジュールではありません。PostgreSQL、ClickHouse、Valkey は、それぞれ独自の暗号ライブラリを使います。ノードを FIPS モードで動かしても、コンテナーの中で動くものは変わりません。
 
 FIPS 140 検証済みの暗号が必要な場合:
 
@@ -287,7 +307,7 @@ FIPS 140 検証済みの暗号が必要な場合:
 OneUptime の nginx イングレスが TLS を終端する場合（独自ドメインのステータスページ、または `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` を使用したインストール先アドレス）、デフォルトで `TLSv1.2 TLSv1.3` を使用し、従来の ECDHE フォールバックよりも耐量子ハイブリッド ML-KEM 鍵交換グループを優先します。
 
 - **デフォルトのハイブリッドグループ:** `X25519MLKEM768`、`SecP256r1MLKEM768`、および `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM と従来の X25519 / NIST P-256 / P-384 の組み合わせ）。ハイブリッドグループを通知しないクライアントには `X25519`、`prime256v1`、`secp384r1`、`secp521r1` へ自動的にフォールバックします。
-- **TLS 1.3 専用またはカスタムグループ:** TLS 1.2 を無効にするには `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm では `nginx.sslProtocols: "TLSv1.3"`）を設定し、OpenSSL グループ一覧をカスタマイズするには `NGINX_SSL_ECDH_CURVE`（Helm では `nginx.sslEcdhCurve`）を上書きします。非推奨プロトコル（`TLSv1`、`TLSv1.1`、`SSLv3`）は決して受け入れられません。
+- **TLS 1.3 専用またはカスタムグループ:** TLS 1.2 を無効にするには `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm では `nginx.sslProtocols: "TLSv1.3"`）を設定し、OpenSSL グループ一覧をカスタマイズするには `NGINX_SSL_ECDH_CURVE`（Helm では `nginx.sslEcdhCurve`）を上書きします。非推奨プロトコル（`TLSv1`、`TLSv1.1`、`SSLv3`）は決して受け入れられません。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **可観測性と検証:** イングレスのアクセスログの各 HTTPS 行に `tls_proto`、`tls_cipher`、および `tls_group`（`$ssl_curve`）が記録されるため、ハイブリッド ML-KEM と従来の ECDHE の交渉割合を監査できます。OpenSSL 3.5 以降で稼働中のエンドポイントを検証することもできます。
 
 ```bash

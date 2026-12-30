@@ -7,7 +7,7 @@
  * and the migration scripts' database. config.example.env, which npm start
  * copies to config.env, leaves them out; config.cloud.example.env holds
  * them, made from the list of settings (the groups it marks Cloud,
- * packages/Common/Server/Config/Settings.ts) by npm run generate-settings.
+ * Scripts/Settings/Config/Settings/) by npm run generate-settings.
  *
  * Docker Compose gives each one the value a new install ran with when
  * config.example.env still held it, so a new config.env renders without a
@@ -37,7 +37,8 @@ const COMPOSE_FILES = [
   "docker-compose.low-ram.yml",
 ];
 // What a self-hoster's config.env never needs: Cloud's billing, plans and marketplaces, and the tests'.
-const CLOUD_NAME = /^(SUBSCRIPTION_PLAN_|BILLING_|WATCHED_TABLE|E2E_)|MARKETPLACE/;
+const CLOUD_NAME =
+  /^(SUBSCRIPTION_PLAN_|BILLING_|WATCHED_TABLE|E2E_)|MARKETPLACE/;
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -68,7 +69,7 @@ describe("config.example.env leaves OneUptime Cloud's settings and the tests' ou
       expect.arrayContaining([
         "BILLING_ENABLED",
         "SUBSCRIPTION_PLAN_BASIC",
-        "WATCHED_TABLE_PRICE_IN_USD",
+        "WATCHED_TABLE_STRIPE_PRICE_ID",
         "AWS_MARKETPLACE_ACCESS_KEY_ID",
         "E2E_TEST_IS_USER_REGISTERED",
       ]),
@@ -85,8 +86,10 @@ describe("config.example.env leaves OneUptime Cloud's settings and the tests' ou
     ).toEqual([]);
 
     for (const setting of CLOUD_SETTINGS) {
-      expect({ name: setting.name, inTemplate: names.includes(setting.name) })
-        .toEqual({ name: setting.name, inTemplate: false });
+      expect({
+        name: setting.name,
+        inTemplate: names.includes(setting.name),
+      }).toEqual({ name: setting.name, inTemplate: false });
     }
   });
 

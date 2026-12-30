@@ -88,6 +88,8 @@ export interface ComponentProps {
   hideManualInstallTopic?: boolean | undefined;
   // The last step waits for this host only (a host's own page).
   hostId?: ObjectID | undefined;
+  // That host's identifier: the command names it, and reports into it.
+  hostIdentifier?: string | undefined;
   // Without its card and header, in a dialog that has its own (Add Host).
   isBare?: boolean | undefined;
 }
@@ -199,6 +201,7 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
           oneuptimeUrl: context.oneuptimeUrl,
           apiKey: context.apiKey,
           option: resolveHostAddOption(context.option),
+          hostIdentifier: props.hostIdentifier,
           replaceExisting: props.replaceExisting,
           hideManualInstallTopic: props.hideManualInstallTopic,
           includeAiAgent: showAiAgentToggle && includeAiAgent,

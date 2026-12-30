@@ -30,6 +30,7 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const { copyBackupScriptFiles } = require("./Utils/BackupScriptFiles");
+const { encrypt } = require("./Utils/StoredCredential");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BACKUP_PATH = path.join(REPO_ROOT, "backup.sh");
@@ -121,14 +122,16 @@ function dumpName(date, version) {
   return `db-${stamp.slice(0, 10)}T${stamp.slice(11, 13)}${stamp.slice(14, 16)}Z-v${version || "unknown"}.backup`;
 }
 
+/** The same day for all tests of this file, also when they run over midnight. */
+const TODAY = new Date();
+
 /** Noon, UTC, `days` days before today's date in UTC. */
 function daysAgo(days) {
-  const today = new Date();
   return new Date(
     Date.UTC(
-      today.getUTCFullYear(),
-      today.getUTCMonth(),
-      today.getUTCDate() - days,
+      TODAY.getUTCFullYear(),
+      TODAY.getUTCMonth(),
+      TODAY.getUTCDate() - days,
       12,
       0,
     ),
@@ -791,22 +794,37 @@ function runScript(scriptPath, options) {
         `    pg_restore) if [ -n "\${STUB_SCRATCH_RESTORE_SECONDS:-}" ]; then ${startClock}; read -r now < ${JSON.stringify(clock)}; printf '%s\\n' "$((now + STUB_SCRATCH_RESTORE_SECONDS))" > ${JSON.stringify(clock)}; fi ;;`,
         "  esac",
         "fi",
-        'if [ "$1" = "compose" ]; then',
+        'if [ "$1" = "inspect" ]; then',
+        '  if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi',
         '  case "$*" in',
-        '    *"printenv APP_VERSION"*) if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi; printf "%s\\n" "$STUB_APP_VERSION" ;;',
-        '    "compose ps "*) printf "%s\\n" ${STUB_RUNNING-app ingress postgres valkey clickhouse} ;;',
-        '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
-        '    "compose run "*"npm run migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
-        `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
-        '    "compose exec -T clickhouse test -f "*) if [ "${STUB_CH_FILE_BACKUP:-there}" = "missing" ]; then exit 1; fi ;;',
+        '    *"Config.Env"*) printf "APP_VERSION=%s\\n" "$STUB_APP_VERSION" ;;',
+        '    *"Config.Labels"*) printf "%s\\n" "$STUB_APP_VERSION" ;;',
         "  esac",
         "  exit 0",
         "fi",
-        'volume=""; file=""; is_restore=0; is_list=0; is_psql=0; statements=()',
+        'if [ "$1" = "compose" ]; then',
+        '  case "$*" in',
+        '    "compose ps --all --quiet app") if [ -z "${STUB_APP_VERSION:-}" ]; then exit 0; fi; printf "abcdef012345\\n" ;;',
+        '    "compose ps "*) printf "%s\\n" ${STUB_RUNNING-app ingress postgres valkey clickhouse} ;;',
+        '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
+        '    "compose run "*" app migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
+        `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
+        '    "compose exec -T clickhouse test -f "*)',
+        '      case "${STUB_CH_FILE_BACKUP:-there}" in',
+        "        missing) exit 1 ;;",
+        // One archive file: nothing is inside it, and only its own path is a file.
+        '        archive) case "$*" in *" -o -f "*.zip) ;; *) exit 1 ;; esac ;;',
+        "      esac ;;",
+        "  esac",
+        "  exit 0",
+        "fi",
+        'volume=""; file=""; is_restore=0; is_list=0; is_psql=0; to=""; statements=()',
         'for argument in "$@"; do',
         '  case "$argument" in',
         '    --volume=*) volume="${argument#--volume=}"; volume="${volume%%:/var/lib/postgresql/data}" ;;',
+        "    --file=-) to=stdout ;;",
         '    --file=*) file="${argument#--file=}" ;;',
+        "    --dbname=*) to=database ;;",
         "    */pg_restore|pg_restore) is_restore=1 ;;",
         "    --list) is_list=1 ;;",
         "    */psql|psql) is_psql=1 ;;",
@@ -830,6 +848,13 @@ function runScript(scriptPath, options) {
         'if [ "$is_list" -eq 1 ]; then',
         '  exit "${STUB_LIST_EXIT:-0}"',
         "fi",
+        // As PostgreSQL's own does since 12.
+        'if [ "$is_restore" -eq 1 ] && [ -z "$to" ]; then',
+        '  echo "pg_restore: error: one of -d/--dbname and -f/--file must be specified" >&2; exit 1',
+        "fi",
+        'if [ "$is_restore" -eq 1 ] && [ "$to" = "stdout" ]; then',
+        '  printf "%s" "${STUB_DUMP_DATA:-}"; exit 0',
+        "fi",
         'if [ "$is_restore" -eq 1 ] && [ "${STUB_RESTORE:-ok}" = "fail" ]; then',
         "  exit 2",
         "fi",
@@ -845,8 +870,17 @@ function runScript(scriptPath, options) {
     );
     const sudoLog = stub("sudo", "exit 99");
     const gitLog = stub("git");
-    // The report to the server (#7026), which exits STUB_NODE_EXIT.
-    const nodeLog = stub("node", 'exit "${STUB_NODE_EXIT:-0}"');
+    /*
+     * The report to the server (#7026), and the key check, which exits
+     * STUB_NODE_EXIT, or reads STUB_DUMP_DATA for real when that is set.
+     */
+    const nodeLog = stub(
+      "node",
+      [
+        `if [ -n "\${STUB_DUMP_DATA:-}" ] && [ "$1" = "./Scripts/Install/EncryptionKeyCheck.js" ]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(REPO_ROOT, "Scripts", "Install", "EncryptionKeyCheck.js"))} "$@"; fi`,
+        'exit "${STUB_NODE_EXIT:-0}"',
+      ].join("\n"),
+    );
     // npm start, which restore.sh starts OneUptime again with (#12896).
     const npmLog = stub("npm", 'exit "${STUB_NPM_EXIT:-0}"');
     // The room the backup folder has (#12903): STUB_DF_AVAILABLE_KB, else the real df's answer.
@@ -974,6 +1008,7 @@ function runScript(scriptPath, options) {
       stdout: result.stdout || "",
       stderr: result.stderr || "",
       directory: directory,
+      configAfter: fs.readFileSync(path.join(directory, "config.env"), "utf8"),
       databaseCommand: dockerLog.log(),
       databaseArguments: dockerLog.arguments(),
       pgPassword: dockerLog.pgPassword(),
@@ -1091,6 +1126,66 @@ describe("restore.sh asks before it changes anything", () => {
       "DATABASE_RESTORE_ASSUME_YES=1 is set, skipping confirmation.",
     );
     expect(run.databaseCommand).toMatch(RESTORE_INTO);
+  });
+});
+
+/**
+ * #17692: OneUptime's queue is in PostgreSQL, so a dump of all of it held what
+ * waited at that moment, and a restore ran it a second time, days later: an
+ * email sent again, a monitor judged on a request of that night. A backup made
+ * while OneUptime runs leaves those rows out, as the Enterprise Edition's does.
+ */
+describe("what waits in the queue is not restored with a backup (#17692)", () => {
+  const leftOutOf = (run) => {
+    return (
+      run.databaseCommand.match(/--exclude-table-data=public\.\w+/g) || []
+    ).map((argument) => {
+      return argument.replace("--exclude-table-data=public.", "");
+    });
+  };
+
+  test("while OneUptime runs, npm run backup leaves the queue's rows out", () => {
+    const run = runScript(BACKUP_PATH);
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(
+      /pg_dump --format=custom --exclude-table-data=public\.ou_jobs /,
+    );
+    expect(leftOutOf(run)).toEqual(
+      expect.arrayContaining(["ou_jobs", "ou_incoming_requests"]),
+    );
+  });
+
+  test.each([
+    ["oneuptime backup", "rust/crates/ou-ops/src/postgres.rs"],
+    ["the Enterprise Edition's backups", "ee/Rust/ou-ee/src/postgres_tools.rs"],
+  ])("%s leave out the same tables", (_name, file) => {
+    const source = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+    const list =
+      /const \w+: \[&str; \d+\] = \[((?:\s*"[^"]*ou_\w+",)+)\s*\];/.exec(
+        source,
+      );
+
+    expect(list).not.toBeNull();
+    expect(list[1].match(/ou_\w+/g)).toEqual(leftOutOf(runScript(BACKUP_PATH)));
+  });
+
+  test("with OneUptime stopped, as for a move to another server, what waits goes along", () => {
+    const run = runScript(BACKUP_PATH, {
+      env: { STUB_RUNNING: "postgres valkey clickhouse" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump --format=custom --dbname=/);
+    expect(leftOutOf(run)).toEqual([]);
+  });
+
+  test("the copy a restore makes of the database it replaces keeps what waits", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump --format=custom --dbname=/);
+    expect(leftOutOf(run)).toEqual([]);
   });
 });
 
@@ -2106,7 +2201,7 @@ describe("restore.sh --with-clickhouse restores beside ClickHouse's database, th
       /- That takes the place of ClickHouse's oneuptime, which is kept as oneuptime_old_\d{14}, without its materialized views\./,
     );
     expect(run.stdout).toContain(
-      "with npm run migrate, which makes ClickHouse's Distributed tables and views again.",
+      "with oneuptime migrate, which makes ClickHouse's Distributed tables and views again.",
     );
     expect(run.stdout).toContain(
       "If a step fails, oneuptimedb and ClickHouse's oneuptime stay as they are.",
@@ -2149,7 +2244,7 @@ describe("restore.sh --with-clickhouse restores beside ClickHouse's database, th
       );
     });
     const migrated = run.calls.findIndex((call) => {
-      return call.endsWith("npm run migrate");
+      return call.endsWith(" app migrate");
     });
     expect(switched).toBeGreaterThan(-1);
     expect(switched).toBeLessThan(migrated);
@@ -2727,7 +2822,7 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
     ]);
     // In ClickHouse's volume before it asks, and followed until restored.
     expect(run.calls).toContain(
-      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31/.backup",
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31/.backup -o -f /var/lib/clickhouse/backups/clickhouse-31",
     );
     expect(run.clickhouseStatements).toContain(
       "SELECT status, error FROM system.backups WHERE id = '9e8f7a6b-1c2d-4e3f-8a4b-5c6d7e8f9a0b' FORMAT TSVRaw",
@@ -2744,7 +2839,7 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
     expect(switched).toBeGreaterThan(-1);
     expect(switched).toBeLessThan(
       run.calls.findIndex((call) => {
-        return call.endsWith("npm run migrate");
+        return call.endsWith(" app migrate");
       }),
     );
     expect(run.stdout).toMatch(
@@ -2785,11 +2880,28 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
       `RESTORE DATABASE \`telemetry\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('copies/clickhouse-31/') ASYNC`,
     );
     expect(given.calls).toContain(
-      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/copies/clickhouse-31/.backup",
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/copies/clickhouse-31/.backup -o -f /var/lib/clickhouse/backups/copies/clickhouse-31",
     );
     expect(before.status).toBe(0);
     expect(changesTo(before)[0]).toBe(
       `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('ch-31/') ASYNC`,
+    );
+  });
+
+  // #19291: ClickHouse writes a File backup whose name ends like an archive as one file.
+  test("a File backup that is one archive file is found and restored", () => {
+    const run = nativeRestore({
+      args: ["--clickhouse-native-restore=File('clickhouse-{BACKUP}.zip')"],
+      env: { STUB_CH_FILE_BACKUP: "archive" },
+    });
+
+    expect(run.stderr).not.toContain("There is no native ClickHouse backup");
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain(
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31.zip/.backup -o -f /var/lib/clickhouse/backups/clickhouse-31.zip",
+    );
+    expect(changesTo(run)[0]).toBe(
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('clickhouse-31.zip') ASYNC`,
     );
   });
 
@@ -4812,12 +4924,30 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     expect(run.databaseArguments).toContain("--role=oneuptime_owner");
   });
 
+  // A server on which OneUptime never ran, with the config.env of one set up before 18.8.
+  test("on a new server the migrations take their locks without the Valkey config.env names, and config.env stays as it is (#20971)", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["VALKEY_HOST=valkey"],
+      env: { STUB_RUNNING: "postgres clickhouse" },
+    });
+    const migrated = run.calls.filter((call) => {
+      return call.endsWith(" app migrate");
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0]).toContain(" -e VALKEY_HOST= -e REDIS_HOST= app ");
+    expect(run.configAfter).toMatch(/^VALKEY_HOST=valkey$/m);
+  });
+
   test("it brings the restored database up to this OneUptime, and only then puts it in the current one's place", () => {
     const run = runScript(RESTORE_PATH, { input: "y\n" });
     const time = restoreTimeOf(run);
     const restored = indexOf(run, RESTORE_INTO);
     const migrated = run.calls.indexOf(
-      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} app npm run migrate`,
+      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} -e VALKEY_HOST= -e REDIS_HOST= app migrate`,
     );
     const switched = indexOf(run, / RENAME TO /);
     const switchStatements = run.databaseArguments.slice(
@@ -5164,7 +5294,7 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
       "docker compose exec -T -e RESTORE_VALKEY_DB=0 valkey sh -s",
     );
     expect(
-      indexOf(run, /npm run migrate|^npm |^docker compose (start|up) /),
+      indexOf(run, / app migrate$|^npm |^docker compose (start|up) /),
     ).toBe(-1);
     expect(run.backups).toContainEqual(
       expect.stringMatching(/^before-restore-.*-v18\.3\.0\.backup$/),
@@ -5293,12 +5423,26 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     const down = runScript(RESTORE_PATH, {
       input: "y\n",
       env: { STUB_VALKEY: "fail" },
+      extraConfig: ["VALKEY_HOST=valkey"],
     });
 
     expect(down.status).toBe(0);
     expect(down.stdout).toContain(
       "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day.",
     );
+
+    // What a new install has: OneUptime itself, and no Valkey.
+    const without = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_VALKEY: "fail" },
+      extraConfig: ["VALKEY_HOST="],
+    });
+
+    expect(without.status).toBe(0);
+    expect(without.stdout).toContain(
+      "OneUptime runs without Valkey here, so the permissions it cached ended when it stopped.",
+    );
+    expect(without.stdout).not.toContain("Valkey did not answer");
 
     const elsewhere = runScript(RESTORE_PATH, {
       input: "y\n",
@@ -5441,24 +5585,27 @@ describe("Scripts/Install/ClearPermissionCaches.sh (#12896)", () => {
     expect(run.unlinked).toEqual([]);
   });
 
-  test("it clears what the Enterprise restore clears: the permission namespaces' keys", () => {
-    const namespaces = read(
+  test("it clears the permission cache prefixes used by the server and Rust restore", () => {
+    const permissions = read(
       path.join(
         REPO_ROOT,
-        "packages/Common/Server/Types/Permission/PermissionNamespace.ts",
+        "rust/crates/ou-base-api/src/pg_auth/permissions.rs",
       ),
     );
+    const restoreRs = [
+      read(path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore/mod.rs")),
+      read(path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore/steps.rs")),
+    ].join("\n");
     const script = read(CLEAR_CACHES_PATH);
-    const global = /GlobalPermission = "([^"]+)"/.exec(namespaces)[1];
-    const project = /ProjectPermission = "([^"]+)"/.exec(namespaces)[1];
+    const global = /format!\("([a-z-]+)-\{user_id\}"\)/.exec(permissions)[1];
+    const project = /format!\("([a-z-]+)-\{user_id\}:\{project_id\}"\)/.exec(
+      permissions,
+    )[1];
 
     expect(script).toContain(`--pattern '${global}-*'`);
     expect(script).toContain(`--pattern '${project}-*'`);
-    expect(
-      read(path.join(REPO_ROOT, "ee/Server/Backup/BackupCaches.ts")),
-    ).toContain(
-      "export const RESTORE_CLEARED_CACHE_PREFIXES: ReadonlyArray<string> = [\n  GLOBAL_PERMISSION_PREFIX,\n  PROJECT_PERMISSION_PREFIX,\n];",
-    );
+    expect(restoreRs).toContain(`--pattern '${global}-*'`);
+    expect(restoreRs).toContain(`--pattern '${project}-*'`);
   });
 });
 
@@ -5492,6 +5639,7 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
     const extract = run.calls[indexOf(run, KEY_EXTRACT)];
 
     expect(extract).toContain(`${CONTAINER_DATA_DIR}/db-31.backup`);
+    expect(extract).toContain(" --file=- ");
     expect(extract).not.toContain("--dbname");
     expect(extract).not.toContain("--clean");
     expect(
@@ -5521,6 +5669,43 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
     expect(run.stdout).not.toContain(REMINDER);
     expect(run.stdout).not.toContain(CHECK_IT);
   });
+
+  /*
+   * The whole way, with the stub's pg_restore as strict as the real one:
+   * what it writes of the dump is read with the key in config.env. A key
+   * check that got nothing to read let every key through (#20972).
+   */
+  test.each([
+    ["the key it was made with", "its-own-key", 0],
+    ["another key", "another-key", 3],
+  ])(
+    "a backup's own key check is read before it asks: %s",
+    (_name, secret, status) => {
+      const check = encrypt(keyCheck.ENCRYPTION_KEY_CHECK_TEXT, "its-own-key");
+      const run = runScript(RESTORE_PATH, {
+        input: "y\n",
+        extraConfig: [`ENCRYPTION_SECRET=${secret}`],
+        env: {
+          STUB_DUMP_DATA: `COPY public."${keyCheck.KEY_CHECK_TABLE}" (_id, "keyCheck") FROM stdin;\n1\t${check}\n\\.\n`,
+        },
+      });
+
+      expect(run.status).toBe(status);
+      expect(run.stdout).not.toContain("Could not tell whether");
+
+      if (status === 0) {
+        expect(run.stdout).toContain(
+          "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+        );
+        expect(run.stdout).toContain("Restore Completed");
+      } else {
+        expect(run.stderr).toContain(
+          "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with.",
+        );
+        expect(changesMade(run)).toEqual([]);
+      }
+    },
+  );
 
   test("a backup ENCRYPTION_SECRET is not the key of: stopped with exit code 3 before it asks, nothing changed, naming the value to set", () => {
     const run = runScript(RESTORE_PATH, {

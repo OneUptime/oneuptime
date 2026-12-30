@@ -150,7 +150,7 @@ Cada solicitud de una prueba tiene un plazo de 20 segundos. Una prueba nunca imp
 
 ## Enviar eventos de seguridad a Splunk
 
-OneUptime también puede enviar lo que encuentra a Splunk, a través de su HTTP Event Collector (HEC), para que tus búsquedas y paneles vean las detecciones de OneUptime junto a las tuyas. Cada evento de seguridad es un evento de HEC con el sourcetype `oneuptime:security`, con sus campos nombrados como los nombra el Common Information Model de Splunk: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` y `severity`.
+OneUptime también puede enviar lo que encuentra a Splunk, a través de su HTTP Event Collector (HEC), para que tus búsquedas y paneles vean las detecciones de OneUptime junto a las tuyas. Cada evento de seguridad es un evento de HEC con el sourcetype `oneuptime:security`, con sus campos nombrados como los nombra el Common Information Model de Splunk: `src`, `src_ip`, `src_user`, `dest`, `dest_ip`, `dest_port`, `user`, `signature` y `severity`. En un inicio de sesión, `action` es `success` o `failure`; en cualquier otro evento, `allowed` o `blocked`.
 
 :::steps
 ### Crear un token de HEC
@@ -159,7 +159,7 @@ En Splunk Web, abre **Settings → Data inputs → HTTP Event Collector** y haz 
 
 ### Añadir el destino
 
-Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Splunk en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de HEC** y pega el token en **Token de HEC**. **Índice** y **Tipo de origen** son opcionales: si quedan vacíos, los eventos van al índice por defecto del token con el sourcetype `oneuptime:security`.
+Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Splunk en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de HEC** y pega el token en **Token de HEC**. **Índice** y **Tipo de origen** son opcionales: si quedan vacíos, los eventos van al índice por defecto del token con el sourcetype `oneuptime:security`. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Enviar un evento de prueba y empezar a enviar
 
@@ -167,7 +167,11 @@ Haz clic en **Enviar un evento de prueba**: un evento informativo va a Splunk co
 :::
 
 - La **URL de HEC** debe usar `https`, con un certificado en el que OneUptime confíe: las comprobaciones de certificado nunca se omiten.
-- Los eventos van en lotes de hasta 500. Un evento que Splunk rechaza se deja fuera y se nombra en **Ver error**, un colector ocupado (`503`) se reintenta, y un token o un índice rechazado detiene el envío hasta que lo corrijas.
+- Los eventos van en lotes de hasta 500, y un colector ocupado (`503`) se reintenta.
+- Un evento que Splunk rechaza se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
+- Cuando Splunk no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Splunk. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
+- Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
+- Un evento que llega más de un día después de ocurrir, como el de un portátil que estuvo sin conexión, no se envía. **Ver error** indica cuántos fueron y cuándo llegaron.
 - Los notable events que OneUptime importó de Splunk nunca se le devuelven.
 
 ## Solución de problemas

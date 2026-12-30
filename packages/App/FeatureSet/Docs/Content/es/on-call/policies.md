@@ -36,7 +36,7 @@ Una política no avisa a nadie hasta que algo la ejecuta. Cada incidente, alerta
 | --- | --- | --- |
 | El propio registro | El campo **Política de guardia** al crear un incidente o una alerta, una plantilla de incidente, o la sección plegada **Guardia** de los criterios de un monitor | [Declarar un incidente](/docs/incidents/declaring-incidents) |
 | Reglas de guardia | **Incidentes → Reglas → Reglas de guardia** y **Alertas → Reglas → Reglas de guardia** añaden las políticas de cada regla que coincide | [Reglas de guardia de incidentes](/docs/incidents/settings#reglas-de-guardia-de-incidentes) |
-| Reglas de agrupación | Una regla de agrupación ejecuta sus políticas cuando abre un episodio | [Episodios de alertas y reglas de agrupación](/docs/alerts/episodes) |
+| Reglas de agrupación | Una regla de agrupación ejecuta sus políticas cuando abre o reabre un episodio | [Episodios de alertas y reglas de agrupación](/docs/alerts/episodes) |
 | A mano | **Ejecutar política de guardia**, en el menú **Acciones** de un feed, o en un mensaje de Slack o Microsoft Teams | [El feed del incidente](/docs/incidents/notes-owners-and-feed#el-feed-del-incidente) |
 | Chat y workflows | `/oneuptime page` en Slack o Microsoft Teams, y el paso **Page an On-Call Policy** de un workflow | [Paging](/docs/workflows/components#paging) |
 
@@ -93,7 +93,7 @@ Los **Roles de incidente** de un incidente dicen quién trabaja en él. Una pol�
 
 Todas las personas a las que la política avise después sobre un incidente o un episodio de incidentes reciben ese rol en él, en cada nivel y cada vez que vuelve a avisar, siempre que sean miembros del proyecto. A quien avisa como observador no se le da. Quien ya tiene el rol lo conserva tal cual, y un rol que admite una sola persona, como **Comandante de incidente**, va a la primera persona avisada mientras nadie lo tenga. El feed del incidente nombra la política que la añadió, y no recibe ningún mensaje aparte sobre el rol: su aviso ya le informó del incidente.
 
-Así aparece en los incidentes de un servicio la persona de guardia del equipo dueño de ese servicio. Crea un rol como «Responsable del servicio» en **Incidentes → Ajustes → Roles de incidente**, elígelo en la política que avisa al equipo de pagos y haz que los monitores de pagos ejecuten esa política, desde sus criterios o una regla de guardia. Quien esté de guardia para pagos figura entonces como «Responsable del servicio» del incidente, y quien cambie primero su estado, al reconocerlo, sigue convirtiéndose en su **Comandante de incidente**, aunque una política le haya dado otro rol al avisarle.
+Así aparece en los incidentes de un servicio la persona de guardia del equipo dueño de ese servicio. Crea un rol como «Responsable del servicio» en **Incidentes → Ajustes → Campos y flujo de trabajo → Roles de incidente**, elígelo en la política que avisa al equipo de pagos y haz que los monitores de pagos ejecuten esa política, desde sus criterios o una regla de guardia. Quien esté de guardia para pagos figura entonces como «Responsable del servicio» del incidente, y quien cambie primero su estado, al reconocerlo, sigue convirtiéndose en su **Comandante de incidente**, aunque una política le haya dado otro rol al avisarle.
 
 La fila **Rol de las personas avisadas** de la tarjeta dice qué rol da la política, y **Más ajustes** lo nombra mientras está plegado. Archivar el rol no impide que la política lo dé, y el diálogo de archivo del rol cuenta la política entre lo que lo usa: elige **Sin rol** para dejar de darlo. Eliminar el rol devuelve la política a **Sin rol**.
 
@@ -113,7 +113,7 @@ Una política iniciada a mano es la que se inicia con **Ejecutar política de gu
 
 ## Probar una política
 
-**Probar esta política**, en las reglas de escalado de una política, avisa a su primer nivel como prueba, sin ningún incidente detrás: cada mensaje dice TEST, y no se informa a ninguna página de estado, suscriptor ni canal. Activa **Recorrer cada nivel de escalado** para avisar a cada nivel por turno, con 2 minutos de separación como mucho, hasta que alguien lo reconozca. Antes de enviar nada, el diálogo indica a quién avisa la prueba y cómo, y cuánto cuesta en OneUptime Cloud.
+**Probar esta política**, en las reglas de escalado de una política, avisa a su primer nivel como prueba, sin ningún incidente detrás: cada mensaje dice TEST, y no se informa a ninguna página de estado, suscriptor ni canal. Activa **Recorrer cada nivel de escalado** para avisar a cada nivel por turno, con 2 minutos de separación como mucho, hasta que alguien lo reconozca. En **Gravedad**, elige qué representa la prueba: un incidente, un episodio de incidente, una alerta o un episodio de alerta, con una de sus gravedades. Llega a cada persona como dice su **Cómo contactarme** para ello. Antes de enviar nada, el diálogo indica a quién avisa la prueba y cómo, y cuánto cuesta en OneUptime Cloud.
 
 **Enviar aviso de prueba** sigue desactivado mientras la prueba no llegaría a nadie: cada persona a la que avisa se dio de baja de esa gravedad, no tiene ninguna regla para ella ni nada a lo que recurrir, o solo tiene métodos sin verificar o desactivados en el proyecto. Una línea debajo de la lista indica por qué. Cuando solo se puede llegar a un nivel posterior, la línea ofrece **Recorrer cada nivel de escalado** con un clic.
 
@@ -121,7 +121,7 @@ Quien recibe el aviso reconoce la prueba desde cualquiera de sus mensajes: el en
 
 ### Hacer un simulacro en un monitor
 
-**Hacer un simulacro**, en la tarjeta **Cuando falla** de un monitor, ensaya uno de sus fallos: un incidente o una alerta que abre uno de sus criterios, o el incidente que una regla de incidentes de alertas declara a partir de esa alerta. Prueba cada política de guardia a la que avisaría ese fallo, cada una como la prueba **Probar esta política**, y no ocurre nada público: no se crea ningún incidente ni alerta, y no se informa a ninguna página de estado, suscriptor ni canal. Antes de enviar nada, el diálogo nombra el fallo, cada política y a quién avisa ahora esa política. Para un incidente declarado, nombra también la regla y cuánto tiempo sigue abierta la alerta antes: el simulacro prueba las políticas del incidente al momento, sin esa espera.
+**Hacer un simulacro**, en la tarjeta **Cuando falla** de un monitor, ensaya uno de sus fallos: un incidente o una alerta que abre uno de sus criterios, o el incidente que una regla de incidentes de alertas declara a partir de esa alerta. Prueba cada política de guardia a la que avisaría ese fallo, cada una como la prueba **Probar esta política**, y no ocurre nada público: no se crea ningún incidente ni alerta, y no se informa a ninguna página de estado, suscriptor ni canal. Cuando una regla de agrupación abre un episodio para ese incidente o esa alerta, también se prueban las políticas del episodio. Una a la que solo avisa el episodio sigue lo que dice el **Cómo contactarme** de cada persona para los episodios, y el diálogo lo indica. Antes de enviar nada, el diálogo nombra el fallo, cada política y a quién avisa ahora esa política. Para un incidente declarado, nombra también la regla y cuánto tiempo sigue abierta la alerta antes: el simulacro prueba las políticas del incidente al momento, sin esa espera.
 
 Un simulacro avisa al primer nivel de cada política. En **Más campos**, activa **Recorrer cada nivel de escalado** para avisar a los niveles de cada política por turno, con 2 minutos de separación como mucho, hasta que alguien lo reconozca: el diálogo muestra entonces cada nivel al que llega cada política y lo que cuesta el recorrido como mucho. Cuando no se puede llegar a nadie de los primeros niveles pero sí a un nivel posterior, la línea bajo la lista ofrece **Recorrer cada nivel de escalado** con un clic.
 
@@ -152,7 +152,7 @@ flowchart TB
 | **Ejecutándose** | La ejecución está avisando. OneUptime la hace avanzar cada minuto. Un paso que falla un momento, por ejemplo porque no se pudo llegar a la base de datos, se vuelve a intentar un minuto después, luego a los 2 y a los 4 minutos, y después cada 5 minutos. |
 | **Ejecución completada** | Alguien lo reconoció, el incidente o la alerta se resolvió, se usaron todas las reglas y repeticiones, o la política se archivó. |
 | **Ejecución completada - no se notificó a nadie** | La ejecución recorrió todas las reglas sin avisar a nadie: normalmente una programación sin nadie de guardia, o un nivel sin destinatarios. |
-| **Error** | La ejecución falló: un paso falló de una forma que un nuevo intento no puede arreglar, como una regla de escalado eliminada, o falló 10 intentos seguidos, durante unos 37 minutos. **Ver mensaje de estado** dice por qué. |
+| **Error** | La ejecución falló: un paso falló 10 intentos seguidos, durante unos 37 minutos, sea cual sea el motivo. **Ver mensaje de estado** dice por qué. Una regla de escalado eliminada no termina la ejecución: avisa la regla siguiente. |
 
 Encontrarás registros de ejecución en tres lugares:
 
@@ -167,6 +167,8 @@ Cada fila muestra qué desencadenó la ejecución, cuándo, su **Estado** y qui�
 Archivar retira una política del servicio y lo conserva todo: abre los **Ajustes** de la política y haz clic en **Archivar** en su tarjeta de archivo, o selecciona políticas en la lista y elige **Archivar**.
 
 - Una política archivada no avisa a nadie. Los incidentes y las alertas que la usan la omiten, y una ejecución que aún esté escalando se detiene en su siguiente paso.
+- Nadie está de guardia por ella. Las personas a las que avisaba no reciben mensajes sobre sus turnos por ella, **Guardia → Preparación** omite a quienes no avisa ninguna otra política, y su [tiempo de guardia](/docs/on-call/readiness#tiempo-de-guardia-del-usuario) por ella termina. Todo esto vuelve a empezar en cuanto se desarchiva.
+- Las reglas, las plantillas, los presupuestos y los criterios de monitor que la tienen la conservan. No se puede añadir a otros hasta que se desarchive.
 - Sale de la lista **Políticas de guardia** y pasa a **Guardia → Avanzado → Políticas archivadas**, donde **Desarchivar** la vuelve a poner en servicio. Conserva su nombre: a quien crea una política nueva con ese nombre se le indica que desarchive esta en su lugar.
 
 **Eliminar política**, en **Avanzado**, elimina la política junto con sus reglas de escalado y sus sustituciones de usuarios. Eliminar desde la lista pide confirmación y sugiere archivar en su lugar.

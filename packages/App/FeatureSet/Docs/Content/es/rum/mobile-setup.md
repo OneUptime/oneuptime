@@ -246,13 +246,13 @@ Cada binario se conserva por su UUID durante 400 días, así que una versión qu
 :::
 
 > [!NOTE]
-> Apple entrega los diagnósticos de MetricKit a la aplicación en un inicio posterior, de inmediato en iOS 15 y posteriores y una vez al día en versiones anteriores, así que un fallo o un bloqueo puede llegar minutos o un día después de ocurrir, y se cuenta cuando llega. «0 fallos en la última hora» en la vista general de una aplicación iOS todavía no es una buena noticia. Un diagnóstico lleva la sesión que lo informó, no la que terminó.
+> Apple entrega los diagnósticos de MetricKit a la aplicación en un inicio posterior, de inmediato en iOS 15 y posteriores y una vez al día en versiones anteriores, así que un fallo o un bloqueo puede llegar minutos o un día después de ocurrir. Un [monitor de excepciones](/docs/monitor/exceptions-monitor) lo cuenta cuando llega, salvo que haya ocurrido más de un día antes, y la alerta dice cuándo ocurrió. «0 fallos en la última hora» en la vista general de una aplicación iOS todavía no es una buena noticia. Un diagnóstico lleva la sesión que lo informó, no la que terminó.
 
 opentelemetry-swift no registra ningún span cuando se inicia la aplicación, así que los mosaicos **Inicios de la aplicación** e **Inicio en frío (p95)** siguen vacíos hasta que tu aplicación registre uno: un span llamado `AppStart`, con `start.type` definido como `cold`, `warm` o `hot`, desde que arranca el proceso hasta que la primera pantalla está lista.
 
 ### Cuando KSCrash también informa de un fallo
 
-opentelemetry-swift también puede informar de los fallos mediante KSCrash, que envía su informe como un registro `device.crash` la próxima vez que se abre la aplicación, con la hora en que la aplicación falló. Una aplicación que registra ambos informa de cada fallo dos veces: KSCrash en el siguiente inicio, MetricKit en el siguiente inicio o hasta un día después. OneUptime cuenta un fallo así una sola vez: el primer informe en llegar es la ocurrencia, y el segundo se conserva a su lado, en la misma excepción, como prueba del mismo fallo, sin contarse en ningún mosaico, gráfico ni monitor. En las **Ocurrencias** de la excepción, la ocurrencia indica **Informado dos veces**.
+opentelemetry-swift también puede informar de los fallos mediante KSCrash, que envía su informe como un registro `device.crash` la próxima vez que se abre la aplicación, con la hora en que la aplicación falló. Un monitor cuenta el fallo cuando llega. Una aplicación que registra ambos informa de cada fallo dos veces: KSCrash en el siguiente inicio, MetricKit en el siguiente inicio o hasta un día después. OneUptime cuenta un fallo así una sola vez: el primer informe en llegar es la ocurrencia, y el segundo se conserva a su lado, en la misma excepción, como prueba del mismo fallo, sin contarse en ningún mosaico, gráfico ni monitor. En las **Ocurrencias** de la excepción, la ocurrencia indica **Informado dos veces**.
 
 Dos informes se toman por un mismo fallo solo cuando se cumple todo esto:
 
@@ -298,7 +298,7 @@ Las aplicaciones nativas de Android e iOS, y las demás plataformas, no tienen g
 :::details La comprobación de la clave devuelve 401, o la clave se rechaza
 Un `401` significa que la clave es desconocida, se revocó, se desactivó o caducó: crea una clave de Móvil y vuelve a compilar la aplicación con ella.
 
-Una clave de Navegador supera la comprobación, pero cada exportación desde una aplicación móvil se rechaza con un `422` que dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una clave de **Móvil**. Una clave de Móvil también se rechaza con un `422` por gRPC, desde una página web y para una reproducción de sesión cuyo `appIdentifier` no es su **Nombre de servicio fijado**: exporta por OTLP/HTTP y da al SDK de reproducción el nombre fijado de la clave.
+Una clave de Navegador supera la comprobación, pero cada exportación desde una aplicación móvil se rechaza con un `422` que dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una clave de **Móvil**. Una clave de Móvil también se rechaza con un `422` por gRPC y desde una página web, y con un `403` para una reproducción de sesión cuyo `appIdentifier` no es su **Nombre de servicio fijado**: exporta por OTLP/HTTP y da al SDK de reproducción el nombre fijado de la clave.
 :::
 
 :::details La aplicación aparece en Servicios en lugar de en Monitoreo de usuarios reales

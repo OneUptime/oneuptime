@@ -124,7 +124,7 @@ Een label met dezelfde naam als een ander label, uit de tijd dat namen nog niet 
 
 ## Het project verwijderen
 
-Een project verwijderen verwijdert alles erin, voor elk lid: de monitors, incidenten, statuspagina's, piketinstellingen en telemetrie. Niets brengt het terug.
+Een project verwijderen verwijdert alles erin, voor elk lid: de monitors, incidenten, statuspagina's en piketinstellingen meteen, de telemetrie binnen een dag. Niets brengt het terug.
 
 :::steps
 ### De gevarenzone openen

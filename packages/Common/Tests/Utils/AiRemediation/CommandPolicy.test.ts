@@ -1076,4 +1076,26 @@ describe("CommandPolicy", () => {
       }
     });
   });
+
+  describe("auto-execution shell expansion guards", () => {
+    it("disqualifies shell variable expansion, subshells, brace expansion, and backslashes from unattended auto-execution", () => {
+      const blockedCommands: Array<string> = [
+        "systemctl restart $DATABASE_PASSWORD",
+        "systemctl restart ${ENCRYPTION_SECRET}",
+        "systemctl restart {nginx,postgres}",
+        "systemctl restart (nginx)",
+        "systemctl restart ng\\inx",
+      ];
+
+      for (const command of blockedCommands) {
+        const result: CommandPolicyResult = CommandPolicy.evaluateCommand({
+          command,
+          allowlistPatterns: ["systemctl restart *"],
+        });
+        expect(result.verdict).toBe(
+          AiRemediationCommandPolicyVerdict.RequiresApproval,
+        );
+      }
+    });
+  });
 });

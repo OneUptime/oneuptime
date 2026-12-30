@@ -41,6 +41,13 @@
  *   email=none             a server that cannot send email yet
  *                          (GET /global-config/vars' canSendEmail): Forgot
  *                          password and the sign-in link page say so
+ *   license=ready|expiring|grace|expired|evaluation|limit|dead|busy
+ *                          an Enterprise license's page on OneUptime Cloud
+ *                          (#13779): how the license its link opens stands
+ *                          (limit: more users than it allows, and offline
+ *                          tokens for as many installations as the page
+ *                          makes them for), a link that opens nothing
+ *                          (dead), or too many links asked for (busy)
  */
 import API from "Common/UI/Utils/API/API";
 import BaseAPI from "Common/Utils/API";
@@ -52,10 +59,12 @@ import {
   FORM_ID,
   FORM_PASSWORD,
   FORM_SSO_PROVIDER,
+  LICENSE_KEY,
   MARKETPLACE_DETAILS,
   MCP_DETAILS,
   PROVIDERS,
   SIGNED_IN_USER,
+  licensePageDetails,
   lookupProviders,
 } from "./Data";
 
@@ -112,6 +121,8 @@ const record = {
   requests: [],
   // Where each request went: the whole address, for a page that must keep its own origin.
   addresses: [],
+  // What the Enterprise license page sent in each request's body.
+  licensePageBodies: [],
   unexpected: [],
 };
 
@@ -353,6 +364,53 @@ const answer = (method, apiPath, data) => {
    */
   if (apiPath === "/api/global-config/license") {
     return ok({ currentVersion: "1.0.0", latestVersion: "1.0.0" });
+  }
+
+  /*
+   * An Enterprise license's page (#13779): the link's token comes in the
+   * body of each request, never in its address.
+   */
+  if (
+    apiPath.startsWith("/api/enterprise-license-page/") &&
+    method === "POST"
+  ) {
+    const body = (data && data.data) || data || {};
+    const route = apiPath.slice("/api/enterprise-license-page/".length);
+
+    record.licensePageBodies.push({ route: route, body: body });
+
+    if (route === "request-link") {
+      return scenario["license"] === "busy"
+        ? refused(
+            429,
+            "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later.",
+          )
+        : ok({});
+    }
+
+    if (scenario["license"] === "dead") {
+      return refused(
+        404,
+        "This link has expired or no longer works. Enter your email address to get a new one.",
+      );
+    }
+
+    if (route === "details") {
+      return ok(licensePageDetails(scenario["license"] || "ready"));
+    }
+
+    if (route === "license-key") {
+      return ok({ licenseKey: LICENSE_KEY });
+    }
+
+    if (route === "offline-token") {
+      return ok({
+        token:
+          "eyJhbGciOiJFZERTQSIsImtpZCI6Im91LTIwMjYtMDEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJhY21lIiwiaW5zdGFuY2VJZCI6IjNmMmI2YzFlIn0.M2ZmY2E5ZDEtc2lnbmF0dXJlLWZvci10aGUtZml4dHVyZQ",
+        instanceId: String(body.instanceId || ""),
+        expiresAt: licensePageDetails(scenario["license"] || "ready").expiresAt,
+      });
+    }
   }
 
   if (apiPath === "/api/marketplace/purchase/details") {

@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 在 `config.env` 中設定它們，然後執行 `npm start`。每個服務都有自己的開關，而在 `config.example.env` 中每個開關都是 `true`，因此在服務的開關設為 `false` 之前，它不會傳送任何東西。
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` 和 `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`，它執行運行手冊和程式碼修正 |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`，位於 OneUptime 前方的 nginx |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`，只有開發環境會執行它 |
 
 OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。沒有標頭時，它不會傳送任何東西：把每個標頭寫成 `name=value`，多個標頭之間以 `;` 分隔。對於不需要標頭的收集器（例如 OpenTelemetry Collector、Datadog Agent 或 Prometheus），請把標頭設為 `none`。啟動時，如果 OneUptime 不會傳送任何東西，它會記錄一則警告並說明原因。
 
@@ -106,7 +104,7 @@ OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/l
 
 把它傳送到 OneUptime Cloud 上的專案（以 `https://oneuptime.com/otlp` 作為端點），或你自己的第二個安裝上的專案。在該專案中建立一把伺服器 [擷取金鑰](/docs/telemetry/ingestion-keys)，並以 `x-oneuptime-token=YOUR_INGESTION_KEY` 傳送它。對於這個 OneUptime 上的專案，Admin Dashboard 的開關會為你建立專案和金鑰：請參閱 [傳送到這個 OneUptime](#傳送到這個-oneuptime)。
 
-把指標時間性設為 `delta`：專案的圖表會把每個步長的資料點相加，因此只有從差量中，它們才能準確讀出一個時間範圍的計數和百分位數。服務會出現在 **遙測** 下，各自以自己的名稱列出。在 [指標瀏覽器](/docs/telemetry/metrics-explorer) 中把任何指標繪製成圖表，或用 [PromQL](/docs/telemetry/promql) 查詢它，[下方警示](#起步用的警示) 中的名稱都能照原樣使用。若要收到通知，請建立監看 PromQL 運算式的 [指標監測器](/docs/monitor/metrics-monitor)。
+把指標時間性設為 `delta`：專案的圖表會把計數器在每個步長的資料點相加，因此只有從差量中，它們才能數出一個時間範圍內發生了多少次。服務會出現在 **遙測** 下，各自以自己的名稱列出。在 [指標瀏覽器](/docs/telemetry/metrics-explorer) 中把任何指標繪製成圖表，或用 [PromQL](/docs/telemetry/promql) 查詢它，[下方警示](#起步用的警示) 中的名稱都能照原樣使用。若要收到通知，請建立監看 PromQL 運算式的 [指標監測器](/docs/monitor/metrics-monitor)。
 
 ### OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus 以下列兩種方式之一讀取 OneUptime 的指標：
 - **由它抓取。** 每個 OneUptime 服務都會在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的連接埠（Helm chart 中為 `metrics.prometheus`）上，於 `/metrics` 以 Prometheus 的格式提供它的指標。chart 可以加入 ServiceMonitor、下方的警示和 Grafana 儀表板。這不需要 OTLP 端點。
 - **由 OneUptime 傳送。** 以 `--web.enable-otlp-receiver` 啟動 Prometheus 3，並把 OneUptime 的端點設為 `http://prometheus:9090/api/v1/otlp`、標頭設為 `none`，指標時間性留空。Prometheus 接著會把每個指標的單位加到它的名稱中，`http.server.request.duration` 會變成 `http_server_request_duration_milliseconds_bucket`，而單位為 `1` 的 Gauge 會以 `_ratio` 結尾。它的 `job` 標籤是服務的名稱。下方的警示和儀表板讀取的是抓取的名稱：若要以這種方式讀取它們，請在每個名稱中加上單位。
 
-抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。
+抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 這個連接埠絕不會公開。Helm chart 透過每個工作負載各自的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不會提供它。Docker Compose 不會為它發布任何連接埠。
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 大多數安裝都需要的七個警示，以及 Helm chart 的 PrometheusRule 所用的閾值。每個查詢讀取的都是抓取的名稱。chart 會在每個選擇器中放入 `namespace="oneuptime", job=~"oneuptime-.+-metrics"`，對應命名空間 `oneuptime` 中名為 `oneuptime` 的發行，讓它們只讀取該發行的 Pod。使用你自己的 Prometheus 時，請改為放入你的 OneUptime 抓取工作的選擇器，例如 `job=~"oneuptime-.+"`。
 
 在 OneUptime 專案中，建立監看該運算式的 [指標監測器](/docs/monitor/metrics-monitor)，省略選擇器，並把它的比較移到 **何時發出警示**。
+
+OneUptime 專案中沒有 `pod` 標籤。運算式依它分組的地方，請改寫為 `resource_k8s_pod_name`，在 Kubernetes 之外則寫 `resource_host_name`，這樣每個處理程序都會有自己的警示。
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
+此版本會記錄所有這些指標，但表格上方的說明所排除的指標除外。
+
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的�
 
 ### 背景工作與佇列
 
-OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
+OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取�
 | `worker.job.wait.duration` | 直方圖 | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 每個工作在 worker 開始執行它之前，在佇列中等待了多久 |
 | `worker.job.retry.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 嘗試失敗後重新開始的工作 |
 | `worker.job.stalled.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | worker 在完成之前就停止續約其鎖定的工作 |
-| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 Valkey 的連線中斷 |
-| `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如佇列 Valkey 不在時被拒絕的工作 |
+| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 PostgreSQL 的連線中斷 |
+| `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如 PostgreSQL 沒有接受的工作 |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | 目前每個佇列中的工作，依 `state` 區分：`waiting`、`active`、`delayed`、`failed` 等 |
 
 ### 排程工作
@@ -397,9 +399,11 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 ### Valkey、快取與鎖定
 
+`oneuptime.cache.rule_set.generation.count` 保持空白：Rust 伺服器不會在它建立的事件和警示之間保留專案的規則，而是每次都重新讀取，因此不會開始新一代的規則。
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 計數器 | `1` | `redis.client` | 與 Valkey 的重新連線，依 `redis.client` 區分：`primary`、佇列使用的 `bullmq`、在佇列工作之外新增的工作所使用的 `bullmq-fail-fast`（佇列 Valkey 無法使用時，這些工作會被拒絕），或佇列中的工作從另一個佇列 Valkey 讀取資料時使用的 `job-data` |
+| `oneuptime.redis.reconnect.count` | 計數器 | `1` | `redis.client` | 與 Valkey 的重新連線。`redis.client` 一律為 `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | 用戶端連線到 Valkey 時為 `1`，未連線時為 `0` |
 | `oneuptime.cache.request.count` | 計數器 | `1` | `cache.tier`, `outcome` | 快取查詢，依 `cache.tier` 和 `outcome` 區分：`hit`、`miss` 或 `error` |
 | `oneuptime.cache.eviction.count` | 計數器 | `1` | `cache.tier`, `reason` | 記憶體內快取捨棄或拒絕的項目，依 `reason` 區分 |
@@ -408,24 +412,18 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 | `oneuptime.semaphore.acquire.duration` | 直方圖 | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 每次嘗試所花的時間 |
 | `oneuptime.semaphore.lock_lost.count` | 計數器 | `1` | `semaphore.kind`, `semaphore.namespace` | 在釋放之前就失去的鎖定和許可 |
 
-### Node.js 處理程序
+### 處理程序
 
 每個 OneUptime 處理程序都會記錄這些。在 Prometheus 格式中，`process.runtime.nodejs.eventloop.lag` 有一個 `quantile` 標籤，而不是它自己的屬性：`mean`、`p99` 或 `max`。
 
+這些名稱與 Node.js 版本中的名稱相同，因此用它們製作的儀表板和警示可以繼續使用。只有 Node.js 才有的指標不再記錄：`process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration` 和 `process.runtime.nodejs.active_resources`。請改為對照容器的記憶體限制觀察 `process.runtime.nodejs.memory.rss`。
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | 自上次讀取以來，事件迴圈執行到期工作的延遲：OneUptime 變慢時第一個要看的數字 |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | 自上次讀取以來事件迴圈忙碌的時間比例，從 0 到 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | 自上次讀取以來處理程序使用的單一 CPU 核心比例；在多個核心上會超過 1 |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | 使用中的 JavaScript 堆積 |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | 已配置的 JavaScript 堆積 |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | 處理程序最多可使用的堆積 |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | 使用中的堆積占該上限的比例，從 0 到 1 |
+| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | 最近一分鐘內事件迴圈執行到期工作的延遲：OneUptime 變慢時第一個要看的數字 |
+| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | 最近一分鐘內事件迴圈忙碌的時間比例，從 0 到 1 |
+| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | 最近一分鐘內處理程序使用的單一 CPU 核心比例；在多個核心上會超過 1 |
 | `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | 處理程序持有的所有記憶體 |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | JavaScript 物件所持有、位於堆積之外的物件記憶體 |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | 緩衝區的記憶體，包括 Node.js 自己的緩衝區 |
-| `process.runtime.nodejs.gc.duration` | 直方圖 | `ms` | `gc.type` | 每次垃圾回收讓處理程序暫停了多久，依 `gc.type` 區分 |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | 讓處理程序持續執行的控制代碼和請求：通訊端、計時器、檔案 |
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | 處理程序已執行多久 |
 
 ### 健康檢查、日誌與錯誤
@@ -439,21 +437,20 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 | `status.live.failed` | 計數器 | `1` | — | 對 `/status/live` 表示未存活的回應 |
 | `status.dependency.check.count` | 計數器 | `1` | `dependency`, `outcome` | 對 `/status/database`、`/status/analytics-database` 和 `/status/global-cache` 的回應，依 `dependency` 和 `outcome` 區分 |
 | `oneuptime.log.count` | 計數器 | `1` | `severity` | OneUptime 記錄的日誌行，依 `severity` 區分 |
+| `oneuptime.log.dropped.count` | 計數器 | `1` | — | OneUptime 沒有輸出的日誌行，因為其輸出被讀取的速度慢於它記錄日誌的速度 |
 | `oneuptime.fault.count` | 計數器 | `1` | `error.class`, `error.type` | OneUptime 遇到的錯誤，依 `error.class` 和 `error.type` 區分，包括沒有列入其「問題」清單的錯誤 |
-| `oneuptime.process.uncaught_exception.count` | 計數器 | `1` | `outcome` | 沒有被捕捉的錯誤，依 `outcome` 區分：處理程序結束以便重新啟動時為 `exit`；`EXIT_ON_UNCAUGHT_EXCEPTION=false` 或錯誤來自通訊端時為 `kept_running`；處理程序已在停止中時為 `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | 計數器 | `1` | — | 沒有被處理的 Promise 拒絕；除非 `EXIT_ON_UNHANDLED_REJECTION=true`，否則處理程序會繼續執行 |
 | `otel.sdk.processor.log.processed` | 計數器 | `1` | `error.type` | 透過 OTLP 傳送的日誌行；對於遺失的日誌行，`error.type` 為 `queue_full` 或 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | 等待傳送的日誌行 |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | 該佇列在開始捨棄新日誌行之前最多可保存的行數 |
 
 ### 遙測擷取
 
-OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 是種類，例如 `logs` 或 `traces`，`telemetry.surface` 則是它的來源方式：OTLP、相容端點、上傳。
+OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 是種類，例如 `logs` 或 `traces`，`telemetry.surface` 則是它的來源方式：OTLP、相容端點、上傳。解碼後的大小是透過 HTTP 和 gRPC 收到的 OTLP 自身承載的大小。在被拒絕的內容中，計入的有：因金鑰、預算或遙測佇列而被拒絕的請求和批次，超出 OTLP 大小的請求和批次，MQTT 捨棄的訊息，擷取關閉期間回應的請求，以及接收之後被 ClickHouse 拒絕的批次。等待寫入的資料列是仍在記憶體中的資料列：寫入磁碟上的 write-ahead log 之後，它們會計入等待中的位元組，直到寫入 ClickHouse。`oneuptime.telemetry.body_store.operation.count`、`oneuptime.telemetry.body_store.operation.duration` 和 `oneuptime.telemetry.body_store.bytes` 保持空白：Rust 伺服器在回應請求時就讀取其承載，不會讓任何承載在佇列中等待。`oneuptime.telemetry.fanin.capacity_waiters` 也保持空白：緩衝區已滿時，它會拒絕寫入，而不是讓寫入等待。
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 計數器 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 擷取請求，依 `outcome` 區分：`accepted`、`rejected` 或 `error` |
-| `telemetry.ingest.request.duration` | 直方圖 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 回應每個請求所花的時間 |
+| `telemetry.ingest.request.count` | 計數器 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 擷取請求，依 `outcome` 區分：`accepted`、`rejected` 或 `error`。工作階段重播的區塊在不應錄製時還可以是 `refused`，在被接受之後捨棄時還可以是 `dropped`。`reason`、`reason.detail` 和 `drop.reason` 說明原因 |
+| `telemetry.ingest.request.duration` | 直方圖 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 回應每個請求所花的時間 |
 | `telemetry.ingest.request.payload.size` | 直方圖 | `By` | `telemetry.signal`, `telemetry.surface` | 每個請求本文送達時的大小，在解壓縮之前 |
 | `telemetry.ingest.bytes` | 計數器 | `By` | `telemetry.signal`, `telemetry.surface` | 收到的位元組，在解壓縮之前 |
 | `telemetry.ingest.decoded.bytes` | 計數器 | `By` | `telemetry.signal` | 解壓縮並解碼後讀取的位元組 |
@@ -484,9 +481,9 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `oneuptime.telemetry.body_store.operation.count` | 計數器 | `1` | `operation`, `outcome` | 承載在佇列中等待期間被儲存、讀取和刪除的次數，依 `operation` 和 `outcome` 區分 |
 | `oneuptime.telemetry.body_store.operation.duration` | 直方圖 | `ms` | `operation` | 每一次所花的時間 |
 | `oneuptime.telemetry.body_store.bytes` | 計數器 | `By` | `operation` | 儲存和讀取的位元組，依 `operation` 區分 |
-| `oneuptime.telemetry.decode_budget.wait.duration` | 直方圖 | `ms` | — | 工作等待記憶體以解碼其承載所花的時間 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | 直方圖 | `ms` | — | 請求等待記憶體以解碼其承載所花的時間 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | Gauge | `By` | — | 正在解碼的承載目前持有的記憶體 |
-| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | 目前正在等待該記憶體的工作 |
+| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | 目前正在等待該記憶體的請求 |
 | `oneuptime.security.address_vault.write.count` | 計數器 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | 被清理規則隱藏、但為安全事件保留的位址，依結果區分 |
 | `oneuptime.security.user_vault.write.count` | 計數器 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | 被清理規則隱藏、但為安全事件保留的使用者，依結果區分 |
 
@@ -537,6 +534,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 每個 `notification.*` 指標計算的內容，以及其屬性的值，請參閱 [通知傳遞指標](/docs/self-hosted/notification-delivery-metrics)。
 
+此版本會記錄此表中的所有指標，但 `oneuptime.create_chain.unfinished_at_shutdown.count` 除外，它保持空白：Rust 伺服器在回應一次建立之前，已經執行了該記錄的規則，寫入了其待命策略的執行記錄，並將開啟其頻道的工作加入佇列。即使該伺服器停止，這個工作也會執行，因此伺服器停止時，建立所觸發的任何動作都不會遺失。
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | 計數器 | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | 建立後會通知人員的事件、警示和片段 |
@@ -546,7 +545,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `notification.send.lag` | 直方圖 | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 稍後傳送的通知在到期後多久送達其提供者 |
 | `notification.delivery.count` | 計數器 | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 提供者接受的通知最終結果如何，依提供者的回報 |
 | `notification.delivery.duration` | 直方圖 | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 每則通知在提供者接受後多久結束 |
-| `oneuptime.on_call.policy_start.failure.count` | 計數器 | `1` | `on_call.page.role` | 新的事件、警示或片段要呼叫、卻無法啟動的待命策略，因此沒有任何人被呼叫 |
+| `oneuptime.on_call.policy_start.failure.count` | 計數器 | `1` | `on_call.page.role`, `notification.trigger.type` | 新的事件、警示或片段要呼叫、卻無法啟動的待命策略，因此沒有任何人被呼叫 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 計數器 | `1` | `notification.trigger.type` | 伺服器停止時，其規則、呼叫和管道仍在執行中的事件、警示和片段 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 計數器 | `1` | `scheduled_maintenance.state_change` | 無法準時開始或結束的維護事件；每一個都會再試一次 |
 | `oncall_shift_reminders` | 計數器 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 待命輪班提醒和變更通知，依結果區分 |
@@ -556,6 +555,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 ### 即時更新
 
 人們開啟的頁面會透過即時更新追蹤它們顯示的記錄。
+
+此版本會記錄已連線的頁面及其追蹤的內容、追蹤記錄的請求、依傳輸方式區分的連線、已排入佇列、已通知和已捨棄的變更，以及一次寫入為了得知在它之前誰可以讀取其記錄而等待的時間。`oneuptime.realtime.cluster.rpc.duration` 和 `oneuptime.realtime.cluster.rpc.timeout.count` 保持空白：Rust 伺服器不會尋找在其他伺服器上監聽的頁面。它將每個變更傳送給所有伺服器，再由每台伺服器通知自己的頁面。在可能使某人無法再讀取某筆記錄的寫入之前，它會詢問所有伺服器：它們自己的頁面中誰可以讀取該記錄。
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

@@ -92,9 +92,7 @@ describe("the agent's hourly read of each project's quotas", () => {
       path.join(ROOT, "packages/Common/Types/OpenStack/OpenStackQuota.ts"),
     );
     expect(quota).toContain("OPENSTACK_QUOTA_STALE_MINUTES: number = 180");
-    expect(
-      (seconds(jobs[0].scrape_interval) * 3) / 60,
-    ).toBe(180);
+    expect((seconds(jobs[0].scrape_interval) * 3) / 60).toBe(180);
   });
 
   test("asks an exporter of its own, for each region, and nothing until someone turns it on", () => {
@@ -298,11 +296,7 @@ describe("the agent's hourly read of each project's quotas", () => {
     expect(unit).toContain("--web.listen-address=127.0.0.1:9182");
     expect(
       read(
-        path.join(
-          AGENT,
-          "systemd",
-          "oneuptime-openstack-agent-native.service",
-        ),
+        path.join(AGENT, "systemd", "oneuptime-openstack-agent-native.service"),
       ),
     ).toEqual(
       expect.stringContaining(
@@ -497,7 +491,6 @@ describe("the OpenStack agent's collector config", () => {
       "memory_limiter",
       "transform/openstack-identity",
       "resource",
-      "batch",
     ]);
     expect(
       JSON.stringify(config.processors["transform/openstack-identity"]),

@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -375,7 +373,7 @@ OneUptime sirve OTLP/gRPC en el mismo host que la aplicación web, en el puerto 
 
 Una instalación autoalojada acepta OTLP/gRPC con TLS en el puerto 443 cuando sirve HTTPS ella misma, y sin TLS en el puerto 4317, el predeterminado de OpenTelemetry: define `OTEL_EXPORTER_OTLP_ENDPOINT` como `http://your-oneuptime-host:4317`, cuyo `http://` desactiva TLS, o en el exportador `otlp` de un collector define `tls.insecure: true`. En el puerto 443 se rechaza una conexión HTTP sin cifrar (h2c). En Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publica el puerto 4317 (consulta [Enviar OTLP sobre gRPC](/docs/installation/docker-compose#enviar-otlp-sobre-grpc)), y en Kubernetes, el `nginx.ports.otlpGrpc` del chart de Helm.
 
-Dos ajustes de una clave solo se aplican a OTLP/HTTP: su **Límite de solicitudes por minuto** y su **Nombre de servicio fijado**. Los datos enviados por gRPC conservan el `service.name` con el que se enviaron y no cuentan para el límite.
+Un ajuste de una clave solo se aplica a OTLP/HTTP: su **Nombre de servicio fijado**. Los datos enviados por gRPC conservan el `service.name` con el que se enviaron.
 
 ### Respuestas
 
@@ -409,7 +407,7 @@ La página de cada clave, en **Ajustes del proyecto → Telemetría y APM → Cl
 | **Nombre de servicio fijado** | Si se define, sustituye `service.name` en todo lo que se envía con esta clave por OTLP/HTTP. |
 | **Habilitado** | Desactívalo para dejar de aceptar al instante los datos enviados con la clave, sin eliminarla. |
 | **Caduca el** | A partir de esta fecha la clave se rechaza. Vacío significa que nunca caduca. |
-| **Límite de solicitudes por minuto** | El máximo de solicitudes OTLP/HTTP por minuto que se aceptan con la clave, sumando todos los clientes que la usan. Vacío significa sin límite en una clave de servidor, y 6000 en una clave de navegador. |
+| **Límite de solicitudes por minuto** | El máximo de solicitudes OTLP por minuto que se aceptan con la clave, sumando todos los clientes que la usan. Vacío significa sin límite en una clave de servidor, y 6000 en una clave de navegador. |
 | **Usado por última vez el** | Cuándo se aceptaron datos por última vez con la clave. Úsalo para encontrar claves que puedes rotar o eliminar sin riesgo. |
 
 **Restablecer clave secreta** en la página de la clave sustituye el secreto. Toda aplicación y todo collector que envíe con el anterior será rechazado hasta que lo actualices. Para las claves de navegador, cómo rotar una clave de forma segura y qué significa cada rechazo, consulta [Claves de ingesta](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ El análisis del cuerpo es adecuado para registros de texto plano como stdout si
 
 La detección está activada por defecto. En una instalación autoalojada, desactívala definiendo `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` en el servicio `app`, y también en el `worker` si ejecutas el worker dedicado del chart de Helm.
 
+## Totales acumulados y deltas
+
+Un SDK de OpenTelemetry envía los contadores y los histogramas como totales acumulados si no le indicas otra cosa: cada exportación contiene todo lo ocurrido desde que se inició tu proceso. Con esta variable, cada exportación contiene lo ocurrido desde la anterior, un delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime lee ambos. Lo que cambia es lo que te pueden decir un gráfico y un [monitor de métricas](/docs/monitor/metrics-monitor):
+
+| Métrica | Como totales acumulados | Como deltas |
+| --- | --- | --- |
+| Un histograma, como la duración de una solicitud | El promedio, el recuento y los percentiles de un intervalo de tiempo son los de lo que se midió en él. El valor más bajo y el más alto se leen de los buckets. | Lo mismo, con el valor más bajo y el más alto exactos. |
+| Un contador, como los pedidos realizados | Un gráfico muestra el total desde el inicio. **Convertir a tasa por segundo** en el [Explorador de métricas](/docs/telemetry/metrics-explorer) muestra lo rápido que crece. | **Sum** es cuántos hubo en cada paso del gráfico. |
+
+Una página web debería enviar deltas, como en [Configuración para navegadores](/docs/rum/browser-setup#añadir-registros-y-métricas), porque su pestaña puede quedar inactiva durante horas entre dos exportaciones. Conserva los totales acumulados cuando tu collector también envíe las métricas a Prometheus, que los espera.
+
 ## Solución de problemas
 
 :::details No aparecen datos y el exportador registra `401`
@@ -460,7 +475,7 @@ Probablemente el SDK está exportando por gRPC a un endpoint HTTP, o a `localhos
 :::
 
 :::details El collector registra `Exporting failed` con `413`
-Un lote supera el límite de tamaño. Reduce el tamaño de los lotes, por ejemplo con `send_batch_max_size: 1000` en el procesador `batch`. Si te autoalojas detrás de tu propio proxy, revisa también el límite de tamaño de cuerpo de ese proxy.
+Un lote supera el límite de tamaño. Reduce el tamaño de los lotes, por ejemplo con `max_size: 1000` en `sending_queue.batch` del exportador. Si te autoalojas detrás de tu propio proxy, revisa también el límite de tamaño de cuerpo de ese proxy.
 :::
 
 :::details Los datos llegan al servicio equivocado, o a «Servicio desconocido»

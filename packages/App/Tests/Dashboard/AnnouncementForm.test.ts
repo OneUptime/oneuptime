@@ -428,6 +428,30 @@ describe("who is told, on Create", () => {
     ).toBe(ANNOUNCEMENT_SUBSCRIBERS_NOT_NOTIFIED_SUMMARY);
   });
 
+  test("it has ended already: nobody is told, whatever the pages", () => {
+    for (const reach of [NOTIFIES, NEVER_NOTIFY, HIDE_ANNOUNCEMENTS, null]) {
+      for (const endsAt of [NOW.toISOString(), "2026-10-03T08:00:00.000Z"]) {
+        expect(
+          getAnnouncementNotificationSummary(
+            { ...PICKED, ...windowOf("2026-10-01T08:00:00.000Z", endsAt) },
+            reach,
+          ),
+        ).toBe("Subscribers are not notified.");
+      }
+    }
+
+    // One that has begun, and ends later, is still sent.
+    expect(
+      getAnnouncementNotificationSummary(
+        {
+          ...PICKED,
+          ...windowOf("2026-10-01T08:00:00.000Z", "2026-10-05T08:00:00.000Z"),
+        },
+        NOTIFIES,
+      ),
+    ).toBe(ANNOUNCEMENT_SUBSCRIBERS_NOTIFIED_SUMMARY);
+  });
+
   test("not known yet, or not answered: no promise either way", () => {
     expect(getAnnouncementNotificationSummary(PICKED)).toBeNull();
     expect(getAnnouncementNotificationSummary(PICKED, null)).toBeNull();

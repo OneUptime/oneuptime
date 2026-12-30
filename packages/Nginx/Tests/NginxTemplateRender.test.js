@@ -27,6 +27,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readTemplate,
   readNginxConf,
   withoutOtlpGrpcPort,
@@ -194,7 +195,9 @@ function render(environment) {
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -218,6 +221,7 @@ function baseEnvironment(overrides = {}) {
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
@@ -247,6 +251,7 @@ function baseEnvironment(overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -315,6 +320,32 @@ test(
     const leftovers = [...templateVariables(rendered)];
 
     assert.deepEqual(leftovers, ["NGINX_INGEST_ACCESS_LOG"]);
+  },
+);
+
+test(
+  "the modelled container environment leaves no placeholder value in the render",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    /*
+     * baseEnvironment gives every template variable a placeholder, then the
+     * value a container has for each one that the container or
+     * envsubst-on-templates.sh supplies. A variable the script starts to
+     * export keeps its placeholder until NginxConfigParser models it, and the
+     * render holds a value no container has: NGINX_RESOLVER_VALID (#13783)
+     * rendered `valid=dummy-nginx_resolver_valid`, which nginx refuses, and
+     * every test here that starts nginx failed on it (#13808). This names
+     * the variable, and needs no nginx to.
+     */
+    const placeholders = [
+      ...new Set(render(baseEnvironment()).match(/dummy-[a-z0-9_]+/g)),
+    ];
+
+    assert.deepEqual(
+      placeholders,
+      [],
+      "model what envsubst-on-templates.sh exports for these in NginxConfigParser.js, and use it in baseEnvironment",
+    );
   },
 );
 
@@ -515,7 +546,7 @@ test(
     const rendered = render(baseEnvironment());
 
     const locationHeader =
-      "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {";
+      "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {";
 
     assert.equal(rendered.split(locationHeader).length - 1, 3);
     assert.equal((rendered.match(/^\s*access_log off;/gm) || []).length, 3);
@@ -782,7 +813,7 @@ test(
  * ships (the base stage of packages/Nginx/Dockerfile.tpl):
  *
  *   docker run --rm -v <repo>:/repo -w /repo/packages/Nginx \
- *     nginx:1.30.7-alpine3.24 sh -c \
+ *     nginx:1.30.9-alpine3.24 sh -c \
  *     'rm -f /var/log/nginx/*; apk add -q nodejs openssl; node --test Tests/*.test.js'
  */
 

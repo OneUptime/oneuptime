@@ -141,15 +141,15 @@ De eerste vijf helpen je OneUptime te draaien; AI / LLM Observability bewaakt de
 
 ## Cloud, App Platforms of Serverless?
 
-Alle drie halen telemetrie en inventaris op bij cloudproviders. Kies op basis van de abstractielaag waarop je workload draait.
+Alle drie tonen wat er bij cloudproviders draait. Kies op basis van de abstractielaag waarop je workload draait.
 
 | Weergave | Wat het volgt | Gebruik het wanneer |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Cloudaccounts (AWS, GCP, Azure), infrastructuurbronnen, IAM-houding en cloudkosten. | Je accountbreed overzicht wilt over VM's, buckets, netwerken en facturatie. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Beheerde uitrolplatformen zoals Vercel, Render, Fly.io, Heroku en Railway. | Je apps draaien op een PaaS waar builds, uitrollen en logs op het platform leven. |
+| [App Platforms](/docs/telemetry/cloud-environments) | De beheerde platformen waarop apps draaien: Amazon ECS en Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances en App Service. | Je apps draaien op een PaaS waar builds, uitrollen en logs op het platform leven. |
 | [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-workloads zoals AWS Lambda, Cloud Functions en Azure Functions. | Je aanroepen, koude starts, duur en fouten per functie volgt. |
 
-Koppel een cloudaccount één keer en OneUptime vult zowel Cloud als Serverless.
+Koppel een cloudaccount en Cloud toont wat erin staat, ook de functies. Een app op een beheerd platform verschijnt in App Platforms, en een functie in Serverless, zodra de eerste OpenTelemetry-gegevens ervan binnenkomen.
 
 ## Welk databaseproduct moet ik gebruiken?
 

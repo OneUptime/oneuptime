@@ -174,7 +174,7 @@ Register an application and give it a client secret, as in [Register an applicat
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Microsoft Sentinel under **SIEM** and click **Next**. Fill in the **Directory (tenant) ID**, the **Application (client) ID** and the **Client secret**, the **Logs ingestion endpoint** from the data collection endpoint's (or the rule's) **Overview**, and the **Data collection rule immutable ID** from the rule's **JSON View**. **Stream** is optional: left empty, it is `Custom-OneUptimeSecurityEvents_CL`.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Microsoft Sentinel under **SIEM** and click **Next**. Fill in the **Directory (tenant) ID**, the **Application (client) ID** and the **Client secret**, the **Logs ingestion endpoint** from the data collection endpoint's (or the rule's) **Overview**, and the **Data collection rule immutable ID** from the rule's **JSON View**. **Stream** is optional: left empty, it is `Custom-OneUptimeSecurityEvents_CL`. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event and start sending
 
@@ -224,7 +224,11 @@ The sample file, one row with every column of the table:
 ]
 ```
 
-- The Logs Ingestion API takes up to 1 MB a call, so rows go in batches of up to 500. A batch Azure refuses is split until the row it will not take is found and left out, and throttling (`429`) is tried again.
+- The Logs Ingestion API takes up to 1 MB a call, so rows go in batches of up to 500. A batch Azure refuses is split until the row it will not take is found, and throttling (`429`) is tried again.
+- An event Azure refuses is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
+- When Azure does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Azure answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
+- What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
+- An event that arrives more than a day after it happened, such as from a laptop that was offline, is not sent. **View Error** says how many there were, and when they arrived.
 - A `403` means the application lacks **Monitoring Metrics Publisher** on the rule, and a `404` a wrong immutable ID or stream.
 - Incidents OneUptime imported from Microsoft Sentinel are never sent back to it.
 
@@ -239,7 +243,7 @@ The connection's **Last Error** keeps the complete error message, with credentia
   - `AADSTS90002` or `HTTP 404`: no such tenant. The **Directory (tenant) ID** is wrong, or it is in the other cloud: check **Cloud**.
   - `HTTP 429` or `HTTP 5xx`: Microsoft Entra ID is throttling or unavailable. The next poll tries again.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID answered with something unusable, such as a body that is not JSON or has no `access_token`. That is usually a proxy or gateway in between.
-- `Microsoft Sentinel token request failed:`, with no status, or `Microsoft Sentinel token request timed out after ... seconds with no response`: the request got no answer. Check DNS, TLS and outbound HTTPS from the OneUptime app and workers to `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: the request got no answer: a timeout, a name that does not resolve, a certificate OneUptime does not trust, or a refused address. Check DNS, TLS and outbound HTTPS from the OneUptime app and workers to `login.microsoftonline.com`.
 :::
 
 :::details Last Error starts with `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ The connection's **Last Error** keeps the complete error message, with credentia
   - `HTTP 429` or `HTTP 5xx`: Azure Resource Manager is throttling or unavailable. The next poll tries again.
   - `HTTP 400`: Azure Resource Manager refused the query, which OneUptime builds, not your settings. Send the message to OneUptime support.
 - `Microsoft Sentinel incidents list returned ...`: Azure answered `200`, but with no readable page of incidents, or with a `nextLink` to another host, which the connector refuses so the token never leaves Azure Resource Manager. This is reported rather than taken as an empty window, so the cursor never moves past incidents nobody read.
-- `Microsoft Sentinel incidents list failed:`, with no status, or `Microsoft Sentinel incidents list timed out after ... seconds with no response`: the request got no answer. Check outbound HTTPS from the OneUptime workers to `management.azure.com`, or `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: the request got no answer: a timeout, a name that does not resolve, a certificate OneUptime does not trust, or a refused address. Check outbound HTTPS from the OneUptime workers to `management.azure.com`, or `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled is Never and Last Error is empty

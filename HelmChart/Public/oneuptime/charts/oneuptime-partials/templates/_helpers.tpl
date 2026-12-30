@@ -306,7 +306,7 @@ clickhouse_operator_password
 {{- end -}}
 
 {{/*
-The effective settings for the cache/queue tier, which runs Valkey.
+The effective settings for the cache tier, which runs Valkey.
 
 These lived under `redis:` and `externalRedis:` until 13.0.0. Both old keys are
 still honoured -- a values.yaml written against any earlier chart has to keep
@@ -324,52 +324,6 @@ Usage:
 */}}
 {{- define "oneuptime.valkey" -}}
 {{- mergeOverwrite (deepCopy (.Values.valkey | default dict)) (.Values.redis | default dict) | toYaml -}}
-{{- end -}}
-
-{{/*
-The dedicated queue Valkey's settings (valkey.queue): the cache Valkey's
-(image, probes, security contexts, service port, resources unless set) with
-valkey.queue's own on top, and none of what belongs to the cache alone - its
-memory cap, its auth and its legacy Service name. Rendered by the same
-templates as the cache Valkey (valkey-configmap.yaml, valkey-service.yaml,
-valkey-statefulset.yaml) under <release>-valkey-queue.
-
-Usage:
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
-*/}}
-{{- define "oneuptime.valkeyQueue" -}}
-{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
-{{- $queue := deepCopy ($valkey.queue | default dict) -}}
-{{- $base := omit (deepCopy $valkey) "queue" "enabled" "maxmemory" "maxmemoryPercentOfMemoryLimit" "legacyServiceAlias" "auth" "commonConfiguration" -}}
-{{- $_ := set $base "auth" (dict "password" "" "existingSecret" (dict "name" "" "passwordKey" "")) -}}
-{{- $merged := mergeOverwrite $base $queue -}}
-{{- /*
-  Unset: on for a new install under a scale profile from medium up, and kept
-  on for an install that already runs it. An existing install moves its queues
-  only when valkey.queue.enabled says so.
-*/ -}}
-{{- if or (kindIs "invalid" $queue.enabled) (eq (toString $queue.enabled) "") -}}
-{{- /*
-  highAvailability does the same, beside the chart's own cache Valkey and
-  with no queue Valkey of yours (oneuptime.highAvailability.auto).
-*/ -}}
-{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict -}}
-{{- $auto := false -}}
-{{- if and .Values.highAvailability $valkey.enabled (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) -}}
-{{- $auto = (include "oneuptime.highAvailability.auto" . | fromYaml).queue -}}
-{{- end -}}
-{{- $scale := include "oneuptime.scale" . -}}
-{{- if $scale -}}
-{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- if $cfg.queueValkey -}}
-{{- if or .Release.IsInstall (lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey-queue" .Release.Name)) -}}
-{{- $auto = true -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $_ := set $merged "enabled" $auto -}}
-{{- end -}}
-{{- $merged | toYaml -}}
 {{- end -}}
 
 {{/*
@@ -649,16 +603,16 @@ pressure, invisible to the cluster autoscaler and to a CPU HPA, and each
 Node.js heap sized to 8096 MB whatever the node had (the images size the heap
 to three quarters of the memory limit, 256 to 8096 MB).
 
-  - Node.js services get a request and a memory limit, and no CPU limit: a
-    CPU limit throttles the one thread that serves every request. The limits
-    are mostly the medium profile's, generous since they are new to every
-    install that upgrades: app 4Gi (782 MiB at rest and 849 MiB with 100
-    monitors, measured in Docker Compose, which runs the same all-in-one
-    app), probe 4Gi (two synthetic checks of up to 1.5 GiB at a time,
-    #12132). nginx gets 2Gi, not the profile's 1Gi: without a CPU limit it
-    starts a worker per core of its node (304 MiB measured on 4 cores, about
-    510 MiB on 32), so 1Gi would hold a node of about 100 cores, and 2Gi one
-    of about 240.
+  - OneUptime's services get a request and a memory limit, and no CPU limit,
+    which would throttle a service just when it is busiest. The limits are
+    mostly the medium profile's, generous since they are new to every install
+    that upgrades: app 4Gi (the Node.js app it replaced used 782 MiB at rest
+    and 849 MiB with 100 monitors, measured in Docker Compose, which runs the
+    same all-in-one app), probe 4Gi, and its browser runner 4Gi of its own
+    (two synthetic checks of up to 1.5 GiB at a time, #12132). nginx gets
+    2Gi, not the profile's 1Gi: without a CPU limit it starts a worker per
+    core of its node (43 MiB measured at rest on 4 cores, 243 MiB on 32), so
+    1Gi would hold a node of about 100 cores, and 2Gi one of about 240.
   - PostgreSQL and ClickHouse get requests only. A memory limit new to a
     running database is an outage when it is too low: a killed Postgres
     backend restarts every connection, and ClickHouse would cap itself at 80%
@@ -717,6 +671,12 @@ ingest:
   limits:
     memory: 3Gi
 probe:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 4Gi
+browserRunner:
   requests:
     cpu: 100m
     memory: 256Mi
@@ -863,10 +823,6 @@ the hooks named Postgres.md and Clickhouse.md for every claim before.
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if and $valkey.enabled $valkey.master.persistence.enabled -}}
 {{- $volumes = append $volumes (dict "service" "valkey" "statefulSet" (printf "%s-valkey" .Release.Name) "configured" (toString $valkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.master.persistence.size" "instead" "") -}}
-{{- end -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
-{{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size" "instead" "") -}}
 {{- end -}}
 {{- /* As templates/clickhouse-keeper.yaml renders it: with the Altinity operator, and no ZooKeeper of your own. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
@@ -1185,7 +1141,9 @@ per-service entry wins and no duplicate is emitted.
 
 Given Root (the chart's root context), they start from the volume, mount and
 NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
-#12974), which either list overrides by the same key.
+#12974), which either list overrides by the same key. Given TelemetryWal too
+(the service's key in the values), from those of its telemetry's write-ahead
+log as well (telemetryWal, templates/_telemetry-wal.tpl).
 */}}
 {{- define "oneuptime.mergeExtraEnv" -}}
 {{- $global := .Global | default list -}}
@@ -1195,6 +1153,7 @@ NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "env" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "env" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1215,9 +1174,9 @@ own entry of such a name out of the container, so it has one entry of that
 name and extraEnv's wins, as it always did: of two entries of one name the
 kubelet keeps the last, and Kubernetes warns that it "hides previous
 definition". GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (oneuptime.env.gracefulShutdown),
-HTTPS_PROXY, HTTP_PROXY and NO_PROXY (oneuptime.env.outboundProxy) and
-LOG_LEVEL (oneuptime.env.common, probe.yaml, global-runner.yaml; #13019) are
-left out so.
+HTTPS_PROXY, HTTP_PROXY and NO_PROXY (oneuptime.env.outboundProxy),
+POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
+(oneuptime.env.common, probe.yaml, global-runner.yaml; #13019) are left out so.
 */}}
 {{- define "oneuptime.extraEnvNames" -}}
 {{- $extraEnv := .ExtraEnv | default list -}}
@@ -1241,6 +1200,7 @@ left out so.
 {{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1262,6 +1222,7 @@ left out so.
 {{- if .mountPath -}}{{- $_ := set $serviceKeys (toString .mountPath) true -}}{{- end -}}
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray -}}
+{{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
 {{- $merged = append $merged . -}}
@@ -1289,7 +1250,9 @@ Pod terminationGracePeriodSeconds with explicit 0 preserved.
 {{/*
 Container lifecycle preStop hook (`sleep <N>`) so kube-proxy / cloud load
 balancers drain endpoints before the process stops accepting connections.
-Set preStopSleepSeconds: 0 to omit.
+Set preStopSleepSeconds: 0 to omit. Sleep, when given, is the command that
+sleeps, its seconds added: the app image holds no shell, so its pods pass
+(list "/usr/local/bin/oneuptime" "sleep"); other images sleep with /bin/sh.
 */}}
 {{- define "oneuptime.preStopLifecycle" -}}
 {{- $secs := int (.DefaultSeconds | default 0) -}}
@@ -1301,9 +1264,16 @@ lifecycle:
   preStop:
     exec:
       command:
+        {{- if .Sleep }}
+        {{- range .Sleep }}
+        - {{ . | quote }}
+        {{- end }}
+        - {{ printf "%d" $secs | quote }}
+        {{- else }}
         - /bin/sh
         - -c
         - {{ printf "sleep %d" $secs | quote }}
+        {{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -1327,28 +1297,6 @@ the merged ExtraEnv: an extraEnv entry of the same name wins
 {{- if not (has "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS" $setInExtraEnv) }}
 - name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
   value: {{ mul (max 5 (sub (sub $grace (max 0 $preStop)) 5)) 1000 | quote }}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Emit NODE_MAX_HEAP_MB when explicitly configured on a service or when 75% of
-the container's effective memory limit exceeds the image's default 8096 MB cap
-(e.g. 16-64 GiB pods).
-*/}}
-{{- define "oneuptime.env.nodeMaxHeapMb" -}}
-{{- $heapMb := int64 0 -}}
-{{- if and (not (kindIs "invalid" .NodeMaxHeapMb)) (gt (int64 .NodeMaxHeapMb) 0) -}}
-{{- $heapMb = int64 .NodeMaxHeapMb -}}
-{{- else if ((.Resources).limits).memory -}}
-{{- $bytes := include "oneuptime.memoryToBytes" .Resources.limits.memory | int64 -}}
-{{- $target := div (mul (div $bytes 1048576) 75) 100 -}}
-{{- if gt $target 8096 -}}
-{{- $heapMb = $target -}}
-{{- end -}}
-{{- end -}}
-{{- if gt $heapMb 0 }}
-- name: NODE_MAX_HEAP_MB
-  value: {{ $heapMb | quote }}
 {{- end -}}
 {{- end -}}
 
@@ -1921,6 +1869,30 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 {{- end -}}
 
+{{/*
+Where PgBouncer's oneuptime_session database leads (templates/pgbouncer.yaml):
+the backend's address, or externalPostgres.direct's when externalPostgres.host
+is a pooler itself, and the database OneUptime connects to (DATABASE_NAME).
+*/}}
+{{- define "oneuptime.pgbouncer.sessionBackend" -}}
+{{- $host := include "oneuptime.postgres.backendHost" . -}}
+{{- $port := include "oneuptime.postgres.backendPort" . -}}
+{{- $database := ((.Values.postgresOperator).cnpg).database | default "oneuptimedb" -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
+{{- else if .Values.postgresql.enabled -}}
+{{- $database = .Values.postgresql.auth.database -}}
+{{- else -}}
+{{- $database = .Values.externalPostgres.database -}}
+{{- with .Values.externalPostgres.direct -}}
+{{- if or .host .port -}}
+{{- $host = .host | default $host -}}
+{{- $port = .port | default 5432 -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- printf "host=%s port=%v dbname='%s'" $host $port (toString $database | replace "'" "''") -}}
+{{- end -}}
+
 {{- define "oneuptime.postgres.backendUser" -}}
 {{- if or (include "oneuptime.postgres.onCnpg" .) .Values.postgresql.enabled -}}
 postgres
@@ -2361,8 +2333,6 @@ notes and OneUptime Health say so where it hides the level these values give
   value: {{ include "oneuptime.envValue" $.Values.vapid.publicKey }}
 - name: VAPID_SUBJECT
   value: {{ include "oneuptime.envValue" $.Values.vapid.subject }}
-- name: INBOUND_EMAIL_PROVIDER
-  value: {{ default "SendGrid" $.Values.inboundEmail.provider | quote }}
 - name: INBOUND_EMAIL_DOMAIN
   value: {{ default "" $.Values.inboundEmail.domain | quote }}
 {{- if not $.WithoutIntegrations }}
@@ -2790,8 +2760,9 @@ out of plain-text Helm values and GitOps repositories.
 {{/*
 The server's own Twilio account, set by twilio in the values (#7515): handed
 to every workload that runs the server's env helper as the GLOBAL_TWILIO_
-variables, which packages/Common/Types/CallAndSMS/ServerTwilioEnvironment.ts
-reads. Once GLOBAL_TWILIO_ACCOUNT_SID is set, the account is the one they
+variables, which the server reads
+(rust/crates/ou-notifications/src/telephony_config/twilio_variables.rs).
+Once GLOBAL_TWILIO_ACCOUNT_SID is set, the account is the one they
 describe, and the one saved in the Admin Dashboard is not used.
 
 They are rendered only when twilio.accountSid is set: an install that leaves
@@ -2979,7 +2950,7 @@ existingSecret or <release>-integrations Secret (never inline in pod specs).
 {{/*
 The server's own email settings, set by email in the values (#7738): handed
 to every workload that runs the server's env helper as the GLOBAL_EMAIL_
-variables, which packages/Common/Types/Email/ServerEmailEnvironment.ts reads.
+variables, which rust/crates/ou-auth/src/server_email/environment.rs reads.
 Once GLOBAL_EMAIL_SERVER_TYPE is set, the settings are the ones they
 describe, and the ones saved in the Admin Dashboard are not used.
 
@@ -3167,7 +3138,7 @@ The password or key the email settings in the values read, as YAML: its
 path, the key it is read under from email.existingSecret by default, and why
 the settings need it. All empty when they read none: an SMTP server signed
 in to with no username, or without signing in; Amazon SES signed in as the
-server's IAM role. As the app reads them (ServerEmailEnvironment.read). For
+server's IAM role. As the app reads them (rust/crates/ou-auth). For
 an SMTP server with no username, unread says how to sign in with the
 password a Secret holds: the username left out is the likelier mistake.
 */}}
@@ -4098,7 +4069,6 @@ project's owners about its custom domains' certificates (#12983).
 {{- $valkeyPort := ternary (include "oneuptime.valkey.port" .) (toString ($externalValkey.port | default "")) $valkey.enabled }}
 {{- $valkeyDb := ternary "0" (toString ($externalValkey.database | default "")) $valkey.enabled }}
 {{- $valkeyUsername := ternary "default" (toString ($externalValkey.username | default "")) $valkey.enabled }}
-{{- $valkeyIpFamily := ternary (toString ($valkey.ipFamily | default "")) (toString ($externalValkey.ipFamily | default "")) $valkey.enabled }}
 
 {{- range $name := (list "VALKEY" "REDIS") }}
 - name: {{ $name }}_HOST
@@ -4123,8 +4093,6 @@ project's owners about its custom domains' certificates (#12983).
         {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
-- name: {{ $name }}_IP_FAMILY
-  value: {{ $valkeyIpFamily | quote }}
 - name: {{ $name }}_DB
   value: {{ $valkeyDb | quote }}
 - name: {{ $name }}_USERNAME
@@ -4201,99 +4169,6 @@ project's owners about its custom domains' certificates (#12983).
 {{- end }}
 {{- end }}
 
-{{- /*
-  The queue Valkey: the chart's own (valkey.queue) or one of yours
-  (externalValkey.queue). The app reads VALKEY_QUEUE_* (REDIS_QUEUE_* as the
-  fallback, as for the cache) and puts BullMQ, and the payloads queued jobs
-  read, on that connection; with neither set they share the cache's. The TLS
-  settings above apply to both connections, so the chart's own queue Valkey,
-  which speaks no TLS, cannot sit beside an external cache that requires it.
-*/}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
-{{- $externalQueue := $externalValkey.queue | default dict }}
-{{- $externalQueueSentinel := $externalQueue.sentinel | default dict }}
-{{- $externalQueueSet := or $externalQueue.host $externalQueueSentinel.enabled }}
-{{- if and $queueValkey.enabled $externalQueueSet }}
-{{- fail "valkey.queue.enabled and externalValkey.queue are both set. Choose one queue Valkey: the chart's own (valkey.queue.enabled) or yours (externalValkey.queue)." }}
-{{- end }}
-{{- if and $queueValkey.enabled (not $valkey.enabled) (($externalValkey.tls).enabled) }}
-{{- fail "valkey.queue.enabled runs a queue Valkey without TLS, but externalValkey.tls is on, and the app uses the cache's TLS settings for the queue connection too, so it could not connect. Use a queue Valkey of your own with TLS instead (externalValkey.queue)." }}
-{{- end }}
-{{- if and $externalQueueSentinel.enabled (not $externalQueueSentinel.nodes) }}
-{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.nodes is empty. Set it to your Sentinel endpoints (e.g. [\"sentinel-0:26379\", \"sentinel-1:26379\"])." }}
-{{- end }}
-{{- if and $externalQueueSentinel.enabled (not (trim (toString (default "" $externalQueueSentinel.masterName)))) }}
-{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.masterName is empty. Set it to the Sentinel primary group name (e.g. \"mymaster\")." }}
-{{- end }}
-{{- $queuePorts := (($queueValkey.master).service).ports | default dict }}
-{{- range $name := (list "VALKEY" "REDIS") }}
-{{- if $queueValkey.enabled }}
-- name: {{ $name }}_QUEUE_HOST
-  value: {{ include "oneuptime.envValue" (printf "%s-valkey-queue-master.%s.svc.%s" $.Release.Name $.Release.Namespace $.Values.global.clusterDomain) }}
-- name: {{ $name }}_QUEUE_PORT
-  value: {{ $queuePorts.redis | default $queuePorts.valkey | default "6379" | toString | quote }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      {{- if $queueValkey.auth.existingSecret.name }}
-      name: {{ $queueValkey.auth.existingSecret.name }}
-      key: {{ $queueValkey.auth.existingSecret.passwordKey }}
-      {{- else }}
-      name: {{ $.Release.Name }}-valkey-queue
-      key: valkey-password
-      {{- end }}
-- name: {{ $name }}_QUEUE_DB
-  value: "0"
-- name: {{ $name }}_QUEUE_USERNAME
-  value: "default"
-{{- else if $externalQueueSet }}
-{{- if $externalQueue.host }}
-- name: {{ $name }}_QUEUE_HOST
-  value: {{ include "oneuptime.envValue" (toString $externalQueue.host) }}
-{{- end }}
-{{- if $externalQueue.port }}
-- name: {{ $name }}_QUEUE_PORT
-  value: {{ $externalQueue.port | toString | quote }}
-{{- end }}
-{{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey.queue" "Config" $externalQueue "Secret" (printf "%s-external-valkey-queue" $.Release.Name)) }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      {{- . | nindent 6 }}
-{{- end }}
-{{- if not (kindIs "invalid" $externalQueue.database) }}
-{{- if ne (toString $externalQueue.database) "" }}
-- name: {{ $name }}_QUEUE_DB
-  value: {{ $externalQueue.database | toString | quote }}
-{{- end }}
-{{- end }}
-{{- if $externalQueue.username }}
-- name: {{ $name }}_QUEUE_USERNAME
-  value: {{ include "oneuptime.envValue" (toString $externalQueue.username) }}
-{{- end }}
-{{- if $externalQueueSentinel.enabled }}
-{{- $queueSentinelNodes := $externalQueueSentinel.nodes }}
-- name: {{ $name }}_QUEUE_SENTINELS
-  value: {{ include "oneuptime.envValue" (ternary (join "," $queueSentinelNodes) (toString $queueSentinelNodes) (kindIs "slice" $queueSentinelNodes)) }}
-- name: {{ $name }}_QUEUE_SENTINEL_NAME
-  value: {{ include "oneuptime.envValue" (trim (toString $externalQueueSentinel.masterName)) }}
-{{- if (($externalQueueSentinel.existingSecret).name) }}
-- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ $externalQueueSentinel.existingSecret.name | quote }}
-      key: {{ ($externalQueueSentinel.existingSecret.passwordKey | default "sentinel-password") | quote }}
-{{- else if $externalQueueSentinel.password }}
-- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
-      key: sentinel-password
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-
 # Postgres configuration
 {{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
 {{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
@@ -4345,6 +4220,18 @@ project's owners about its custom domains' certificates (#12983).
 - name: DATABASE_READ_REPLICA_PORT
   value: {{ ($extPgRead.port | default $.Values.externalPostgres.port | default "5432") | quote }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /* PostgreSQL's own address, when externalPostgres.host is a pooler (#17260). Behind the chart's PgBouncer, its oneuptime_session database leads there. */}}
+{{- if and (not $cnpg.enabled) (not $.Values.postgresql.enabled) (or $.DirectPostgres (not $pgbouncerEnabled)) }}
+{{- $extPgDirect := ($.Values.externalPostgres).direct | default dict }}
+{{- if $extPgDirect.host }}
+- name: DATABASE_DIRECT_HOST
+  value: {{ include "oneuptime.envValue" $extPgDirect.host }}
+{{- end }}
+{{- if $extPgDirect.port }}
+- name: DATABASE_DIRECT_PORT
+  value: {{ $extPgDirect.port | quote }}
 {{- end }}
 {{- end }}
 - name: DATABASE_USERNAME
@@ -4402,7 +4289,7 @@ project's owners about its custom domains' certificates (#12983).
 {{- /* The size of PostgreSQL's volume, for OneUptime Health (#12766, _postgres-volume.tpl). */}}
 {{- include "oneuptime.postgres.volume.env" $ }}
 {{- if .DatabaseMaxOpenConnections }}
-# Per-pod node-postgres pool ceiling. Resolved per service at the call site
+# Per-pod PostgreSQL pool ceiling. Resolved per service at the call site
 # (service override | deployment.databaseMaxOpenConnections | unset). Unset
 # falls back to the app's built-in default (50). Lower this to make a
 # connection-pooled / capped backend (e.g. pgbouncer in session mode, or a
@@ -4522,15 +4409,11 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ default false $.Values.telemetry.disableIngestion | squote }}
 
 {{- /*
-  When a project's telemetry, or everyone's, is answered 429 for the queue's
-  sake (TelemetryIngestShedding): every pod that takes telemetry decides it,
-  so every pod reads the same block. Read through `dig` so a values file
-  written before these keys existed still renders, and `int64` so a large
-  number is not written in exponent form.
+  When everyone's telemetry is answered 429 for the sake of Valkey's memory:
+  every pod that takes telemetry decides it, so every pod reads the same block.
+  Read through `dig` so a values file written before this key existed still
+  renders.
 */}}
-- name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
-  value: {{ dig "projectQueueLimit" 10000 ($.Values.telemetry | default dict) | int64 | squote }}
-
 - name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
   value: {{ dig "valkeyMemoryLimitPercent" 85 ($.Values.telemetry | default dict) | int64 | squote }}
 
@@ -4561,12 +4444,6 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: SESSION_REPLAY_TRUSTED_GEO_HEADER
   value: {{ include "oneuptime.envValue" (dig "trustedGeoHeader" "" $sessionReplay) }}
-
-- name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
-  value: {{ dig "inlineStagingMaxBytes" 65536 $sessionReplay | int64 | squote }}
-
-- name: SESSION_REPLAY_WORKER_CONCURRENCY
-  value: {{ dig "workerConcurrency" 20 $sessionReplay | int64 | squote }}
 
 {{- /*
   The products every project offers as the server starts (#6815): a starting
@@ -4775,23 +4652,6 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: WORKFLOW_TIMEOUT_IN_MS
   value: {{ $.Values.script.workflowTimeoutInMs | squote }}
-
-- name: AVERAGE_SPAN_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageSpanRowSizeInBytes | quote }}
-
-- name: AVERAGE_LOG_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageLogRowSizeInBytes | quote }}
-
-- name: AVERAGE_METRIC_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageMetricRowSizeInBytes | quote }}
-- name: AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageExceptionRowSizeInBytes | quote }}
-
-- name: AVERAGE_PROFILE_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageProfileRowSizeInBytes | quote }}
-
-- name: AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageProfileSampleRowSizeInBytes | quote }}
 
 - name: ENABLE_QUEUE_DASHBOARD
   value: {{ ternary "true" "false" (default false $.Values.queueDashboard.enabled) | squote }}
@@ -5341,8 +5201,9 @@ Autopilot), so NOTES.txt only warns about these instead of leaving the HPA
 out, which would end autoscaling that works on such clusters.
 
 Pass the same Values, Override and DisableAutoscaler as the service's
-oneuptime.autoscaler include, and the effective resources of the pod's only
-container as Resources.
+oneuptime.autoscaler include, and the effective resources of the pod's
+container as Resources. A probe's pod has two, each asked about by itself: an
+HPA cannot use a target that one of a pod's containers does not request.
 */}}
 {{- define "oneuptime.autoscalerUnmeasurable" -}}
 {{- $o := .Override | default dict -}}
@@ -5364,18 +5225,17 @@ container as Resources.
 {{- end -}}
 
 {{/*
-oneuptime.unlimitedNodeServiceWarnings returns one line per Node.js service
-that renders without a memory limit, for NOTES.txt (#12133). Each image sizes
-its Node.js heap to three quarters of its memory limit, and to 8096 MB
-without one, whatever the node has; such a pod also has no ceiling before
-the node itself runs short. With no `scale:` profile, oneuptime.stockResources
+oneuptime.unlimitedMemoryServiceWarnings returns one line per OneUptime
+service that renders without a memory limit, for NOTES.txt (#12133): such a
+pod has no ceiling before its node runs short of memory, when the kubelet
+evicts pods to make room. With no `scale:` profile, oneuptime.stockResources
 gives each a limit, so this lists only services whose resources were set
 without one. Home is left out: the marketing site ships with requests and no
 limit (home.resources). Each service's conditions mirror its template's, and
 its resources what its container gets. tests/stock-resources_test.yaml
 checks it.
 */}}
-{{- define "oneuptime.unlimitedNodeServiceWarnings" -}}
+{{- define "oneuptime.unlimitedMemoryServiceWarnings" -}}
 {{- $V := .Values -}}
 {{- $services := list -}}
 {{- if not $V.deployment.disableDeployments -}}
@@ -5406,6 +5266,9 @@ checks it.
 {{- range $key, $val := $V.probes -}}
 {{- if or (not (hasKey $val "enabled")) $val.enabled -}}
 {{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" (dict "Probe" $val) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s.browserRunner" $key) "Resources" (include "oneuptime.probe.browserRunner.resources" (dict "Probe" $val "Root" (dict "Values" $V)) | fromYaml)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -5440,7 +5303,7 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- end -}}
 {{- /* templates/home.yaml, with its stock resources */ -}}
 {{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
-{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "128Mi") -}}
 {{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
@@ -5455,6 +5318,9 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- range $key, $val := $V.probes -}}
 {{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
 {{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" (dict "Probe" $val) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s.browserRunner" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.probe.browserRunner.resources" (dict "Probe" $val "Root" (dict "Values" $V)) | fromYaml)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* templates/ingest.yaml: KEDA replaces the HPA when it scales ingest */ -}}
@@ -5480,112 +5346,6 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- $requests = append $requests (printf "%s.resources.requests.%s" $key .) -}}
 {{- end -}}
 {{- $lines = append $lines (printf "  - %s: set %s" $key (join " and " $requests)) -}}
-{{- end -}}
-{{- end -}}
-{{- join "\n" $lines -}}
-{{- end -}}
-
-
-{{/*
-oneuptime.singleProcessCpuWarnings returns one line per Node.js service whose
-CPU utilization target is above what one Node.js process can reach, for
-NOTES.txt. Every pod of these services runs one Node.js process (app, worker,
-ingest and telemetryWriter are the App image with different roles; probes and
-home each run `node Index.js`), and one process uses at most one CPU, however
-many the pod requests. Utilization is measured against the request, so the
-most a pod can show is 100 / requests.cpu (in cores) percent, and a higher
-target is never reached: the service never scales up and its pods saturate
-until the liveness probe restarts them. Services that are not one Node.js
-process (nginx, the global Runner, the databases) are left out.
-
-Warns when target * request (in millicores) > 100000, and never fails: an
-install with such a target keeps upgrading. A service with no CPU request is
-left to oneuptime.autoscalerRequestWarnings (and, for KEDA, to the render
-failure that already asks for it). Each service's conditions mirror the
-template that renders its KEDA ScaledObject (templates/keda-scaledobjects.yaml)
-or, otherwise, its HPA (oneuptime.autoscalerRequestWarnings lists those);
-KEDA replaces the HPA, as there. The probes' ScaledObjects have no CPU
-trigger, so only their HPA is covered.
-tests/single-process-cpu-target-warning_test.yaml checks them.
-*/}}
-{{- define "oneuptime.singleProcessCpuWarnings" -}}
-{{- $V := .Values -}}
-{{- $services := list -}}
-{{- if not $V.deployment.disableDeployments -}}
-{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
-{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
-{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
-{{- /* KEDA: the ScaledObject's own CPU target, with its service's resources. */ -}}
-{{- $kedaApp := and $V.keda.enabled $V.app.enabled (($V.app.keda).enabled) (not $V.app.disableAutoscaler) -}}
-{{- $kedaWorker := and $V.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")) (not $V.worker.disableAutoscaler) -}}
-{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}
-{{- $kedaCriticalWorker := and $V.keda.enabled $criticalWorkerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "criticalWorker")) (not $V.criticalWorker.disableAutoscaler) -}}
-{{- $kedaTw := and $V.keda.enabled $twEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "telemetryWriter")) -}}
-{{- $kedaIngest := and $V.keda.enabled $ingestEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "ingest")) (not $V.ingest.disableAutoscaler) -}}
-{{- if $kedaApp -}}
-{{- $services = append $services (dict "Key" "app" "Path" "app.keda.targetCPUUtilizationPercentage" "Target" $V.app.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
-{{- else if and $V.app.enabled (not $V.app.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "app" "Override" $V.app.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaWorker -}}
-{{- $services = append $services (dict "Key" "worker" "Path" "worker.keda.targetCPUUtilizationPercentage" "Target" $V.worker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
-{{- else if and $workerEnabled (not $V.worker.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaCriticalWorker -}}
-{{- $services = append $services (dict "Key" "criticalWorker" "Path" "criticalWorker.keda.targetCPUUtilizationPercentage" "Target" $V.criticalWorker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
-{{- else if and $criticalWorkerEnabled (not $V.criticalWorker.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "criticalWorker" "Override" $V.criticalWorker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaIngest -}}
-{{- $services = append $services (dict "Key" "ingest" "Path" "ingest.keda.targetCPUUtilizationPercentage" "Target" $V.ingest.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
-{{- else if and $ingestEnabled (not $V.ingest.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaTw -}}
-{{- $services = append $services (dict "Key" "telemetryWriter" "Path" "telemetryWriter.keda.targetCPUUtilizationPercentage" "Target" $V.telemetryWriter.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
-{{- else if and $twEnabled (($V.telemetryWriter.autoscaling | default dict).enabled) -}}
-{{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
-{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
-{{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
-{{- end -}}
-{{- range $key, $val := $V.probes -}}
-{{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
-{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $lines := list -}}
-{{- range $services -}}
-{{- $path := .Path -}}
-{{- $target := .Target -}}
-{{- if eq .Scaler "HPA" -}}
-{{- $override := .Override | default dict -}}
-{{- if eq (include "oneuptime.autoscalingEnabled" (dict "Values" $V "Override" $override)) "true" -}}
-{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" $V "Override" $override) | fromYaml -}}
-{{- $target = $targets.cpu -}}
-{{- $path = "autoscaling.targetCPUUtilizationPercentage" -}}
-{{- if hasKey $override "targetCPUUtilizationPercentage" -}}{{- $path = printf "%s.autoscaling.targetCPUUtilizationPercentage" .Key -}}{{- end -}}
-{{- else -}}
-{{- $target = 0 -}}
-{{- end -}}
-{{- end -}}
-{{- $request := (.Resources | default dict).requests | default dict -}}
-{{- $cpu := get $request "cpu" -}}
-{{- $targetPercent := int ($target | default 0) -}}
-{{- if and $cpu (gt $targetPercent 0) -}}
-{{- $millicores := include "oneuptime.cpuToMillicores" $cpu | int64 -}}
-{{- if and (gt $millicores 0) (gt (mul $targetPercent $millicores) 100000) -}}
-{{- $ceiling := div 100000 $millicores -}}
-{{- $fitMillicores := div 100000 $targetPercent -}}
-{{- $fit := printf "%dm" $fitMillicores -}}
-{{- if ge $fitMillicores 1000 -}}{{- $fit = printf "%d" (div $fitMillicores 1000) -}}{{- end -}}
-{{- $scaler := "KEDA" -}}{{- if eq .Scaler "HPA" -}}{{- $scaler = "the HPA" -}}{{- end -}}
-{{- $unit := "CPU" -}}{{- if ge $fitMillicores 2000 -}}{{- $unit = "CPUs" -}}{{- end -}}{{- if lt $fitMillicores 1000 -}}{{- $unit = "" -}}{{- end -}}
-{{- $lines = append $lines (printf "  - %s is %d with %s.resources.requests.cpu %s: one Node.js process per pod tops out near %d%%, so %s may never scale it. Use a target of %d or lower, or request %s%s." $path $targetPercent .Key (toString $cpu) $ceiling $scaler $ceiling $fit (ternary (printf " %s" $unit) "" (ne $unit ""))) -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- join "\n" $lines -}}
@@ -5728,17 +5488,9 @@ up for, not measured throughput. docs/sizing.md.
 {{- end -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if $valkey.enabled -}}
-{{- $lines = append $lines (printf "  Valkey (cache): built in, 1 pod, %s." (ternary "persisted to a volume" "in memory only" (not (not (($valkey.master).persistence).enabled)))) -}}
+{{- $lines = append $lines (printf "  Valkey: built in, 1 pod, %s." (ternary "persisted to a volume" "in memory only" (not (not (($valkey.master).persistence).enabled)))) -}}
 {{- else -}}
-{{- $lines = append $lines "  Valkey (cache): your own (externalValkey)." -}}
-{{- end -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if $queueValkey.enabled -}}
-{{- $lines = append $lines "  Valkey (queues): built in, 1 pod, persisted to a volume (valkey.queue)." -}}
-{{- else if (($V.externalValkey).queue).host -}}
-{{- $lines = append $lines "  Valkey (queues): your own (externalValkey.queue)." -}}
-{{- else -}}
-{{- $lines = append $lines "  Valkey (queues): shares the cache Valkey - see valkey.queue." -}}
+{{- $lines = append $lines "  Valkey: your own (externalValkey)." -}}
 {{- end -}}
 {{- join "\n" $lines -}}
 {{- end -}}
@@ -6367,20 +6119,14 @@ through `dig` so a values file written before a knob existed still renders, and
 {{- $cfg := (. | default dict) -}}
 - name: TELEMETRY_FANIN_MAX_BATCH_ROWS
   value: {{ dig "telemetryFanInMaxBatchRows" 100000 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
-  value: {{ dig "telemetryFanInMaxBatchRowsSessionReplay" 2000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_WAIT_MS
   value: {{ dig "telemetryFanInMaxWaitMs" 5000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
   value: {{ dig "telemetryFanInMaxConcurrentInserts" 4 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_MAX_PENDING_ROWS
-  value: {{ dig "telemetryFanInMaxPendingRows" 200000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_BATCH_BYTES
   value: {{ dig "telemetryFanInMaxBatchBytes" 33554432 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_PENDING_BYTES
   value: {{ dig "telemetryFanInMaxPendingBytes" 134217728 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
-  value: {{ dig "telemetryFanInRetryMaxAttempts" 6 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
   value: {{ dig "telemetryFanInRetryBaseDelayMs" 250 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
@@ -6402,4 +6148,16 @@ serve inserts when it is set, to prevent forwarding loops).
 - name: TELEMETRY_WRITER_URL
   value: http://{{ $.Release.Name }}-telemetry-writer.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.telemetryWriter.ports.http }}
 {{- end }}
+{{- end }}
+
+{{/*
+TELEMETRY_WAL_HANDOFF_URL of the worker pods: where one hands what its jobs
+brought and its log still holds as it stops while ClickHouse is away (#14872,
+#18216). A pod that takes telemetry keeps it in its own log and writes it to
+ClickHouse: one of the ingest tier where that runs, else one of the app.
+*/}}
+{{- define "oneuptime.env.workerTelemetryWalHandoffUrl" }}
+{{- $tier := ternary "ingest" "app" (eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true") }}
+- name: TELEMETRY_WAL_HANDOFF_URL
+  value: {{ printf "http://%s-%s.%s.svc.%s:%v" $.Release.Name $tier $.Release.Namespace $.Values.global.clusterDomain (index $.Values $tier).ports.http | quote }}
 {{- end }}

@@ -10,8 +10,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -21,7 +19,6 @@ import HashedString from "../../Types/HashedString";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @AllowAccessIfSubscriptionIsUnpaid()
 @TableBillingAccessControl({
@@ -40,9 +37,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/dashboard-private-user-session"))
 @OwnedThrough("dashboardId", Dashboard)
-@Entity({
-  name: "DashboardPrivateUserSession",
-})
 @TableMetadata({
   tableName: "DashboardPrivateUserSession",
   singularName: "Dashboard Private User Session",
@@ -64,18 +58,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Project",
     description: "Project that owns this dashboard private user session.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -83,18 +65,12 @@ export default class DashboardPrivateUserSession extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Project ID",
     description: "Project identifier for this session.",
     required: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -110,18 +86,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Dashboard",
     description: "Dashboard associated with this session.",
   })
-  @ManyToOne(
-    () => {
-      return Dashboard;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dashboardId" })
   public dashboard?: Dashboard = undefined;
 
   @ColumnAccessControl({
@@ -129,17 +93,11 @@ export default class DashboardPrivateUserSession extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Dashboard ID",
     description: "Identifier for the dashboard.",
     required: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dashboardId?: ObjectID = undefined;
 
@@ -155,18 +113,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Dashboard Private User",
     description: "Dashboard private user record associated with this session.",
   })
-  @ManyToOne(
-    () => {
-      return DashboardPrivateUser;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "dashboardPrivateUserId" })
   public dashboardPrivateUser?: DashboardPrivateUser = undefined;
 
   @ColumnAccessControl({
@@ -174,18 +120,12 @@ export default class DashboardPrivateUserSession extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Dashboard Private User ID",
     description: "Identifier for the dashboard private user.",
     required: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dashboardPrivateUserId?: ObjectID = undefined;
 
@@ -201,13 +141,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     required: true,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: false,
-    unique: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public refreshToken?: HashedString = undefined;
 
   @ColumnAccessControl({
@@ -221,10 +154,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     description: "Expiration timestamp for the refresh token.",
     required: true,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public refreshTokenExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -236,10 +165,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.Date,
     title: "Last Active At",
     description: "Last time this session was active.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastActiveAt?: Date = undefined;
 
@@ -253,11 +178,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Device Name",
     description: "Friendly name for the device used to open the dashboard.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public deviceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -269,11 +189,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Device Type",
     description: "Type of device (desktop, mobile, etc).",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public deviceType?: string = undefined;
 
@@ -287,11 +202,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Device OS",
     description: "Operating system reported for this session.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public deviceOS?: string = undefined;
 
   @ColumnAccessControl({
@@ -303,11 +213,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Browser",
     description: "Browser or client application used for the session.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public deviceBrowser?: string = undefined;
 
@@ -321,11 +226,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "IP Address",
     description: "IP address recorded for this session.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public ipAddress?: string = undefined;
 
   @ColumnAccessControl({
@@ -337,10 +237,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "User Agent",
     description: "User agent string supplied by the client.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public userAgent?: string = undefined;
 
@@ -356,11 +252,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isRevoked?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -372,10 +263,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.Date,
     title: "Revoked At",
     description: "Timestamp when the session was revoked, if applicable.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public revokedAt?: Date = undefined;
 
@@ -389,11 +276,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     title: "Revoked Reason",
     description: "Reason provided for revoking this session.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public revokedReason?: string = undefined;
 
   @ColumnAccessControl({
@@ -405,10 +287,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     type: TableColumnType.JSON,
     title: "Additional Info",
     description: "Flexible JSON payload for storing structured metadata.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public additionalInfo?: JSONObject = undefined;
 
@@ -432,11 +310,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
       "Internal: the dashboard SAML provider that signed this session in, if one did.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public dashboardSsoId?: ObjectID = undefined;
 
   /*
@@ -454,11 +327,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     description:
       "Internal: the dashboard OIDC provider that signed this session in, if one did.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dashboardOidcId?: ObjectID = undefined;
 }

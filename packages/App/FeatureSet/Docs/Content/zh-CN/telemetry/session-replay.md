@@ -38,6 +38,7 @@ flowchart TB
 
 - 一个 RUM 应用程序。在 **产品 → 资源 → 真实用户监控** 下创建，或让你的遥测数据创建它：参见 [管理应用程序](/docs/rum/applications) 。
 - 一个 **浏览器** 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥** 。Browser 密钥只在你为它设置的来源上有效：参见 [在生产环境中设置允许的来源](#在生产环境中设置允许的来源) 。React Native 应用则改用它已随附的 **移动端** 密钥发送。
+- **在 OneUptime Cloud 上需要 Growth 套餐。** 在更低的套餐上不会录制任何内容，也不会为会话回放收费。项目使用该套餐后，录制会自动开始；离开该套餐后，录制会停止。此前的录制会保留到保留期结束，并可在包含会话回放的套餐上再次打开。自托管服务器不需要套餐。
 
 会话回放在 OneUptime Cloud 上默认开启。自托管服务器在其运维人员开启后才提供它：请参阅 [自托管说明](#自托管说明)。它的设置位于三个地方：
 
@@ -344,14 +345,14 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 
 你的摄取令牌会交给客户端 — 在页面的 JavaScript 中，或在移动应用的二进制文件中 — 因此有两道关卡，它们会叠加生效：
 
-- **在密钥上。** 对于 Web，创建 **密钥类型** 为 **浏览器** 的摄取密钥，并设置它的 **允许的来源** （ `https://app.example.com` ，或用于一级子域名的 `https://*.example.com` ）。对于 React Native，使用应用的 **移动端** 密钥发送，它只录制其 **固定的服务名称** 所指的应用；或者在浏览器密钥中添加应用的确切身份，例如 `app://com.example.storefront` 。还要为密钥设置 **过期时间** ：这样被复制的令牌会在你选择的日期失效，而不是永不失效。
+- **在密钥上。** 对于 Web，创建 **密钥类型** 为 **浏览器** 的摄取密钥，并设置它的 **允许的来源** （ `https://app.example.com` ，或 `https://*.example.com` ，后者涵盖 `example.com` 的所有子域名，无论多少级，但不包括 `example.com` 本身）。设置了 **固定的服务名称** 时，它只录制该名称的应用。对于 React Native，使用应用的 **移动端** 密钥发送，它只录制其 **固定的服务名称** 所指的应用；或者在浏览器密钥中添加应用的确切身份，例如 `app://com.example.storefront` 。还要为密钥设置 **过期时间** ：这样被复制的令牌会在你选择的日期失效，而不是永不失效。
 - **在应用程序上。** **回放策略 → 允许的来源** 限制谁可以向这个应用程序写入录制，无论出示的是哪个密钥。在这里添加同样的 Web 来源和确切的移动端 `app://` 身份。
 
 `app://` 条目是字面前缀，加上以 `mobileAppIdentifier` 提供的、经过规范化的 Android 应用 ID 或 iOS 包标识符。比较时不区分大小写，会先去除空白，并把有效的反向 DNS 标识符转换为小写。移动端身份 **不** 接受通配符： `app://*.example.com` 是无效的。移动端 SDK 不发送浏览器的 `Origin` ；它在自己的标头中发送录制器类型和应用身份。如果请求带有真正的 `Origin` ，始终以该来源为准 — 移动端标头永远不能用来绕过浏览器的来源检查。
 
 移动端身份是自我声明的 HTTP 元数据，不是 Apple/Google 的平台证明，也不能证明请求来自你签名的二进制文件。从客户端提取出令牌的人，可以带着同样的应用身份标头发送非浏览器请求。确切的 `app://` 条目仍然可以防止应用之间的意外误用，并区分你希望接受的各个移动端身份，但不要把它们称为真实性边界。被复制的移动端密钥仍可以在其限额内为它自己的应用发送编造的录制，但绝不能发送其他应用的录制，也不能从网页发送。请设置过期时间、轮换已暴露的密钥，并保持速率和字节预算开启以限制滥用；永远不要为了保护而在应用中放入服务器机密，因为它可以被提取出来。
 
-请求必须同时通过两个允许列表。对于 Web 请求，浏览器控制的 `Origin` 检查可以防止一个网站重用另一个网站的密钥；对于原生请求，上面的检查会对自我声明的身份加以限制和区分。在向任一录制器发送真实流量之前，先设置好这两个列表；被拒绝的上传会在 **健康状况** 页面上显示为 `origin-not-allowed` 。
+请求必须同时通过两个允许列表。对于 Web 请求，浏览器控制的 `Origin` 检查可以防止一个网站重用另一个网站的密钥；对于原生请求，上面的检查会对自我声明的身份加以限制和区分。在向任一录制器发送真实流量之前，先设置好这两个列表。被应用程序拒绝的上传会在 **健康状况** 页面上显示为 `origin-not-allowed` ，被密钥拒绝的上传则显示在密钥页面的 **被拒绝的遥测** 中。
 
 ### 始终遮盖的内容
 
@@ -387,7 +388,7 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 
 在 _Mask all text_ 下，带有 `oneuptime-unmask` 类的元素内的文本会按原样记录：请把它用于页面自身的界面文字，例如按钮、标题和菜单。其中的 `oneuptime-mask` 元素或匹配你的额外遮蔽选择器的元素会再次遮蔽文本，表单字段始终被遮蔽，在其他遮蔽模式下这个类不起作用。页面还可以在初始化全局对象上要求比策略更多的遮蔽：`maskAllText: true` 无论策略如何都以 _Mask all text_ 记录，`blockSelectors` 会添加到策略的屏蔽选择器中。两者都不能让记录显示更多内容。
 
-你也可以在应用程序的 **回放策略** 页面上添加 **额外的遮盖选择器** 和 **屏蔽选择器** ，而无需修改你的标记。在默认遮盖模式下，它们是保护你的标记没有声明为敏感的内容的主要工具。
+你也可以在应用程序的 **回放策略** 页面上添加 **额外的遮盖选择器** 和 **屏蔽选择器** ，而无需修改你的标记。在默认遮盖模式下，它们是保护你的标记没有声明为敏感的内容的主要工具。不是有效 CSS 的选择器在保存时会被拒绝。如果访客的浏览器无法读取某个选择器，例如旧浏览器遇到较新的 CSS，它会隐藏得更多而不是更少：对遮盖选择器，它会遮盖所有文本；对屏蔽选择器，它不录制任何页面。
 
 ### 让页面不进入录制
 
@@ -883,7 +884,7 @@ URL 永远不会包含引用。它包含 `userKey`（存储此人所用的假名
 - 把 [滚动时间窗口](/docs/monitor/metrics-monitor#滚动时间窗口) 设为 15 分钟或更长。数据点每 5 分钟到达一个，因此更短的窗口可能只包含一个数据点或一个都没有，而空窗口会解决警报：只要有一次运行延迟，就会让警报反复跳变。
 - 把查询的聚合设为 **最大** ，把条件的聚合设为 **最大值** 。 **总和** 会把读数加在一起 — 每日数字的各个副本（每个正在录制的应用程序一个），以及在条件中窗口内的每个读数 — 而 **计数** 统计的是读数的个数，而不是使用它们的值。
 - 按 `rumApplicationId` 过滤每月那一对以监视一个应用程序，或按它 [分组](/docs/monitor/metrics-monitor#按序列警报group-by) 以便每个应用程序一个警报。每日那一对不需要过滤：一个监控就覆盖整个项目。
-- 把 **如果无数据** （在条件的 **更多字段** 下）保留为 **Ignore** 。这里出现空洞是正常的 — 在当天或当月第一次上传之前，或计数器无法读取期间，不会写入任何内容 — 而 **触发器** 会在每个空洞处警报。
+- 把 **如果无数据** （在条件的 **更多字段** 下）保留为 **Ignore** 。这里出现空洞是正常的 — 在当天或当月第一次上传之前，或计数器无法读取期间，不会写入任何内容 — 而 **触发器** 会在每个空洞处警报。 On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status it took when the alert opened, until the next upload.
 - 按百分比警报，而不是按字节。上限以二进制单位计算 — Health 页面上的“GB”是 1024³ 字节 — 而图表以十进制单位缩放字节，所以用完默认 1 GB 上限的一天，在图上显示为大约 1.07 GB。
 
 **警报何时打开和解决。** 超限会在下一次每 5 分钟一次的运行中写入，因此警报会在大约 6 分钟内打开。在数值重新降到阈值以下 10 到 15 分钟后，当最后一个等于或高于阈值的读数离开 15 分钟窗口时，警报解决：每日警报会在 00:10–00:15 UTC 左右自行解决，每月警报在当月 1 日的同一时间解决，或在提高预算后 10 到 15 分钟解决。在 00:00 UTC 之前最后几分钟内用完的每日上限，可能根本不会产生警报：下一次运行还没来得及写入，这一天就结束了。
@@ -1152,7 +1153,7 @@ flowchart TB
 ## 自托管说明
 
 - 在自托管服务器上，会话回放在你开启之前一直处于关闭状态，这样在你确定磁盘规模之前，录制不会写满 ClickHouse 的磁盘。请先确定磁盘大小和下面的每日上限。然后，在 Docker Compose 上，在 `config.env` 中设置 `SESSION_REPLAY_ENABLED_BY_DEFAULT=true` 并运行 `npm start`。在 Kubernetes 上，在 Helm values 中设置 `sessionReplay.enabledByDefault: true` 并运行 `helm upgrade`。把它设回 `false` 即可为整个服务器关闭它：此后，已经在客户页面上运行的录制器会停止录制，而不仅仅是停止上传。
-- 设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁盘用量。回放是系统中最大的表，不设上限的配置可能会把 ClickHouse 推向容量清理。用完上限后， **健康状况** 页面会显示“Uploads paused for today”。上限由应用执行，而 [存储预算警报](#存储预算警报) 背后的百分比由后台工作进程根据它自己的那份变量副本计算，所以二者需要相同的值。使用 Docker Compose 时，在 `config.env` 中设置它：一个 `app` 容器同时运行这两者。使用 Helm 时，设置 `sessionReplay.maxBytesPerProjectPerDay`：chart 会给 `app` 和 `worker` Pod 相同的值。同名的 `extraEnv` 条目优先于它，而组件自己的 `extraEnv` 条目又优先于 chart 通用的同名条目，所以如果你在 `extraEnv` 中设置它，请设置 chart 通用的那一条。用量计数器保存在 Valkey 中，而 Valkey 默认不做持久化，因此重启 Valkey 会把它们清零：今天的用量以及每个应用程序本月的用量，都会从 0 重新开始。
+- 设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁盘用量。回放是系统中最大的表，不设上限的配置可能会把 ClickHouse 推向容量清理。用完上限后， **健康状况** 页面会显示“Uploads paused for today”。上限由应用执行，而 [存储预算警报](#存储预算警报) 背后的百分比由后台工作进程根据它自己的那份变量副本计算，所以二者需要相同的值。使用 Docker Compose 时，在 `config.env` 中设置它：一个 `app` 容器同时运行这两者。使用 Helm 时，设置 `sessionReplay.maxBytesPerProjectPerDay`：chart 会给 `app` 和 `worker` Pod 相同的值。同名的 `extraEnv` 条目优先于它，而组件自己的 `extraEnv` 条目又优先于 chart 通用的同名条目，所以如果你在 `extraEnv` 中设置它，请设置 chart 通用的那一条。OneUptime 每分钟把用量计数器复制到 PostgreSQL，因此 Valkey 重启后变空时，计数器会从那里继续。
 - `SESSION_REPLAY_INGEST_ENABLED=false`（Helm 上为 `sessionReplay.ingestEnabled: false`）会一次拒绝所有项目的所有录制，而不更改任何项目的设置。录制器会被告知停止， **健康状况** 页面会说明此部署已关闭摄取。
 - 每项会话回放设置都在 `config.example.env` 中，并附有其作用说明，也在 Helm chart 的 `sessionReplay` 值中：请参阅 chart 的 [Session replay](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#session-replay) 设置。
 - 录制存储在 ClickHouse 中。不需要对象存储。

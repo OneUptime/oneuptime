@@ -1511,6 +1511,47 @@ describe("keeping a type's metric for the resources its readers read", () => {
     expect(mockToasts[0]!.title).toBe("Http3xx is no longer read.");
   });
 
+  test("a resource the person cannot open is counted, never named, and kept with the others", async () => {
+    mockReaders.mockImplementation(() => {
+      return Promise.resolve(
+        readersWith({
+          keepFor: {
+            resources: [
+              { id: SHOP, name: "shop" },
+              { id: CART, name: "" },
+            ],
+          },
+        }),
+      );
+    });
+    mockKeep.mockImplementation(() => {
+      return Promise.resolve([]);
+    });
+    await renderCard();
+    await list();
+
+    const dialog: HTMLElement = await openRemove();
+    const kept: HTMLElement = await within(dialog).findByTestId(
+      "cloud-remove-metric-kept-resources",
+    );
+
+    expect(kept).toHaveTextContent("shop, and 1 more");
+    expect(dialog).not.toHaveTextContent(CART);
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: /Keep for These Resources/ }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockKeep).toHaveBeenCalledTimes(1);
+    });
+    expect(mockKeep.mock.calls[0]![0]).toMatchObject({
+      cloudResourceIds: [SHOP, CART],
+    });
+  });
+
   test("a reader of every resource is marked, and the dialog says why it can only be kept for all or removed", async () => {
     const readers: CloudAddedMetricReaders = readersWith({
       keepFor: {

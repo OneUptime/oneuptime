@@ -15,11 +15,6 @@ import {
   getTemplateConfig,
 } from "../../../Types/Dashboard/DashboardTemplates";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
-import KubernetesClusterCpuTileRepair, {
-  BUSIEST_NODE_CPU_TILE_TITLE,
-  KUBERNETES_NODE_CPU_USAGE_METRIC,
-  LEGACY_CLUSTER_CPU_TILE_TITLE,
-} from "../../../Utils/Dashboard/KubernetesClusterCpuTileRepair";
 import DashboardVariableInterpolation from "../../../Utils/Dashboard/VariableInterpolation";
 import MetricQueryFallbackUtil, {
   ChartedMetricQueries,
@@ -99,6 +94,10 @@ function describeTile(component: DashboardBaseComponent): string {
 }
 
 describe("Kubernetes dashboard template", () => {
+  const KUBERNETES_NODE_CPU_USAGE_METRIC: string = "k8s.node.cpu.usage";
+  const LEGACY_CLUSTER_CPU_TILE_TITLE: string = "Cluster CPU (cores in use)";
+  const BUSIEST_NODE_CPU_TILE_TITLE: string = "Busiest Node CPU (cores, peak)";
+
   describe("busiest node CPU tile", () => {
     function findNodeCpuTiles(): Array<DashboardBaseComponent> {
       return getValueTiles(loadKubernetesTemplate()).filter(
@@ -138,45 +137,6 @@ describe("Kubernetes dashboard template", () => {
           LEGACY_CLUSTER_CPU_TILE_TITLE,
         );
       }
-    });
-
-    /*
-     * The migration writes BUSIEST_NODE_CPU_TILE_TITLE and Max onto
-     * existing dashboards. If the template and the repair drift apart, a
-     * repaired dashboard and a freshly created one show different tiles.
-     */
-    test("is exactly what the repair writes onto existing dashboards", (): void => {
-      const busiestNodeTile: DashboardBaseComponent | undefined =
-        findNodeCpuTiles().find((component: DashboardBaseComponent) => {
-          return (
-            getArguments(component)["title"] === BUSIEST_NODE_CPU_TILE_TITLE
-          );
-        });
-
-      expect(busiestNodeTile).toBeDefined();
-
-      const legacyTile: DashboardBaseComponent = JSON.parse(
-        JSON.stringify(busiestNodeTile),
-      );
-      (legacyTile.arguments as Record<string, unknown>)["title"] =
-        LEGACY_CLUSTER_CPU_TILE_TITLE;
-      getFilterData(legacyTile)["aggegationType"] = AggregationType.Sum;
-
-      const repaired: ReturnType<typeof KubernetesClusterCpuTileRepair.repair> =
-        KubernetesClusterCpuTileRepair.repair({ components: [legacyTile] });
-
-      expect(repaired).not.toBeNull();
-      expect(
-        (repaired!.config["components"] as Array<unknown>)[0],
-      ).toStrictEqual(JSON.parse(JSON.stringify(busiestNodeTile)));
-    });
-
-    test("is not matched by the repair, so a new dashboard is never rewritten", (): void => {
-      expect(
-        KubernetesClusterCpuTileRepair.repair(
-          JSON.parse(JSON.stringify(loadKubernetesTemplate())),
-        )?.repairedTileCount ?? 0,
-      ).toBe(0);
     });
   });
 

@@ -91,6 +91,7 @@ Comment ces clés sont lues :
 
 - **Chaque clé est aussi lue avec un préfixe `resource.`.** L'ingestion OTLP range les attributs de ressource sous ce préfixe, donc `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` arrive comme `resource.team.id`. Les clés sans préfixe sont essayées en premier, si bien qu'une valeur sur le span l'emporte sur une valeur pour tout le processus.
 - **L'onglet Utilisation affiche l'e-mail d'une personne quand l'appel en a un, et l'identifiant sinon.** Les lignes qui affichent le même e-mail sont additionnées, si bien qu'un ingénieur sur deux postes forme une seule ligne.
+- **Un appel qui ne nomme personne est compté pour la personne que nomment les métriques d'utilisation de sa session.** Gemini CLI met `user.email` sur ses métriques et non sur ses appels, et l'identifiant de la session sur les deux. Si votre rôle peut lire les traces mais pas les métriques, l'onglet Utilisation compte ces appels sous **Non attribué**.
 - **Une personne ou une équipe qu'une règle de nettoyage a masquée ne se voit jamais attribuer de dépenses.** Un appel dont une règle a masqué l'e-mail est affiché sous son identifiant quand la règle a laissé l'identifiant intact. Sinon, l'onglet Utilisation le compte dans une seule ligne, celle des dépenses qu'une règle de nettoyage a masquées, que la règle ait masqué ou haché la valeur.
 - **L'identité n'est lue que sur les appels d'IA.** `user.id`, `user.email` et `team.id` sont des clés génériques que portent aussi les spans du navigateur et du backend ; seuls les spans déjà reconnus comme appels d'IA reçoivent les colonnes.
 - **Les enregistrements de log ne sont pas lus pour l'identité.** Cela compte pour Codex, qui ne met `user.email` que dans ses logs.
@@ -185,14 +186,13 @@ Les prompts et les réponses sont les données les plus risquées de cette chaî
 | GitHub Copilot | Désactivé : `captureContent`, que les paramètres gérés peuvent verrouiller avec `lockCaptureContent` |
 | LiteLLM | Activé avec le callback `otel` par défaut (désactivez-le avec `turn_off_message_logging`) ; désactivé en mode OpenTelemetry v2 |
 
-Codex envoie aussi ses métriques à OpenAI par défaut : voir [OpenAI Codex](/docs/telemetry/openai-codex). Là où vous capturez du contenu volontairement, les **Règles de masquage** et les **Filtres de suppression** des traces s'y appliquent comme à toute autre télémétrie.
+Codex envoie aussi ses métriques à OpenAI par défaut : voir [OpenAI Codex](/docs/telemetry/openai-codex). Là où vous capturez du contenu volontairement, masquez-le ou écartez-le avant son stockage avec les règles de l'endroit où il arrive. Claude Code, Cursor, Codex et Gemini CLI l'envoient dans des événements de journal, donc les **Règles de masquage** et les **Filtres de suppression** des journaux, sous **Journaux → Paramètres**, s'y appliquent. Ce qu'un outil ou une passerelle met sur des spans relève de ceux des traces, sous **Traces → Paramètres**. Une règle posée sur l'un ne touche pas l'autre : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles).
 
 ## Ce que OneUptime ne fait pas encore
 
 - **Aucun connecteur d'administration des outils de code, sauf celui de Cursor.** OneUptime lit les comptes OpenAI, Anthropic, Azure, Bedrock et Vertex AI derrière les outils, et l'API d'administration d'une équipe Cursor ([Comptes de fournisseurs d'IA](/docs/telemetry/ai-provider-accounts)), mais ni la facturation Copilot de GitHub, ni les API de Windsurf ou de JetBrains.
 - **Le coût est une estimation, sauf si un outil le fournit.** Un coût fourni est utilisé tel quel ; sinon OneUptime tarifie les jetons aux prix catalogue. Le `cursor.cost.usage` de Cursor est lui-même une estimation.
 - **L'identité des enregistrements de log n'est pas lue.** Le `user.email` de Codex, qu'il n'envoie que dans les logs, n'est pas relié aux dépenses.
-- **Le `cursor.user.email` de Cursor n'est pas encore lu**, donc les utilisateurs de Cursor apparaissent sous leur entier `cursor.user.id`.
 - **Les spans de Codex ne nomment aucun modèle**, donc OneUptime ne peut pas les tarifer : Codex affiche les jetons par personne, et son coût seulement dans les totaux.
 - **Les outils changent vite.** Si cette page dit qu'un outil n'a pas d'export, vérifiez sa documentation actuelle avant de tout bâtir autour d'une passerelle.
 

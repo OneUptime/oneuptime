@@ -22,7 +22,9 @@
 #
 # The step's status is kept, whatever the doctor finds and however it ends,
 # so a failed start still fails the scripts and CI that run it. A step that
-# Ctrl-C or another signal stopped gets no doctor: the person stopped it.
+# Ctrl-C or another signal stopped gets no doctor: the person stopped it. Nor
+# does one that ends with 75: it has said why it failed and what to do, while
+# OneUptime goes on answering (StartBeside.sh), and that is to be the last word.
 #
 # A POSIX shell and Node.js, which npm start needs anyway.
 
@@ -41,7 +43,7 @@ _dof_status=$?
 trap - INT
 
 # Above 128, a signal stopped the step.
-if [ "$_dof_status" -ne 0 ] && [ "$_dof_status" -le 128 ] && [ -z "$_dof_interrupted" ]; then
+if [ "$_dof_status" -ne 0 ] && [ "$_dof_status" -ne 75 ] && [ "$_dof_status" -le 128 ] && [ -z "$_dof_interrupted" ]; then
     echo ""
     node "$(dirname "$0")/Doctor.js" --after-failure
 fi

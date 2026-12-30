@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | The plan | A price per user, per month, billed monthly or yearly. Every person in the project is a seat. |
 | Telemetry | $0.10 per GB ingested, with 15 days of retention. Longer retention costs more, and retention under 7 days is billed as 7 days: see [What retention costs](/docs/telemetry/data-retention#what-retention-costs). |
-| Session replays | $2 per GB, with 15 days of retention. |
+| Session replays | $2 per GB, with 15 days of retention. Only on the Growth plan and above: on a lower plan nothing is recorded, and nothing is billed. |
 | Active monitors | $1 per monitor per month. Every monitor but a Manual one is active, even while it is turned off. |
 | SMS, calls, WhatsApp and Telegram | Paid from the project's balance as each message is sent. |
 | OneUptime AI | Paid from the project's AI credits, unless it runs on your own LLM provider. |
@@ -65,6 +65,8 @@ Click **Save Changes**. A paid plan is billed from the moment you change to it, 
 
 API keys need the Growth plan or a higher one, and below the Scale plan SCIM connections only remove people. A plan that stops them says how many before you pick it, and the **Billing** page shows **Not included in this plan** while they are stopped. Nothing is deleted: they work again on a plan that includes them.
 
+Retention overrides that are still set keep applying below the Scale plan, and telemetry is billed for the days they set. You can [remove them](/docs/telemetry/data-retention#when-the-plan-or-license-no-longer-includes-overrides) on every plan.
+
 > [!NOTE]
 > Bought OneUptime through a reseller or a cloud marketplace (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace or Vercel Marketplace)? The **Billing** page says so. A reseller changes your plan for you, and a marketplace bills the project's plan and usage on your cloud bill.
 
@@ -92,7 +94,7 @@ The **Business Details / Billing Address** card holds what your invoices say abo
 | Step | Fields |
 | --- | --- |
 | **Billing Address** | **Business Details / Billing Address**: your company's legal name, address and tax or VAT ID. **Country**: your billing country. |
-| **Invoices** | **Finance / Accounting Email**: where invoices, receipts and billing notices go, several addresses separated by commas. **Send Invoices by Email**: email each invoice there as it is issued. |
+| **Invoices** | **Finance / Accounting Email**: where invoices, receipts and billing notices go, several addresses separated by commas. **Send Invoices by Email**: email each invoice there as it is issued, and the invoice of a recharge once it is paid. |
 
 ## Invoices
 
@@ -113,7 +115,7 @@ When your bank is still processing a payment, OneUptime says so: some banks take
 | **Day** | The day it was sent. |
 | **Service** | The service, or the host, cluster or other resource, that sent it. |
 | **Data Ingested (in GB)** | How much arrived. |
-| **Data Retention (in Days)** | How long it is kept. |
+| **Data Retention (in Days)** | How long it is kept: the average, where some of it is kept longer than the rest. Each record is billed for the days it is kept. |
 | **Total Cost** | What it cost, in US dollars. |
 
 A day's usage shows up once the day is over, by about 08:00 UTC the next day. Filter by **Product**, **Day** or **Service** to find what grew.
@@ -171,6 +173,8 @@ On OneUptime Cloud, these administration settings need a plan. A page whose plan
 | Retention overrides | Scale |
 | Audit logs | Enterprise |
 
+[Session Replay](/docs/telemetry/session-replay) and [Product Analytics](/docs/rum/product-analytics) need the Growth plan too.
+
 ## Cancel the plan
 
 To stop paying for seats, move the project to the Free plan. On the **Cancel Plan** card, click **Switch to Free Plan**: OneUptime says what the Free plan stops, and moves the project when you click **Switch to Free Plan** again. It takes a Project Owner or **Manage Billing**, and a payment method, as any plan change does.
@@ -179,7 +183,7 @@ To stop paying for seats, move the project to the Free plan. On the **Cancel Pla
 - **Usage is still billed.** Pay as you go carries on on the Free plan: the telemetry your services send, and every monitor that is not a Manual monitor. Stop sending telemetry and delete the monitors you no longer need to stop those charges too.
 - **Questions about your bill?** Click **Contact Support** on the same card to write to support@oneuptime.com.
 
-Deleting the project stops all billing, and removes everything in it for good: see [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
+Deleting the project stops all billing, and removes everything in it for good, its telemetry within a day: see [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
 
 ## Troubleshooting
 
@@ -189,6 +193,13 @@ A project on the Free plan needs a payment method before it creates active monit
 
 :::details A red banner says some invoices are unpaid
 A project with unpaid invoices becomes inactive, and is deleted if they stay unpaid. Open **Invoices** and click **Pay Invoice** on each one that still owes money.
+:::
+
+:::details A red banner says the purchase on a marketplace has ended
+The purchase on AWS Marketplace, Microsoft Marketplace or Google Cloud Marketplace that paid for the project was cancelled. The project is inactive: nothing in it is monitored, and everything in it is kept. A Project Owner or somebody with **Manage Billing** can go on with it in two ways. It works again at once, and what it used before is not billed again.
+
+- **Pay by card.** On the **Billing** page, add a payment method, click **Pay by Card** on the **Current Plan** card, pick a plan and click **Save Changes**. The plan is billed to the card from then on.
+- **Buy OneUptime again** on one of these marketplaces, and choose this project when you set up the purchase.
 :::
 
 :::details Change Plan opens Add a Payment Method

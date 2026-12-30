@@ -241,8 +241,6 @@ describe("an answer carries the answer, the page and the version - nothing else"
 });
 
 describe("Give feedback is a message, and reaches someone who can answer it (#8893)", () => {
-  const COMMON_ROOT: string = path.join(REPOSITORY_ROOT, "packages/Common");
-
   const readCode: (file: string) => string = (file: string): string => {
     return withoutComments(fs.readFileSync(file, "utf8"));
   };
@@ -263,40 +261,6 @@ describe("Give feedback is a message, and reaches someone who can answer it (#88
         adminNotificationEmail: null,
       }),
     ).toBe(GiveFeedbackDestination.OneUptimeTeam);
-
-    // The server sends to OneUptime's address in one place: the Cloud's.
-    const sender: string = readCode(
-      path.join(COMMON_ROOT, "Server/Utils/GiveFeedbackEmail.ts"),
-    );
-    const sendsToOneUptime: Array<string> =
-      sender.match(/to: ONEUPTIME_SUPPORT_EMAIL/g) || [];
-
-    expect(sendsToOneUptime).toHaveLength(1);
-    expect(sender).toMatch(
-      /if \(destination === GiveFeedbackDestination\.OneUptimeTeam\) \{\s*return \{ destination, to: ONEUPTIME_SUPPORT_EMAIL \};/,
-    );
-  });
-
-  test("the person is named by the server, from who is signed in, never from what the Dashboard posts", () => {
-    const sender: string = readCode(
-      path.join(COMMON_ROOT, "Server/Utils/GiveFeedbackEmail.ts"),
-    );
-    const api: string = readCode(
-      path.join(COMMON_ROOT, "Server/API/ProductFeedbackAPI.ts"),
-    );
-
-    expect(sender).toMatch(/UserService\.findOneById\(\{\s*id: data\.userId,/);
-    expect(api).toMatch(
-      /GiveFeedbackEmail\.prepare\(\{\s*userId: userId,\s*projectId: readMemberProjectId\(props\),/,
-    );
-    // Kept first, answered, and only then emailed.
-    expect(
-      api.indexOf("ProductFeedbackService.submit(submission)"),
-    ).toBeLessThan(api.indexOf("GiveFeedbackEmail.prepare("));
-    expect(api.indexOf("isEmailed: receipt.isEmailed")).toBeGreaterThan(-1);
-    expect(api.indexOf("isEmailed: receipt.isEmailed")).toBeLessThan(
-      api.indexOf("void GiveFeedbackEmail.send(delivery)"),
-    );
   });
 
   test("the dialog says to whom and with what, wherever it goes, before anything is sent", () => {
@@ -418,21 +382,7 @@ describe("once an answer is given, the card says where it went (#7462)", () => {
 });
 
 describe("an answer is kept a set time, said where answers are read (#7366)", () => {
-  test("the service deletes answers older than the period, and Admin > Feedback says the period over the answers", () => {
-    const service: string = withoutComments(
-      fs.readFileSync(
-        path.join(
-          REPOSITORY_ROOT,
-          "packages/Common/Server/Services/ProductFeedbackService.ts",
-        ),
-        "utf8",
-      ),
-    );
-
-    expect(service).toMatch(
-      /hardDeleteItemsOlderThanInDays\(\s*"createdAt",\s*PRODUCT_FEEDBACK_RETENTION_IN_DAYS,?\s*\)/,
-    );
-
+  test("Admin > Feedback says the retention period over the answers", () => {
     const page: string = withoutComments(
       fs.readFileSync(
         path.join(

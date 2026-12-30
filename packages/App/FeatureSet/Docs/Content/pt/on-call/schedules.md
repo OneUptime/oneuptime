@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"volta para a primeira"| alice
 ```
 
-**Quem se reveza?** é opcional. Se você deixar em branco, o agendamento começa sem camadas: não coloca ninguém de plantão até você adicionar uma camada na página **Camadas** dele. A pergunta só é feita a quem pode adicionar camadas.
+**Quem se reveza?** é opcional. Se você deixar em branco, o agendamento começa sem camadas: não coloca ninguém de plantão até você adicionar uma camada na página **Camadas** dele. Essa página abre com a **Layer 1** pronta para preencher, e nada é salvo até você clicar em **Salvar alterações**. A pergunta só é feita a quem pode adicionar camadas.
 
 Todo o resto fica em **Mais campos**, recolhido até você abrir:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Campo | O que define |
 | --- | --- |
 | **Nome da camada** | O que a camada cobre, por exemplo "Principal em dias úteis". |
-| **A rotação começa em** | A data e a hora em que a rotação da camada começa. |
-| **Alternar a cada** | Com que frequência o plantão passa para a próxima pessoa da camada. |
-| **Horário da primeira passagem** | A primeira passagem para a próxima pessoa, no início ou depois. As passagens seguintes acompanham cada intervalo de rotação. |
-| **Restrições** | Os horários em que a camada fica de plantão (**Horário ativo**): **Sem Restrições**, **Horários específicos do dia** ou **Horários específicos da semana**, no fuso horário do agendamento. Fora deles, as camadas inferiores assumem. |
+| **Cadência** | Quanto dura cada turno: **Diária**, **Semanal** ou **Personalizado**, definido em **Alternar a cada**. |
+| **Dia e horário da troca de turno** | Quando cada turno passa para a próxima pessoa: um dia e um horário para turnos contados em semanas; caso contrário, só o **Horário da troca de turno**. |
+| **Horário ativo** | Os horários em que a camada fica de plantão, no fuso horário do agendamento: **24/7**, **Horário comercial (seg–sex, 9:00–17:00)**, **Noites úteis e fins de semana**, **Apenas dias úteis** ou **Personalizado**, para **Horários específicos do dia** ou **Horários específicos da semana**. Fora deles, as camadas inferiores assumem. |
 | **Feriados** | Um calendário de feriados, nos quais a camada fica sem plantão, ou **Nenhum: de plantão também nos feriados**. Veja [Feriados](#feriados). |
+| **Vigente a partir de** | Em **Mais campos**: quando a primeira pessoa da camada entra de plantão. |
 
 Uma janela de **Horários específicos da semana** vai do dia e horário em **De:** até o dia e horário em **Até:**, e os dias que ela mostra são os dias em que fica de plantão. Uma janela cujos horários caem em dias diferentes daqueles com que foi salva, como uma escrita pela API com os horários datados em outros dias, ou uma salva antes de o fuso horário do seu agendamento mudar, é marcada com **Horário ativo a verificar** na sua camada e diz abaixo com quais dias foi salva. Ela continua de plantão nos dias mostrados, e **Salvar alterações** a mantém ali: escolha os dias que você quer antes de salvar.
 
@@ -91,7 +91,7 @@ As mudanças em quem se reveza esperam até você salvá-las, para você poder f
 
 Se outra pessoa alterou as camadas depois que você abriu a página, suas mudanças não são salvas por cima das dela. A barra avisa, e **Recarregar camadas** mostra as camadas como estão agora, para você refazer suas mudanças. Uma camada adicionada com **Adicionar camada** e uma mudança nas configurações de uma camada também esperam por **Salvar alterações**.
 
-Cada pessoa mantém uma única cor em todo lugar, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**.
+Cada pessoa tem sua própria cor, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**. Num agendamento de até oito pessoas, não há duas com a mesma cor, e adicionar alguém nunca muda a cor das demais.
 
 ## Quando alguém está ausente
 
@@ -158,7 +158,7 @@ Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; 
 - Os calendários de feriados são o recurso `/api/holiday-calendar`, e os feriados deles, o recurso `/api/holiday`: os `startsOn` e `endsOn` de um feriado são datas como `2026-12-25`, e o `calendarUrl` de um calendário, o link iCal dele, pode ser escrito, mas nunca é devolvido na leitura. O `holidayCalendarId` de uma camada é o calendário em cujos feriados ela fica sem plantão; `null` a coloca de plantão nos feriados de novo.
 - O `coversOnlyActiveHours` de um agendamento, `false` se não for definido, é `true` quando alguém deve estar de plantão somente durante o horário ativo das camadas dele. `rosterOffHoursUntil` é somente leitura: enquanto o agendamento está fora do horário, diz quando o horário de plantão dele começa.
 - Os `restrictionTimes` de uma camada, o seu horário ativo, indicam o tipo em `restrictionType`: `None` (de plantão 24 horas por dia), `Daily` ou `Weekly`. `restictionType`, a grafia antiga sem o segundo "r", também é lido, e toda resposta traz o tipo nas duas, de modo que um cliente ou uma configuração do Terraform escritos com qualquer uma continuam funcionando; a camada é salva com `restrictionType`. `restictionType` nas respostas está obsoleto: as respostas o trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois, e as escritas sempre o lerão. Escreva `restrictionType`.
-- Uma janela `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, fica de plantão nos dias que nomeia: seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela cujo horário cai em outro dia é recusada com um `400` que nomeia a janela, o dia em que o horário cai e um horário no dia nomeado para enviar no lugar. Um dia omitido é o dia em que o horário cai. Uma janela enviada de volta exatamente como a camada a guarda não é julgada de novo, então um cliente que lê uma camada e a escreve de volta não é recusado por isso. Em um agendamento sem fuso horário, cujos horários são lidos no do servidor, um horário só é recusado quando não cai no seu dia em nenhum fuso horário.
+- Uma janela `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, fica de plantão nos dias que nomeia: seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela cujo horário cai em outro dia é recusada com um `400` que nomeia a janela, o dia em que o horário cai e um horário no dia nomeado para enviar no lugar. Um dia omitido é o dia em que o horário cai. Uma janela enviada de volta exatamente como a camada a guarda não é julgada de novo, então um cliente que lê uma camada e a escreve de volta não é recusado por isso. Em um agendamento sem fuso horário, cujos horários são lidos em UTC, um horário só é recusado quando não cai no seu dia em nenhum fuso horário.
 - Ao atualizar o OneUptime, cada janela guardada cujos horários caem em dias diferentes dos que nomeia, e em nenhum fuso horário nesses dias, é movida para os dias que nomeia, no mesmo horário do dia, e quem está de plantão é calculado de novo. Uma janela cujos horários caem nos seus dias em outro fuso horário, como pode acontecer com uma definida em outro fuso ou salva antes de o fuso horário do seu agendamento mudar, é deixada como está, acionando como antes, e marcada com **Horário ativo a verificar**.
 - Alterar o `timezone` de um agendamento de um fuso para outro leva os `startsAt`, `handOffTime` e `restrictionTimes` das suas camadas para o relógio do novo fuso: cada um marca ali a mesma data, o mesmo dia e o mesmo horário do dia de antes. Dar a um agendamento seu primeiro fuso horário, ou retirá-lo, mantém os instantes como estão.
 - Uma escrita que deixaria uma camada de plantão em momento nenhum é recusada com um `400` que nomeia a chave: um tipo ausente, desconhecido ou diferente nas duas grafias (uma atualização fica com o que difere do tipo atual da camada); uma janela `Daily` cujos `startTime` e `endTime` não são datas e horas (`"09:00"` sozinho é recusado); uma restrição `Weekly` sem `weeklyRestrictionTimes`; ou uma janela que abre e fecha no mesmo horário. Uma `rotation` cujo `intervalType` não é `Hour`, `Day`, `Week`, `Month` ou `Year` é recusada da mesma forma.

@@ -1,0 +1,431 @@
+//! Every telemetry ingestion budget the gate counted today is published as
+//! the `oneuptime.telemetry.budget.*` gauges, and its Project Owners told
+//! once a day when it crosses the warning threshold and when it is used up
+//! (Node's `TelemetryIngestionBudgetMetrics`), on a live PostgreSQL and
+//! ClickHouse, with a Valkey and without one: the project's own budget, a
+//! key's, a team's and the project's total, each with the limit in force
+//! for it.
+
+use chrono::{Duration, Utc};
+use futures::FutureExt;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheBackend, CacheStructures};
+use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::telemetry_ingestion_budget_metrics::{
+    metric, stop, PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS,
+};
+use ou_notifications::test_mail::TestMail;
+use ou_telemetry::{budget_active_set_key, budget_day_key, compute_budget_day};
+use ou_testkit::{or_skip, TestClickHouseDatabase};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), AnyError>;
+
+const MIB: i64 = 1024 * 1024;
+const GIB: i64 = 1024 * MIB;
+/// A zone a quarter hour off UTC's hours, which the budget day is read in.
+const TIMEZONE: &str = "Asia/Kathmandu";
+/// How long the test's counters are kept.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The worker's stores, with a mail server for what the owners are told, on a
+/// server whose cache is `cache`.
+fn deps(pool: &PgPool, mail: &TestMail, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = mail.service(Arc::clone(&service));
+    ExecutorDeps::new(pool.clone(), service, cache)
+        .with_env(EnvSource::from_pairs([
+            ("HTTP_PROTOCOL", "https"),
+            ("HOST", "app.example.com"),
+        ]))
+        .with_mail_service(mail)
+}
+
+/// The server's jobs, each with the executor that runs it.
+fn registry(deps: &ExecutorDeps) -> DomainExecutorRegistry {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, deps);
+    ou_domain_core::register_executors(&mut registry, deps);
+    registry
+}
+
+/// The job, as the server runs it: the executor its registry resolves.
+async fn run(deps: &ExecutorDeps) -> Result<Result<JobExecutionResult, HandlerError>, AnyError> {
+    let registry = registry(deps);
+    let spec = find_job_spec(PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS, false)
+        .ok_or("the catalog has the job")?;
+    assert!(registry.runs(spec), "the server runs the job");
+    let ctx = WorkerJobContext::new(
+        PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS,
+        spec.queue,
+        json!({}),
+        JobDeadline::none(),
+    );
+    Ok(registry.resolve(spec).execute(spec, &ctx).await)
+}
+
+/// A ClickHouse database of the test's own with `MetricItemV3` alone.
+async fn clickhouse() -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, AnyError> {
+    let Some(db) = TestClickHouseDatabase::reserve()? else {
+        return Ok(None);
+    };
+    let client = ou_db_ch::testing::client_for(&db)?;
+    let mut text = String::new();
+    for object in ou_db_ch::ClickHouseBaseline::embedded()?.objects() {
+        if object.name() == "MetricItemV3" || object.name() == "MetricItemV3Local" {
+            text.push_str(&format!(
+                "-- ou:statement {}\n{}\n\n",
+                object.name(),
+                object.statement()
+            ));
+        }
+    }
+    let baseline = ou_db_ch::ClickHouseBaseline::parse(&text)?;
+    let target =
+        ou_db_ch::ClusterTarget::new(db.database(), ou_db_ch::testing::TEST_CLUSTER, None)?;
+    ou_db_ch::apply_clickhouse_baseline(&client, &baseline, &target).await?;
+    Ok(Some((db, client)))
+}
+
+/// The rows published for `project`, by name and scope.
+async fn published(ch: &ClickHouseClient, project: Uuid) -> Result<Vec<Value>, AnyError> {
+    Ok(ch
+        .query_json_rows(&format!(
+            "SELECT name, attributes, toFloat64(value) AS value, toString(primaryEntityId) AS entity, primaryEntityType AS entityType, toString(retentionDate) AS retention FROM {}.MetricItemV3 WHERE projectId = '{project}' ORDER BY name, attributes['scope'], attributes['signal']",
+            ch.database()
+        ))
+        .await?)
+}
+
+fn row<'a>(rows: &'a [Value], name: &str, scope: &str, signal: &str) -> Option<&'a Value> {
+    rows.iter().find(|row| {
+        row["name"] == name
+            && row["attributes"]["scope"] == scope
+            && row["attributes"]["signal"] == signal
+    })
+}
+
+#[tokio::test]
+async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day() -> TestResult {
+    for cache in each_server_cache().await? {
+        publish_and_tell_once(cache).await?;
+    }
+    Ok(())
+}
+
+async fn publish_and_tell_once(cache: Arc<dyn CacheBackend>) -> TestResult {
+    let (_pg, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = or_skip!(clickhouse().await?);
+
+    // The budget day resets at a minute this run picks, 3 to 21 hours from
+    // now, so it does not turn over while the test runs, and its id (the
+    // minute it started) is this run's own: the job counts every scope in
+    // the day's set, and another run's, in the same Valkey, would be counted
+    // too (#15092).
+    let now = Utc::now();
+    let zone: ou_tz::Tz = TIMEZONE.parse()?;
+    let ahead = Duration::minutes(180 + i64::try_from(Uuid::new_v4().as_u128() % 1080)?);
+    let reset_time = (now + ahead)
+        .with_timezone(&zone)
+        .format("%H:%M")
+        .to_string();
+    let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
+
+    // The instance: 1 GB of logs a day, 10 GB across every signal, warned
+    // at 80%, the series kept a week, and email sent by SMTP (the test's mail
+    // stands in for it).
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+             "logsDailyIngestionBudgetInGB", "totalDailyIngestionBudgetInGB",
+             "telemetryIngestionBudgetWarningPercent", "telemetryIngestionBudgetResetTime",
+             "telemetryIngestionBudgetResetTimezone", "monitorMetricRetentionInDays",
+             "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ('00000000-0000-0000-0000-000000000000', now(), now(), 1, 1, 10, 80, $1, $2, 7,
+             'Custom SMTP', 'smtp.test.local', 587, 'alerts@oneuptime.com', 'OneUptime')"#,
+    )
+    .bind(&reset_time)
+    .bind(TIMEZONE)
+    .execute(&pool)
+    .await?;
+
+    let (project, key, gone_key, team, owner, owners_team) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Acme', $2, 1)"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{project}"))
+    .execute(&pool)
+    .await?;
+    // Its owner, by the Project Owner permission of their team.
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name") VALUES ($1, 1, 'owner@example.com', $2, 'Owner')"#)
+        .bind(owner)
+        .bind(format!("owner-{owner}"))
+        .execute(&pool)
+        .await?;
+    for (id, name) in [(owners_team, "Owners"), (team, "Payments")] {
+        sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(format!("team-{id}"))
+            .execute(&pool)
+            .await?;
+    }
+    sqlx::query(r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES (1, $1, $2, $3, true)"#)
+        .bind(project)
+        .bind(owners_team)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission") VALUES (1, $1, $2, 'ProjectOwner')"#)
+        .bind(project)
+        .bind(owners_team)
+        .execute(&pool)
+        .await?;
+    // A key with half a GB of logs a day of its own, and one deleted since.
+    for (id, name, deleted) in [(key, "edge", false), (gone_key, "gone", true)] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey" ("_id", "projectId", "name", "secretKey", "version", "logsDailyIngestionBudgetInGB", "deletedAt")
+               VALUES ($1, $2, $3, $4, 1, 0.5, CASE WHEN $5 THEN now() ELSE NULL END)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("secret-{id}"))
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    }
+    // The team's quarter of a GB of logs.
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionTeamLabelBudget" ("_id", "projectId", "teamId", "logsDailyIngestionBudgetInGB", "version")
+           VALUES ($1, $2, $3, 0.25, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .execute(&pool)
+    .await?;
+
+    // The day's counters, as the gate leaves them: the project's logs past
+    // the warning and throttled, the key's used up, the total and the team
+    // below theirs; a deleted key, a signal nobody knows and a member that
+    // is not one are passed over.
+    let warned = (now - Duration::minutes(20)).timestamp_millis().to_string();
+    let exhausted = (now - Duration::minutes(10)).timestamp_millis().to_string();
+    let project_text = project.to_string();
+    let scopes = [
+        (
+            "project",
+            project_text.clone(),
+            "logs",
+            vec![
+                ("used", (900 * MIB).to_string()),
+                ("throttledRequests", "3".to_string()),
+                ("warnedAt", warned.clone()),
+            ],
+        ),
+        (
+            "ingestion-key",
+            key.to_string(),
+            "logs",
+            vec![
+                ("used", (600 * MIB).to_string()),
+                ("dropped", (10 * MIB).to_string()),
+                ("droppedRequests", "2".to_string()),
+                ("warnedAt", warned.clone()),
+                ("exhaustedAt", exhausted.clone()),
+            ],
+        ),
+        (
+            "project",
+            project_text.clone(),
+            "total",
+            vec![("used", (3 * GIB / 2).to_string())],
+        ),
+        (
+            "team",
+            team.to_string(),
+            "logs",
+            vec![("used", (100 * MIB).to_string())],
+        ),
+        (
+            "ingestion-key",
+            gone_key.to_string(),
+            "logs",
+            vec![("used", MIB.to_string())],
+        ),
+        (
+            "project",
+            project_text.clone(),
+            "carrier-pigeons",
+            vec![("used", MIB.to_string())],
+        ),
+    ];
+    let active = budget_active_set_key(&day.id);
+    let mut day_keys = Vec::new();
+    let member = "not-a-member";
+    cache.set_add_with_expiry(&active, member, KEPT).await?;
+    for (scope, scope_id, signal, fields) in &scopes {
+        let day_key = budget_day_key(&day.id, scope, scope_id, signal);
+        let mut fields = fields.clone();
+        fields.push(("createdAt", now.timestamp_millis().to_string()));
+        for (field, value) in &fields {
+            let set = cache.hash_set_with_expiry(&day_key, field, value, KEPT);
+            set.await?;
+        }
+        day_keys.push(day_key);
+        let member = format!("{project}|{scope}|{scope_id}|{signal}");
+        cache.set_add_with_expiry(&active, &member, KEPT).await?;
+    }
+
+    let outcome = AssertUnwindSafe(async {
+        let mail = TestMail::default();
+        let on = |cache| deps(&pool, &mail, cache);
+        let with_stores = on(Arc::clone(&cache)).with_clickhouse(ch.clone());
+
+        let first = run(&with_stores).await??;
+        assert_eq!(
+            first.summary,
+            format!("{PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS}: done, 10 row(s) for 6 scope(s), 2 notice(s).")
+        );
+        assert_eq!(first.records_processed, 10);
+
+        let rows = published(&ch, project).await?;
+        assert_eq!(rows.len(), 10, "{rows:#?}");
+        let value = |name: &str, scope: &str, signal: &str| -> Option<f64> {
+            row(&rows, name, scope, signal).and_then(|row| row["value"].as_f64())
+        };
+        // The project's logs: 900 MiB of its 1 GB, and three requests throttled.
+        assert_eq!(value(metric::USED_BYTES, "project", "logs"), Some((900 * MIB) as f64));
+        assert_eq!(value(metric::USED_PERCENT, "project", "logs"), Some(87.89));
+        assert_eq!(value(metric::THROTTLED_REQUESTS, "project", "logs"), Some(3.0));
+        assert_eq!(value(metric::DROPPED_BYTES, "project", "logs"), None);
+        // The key: 600 MiB of its own half GB, 10 MiB dropped since.
+        assert_eq!(value(metric::USED_PERCENT, "ingestion-key", "logs"), Some(117.18));
+        assert_eq!(value(metric::DROPPED_BYTES, "ingestion-key", "logs"), Some((10 * MIB) as f64));
+        // The total: 1.5 GiB of 10 GB; the team: 100 MiB of a quarter GB.
+        assert_eq!(value(metric::USED_PERCENT, "project", "total"), Some(15.0));
+        assert_eq!(value(metric::USED_PERCENT, "team", "logs"), Some(39.06));
+        let key_row = row(&rows, metric::USED_BYTES, "ingestion-key", "logs").ok_or("the key's row")?;
+        assert_eq!(key_row["attributes"]["ingestionKeyId"], key.to_string());
+        assert_eq!(key_row["attributes"]["ingestionKeyName"], "edge");
+        assert_eq!(key_row["attributes"]["projectId"], project.to_string());
+        assert_eq!(key_row["entity"], project.to_string());
+        assert_eq!(key_row["entityType"], "Unknown");
+        let kept = (now + Duration::days(7)).format("%Y-%m-%d").to_string();
+        assert!(key_row["retention"].as_str().is_some_and(|at| at.starts_with(&kept)), "{key_row}");
+        let team_row = row(&rows, metric::USED_BYTES, "team", "logs").ok_or("the team's row")?;
+        assert_eq!(team_row["attributes"]["teamId"], team.to_string());
+        assert_eq!(team_row["attributes"]["teamName"], "Payments");
+
+        // The owners are told of the warning and of the key's budget used
+        // up - and nothing else. The mail server is away at first.
+        let jobs = registry(&with_stores);
+        mail.refuse(2);
+        assert_eq!(run_owed_notices(&jobs, &pool).await?.len(), 2);
+        assert!(mail.taken().is_empty());
+        assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+        let mut told = mail.taken();
+        told.sort();
+        assert_eq!(
+            told,
+            [
+                "Logs ingestion budget 87% used in Acme",
+                "Logs ingestion budget used up for ingestion key \"edge\" in Acme",
+            ]
+            .map(|subject| ("owner@example.com".to_string(), subject.to_string()))
+        );
+        let link = format!("https://app.example.com/dashboard/{project}/settings/usage-history");
+        assert!(mail.bodies().iter().all(|body| body.contains(&link)), "{:?}", mail.bodies());
+        // Each is claimed on its day hash: the key's warning with its
+        // exhaustion, so it never follows it.
+        for (day_key, fields) in [
+            (&day_keys[0], ["warningNoticeAt"].as_slice()),
+            (&day_keys[1], ["exhaustedNoticeAt", "warningNoticeAt"].as_slice()),
+        ] {
+            for field in fields {
+                assert!(cache.hash_get(day_key, field).await?.is_some(), "{day_key} {field}");
+            }
+        }
+
+        // The names are in the project's metric catalog, with their units.
+        let units: Vec<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "unit" FROM "MetricType" WHERE "projectId" = $1 ORDER BY "name""#,
+        )
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            units,
+            [
+                (metric::DROPPED_BYTES.to_string(), Some("By".to_string())),
+                (metric::THROTTLED_REQUESTS.to_string(), Some("{request}".to_string())),
+                (metric::USED_BYTES.to_string(), Some("By".to_string())),
+                (metric::USED_PERCENT.to_string(), Some("%".to_string())),
+            ]
+        );
+
+        // The next tick posts the day's figures again, and tells no one twice.
+        let second = run(&with_stores).await??;
+        assert_eq!(
+            second.summary,
+            format!("{PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS}: done, 10 row(s) for 6 scope(s), 0 notice(s).")
+        );
+        assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+        assert_eq!(mail.taken().len(), 2);
+
+        // While the counters cannot be read nothing is known of today, and
+        // nothing - never a 0 - is posted.
+        let away = run(&on(Arc::new(ValkeyAway)).with_clickhouse(ch.clone())).await??;
+        assert_eq!(
+            away.summary,
+            format!("{PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS}: {}, 0 row(s) for 0 scope(s), 0 notice(s).", stop::COUNTERS_UNAVAILABLE)
+        );
+        assert_eq!(published(&ch, project).await?.len(), 20);
+
+        // And without ClickHouse the job fails, saying why.
+        let without_clickhouse = run(&on(Arc::clone(&cache))).await?;
+        assert!(
+            matches!(&without_clickhouse, Err(HandlerError::Failed(why)) if why.contains("needs ClickHouse")),
+            "{without_clickhouse:?}"
+        );
+        Ok::<(), AnyError>(())
+    })
+    .catch_unwind()
+    .await;
+
+    // The test's own keys, gone whatever it found, a failed assertion too.
+    for key in day_keys.iter().chain([&active]) {
+        cache.delete(key).await?;
+    }
+    match outcome {
+        Ok(outcome) => outcome,
+        Err(failed) => std::panic::resume_unwind(failed),
+    }
+}

@@ -26,13 +26,14 @@ export const getDataStoreFeedKind: GetDataStoreFeedKindFunction = (
   switch (eventType) {
     case DataStoreFeedEventType.ResponseActionTaken:
       return { icon: IconProp.ShieldCheck, tone: FeedTone.Record };
-    // What OneUptime AI proposed for one of the store's issues (#10364).
+    // What OneUptime AI proposed for one of the store's issues (#10364), and the notes it read.
     case DataStoreFeedEventType.AiProposed:
     case DataStoreFeedEventType.AiProposalApproved:
     case DataStoreFeedEventType.AiChangeMade:
     case DataStoreFeedEventType.AiProposalDismissed:
     case DataStoreFeedEventType.AiChangeUndone:
     case DataStoreFeedEventType.AiChangeFailed:
+    case DataStoreFeedEventType.AiContext:
       return getAiFeedKind(eventType);
     // A fix of one of its issues followed to production (#10368).
     case DataStoreFeedEventType.IssueFixVerified:

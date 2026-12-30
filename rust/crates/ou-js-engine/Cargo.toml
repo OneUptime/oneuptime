@@ -1,0 +1,16 @@
+[package]
+name = "ou-js-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The engine under customers' scripts: QuickJS in WebAssembly, run by wasmtime (ADR-004)"
+
+[lints]
+workspace = true
+
+[dependencies]
+parking_lot.workspace = true
+rand.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+wasmtime.workspace = true

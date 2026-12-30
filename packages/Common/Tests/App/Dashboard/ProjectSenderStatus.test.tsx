@@ -22,10 +22,6 @@ import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   RouteUtil,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
-import {
-  SMTP_CONFIG_TABLE_ANCHOR,
-  TWILIO_CONFIG_TABLE_ANCHOR,
-} from "../../../Server/Utils/ProjectSending/ProjectSenderFailingOwnerNotice";
 import Route from "../../../Types/API/Route";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import { JSONObject } from "../../../Types/JSON";
@@ -239,9 +235,9 @@ describe("a mail server's row", () => {
 });
 
 describe("where a failing config is put right", () => {
-  test("the owners' email links to the same places on the page as its tables have", () => {
-    expect(TWILIO_CONFIG_TABLE_ANCHOR).toBe(TWILIO_CONFIG_PLACE);
-    expect(SMTP_CONFIG_TABLE_ANCHOR).toBe(CUSTOM_SMTP_CONFIGS_PLACE);
+  test("the page table anchors stay stable for links", () => {
+    expect(TWILIO_CONFIG_PLACE).toBe("twilio-config");
+    expect(CUSTOM_SMTP_CONFIGS_PLACE).toBe("custom-smtp-configs");
   });
 
   test.each([

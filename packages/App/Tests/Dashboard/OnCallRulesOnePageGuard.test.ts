@@ -121,19 +121,17 @@ function sourcesUnder(directory: string): Array<string> {
 }
 
 /*
- * The product's sources that could link a page or draw a table: every
- * frontend and server in App, Common's server, UI, types and utils, and the
- * Enterprise Edition's dashboard and server. Tests are not sources.
+ * The product's TypeScript sources that could link a page or draw a table:
+ * every frontend in App, Common's UI, types and utils, and the Enterprise
+ * Edition's dashboard. Tests are not sources.
  */
 function productSources(): Array<string> {
   return [
     ...sourcesUnder(path.join(PACKAGES, "App", "FeatureSet")),
-    ...sourcesUnder(path.join(PACKAGES, "Common", "Server")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "UI")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Types")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Utils")),
     ...sourcesUnder(path.join(REPO_ROOT, "ee", "Dashboard")),
-    ...sourcesUnder(path.join(REPO_ROOT, "ee", "Server")),
   ];
 }
 
@@ -368,24 +366,6 @@ describe("the old addresses are named once, and linked from nowhere", () => {
 
       expect(routes).toContain("Object.keys(MOVED_ON_CALL_RULES_PATHS).map(");
       expect(routes).toContain("searchParams={getOnCallRuleKindQuery(kind)}");
-    },
-  );
-
-  test.each([
-    "Common/Server/Services/OnCallSetupReminderService.ts",
-    "Common/Server/Services/OnCallNotificationAlertingService.ts",
-  ])(
-    "%s builds its link with the shared helper, not a spelled-out path",
-    (serviceFile: string) => {
-      const source: string = stripComments(
-        fs.readFileSync(path.join(PACKAGES, serviceFile), "utf8"),
-      );
-
-      expect(source).toContain(
-        'from "../../Types/NotificationRule/OnCallRuleKind"',
-      );
-      expect(source).toContain("getUserSettingsOnCallRulesLink(");
-      expect(source).not.toContain('"on-call-rules"');
     },
   );
 

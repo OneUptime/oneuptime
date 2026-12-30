@@ -1,6 +1,6 @@
 # Exempel
 
-Färdiga konfigurationer för de resurser som de flesta projekt börjar med. Varje block kan tillämpas som det är ovanpå provider-konfigurationen nedan, och de flesta kommer från providerns end-to-end-tester, som tillämpar dem på ett riktigt OneUptime vid varje ändring.
+Färdiga konfigurationer för de resurser som de flesta projekt börjar med. Varje block kan tillämpas som det är ovanpå provider-konfigurationen nedan, utom i _En egen domän_, där en TXT-post läggs till mellan två körningar. De flesta kommer från providerns end-to-end-tester, som tillämpar dem på ett riktigt OneUptime vid varje ändring.
 
 :::cards
 - [Monitorer](#monitorer): Webbplats-, API-, ping-, port-, SSL-certifikat-, heartbeat- och manuella monitorer.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### En egen domän
 
-Tre resurser arbetar tillsammans: en domän i ditt projekt, statussidan och statussidans domän, som förenar dem. Servern fyller i `full_domain` och CNAME-verifieringstoken: ange dem inte. End-to-end-testerna `12-status-page-domain` och `25-status-page-with-domain` tillämpar den här konfigurationen:
+Tre resurser arbetar tillsammans: en domän i ditt projekt, statussidan och statussidans domän, som förenar dem. Servern fyller i `full_domain` och CNAME-verifieringstoken: ange dem inte. En statussida tar bara emot en verifierad domän, så konfigurationen tillämpas i två steg. Det första skapar domänen och visar texten som verifierar den:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Lägg till en TXT-post med den här texten på domänen hos din DNS-leverantör. Sätt sedan `is_verified = true`, lägg till statussidans domän och kör `terraform apply` igen:
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-En ny domän måste klara DNS-verifieringen innan statussidan svarar på den.
+OneUptime slår upp TXT-posten under den här körningen. Finns den inte ännu stannar körningen och säger vilken post som saknas: kör igen när din DNS-leverantör har publicerat den. När domänen är verifierad förblir den verifierad, vad konfigurationen än säger.
+
+Statussidan svarar på adressen när även dess CNAME-post finns: se [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains).
 
 ## Team och jour
 

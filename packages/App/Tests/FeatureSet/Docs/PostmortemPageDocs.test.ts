@@ -308,7 +308,7 @@ describe("the Postmortem page's docs", () => {
       "**Apply Template** is shown only once the project has a postmortem template; with just one, it is already picked.",
     );
     expect(settings).toContain(
-      "**Incidents → Settings → Postmortem Templates**",
+      "**Incidents → Settings → Templates & Notes → Postmortem Templates**",
     );
     expect(settings).not.toMatch(WRONG_POSTMORTEM_TEMPLATES_PATH);
   });

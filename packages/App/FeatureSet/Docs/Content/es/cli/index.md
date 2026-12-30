@@ -27,6 +27,7 @@ Cada recurso de la API de OneUptime es un comando, 450 y más, desde `incident` 
 ## Antes de empezar
 
 - **Node.js y npm**, en una versión LTS actual, para instalar la CLI.
+- **Un equipo para el que esté compilada la CLI**: Linux en x64 o arm64, sea cual sea la distribución (Alpine, Debian 12 y Ubuntu 22.04 incluidas), macOS en Intel o Apple silicon, o Windows en x64 o arm64.
 - **Una clave de API de su proyecto.** Cree una en **Ajustes del proyecto → Avanzado → Claves de API** con **Crear Clave de API**: consulte [Crear una clave de API](/docs/api-reference/api-reference#crear-una-clave-de-api).
 - **En OneUptime Cloud, el plan Growth o superior.** Las claves de API de un proyecto solo funcionan con él: consulte [Claves de API y SCIM por debajo de su plan](/docs/api-reference/api-reference#claves-de-api-y-scim-por-debajo-de-su-plan).
 
@@ -45,6 +46,8 @@ O instale usted mismo el paquete `@oneuptime/cli` desde npm. Añade el comando `
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Durante la instalación, el paquete descarga la CLI compilada para su equipo desde la versión de OneUptime en GitHub y la comprueba con la suma de verificación que contiene el paquete. Detrás de un proxy, pasa por el proxy que indica `HTTPS_PROXY` o el ajuste `https-proxy` de npm, y llega directamente a los hosts que enumera `NO_PROXY`. Sin acceso a GitHub, defina `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` con un espejo que tenga los archivos `oneuptime-cli-*` de la versión, o `ONEUPTIME_CLI_BINARY_PATH` con una CLI que haya compilado usted.
 
 La CLI se publica junto con OneUptime y tiene el mismo número de versión. En un OneUptime autoalojado, instale la CLI de la versión de su OneUptime, para que sus comandos coincidan con los registros que tiene su servidor:
 
@@ -74,7 +77,7 @@ Responde `Logged in successfully. Context "default" is now active.` En un OneUpt
 oneuptime whoami --check
 ```
 
-`login` guarda la clave sin consultarla con OneUptime. `--check` sí la consulta: muestra el proyecto de la clave, la versión de su OneUptime y la de la CLI, y qué instalar cuando las dos difieren. Si OneUptime rechaza la clave, consulte [Solución de problemas](/docs/cli/authentication#solución-de-problemas).
+`login` comprueba la clave con OneUptime antes de guardarla. `--check` también la consulta: muestra el proyecto de la clave, la versión de su OneUptime y la de la CLI, y qué instalar cuando las dos difieren. Si OneUptime rechaza la clave, consulte [Solución de problemas](/docs/cli/authentication#solución-de-problemas).
 
 ### Listar sus incidentes
 
@@ -102,7 +105,7 @@ La lista muestra cada tipo de registro con el que puede trabajar, y su comando, 
 | `oneuptime whoami` | Muestra la URL y la clave de API que usará el siguiente comando, y con `--check` si OneUptime acepta la clave | [Autenticación](/docs/cli/authentication#comprobar-qué-usará-la-cli) |
 | `oneuptime doctor` | Comprueba credenciales, conectividad del servidor y coincidencia de versión de la CLI y, con una clave de API maestra, enumera lo que encontraron las comprobaciones del propio servidor | [Referencia de comandos](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Consulta o sigue registros de aplicación filtrados por servicio, gravedad o tiempo | [Referencia de comandos](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Imprime un script de autocompletado de shell para `bash`, `zsh` o `fish` | [Referencia de comandos](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Imprime un script de autocompletado de shell para `bash`, `zsh`, `fish` o `powershell` | [Referencia de comandos](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registra un despliegue, u otro cambio, para los gráficos y OneUptime AI | [Despliegues y cambios](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Hace que las comprobaciones de datos del proyecto coincidan con un archivo de tu repositorio | [Referencia de comandos](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Envía los artefactos de un proyecto de dbt después de una compilación a Observabilidad de datos | [Referencia de comandos](/docs/cli/command-reference#oneuptime-dbt-upload) |

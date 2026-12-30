@@ -2,8 +2,6 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -12,7 +10,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * THE PROJECT SOMEBODY CHOSE FOR THEIR SLACK OR MICROSOFT TEAMS HOME.
@@ -44,9 +41,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "WorkspaceHomeChoice",
-})
 @TableMetadata({
   tableName: "WorkspaceHomeChoice",
   singularName: "Workspace Home Choice",
@@ -55,7 +49,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Internal record of the project a person last chose for their Slack or Microsoft Teams Home, in a workspace connected to several projects.",
 })
-@Index(["projectId", "workspaceType", "workspaceUserId"], { unique: true })
 @UniqueColumnsTogether(
   ["projectId", "workspaceType", "workspaceUserId"],
   "This chat account's Home choice of this project is recorded already.",
@@ -73,18 +66,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     title: "Project",
     description: "The project the person chose for their Home",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -98,11 +79,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project the person chose for their Home",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -118,11 +94,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     title: "Workspace Type",
     description: "The chat the Home is in: Slack or Microsoft Teams.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   @ColumnAccessControl({
@@ -137,11 +108,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     description:
       "The person's chat account: a Slack user id, or a Microsoft Entra object id.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public workspaceUserId?: string = undefined;
 
   @ColumnAccessControl({
@@ -154,10 +120,6 @@ export default class WorkspaceHomeChoice extends BaseModel {
     type: TableColumnType.Date,
     title: "Chosen At",
     description: "When the person last chose this project for their Home.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public chosenAt?: Date = undefined;
 }

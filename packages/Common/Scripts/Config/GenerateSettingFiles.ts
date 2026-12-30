@@ -4,11 +4,11 @@ import {
   ExpectedSettingFile,
   driftedSettingFiles,
   expectedSettingFiles,
-} from "../../Server/Config/SettingFilesOnDisk";
+} from "../../../../Scripts/Settings/Config/SettingFilesOnDisk";
 
 /*
  * npm run generate-settings (from the repository's root): writes what the
- * list of settings (Common/Server/Config/Settings.ts) makes - the ADVANCED
+ * list of settings (Scripts/Settings/Config/Settings/) makes - the ADVANCED
  * part of config.example.env, Scripts/Install/SettingRegistry.json, the
  * Helm chart's files/setting-names.txt and the docs' settings reference in
  * each language it is in (#12879). Running it twice changes nothing.

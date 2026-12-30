@@ -1,0 +1,1121 @@
+{
+ "generator": "ab85-gen-url.js: Node's URL.fromString, Port and Hostname, run with ts-node",
+ "url": [
+  {
+   "input": "https://login.example.com/t",
+   "ok": "https://login.example.com/t"
+  },
+  {
+   "input": "http://login.example.com/t",
+   "ok": "http://login.example.com/t"
+  },
+  {
+   "input": "HTTPS://LOGIN.EXAMPLE.COM/T",
+   "ok": "https://LOGIN.EXAMPLE.COM/T"
+  },
+  {
+   "input": "HtTpS://Example.com",
+   "ok": "https://Example.com/"
+  },
+  {
+   "input": "login.example.com/t",
+   "ok": "https://login.example.com/t"
+  },
+  {
+   "input": "login.example.com",
+   "ok": "https://login.example.com/"
+  },
+  {
+   "input": "https://login.example.com",
+   "ok": "https://login.example.com/"
+  },
+  {
+   "input": "https://login.example.com/",
+   "ok": "https://login.example.com/"
+  },
+  {
+   "input": "https://login.microsoftonline.com/tenant-id/oauth2/v2.0/token",
+   "ok": "https://login.microsoftonline.com/tenant-id/oauth2/v2.0/token"
+  },
+  {
+   "input": "https://oauth2.googleapis.com/token",
+   "ok": "https://oauth2.googleapis.com/token"
+  },
+  {
+   "input": "http://localhost:3000/oauth/token",
+   "ok": "http://localhost:3000/oauth/token"
+  },
+  {
+   "input": "https://login.example.com/tenant/oauth2/v2.0/token",
+   "ok": "https://login.example.com/tenant/oauth2/v2.0/token"
+  },
+  {
+   "input": " https://example.com/t",
+   "error": "URL scheme https: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/t ",
+   "error": "Invalid route: t ",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "  example.com",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "example.com  ",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "\thttps://example.com",
+   "error": "URL scheme https: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https:// example.com",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "https://exa mple.com/t",
+   "error": "Hostname exa mple.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a b",
+   "error": "Invalid route: a b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " https://example.com",
+   "error": "URL scheme https: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/t ",
+   "error": "Invalid route: t ",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " example.com",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "example.com ",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "﻿example.com",
+   "ok": "https://example.com/"
+  },
+  {
+   "input": "example.com",
+   "error": "Hostname example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "",
+   "ok": "https://"
+  },
+  {
+   "input": " ",
+   "error": "Hostname  is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://",
+   "ok": "https://"
+  },
+  {
+   "input": "https:///",
+   "ok": "https://"
+  },
+  {
+   "input": "https:///x",
+   "ok": "https://x"
+  },
+  {
+   "input": "///x",
+   "ok": "https://x"
+  },
+  {
+   "input": "/x",
+   "ok": "https://x"
+  },
+  {
+   "input": "//example.com/x",
+   "ok": "https://example.com/x"
+  },
+  {
+   "input": "?a=1",
+   "ok": "https://?a=1"
+  },
+  {
+   "input": "#frag",
+   "ok": "https://#frag"
+  },
+  {
+   "input": "https://?a=1",
+   "ok": "https://?a=1"
+  },
+  {
+   "input": "https://#frag",
+   "ok": "https://#frag"
+  },
+  {
+   "input": "https://example.com:8443/t",
+   "ok": "https://example.com:8443/t"
+  },
+  {
+   "input": "example.com:8080/hook",
+   "ok": "https://example.com:8080/hook"
+  },
+  {
+   "input": "https://example.com:/t",
+   "error": "Hostname example.com: is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com:99999/t",
+   "ok": "https://example.com:99999/t"
+  },
+  {
+   "input": "https://example.com:123456/t",
+   "error": "Hostname example.com:123456 is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com:abc/t",
+   "error": "Hostname example.com:abc is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com:0/t",
+   "ok": "https://example.com:0/t"
+  },
+  {
+   "input": "https://example.com:8080:9090/t",
+   "error": "Hostname example.com:8080:9090 is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "localhost:8080",
+   "ok": "https://localhost:8080/"
+  },
+  {
+   "input": "localhost:8080/path",
+   "ok": "https://localhost:8080/path"
+  },
+  {
+   "input": "https://user:pass@example.com/t",
+   "ok": "https://user:pass@example.com/t"
+  },
+  {
+   "input": "https://user@example.com/t",
+   "ok": "https://user@example.com/t"
+  },
+  {
+   "input": "https://us er@example.com/t",
+   "error": "Hostname us er@example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://@example.com/t",
+   "ok": "https://@example.com/t"
+  },
+  {
+   "input": "https://a@b@example.com/t",
+   "error": "Hostname a@b@example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://user@/t",
+   "error": "Hostname user@ is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://us[er@example.com/t",
+   "error": "Hostname us[er@example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://user x@example.com/t",
+   "error": "Hostname user x@example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://userx@example.com/t",
+   "ok": "https://userx@example.com/t"
+  },
+  {
+   "input": "https://[::1]/t",
+   "ok": "https://[::1]/t"
+  },
+  {
+   "input": "https://[::1]:8443/t",
+   "ok": "https://[::1]:8443/t"
+  },
+  {
+   "input": "https://[::1]:123456/t",
+   "error": "Hostname [::1]:123456 is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://[fe80::1%eth0]/t",
+   "error": "Hostname [fe80::1%eth0] is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://::1/t",
+   "ok": "https://::1/t"
+  },
+  {
+   "input": "https://fe80::1%eth0/t",
+   "ok": "https://fe80::1%eth0/t"
+  },
+  {
+   "input": "https://FE80::1%eth0/t",
+   "ok": "https://FE80::1%eth0/t"
+  },
+  {
+   "input": "https://fe80::1%/t",
+   "error": "Hostname fe80::1% is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://[2001:db8::1:192.0.2.1]/t",
+   "ok": "https://[2001:db8::1:192.0.2.1]/t"
+  },
+  {
+   "input": "https://[::ffff:01.2.3.4]/t",
+   "error": "Hostname [::ffff:01.2.3.4] is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://[::ffff:1.2.3.4]/t",
+   "ok": "https://[::ffff:1.2.3.4]/t"
+  },
+  {
+   "input": "https://[nope]/t",
+   "error": "Hostname [nope] is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://[::1]]/t",
+   "error": "Hostname [::1]] is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://[]/t",
+   "error": "Hostname [] is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://1:2:3:4:5:6:7:8/t",
+   "ok": "https://1:2:3:4:5:6:7:8/t"
+  },
+  {
+   "input": "https://1:2:3:4:5:6:7:8:9/t",
+   "error": "Hostname 1:2:3:4:5:6:7:8:9 is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://1::2:3:4:5:6:7/t",
+   "ok": "https://1::2:3:4:5:6:7/t"
+  },
+  {
+   "input": "https://user@[::1]:25/t",
+   "ok": "https://user@[::1]:25/t"
+  },
+  {
+   "input": "https://192.168.0.1/t",
+   "ok": "https://192.168.0.1/t"
+  },
+  {
+   "input": "https://256.1.1.1/t",
+   "ok": "https://256.1.1.1/t"
+  },
+  {
+   "input": "https://-bad.example.com/t",
+   "error": "Hostname -bad.example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://bad-.example.com/t",
+   "error": "Hostname bad-.example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://_ok.example.com/t",
+   "ok": "https://_ok.example.com/t"
+  },
+  {
+   "input": "https://example.com./t",
+   "ok": "https://example.com./t"
+  },
+  {
+   "input": "https://example..com/t",
+   "error": "Hostname example..com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.com/t",
+   "error": "Hostname bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.example.com/t",
+   "ok": "https://ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.example.com/t"
+  },
+  {
+   "input": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com/t",
+   "error": "Hostname aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://exämple.com/t",
+   "error": "Hostname exämple.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://例え.jp/t",
+   "error": "Hostname 例え.jp is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd😀tail",
+   "error": "Hostname ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd… is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee😀tail",
+   "error": "Hostname eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee😀… is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "5",
+   "ok": "https://5/"
+  },
+  {
+   "input": "123",
+   "ok": "https://123/"
+  },
+  {
+   "input": "0",
+   "ok": "https://0/"
+  },
+  {
+   "input": "https://example.com//a///b",
+   "ok": "https://example.com/a/b"
+  },
+  {
+   "input": "https://example.com/a/./b/../c",
+   "ok": "https://example.com/a/./b/../c"
+  },
+  {
+   "input": "https://example.com/bot123:ABC/sendMessage",
+   "ok": "https://example.com/bot123:ABC/sendMessage"
+  },
+  {
+   "input": "https://example.com/a:b",
+   "ok": "https://example.com/a:b"
+  },
+  {
+   "input": "https://example.com/%20",
+   "ok": "https://example.com/%20"
+  },
+  {
+   "input": "https://example.com/é",
+   "error": "Invalid route: é",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a|b",
+   "error": "Invalid route: a|b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a\\b",
+   "error": "Invalid route: a\\b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a\"b",
+   "error": "Invalid route: a\"b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a<b>",
+   "error": "Invalid route: a<b>",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a^b",
+   "error": "Invalid route: a^b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a`b",
+   "error": "Invalid route: a`b",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/a{b}",
+   "error": "Invalid route: a{b}",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/[x]",
+   "ok": "https://example.com/[x]"
+  },
+  {
+   "input": "https://example.com/~user",
+   "ok": "https://example.com/~user"
+  },
+  {
+   "input": "https://example.com/a!$&'()*+,;=@",
+   "ok": "https://example.com/a!$&'()*+,;=@"
+  },
+  {
+   "input": "https://example.com/t😀",
+   "error": "Invalid route: t😀",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd😀tail",
+   "error": "Invalid route: ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd…",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/docs#section",
+   "ok": "https://example.com/docs#section"
+  },
+  {
+   "input": "https://example.com#frag",
+   "ok": "https://example.com/#frag"
+  },
+  {
+   "input": "https://example.com/#",
+   "ok": "https://example.com/#"
+  },
+  {
+   "input": "https://example.com/a#b#c",
+   "ok": "https://example.com/a#b#c"
+  },
+  {
+   "input": "https://example.com/a#b c",
+   "error": "Invalid route: a#b c",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "https://example.com/#a:b",
+   "ok": "https://example.com/#a:b"
+  },
+  {
+   "input": "https://example.com#a:b",
+   "ok": "https://example.com/#a:b"
+  },
+  {
+   "input": "https://example.com/t?a=1&b=2",
+   "ok": "https://example.com/t?a=1&b=2"
+  },
+  {
+   "input": "https://example.com?next=/a/b",
+   "ok": "https://example.com/?next=/a/b"
+  },
+  {
+   "input": "https://example.com/t?a=1&a=2",
+   "ok": "https://example.com/t?a=2"
+  },
+  {
+   "input": "https://example.com/t?flag",
+   "ok": "https://example.com/t?flag"
+  },
+  {
+   "input": "https://example.com/t?a=",
+   "ok": "https://example.com/t?a"
+  },
+  {
+   "input": "https://example.com/t?=x",
+   "ok": "https://example.com/t"
+  },
+  {
+   "input": "https://example.com/t?&&a=1&&",
+   "ok": "https://example.com/t?a=1"
+  },
+  {
+   "input": "https://example.com/t?b=1&2=x&a=3&1=y",
+   "ok": "https://example.com/t?1=y&2=x&b=1&a=3"
+  },
+  {
+   "input": "https://example.com/t?__proto__=x&a=1",
+   "ok": "https://example.com/t?a=1"
+  },
+  {
+   "input": "https://example.com/t?constructor=x",
+   "ok": "https://example.com/t?constructor=x"
+  },
+  {
+   "input": "https://example.com/t?a=1=2",
+   "ok": "https://example.com/t?a=1=2"
+  },
+  {
+   "input": "https://example.com/t?a=1#frag",
+   "ok": "https://example.com/t?a=1#frag"
+  },
+  {
+   "input": "https://example.com/t#frag?a=1",
+   "ok": "https://example.com/t#frag?a=1"
+  },
+  {
+   "input": "https://example.com/t?01=a&1=b&4294967294=c&4294967295=d&-1=e&1.5=f&0=g",
+   "ok": "https://example.com/t?0=g&1=b&4294967294=c&01=a&4294967295=d&-1=e&1.5=f"
+  },
+  {
+   "input": "https://example.com/t?toString=1&hasOwnProperty=2",
+   "ok": "https://example.com/t?toString=1&hasOwnProperty=2"
+  },
+  {
+   "input": "https://example.com/t?a b=c d",
+   "ok": "https://example.com/t?a b=c d"
+  },
+  {
+   "input": "https://example.com/t?",
+   "ok": "https://example.com/t"
+  },
+  {
+   "input": "https://example.com/t??a=1",
+   "ok": "https://example.com/t??a=1"
+  },
+  {
+   "input": "https://example.com/t?a=1?b=2",
+   "ok": "https://example.com/t?a=1?b=2"
+  },
+  {
+   "input": "https://example.com/t?b=2&a=1&b=3",
+   "ok": "https://example.com/t?b=3&a=1"
+  },
+  {
+   "input": "https://example.com/t?9=a&10=b&2=c",
+   "ok": "https://example.com/t?2=c&9=a&10=b"
+  },
+  {
+   "input": "https://example.com/t?__proto__",
+   "ok": "https://example.com/t"
+  },
+  {
+   "input": "https://example.com/t?1=a&1=b",
+   "ok": "https://example.com/t?1=b"
+  },
+  {
+   "input": "ws://example.com/x",
+   "ok": "ws://example.com/x"
+  },
+  {
+   "input": "wss://example.com/x",
+   "ok": "wss://example.com/x"
+  },
+  {
+   "input": "mongodb://example.com/db",
+   "ok": "mongodb://example.com/db"
+  },
+  {
+   "input": "WS://EXAMPLE.COM",
+   "ok": "ws://EXAMPLE.COM/"
+  },
+  {
+   "input": "ftp://example.com/x",
+   "error": "URL scheme ftp: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "file:///etc/passwd",
+   "error": "URL scheme file: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "javascript:alert(1)",
+   "error": "URL scheme javascript: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "data:text/plain,hi",
+   "error": "URL scheme data: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "vbscript:x",
+   "error": "URL scheme vbscript: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "blob:https://x",
+   "error": "URL scheme blob: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "JAVASCRIPT:alert(1)",
+   "error": "URL scheme javascript: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "custom:thing",
+   "error": "Hostname custom:thing is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "custom://thing",
+   "error": "URL scheme custom: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "a+b.c-d://x",
+   "error": "URL scheme a+b.c-d: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "1abc://x",
+   "error": "Hostname 1abc: is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " ftp://example.com/x",
+   "error": "URL scheme ftp: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "ftp:example.com",
+   "error": "Hostname ftp:example.com is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " javascript:alert(1)",
+   "error": "URL scheme javascript: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "javascript://x",
+   "error": "URL scheme javascript: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx://y",
+   "error": "URL scheme xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…: is not supported.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto:someone@example.com",
+   "ok": "mailto:someone@example.com"
+  },
+  {
+   "input": "MAILTO:Someone@Example.COM",
+   "ok": "mailto:someone@example.com"
+  },
+  {
+   "input": "mailto:someone@example.com?subject=hi&body=there",
+   "ok": "mailto:someone@example.com?subject=hi&body=there"
+  },
+  {
+   "input": "mailto:not an email",
+   "error": "Hostname not an email is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto:host:25",
+   "ok": "mailto:host:25"
+  },
+  {
+   "input": "mailto:",
+   "ok": "mailto:"
+  },
+  {
+   "input": "mailto:[::1]:25",
+   "ok": "mailto:[::1]:25"
+  },
+  {
+   "input": "mailto:user@[::1]:25",
+   "ok": "mailto:[::1]:25"
+  },
+  {
+   "input": "mailto:host:",
+   "error": "Invalid number: \"\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto:host:abc",
+   "error": "Invalid number: \"abc\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto: someone@example.com",
+   "ok": "mailto:someone@example.com"
+  },
+  {
+   "input": "mailto:a@b",
+   "ok": "mailto:a@b"
+  },
+  {
+   "input": "mailto:host",
+   "ok": "mailto:host"
+  },
+  {
+   "input": "mailto:host:025",
+   "ok": "mailto:host:25"
+  },
+  {
+   "input": "mailto:host:-1",
+   "error": "positiveNumber cannot be less than 0",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto:host:70000",
+   "error": "Port is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "mailto:::1",
+   "ok": "mailto:::1"
+  },
+  {
+   "input": "mailto:[::1]",
+   "ok": "mailto:[::1]"
+  },
+  {
+   "input": "mailto:user@host:25",
+   "ok": "mailto:user@host:25"
+  },
+  {
+   "input": "mailto:user@host",
+   "ok": "mailto:user@host"
+  },
+  {
+   "input": "mailto:host?x",
+   "ok": "mailto:host?x"
+  },
+  {
+   "input": "mailto:[x@",
+   "ok": "mailto:"
+  },
+  {
+   "input": "mailto:[a@host",
+   "ok": "mailto:host"
+  },
+  {
+   "input": "mailto:[a@host:",
+   "ok": "mailto:host"
+  },
+  {
+   "input": "mailto:[a@host:25",
+   "ok": "mailto:host:25"
+  },
+  {
+   "input": "tel:+15555550123",
+   "ok": "tel:+15555550123"
+  },
+  {
+   "input": "tel:3136361710",
+   "ok": "tel:3136361710"
+  },
+  {
+   "input": "TEL:+1-555-555-0123",
+   "ok": "tel:+1-555-555-0123"
+  },
+  {
+   "input": "sms:+15555550123?body=hi",
+   "ok": "sms:+15555550123?body=hi"
+  },
+  {
+   "input": "tel:+1(555)555-0123;ext=123",
+   "ok": "tel:+1(555)555-0123;ext=123"
+  },
+  {
+   "input": "tel:abc",
+   "error": "Phone number abc is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel:",
+   "error": "Phone number  is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel: +15555550123 ",
+   "ok": "tel:+15555550123"
+  },
+  {
+   "input": "sms:+1555,+1666",
+   "ok": "sms:+1555,+1666"
+  },
+  {
+   "input": "tel:+1555;bad param",
+   "error": "Phone number +1555;bad param is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel:123;a=b:c+d",
+   "ok": "tel:123;a=b:c+d"
+  },
+  {
+   "input": "tel:123;",
+   "error": "Phone number 123; is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel:;a=b",
+   "error": "Phone number ;a=b is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel:+",
+   "error": "Phone number + is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "tel:111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+   "error": "Phone number 11111111111111111111111111111111111111111111111111111111111111111111111111111111… is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "sms:+1555?body=a&body=b",
+   "ok": "sms:+1555?body=b"
+  }
+ ],
+ "port": [
+  {
+   "input": "587",
+   "isValid": true,
+   "ok": 587
+  },
+  {
+   "input": " 587 ",
+   "isValid": true,
+   "ok": 587
+  },
+  {
+   "input": "2.5",
+   "isValid": true,
+   "ok": 2
+  },
+  {
+   "input": "abc",
+   "isValid": false,
+   "error": "Invalid number: \"abc\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "65536",
+   "isValid": false,
+   "error": "Port is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "65535",
+   "isValid": true,
+   "ok": 65535
+  },
+  {
+   "input": "-1",
+   "isValid": false,
+   "error": "positiveNumber cannot be less than 0",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "-0",
+   "isValid": true,
+   "ok": 0
+  },
+  {
+   "input": "0",
+   "isValid": true,
+   "ok": 0
+  },
+  {
+   "input": "+25",
+   "isValid": true,
+   "ok": 25
+  },
+  {
+   "input": "0x1F",
+   "isValid": true,
+   "ok": 0
+  },
+  {
+   "input": "1e3",
+   "isValid": true,
+   "ok": 1
+  },
+  {
+   "input": "",
+   "isValid": false,
+   "error": "Invalid number: \"\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " ",
+   "isValid": false,
+   "error": "Invalid number: \"\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "587abc",
+   "isValid": true,
+   "ok": 587
+  },
+  {
+   "input": "true",
+   "isValid": false,
+   "error": "Invalid number: \"true\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "[object Object]",
+   "isValid": false,
+   "error": "Invalid number: \"[object Object]\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "99999999999999999999",
+   "isValid": false,
+   "error": "Port is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "1,2",
+   "isValid": true,
+   "ok": 1
+  },
+  {
+   "input": "٣",
+   "isValid": false,
+   "error": "Invalid number: \"٣\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": " 587",
+   "isValid": true,
+   "ok": 587
+  },
+  {
+   "input": "﻿587",
+   "isValid": true,
+   "ok": 587
+  },
+  {
+   "input": "587",
+   "isValid": false,
+   "error": "Invalid number: \"587\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "- 1",
+   "isValid": false,
+   "error": "Invalid number: \"- 1\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "+",
+   "isValid": false,
+   "error": "Invalid number: \"+\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "-",
+   "isValid": false,
+   "error": "Invalid number: \"-\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "1e+21",
+   "isValid": true,
+   "ok": 1
+  },
+  {
+   "input": "Infinity",
+   "isValid": false,
+   "error": "Invalid number: \"Infinity\".",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "isValid": false,
+   "error": "Invalid number: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\".",
+   "errorType": "BadDataException"
+  }
+ ],
+ "hostname": [
+  {
+   "input": "smtp.example.com",
+   "ok": "smtp.example.com"
+  },
+  {
+   "input": " smtp.example.com ",
+   "ok": "smtp.example.com"
+  },
+  {
+   "input": "not a host",
+   "error": "Hostname not a host is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "smtp.example.com:587",
+   "ok": "smtp.example.com:587"
+  },
+  {
+   "input": "smtp.example.com:",
+   "error": "Hostname smtp.example.com: is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "[::1]",
+   "ok": "[::1]"
+  },
+  {
+   "input": "[::1]:25",
+   "ok": "[::1]:25"
+  },
+  {
+   "input": "::1",
+   "ok": "::1"
+  },
+  {
+   "input": "user@host",
+   "ok": "user@host"
+  },
+  {
+   "input": "",
+   "ok": ""
+  },
+  {
+   "input": "  ",
+   "error": "Hostname  is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "-bad",
+   "error": "Hostname -bad is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "smtp.example.com.",
+   "ok": "smtp.example.com."
+  },
+  {
+   "input": "fe80::1%eth0",
+   "ok": "fe80::1%eth0"
+  },
+  {
+   "input": "127.0.0.1",
+   "ok": "127.0.0.1"
+  },
+  {
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "error": "Hostname aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… is not in valid format.",
+   "errorType": "BadDataException"
+  },
+  {
+   "input": "x yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx y",
+   "error": "Hostname x yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx yx … is not in valid format.",
+   "errorType": "BadDataException"
+  }
+ ]
+}

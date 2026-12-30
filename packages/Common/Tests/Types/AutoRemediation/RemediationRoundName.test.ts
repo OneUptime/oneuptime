@@ -1,3 +1,5 @@
+import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import {
   CLUSTER_ROUND_NAME_PREFIX,
@@ -11,7 +13,6 @@ import {
   REMEDIATION_ROUND_RESOURCE_NOUNS,
   REMEDIATION_ROUND_SENTENCES,
 } from "../../../Types/AutoRemediation/RemediationRoundName";
-import { describeResourceNoun } from "../../../Server/Services/ResourceAiAccessService";
 import AiResourceType, {
   ALL_AI_RESOURCE_TYPES,
 } from "../../../Types/ResourceAiAgent/AiResourceType";
@@ -49,6 +50,26 @@ const NAMES: Array<string> = [
   "پایگاه",
 ];
 
+/** The words the server names a resource's rounds with: `noun` of its resource types. */
+const SERVER_NOUNS: Record<string, string> = ((): Record<string, string> => {
+  const source: string = readRustModuleSource(
+    path.join(
+      __dirname,
+      "../../../../../rust/crates/ou-ai/src/auto_remediation/resource_type.rs",
+    ),
+  );
+  const nouns: string =
+    source.split("pub const fn noun(self)")[1]?.split("pub const fn")[0] || "";
+
+  return Object.fromEntries(
+    [...nouns.matchAll(/Self::(\w+) => "([^"]+)"/g)].map(
+      (match: RegExpMatchArray) => {
+        return [match[1]!, match[2]!];
+      },
+    ),
+  );
+})();
+
 describe("the names the server writes are the names it always wrote", () => {
   test("a cluster's rounds", () => {
     expect(getClusterRoundNameSnapshot("prod", 1)).toBe(
@@ -75,12 +96,8 @@ describe("the names the server writes are the names it always wrote", () => {
   test.each(ALL_AI_RESOURCE_TYPES)(
     "a %s is named by the server's own noun for it",
     (type: AiResourceType) => {
-      expect(getRemediationRoundResourceNoun(type)).toBe(
-        describeResourceNoun(type),
-      );
-      expect(REMEDIATION_ROUND_RESOURCE_NOUNS[type]).toBe(
-        describeResourceNoun(type),
-      );
+      expect(getRemediationRoundResourceNoun(type)).toBe(SERVER_NOUNS[type]);
+      expect(REMEDIATION_ROUND_RESOURCE_NOUNS[type]).toBe(SERVER_NOUNS[type]);
     },
   );
 

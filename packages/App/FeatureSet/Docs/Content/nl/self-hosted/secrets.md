@@ -88,7 +88,7 @@ Haal daarna `ALLOW_ENCRYPTION_SECRET_MISMATCH` uit `config.env` en voer `npm sta
 Klik bij die bevinding op **ENCRYPTION_SECRET overnemen**. Bij een grote database kan de lijst na 20 seconden stoppen: de proefrun in een app-pod somt elke waarde op en wijzigt niets:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 Haal daarna `ALLOW_ENCRYPTION_SECRET_MISMATCH` uit `extraEnv` en voer `helm upgrade` uit.

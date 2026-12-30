@@ -62,6 +62,7 @@ These sinks are covered, because the target is a URL an authenticated member of 
 - Project webhook notifications (incidents, alerts, monitors, on-call, scheduled maintenance, status page events)
 - On-call **user webhooks**
 - Status page webhook subscribers your team adds, from the dashboard, with an API key or by a workflow
+- Form **On Submit** webhooks
 
 **Not** covered, and never will be: **webhook subscribers who sign up on a status page**. Any visitor to a public status page can sign one up, so relaxing that sink would let anyone on the internet make your server POST into your private network. Their webhooks reach public addresses only, even after someone on your team edits one. This is not configurable.
 
@@ -99,7 +100,7 @@ Allowlist entries may be separated by commas, spaces or newlines, and each one m
 - an IPv4 or IPv6 address — `10.20.30.40`, `fd00::1`
 - a CIDR — `10.20.0.0/16`, `fd12:3456::/32`
 
-A scheme, port, path or userinfo on an entry is stripped, so pasting the webhook URL you already have works.
+A scheme, port, path or userinfo on an entry is stripped, so pasting the webhook URL you already have works. An entry that is neither a host name nor an address, such as `10.0.0.256`, allows nothing: the server names it in its log as it starts.
 
 A hostname named in the allowlist is trusted **without a DNS check** — that is the point of naming it, since it is expected to resolve somewhere the blocklist would refuse. An address entry is matched against the literal in the URL and against every address DNS returns for it.
 
@@ -168,6 +169,8 @@ On Docker Compose, the app and the global Runner take them, and so do the worker
 
 OneUptime's own services are always reached directly, whatever `NO_PROXY` says, so you do not list them there. They are the hosts that `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` and `TELEMETRY_WRITER_URL` name, and every Kubernetes Service: a name that ends in `.svc`, or in `.svc.cluster.local` (`.svc.` and your cluster's domain, when it has another). This machine (`localhost`, `127.0.0.1` and `::1`) is reached directly too, unless the proxy runs on it. List your other internal hosts in `NO_PROXY`, such as an API that a webhook or a Runbook HTTP step calls.
 
+The proxy itself can be reached over TLS: its URL then begins with `https://`. OneUptime checks the certificate of such a proxy too. **Allow self-signed certificates** and a step's **CA certificate** are about the server a request goes to, never about the proxy. If your own certificate authority signed the proxy's certificate, have OneUptime trust that authority, as the next section says.
+
 To see what the server uses, open the Support Bundle in the Admin Dashboard. Its `outboundProxy` names the proxy by host and port, never its user name or password, and lists the hosts reached directly whatever `NO_PROXY` says.
 
 To see what gets through, open **Network & domains** under **OneUptime Health** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
@@ -223,14 +226,14 @@ The bundled probes are **global probes**: they register themselves with the inst
 
 There is one exception. A probe that registers itself with `REGISTER_PROBE_KEY` and has `BILLING_ENABLED=true` in its own environment — a global probe of the hosted, open-signup product, where anyone can sign up and every project shares the global probes — stays public-only even with the switch on, and logs a startup warning that it is ignoring it. The probes bundled with Docker Compose and the Helm chart are given the instance's `BILLING_ENABLED` automatically; give it to any other `REGISTER_PROBE_KEY` probe you run for such an instance. A probe cannot tell that it is global in any other way, so a global probe created in the Admin Dashboard and run with `PROBE_ID` and `PROBE_KEY` honors the switch like a private one: do not turn it on there if projects should not share that probe's network. A private probe honors the switch on any instance.
 
-Every probe logs its effective private-network policy when it starts: whether private network monitoring is on or off, and why. A value that is being ignored, and a global probe that the switch opens to every project, are logged as warnings at any `LOG_LEVEL`. The routine on or off line, and the "Probe environment" JSON that records the same decision under `privateNetworkMonitors`, are logged at `LOG_LEVEL=INFO`, the default of Docker Compose and the Helm chart. A Docker Compose install made before that default may still run at `LOG_LEVEL=ERROR`, which does not print them: set `LOG_LEVEL=INFO` to see them there. Check that log first when a monitor on a probe you just changed is still refused.
+Every probe logs its effective private-network policy when it starts: whether private network monitoring is on or off, and why. A value that is being ignored, and a global probe that the switch opens to every project, are logged as warnings at any `LOG_LEVEL`. The routine on or off line, and the `Settings of this probe` JSON that records the same decision under `allowPrivateNetworkMonitors`, are logged at `LOG_LEVEL=INFO`, the default of Docker Compose and the Helm chart. A Docker Compose install made before that default may still run at `LOG_LEVEL=ERROR`, which does not print them: set `LOG_LEVEL=INFO` to see them there. Check that log first when a monitor on a probe you just changed is still refused.
 
 Turning it on does **not** open loopback, link-local or the cloud metadata endpoint. Those stay refused on every probe, which matters most for probes that run in a network the monitor's author does not own.
 
 > [!WARNING]
 > Leave it off on probes you operate on behalf of other people.
 
-Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#connecting-through-a-proxy).
+Behind an outbound proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), a probe sends its monitors' HTTP requests through it, apart from the hosts its `NO_PROXY` names, and a proxy outside your network usually cannot reach a private address. List those hosts in the probe's `NO_PROXY` as you list them for the server: by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it. Every monitor on the probe reads the list the same way: see [Connecting through a proxy](/docs/probe/custom-probe#connecting-through-a-proxy). The requests of Custom Code monitors go directly, without the proxy.
 
 ## Verifying it works
 

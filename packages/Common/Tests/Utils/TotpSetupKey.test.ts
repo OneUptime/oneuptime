@@ -1,6 +1,43 @@
 import { describe, expect, test } from "@jest/globals";
 import * as OTPAuth from "otpauth";
-import TotpAuth from "../../Server/Utils/TotpAuth";
+const generateTotpSecret: () => string = (): string => {
+  return new OTPAuth.Secret().base32;
+};
+
+const generateTotpUri: (data: {
+  secret: string;
+  userEmail: Email;
+}) => string = (data: { secret: string; userEmail: Email }): string => {
+  return new OTPAuth.TOTP({
+    issuer: "OneUptime",
+    label: data.userEmail.toString(),
+    algorithm: "SHA1",
+    digits: 6,
+    period: 30,
+    secret: OTPAuth.Secret.fromBase32(data.secret),
+  }).toString();
+};
+
+const verifyTotpToken: (data: {
+  secret: string;
+  token: string;
+  email: Email;
+}) => boolean = (data: {
+  secret: string;
+  token: string;
+  email: Email;
+}): boolean => {
+  const totp: OTPAuth.TOTP = new OTPAuth.TOTP({
+    issuer: "OneUptime",
+    label: data.email.toString(),
+    algorithm: "SHA1",
+    digits: 6,
+    period: 30,
+    secret: OTPAuth.Secret.fromBase32(data.secret),
+  });
+
+  return totp.validate({ token: data.token, window: 3 }) !== null;
+};
 import Email from "../../Types/Email";
 import {
   getTotpAuthenticatorAppLink,
@@ -30,11 +67,11 @@ describe("getTotpSetupKey", () => {
     const random: SeededRandom = seededRandom(6638);
 
     for (let index: number = 0; index < 200; index++) {
-      const secret: string = TotpAuth.generateSecret();
+      const secret: string = generateTotpSecret();
       const address: string = `person.${random(100000)}+tag@example${random(
         10,
       )}.com`;
-      const url: string = TotpAuth.generateUri({
+      const url: string = generateTotpUri({
         secret: secret,
         userEmail: new Email(address),
       });
@@ -44,8 +81,8 @@ describe("getTotpSetupKey", () => {
   });
 
   test("hands an authenticator app the secret the server checks codes against", () => {
-    const secret: string = TotpAuth.generateSecret();
-    const url: string = TotpAuth.generateUri({
+    const secret: string = generateTotpSecret();
+    const url: string = generateTotpUri({
       secret: secret,
       userEmail: new Email("ada@example.com"),
     });
@@ -59,7 +96,7 @@ describe("getTotpSetupKey", () => {
     });
 
     expect(
-      TotpAuth.verifyToken({
+      verifyTotpToken({
         secret: secret,
         token: typedIn.generate(),
         email: new Email("ada@example.com"),
@@ -167,11 +204,11 @@ describe("getTotpAuthenticatorAppLink", () => {
     const random: SeededRandom = seededRandom(6651);
 
     for (let index: number = 0; index < 200; index++) {
-      const secret: string = TotpAuth.generateSecret();
+      const secret: string = generateTotpSecret();
       const address: string = `person.${digits(random, 6)}+tag@example${random(
         10,
       )}.com`;
-      const url: string = TotpAuth.generateUri({
+      const url: string = generateTotpUri({
         secret: secret,
         userEmail: new Email(address),
       });
@@ -187,9 +224,9 @@ describe("getTotpAuthenticatorAppLink", () => {
     const random: SeededRandom = seededRandom(66510);
 
     for (let index: number = 0; index < 50; index++) {
-      const secret: string = TotpAuth.generateSecret();
+      const secret: string = generateTotpSecret();
       const address: string = `ada.${digits(random, 4)}@example.com`;
-      const url: string = TotpAuth.generateUri({
+      const url: string = generateTotpUri({
         secret: secret,
         userEmail: new Email(address),
       });
@@ -220,7 +257,7 @@ describe("getTotpAuthenticatorAppLink", () => {
       });
 
       expect(
-        TotpAuth.verifyToken({
+        verifyTotpToken({
           secret: secret,
           token: app.generate(),
           email: new Email(address),

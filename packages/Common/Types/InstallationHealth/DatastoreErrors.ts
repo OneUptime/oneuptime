@@ -58,30 +58,33 @@ export enum InstallationHealthPingedDatastore {
   Postgres = "postgres",
   Clickhouse = "clickhouse",
   Valkey = "valkey",
-  QueueValkey = "queue-valkey",
 }
 
 /*
  * OneUptime's pool of connections to PostgreSQL's primary, in the process
  * that answered (#12767): the connections it may open, those open and of
- * them idle, and the queries waiting for one - as the check began, and as
- * it ended.
+ * them idle; whether it was full - every connection it may open in use, none
+ * idle - as the check began and as it ended; and how long a new query, the
+ * check's own, waited for a connection. Node's pool counted the queries
+ * waiting for one (node-postgres' waitingCount); the server's pool, sqlx's,
+ * counts none, so a new query's wait stands for them (#15684).
  */
 export interface InstallationHealthPostgresPool {
   max: number | null;
   total: number;
   idle: number;
-  waitingAtStart: number;
-  waiting: number;
+  isFullAtStart: boolean;
+  isFullAtEnd: boolean;
+  waitedInMs: number;
 }
 
-// Whether queries waited for a connection both as the check began and as it ended.
+// Whether the pool was full both as the check began and as it ended.
 export const isPostgresPoolExhausted: (
   pool: InstallationHealthPostgresPool | null | undefined,
 ) => boolean = (
   pool: InstallationHealthPostgresPool | null | undefined,
 ): boolean => {
-  return Boolean(pool && pool.waitingAtStart > 0 && pool.waiting > 0);
+  return Boolean(pool && pool.isFullAtStart && pool.isFullAtEnd);
 };
 
 /*
@@ -160,22 +163,6 @@ export const INSTALLATION_HEALTH_DATASTORE_SETTINGS: Readonly<
     },
   },
   [InstallationHealthPingedDatastore.Valkey]: VALKEY_SETTINGS,
-  // The queues' own Valkey, where VALKEY_QUEUE_HOST sets one.
-  [InstallationHealthPingedDatastore.QueueValkey]: {
-    [ServerInstallKind.DockerCompose]: {
-      ...VALKEY_SETTINGS[ServerInstallKind.DockerCompose],
-      address: "VALKEY_QUEUE_HOST, VALKEY_QUEUE_PORT",
-      credentials: "VALKEY_QUEUE_USERNAME, VALKEY_QUEUE_PASSWORD",
-      database: "VALKEY_QUEUE_DB",
-    },
-    [ServerInstallKind.Kubernetes]: {
-      ...VALKEY_SETTINGS[ServerInstallKind.Kubernetes],
-      address: "externalValkey.queue.host, externalValkey.queue.port",
-      credentials:
-        "externalValkey.queue.username, externalValkey.queue.password, externalValkey.queue.existingSecret",
-      database: "externalValkey.queue.database",
-    },
-  },
 };
 
 // The settings a kind of error is fixed with, where one is.
@@ -465,7 +452,6 @@ export const INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES: Readonly<
     },
   },
   [InstallationHealthPingedDatastore.Valkey]: VALKEY_TOO_MANY_CLIENTS_FIX,
-  [InstallationHealthPingedDatastore.QueueValkey]: VALKEY_TOO_MANY_CLIENTS_FIX,
 };
 
 // Every sentence above, for the Admin Dashboard's locales.

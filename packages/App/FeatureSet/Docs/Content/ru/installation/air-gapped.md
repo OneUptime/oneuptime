@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Оставшиеся соединения перечислены в разделе [Что всё ещё выходит наружу](#что-всё-ещё-выходит-наружу). Их настройки тоже находятся в `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` для входа через MCP и `CLAMAV_HOST` для собственного демона ClamAV.
+Оставшиеся соединения перечислены в разделе [Что всё ещё выходит наружу](#что-всё-ещё-выходит-наружу). Их настройки тоже находятся в `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` для входа через MCP и `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` или `CLAMAV_HOST` для ClamAV.
 
 ### Обновление из пакета
 

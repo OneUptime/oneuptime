@@ -174,7 +174,7 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
 
 ### 대상 추가하기
 
-**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Microsoft Sentinel을 고른 뒤 **다음** 을 클릭합니다. **디렉터리(테넌트) ID**, **애플리케이션(클라이언트) ID**, **클라이언트 시크릿**, 데이터 수집 엔드포인트(또는 규칙)의 **Overview** 에 있는 **로그 수집 엔드포인트**, 규칙의 **JSON View** 에 있는 **데이터 수집 규칙 변경 불가 ID** 를 입력합니다. **스트림** 은 선택 사항이며, 비워 두면 `Custom-OneUptimeSecurityEvents_CL` 입니다.
+**제품 → 보안 이벤트 → 연결**을 엽니다. **SIEM으로 보내기**에서 **대상 추가**를 클릭하고, **SIEM** 에서 Microsoft Sentinel을 고른 뒤 **다음** 을 클릭합니다. **디렉터리(테넌트) ID**, **애플리케이션(클라이언트) ID**, **클라이언트 시크릿**, 데이터 수집 엔드포인트(또는 규칙)의 **Overview** 에 있는 **로그 수집 엔드포인트**, 규칙의 **JSON View** 에 있는 **데이터 수집 규칙 변경 불가 ID** 를 입력합니다. **스트림** 은 선택 사항이며, 비워 두면 `Custom-OneUptimeSecurityEvents_CL` 입니다. 저장된 자격 증명은 입력할 때 지정한 주소로만 전송됩니다. 주소를 변경하면 다시 입력해야 합니다.
 
 ### 테스트 이벤트를 보내고 전송 시작하기
 
@@ -224,7 +224,11 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
 ]
 ```
 
-- Logs Ingestion API는 호출당 최대 1 MB를 받으므로, 행은 최대 500개씩 배치로 갑니다. Azure가 거부한 배치는 받지 않는 행을 찾을 때까지 나뉘고 그 행은 빠지며, 스로틀링(`429`)은 다시 시도합니다.
+- Logs Ingestion API는 호출당 최대 1 MB를 받으므로, 행은 최대 500개씩 배치로 갑니다. Azure가 거부한 배치는 받지 않는 행을 찾을 때까지 나뉘고, 스로틀링(`429`)은 다시 시도합니다.
+- Azure가 거부한 이벤트는 **오류 보기**에 이름이 나오고, **상태**는 **일부 이벤트 전송 안 됨**으로 표시됩니다. OneUptime은 5분 뒤에 다시 보내고, 그다음에는 간격을 늘려 가며 최대 7일 동안 다시 보냅니다. 한 번에 최대 200개의 이벤트가 기다립니다.
+- Azure가 응답하지 않거나 설정 또는 모든 이벤트를 거부하면 대상은 위치를 유지한 채 다음 실행에서 다시 시도합니다. **상태**는 **실패 중**으로 표시되고, **오류 보기**에서 Azure의 응답을 확인할 수 있습니다. 한 시간이 지나면 보안 관리자(없으면 프로젝트 소유자)에게 이메일이 전송됩니다.
+- 들어온 지 하루가 넘도록 보내지 못한 것은 더 이상 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
+- 일어나고 하루가 넘게 지나서 들어온 이벤트(예: 오프라인이던 노트북에서 온 이벤트)는 보내지 않습니다. **오류 보기**에 그런 이벤트가 몇 개이고 언제 들어왔는지 나옵니다.
 - `403` 은 애플리케이션에 규칙의 **Monitoring Metrics Publisher** 가 없다는 뜻이고, `404` 는 변경 불가 ID나 스트림이 잘못되었다는 뜻입니다.
 - OneUptime이 Microsoft Sentinel에서 가져온 인시던트는 절대 Microsoft Sentinel로 다시 보내지 않습니다.
 
@@ -239,7 +243,7 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
   - `AADSTS90002` 또는 `HTTP 404`: 그런 테넌트가 없습니다. **디렉터리(테넌트) ID**가 틀렸거나 다른 클라우드에 있습니다. **클라우드**를 확인합니다.
   - `HTTP 429` 또는 `HTTP 5xx`: Microsoft Entra ID가 요청을 제한하고 있거나 사용할 수 없습니다. 다음 폴링이 다시 시도합니다.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID가 JSON이 아니거나 `access_token`이 없는 본문처럼 쓸 수 없는 응답을 보냈습니다. 대개 중간에 있는 프록시나 게이트웨이 때문입니다.
-- 상태 없이 `Microsoft Sentinel token request failed:`, 또는 `Microsoft Sentinel token request timed out after ... seconds with no response`: 요청에 응답이 없었습니다. OneUptime 앱과 워커에서 `login.microsoftonline.com`으로의 DNS, TLS, 아웃바운드 HTTPS를 확인합니다.
+- `Microsoft Sentinel token request did not complete: ...`: 요청이 응답을 받지 못했습니다. 시간 초과, 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. OneUptime 앱과 워커에서 `login.microsoftonline.com`으로의 DNS, TLS, 아웃바운드 HTTPS를 확인합니다.
 :::
 
 :::details Last Error가 `Microsoft Sentinel incidents list`로 시작함
@@ -250,7 +254,7 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
   - `HTTP 429` 또는 `HTTP 5xx`: Azure Resource Manager가 요청을 제한하고 있거나 사용할 수 없습니다. 다음 폴링이 다시 시도합니다.
   - `HTTP 400`: Azure Resource Manager가 쿼리를 거부했습니다. 그 쿼리는 설정이 아니라 OneUptime이 만듭니다. 메시지를 OneUptime 지원팀에 보내세요.
 - `Microsoft Sentinel incidents list returned ...`: Azure가 `200`으로 응답했지만 읽을 수 있는 인시던트 페이지가 없거나, 다른 호스트로 가는 `nextLink`가 있었습니다. 커넥터는 토큰이 Azure Resource Manager를 벗어나지 않도록 그런 링크를 거부합니다. 이는 빈 구간으로 간주되지 않고 보고되므로, 커서가 아무도 읽지 않은 인시던트를 건너뛰는 일은 없습니다.
-- 상태 없이 `Microsoft Sentinel incidents list failed:`, 또는 `Microsoft Sentinel incidents list timed out after ... seconds with no response`: 요청에 응답이 없었습니다. OneUptime 워커에서 `management.azure.com` 또는 `management.usgovcloudapi.net`으로의 아웃바운드 HTTPS를 확인합니다.
+- `Microsoft Sentinel incidents list did not complete: ...`: 요청이 응답을 받지 못했습니다. 시간 초과, 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. OneUptime 워커에서 `management.azure.com` 또는 `management.usgovcloudapi.net`으로의 아웃바운드 HTTPS를 확인합니다.
 :::
 
 :::details Last Polled가 Never이고 Last Error가 비어 있음

@@ -118,7 +118,7 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | Cluster Health Error | Kritisch | `ceph_health_status`, Max, letzte 1 Minute | 2 oder mehr: `HEALTH_ERR` | Unter 1,8: `HEALTH_WARN` oder besser |
 | Cluster Health Warning | Warnung | `ceph_health_status`, Max | 1 oder mehr: `HEALTH_WARN` oder schlechter | Unter 0,9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Kritisch | `ceph_mon_quorum_status`, Min pro `ceph_daemon`, letzte 1 Minute | Ein Monitor fällt unter 1, aus dem Quorum. Ein Vorfall pro Monitor | Wieder bei 1 |
-| Slow Operations | Warnung | `ceph_healthcheck_slow_ops`, Max | Über 0: Der `SLOW_OPS`-Check des Clusters ist aktiv | Bei 0 |
+| Slow Operations | Warnung | `ceph_healthcheck_slow_ops`, Max | Über 0: Der `SLOW_OPS`-Check des Clusters ist aktiv | At 0 or the check clears |
 | Daemon Slow Operations | Warnung | `ceph_daemon_health_metrics` für `type = SLOW_OPS`, Max pro `ceph_daemon` | Über 0. Ein Vorfall pro OSD oder Monitor | Die Serie verschwindet |
 | Daemon Crash | Kritisch | `ceph_health_detail` für `name = RECENT_CRASH`, Max | Der Check ist aktiv: Es gibt nicht archivierte Daemon-Abstürze. Der mgr hat keine `ceph_crash_*`-Metrik, daher ist dies das einzige Absturzsignal | Die Abstürze sind archiviert |
 | Monitor Clock Skew | Warnung | `ceph_health_detail` für `name = MON_CLOCK_SKEW`, Max | Der Check ist aktiv: Die Uhren der Monitore weichen stärker ab als erlaubt (Standard 0,05 s) | Der Check verschwindet |
@@ -248,7 +248,7 @@ Ein Monitor, den Sie nicht aus einer Vorlage bauen, beginnt mit zwei Kriterien:
 | 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage hat Daten | Setzt den Monitor auf **Betriebsbereit**. |
 
 > [!IMPORTANT]
-> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+> Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Dasselbe gilt für eine einzelne Ressource, die verstummt, während andere berichten, bis sie wieder berichtet, archiviert wird oder 24 Stunden lang still war. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ## Fehlerbehebung
 

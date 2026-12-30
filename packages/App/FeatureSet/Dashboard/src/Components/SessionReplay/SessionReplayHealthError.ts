@@ -1,6 +1,7 @@
 import {
   createTranslator,
   DEFAULT_LANGUAGE,
+  translationKey,
   Translator,
 } from "Common/Types/Translator";
 import Permission from "Common/Types/Permission";
@@ -35,6 +36,14 @@ export interface SessionReplayHealthError {
 }
 
 const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+/*
+ * What to do about a plan that session replay is not part of. The server
+ * neither records nor bills such a project (issue #20436).
+ */
+export const SESSION_REPLAY_PLAN_ADVICE: string = translationKey(
+  "Session replay needs the Growth plan. Nothing is billed for it until then, and recording starts by itself once the project is on that plan.",
+);
 
 /*
  * Honest copy per failure class. The raw server string is kept as a
@@ -77,12 +86,8 @@ export function describeHealthError(
 
   if (error.kind === "plan") {
     return {
-      title: translateLine(
-        "Recording health is not included in this project's plan",
-      ),
-      detail: translateLine(
-        "Session replay needs a plan that includes it. Once the plan is upgraded, this check and the recordings themselves become available. The project-wide master switch is never plan-gated.",
-      ),
+      title: translateLine("Nothing is recorded on this project's plan"),
+      detail: translateLine(SESSION_REPLAY_PLAN_ADVICE),
     };
   }
 

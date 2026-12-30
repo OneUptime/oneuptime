@@ -27,9 +27,11 @@ Un enregistrement créé par une soumission affiche une carte **Suivis** : le fo
 ## Qui peut ouvrir une demande
 
 - **Sur un formulaire que tout le monde peut ouvrir**, quiconque détient le lien d'une personne. Traitez-le comme un mot de passe.
-- **Sur un formulaire qui demande à ses visiteurs de se connecter**, seule une personne connectée dont l'adresse suit la demande : un lien seul ne suffit pas. Elle a aussi **Mes demandes**, toutes les demandes du formulaire qu'elle suit.
+- **Sur un formulaire qui demande à ses visiteurs de se connecter**, seule une personne connectée dont l'adresse suit la demande : un lien seul ne suffit pas. Elle a aussi **Mes demandes**, toutes les demandes du formulaire qu'elle suit. S'il y en a plus de 100, la liste montre les plus récentes et le précise.
 
-Une demande est soumise aux protections du formulaire : celui-ci doit accepter les soumissions, relever d'un forfait qui inclut les formulaires, et être ouvert depuis sa liste d'adresses IP autorisées. Tant que le projet est en dessous de ce forfait, personne ne reçoit d'e-mail quand l'état de la demande change.
+Une demande est soumise aux protections du formulaire : celui-ci doit relever d'un forfait qui inclut les formulaires, et être ouvert depuis sa liste d'adresses IP autorisées. Tant que le projet est en dessous de ce forfait, personne ne reçoit d'e-mail quand l'état de la demande change.
+
+Désactiver **Accepte les soumissions** ne ferme le formulaire qu'aux nouvelles demandes. Les personnes qui suivent une demande déjà reçue peuvent toujours l'ouvrir, répondre et ne plus la suivre, et elles reçoivent toujours les e-mails. Désactivez les **Suivis** pour fermer aussi ces demandes.
 
 ## Étapes suivantes
 

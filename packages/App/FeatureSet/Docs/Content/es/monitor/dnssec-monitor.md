@@ -97,6 +97,8 @@ Los criterios deciden cuándo la zona cuenta como en línea, degradada o sin con
 | **Consenso de resolutores DNSSEC (indicador AD)** | **Verdadero**, **Falso** | Cada resolutor de **Resolutores** devuelve el indicador AD. |
 | **Servidores de nombres DNSSEC consistentes** | **Verdadero**, **Falso** | Cada servidor de nombres autoritativo responde con el mismo número de serie SOA. Siempre **Verdadero** mientras **Comprobar coherencia de los servidores de nombres** está desactivado. |
 
+Una comprobación que falla, por ejemplo porque se queda sin tiempo, no ha leído la zona. **Cadena DNSSEC válida** es entonces **Falso**, y el incidente dice por qué falló la comprobación; los demás filtros no coinciden ni con **Verdadero** ni con **Falso**.
+
 Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir **Todos** o basta con **Cualquiera**. Las **Acciones** de un criterio deciden qué hace: cambiar el estado del monitor, crear una alerta, declarar un incidente, o varias de estas cosas.
 
 ### Criterios predeterminados

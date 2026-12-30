@@ -81,7 +81,7 @@ const WORDS: Array<string> = [
   "Paused: the server running it shut down. It goes on from the start on another server.",
   "Response Timeout (Seconds)",
   "Retry At",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.",
   "Something went wrong while it ran.",
   "Starting again…",
   "Stopped answering: the server running it may have restarted. It starts again from the beginning.",

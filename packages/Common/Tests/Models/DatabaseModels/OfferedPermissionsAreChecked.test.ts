@@ -157,7 +157,7 @@ const CHECKED_OUTSIDE_MODELS: Array<CheckedOutsideModels> = [
   },
   {
     permission: Permission.ManageProjectUserNotificationMethod,
-    file: "Server/API/UserNotificationMethodAdminAPI.ts",
+    file: "packages/App/FeatureSet/Dashboard/src/Pages/Users/View/OnCall/Context.tsx",
     why: "who sets up a member's notification methods for them",
   },
   {
@@ -167,7 +167,7 @@ const CHECKED_OUTSIDE_MODELS: Array<CheckedOutsideModels> = [
   },
   {
     permission: Permission.AuthorizeMcpClient,
-    file: "Server/Utils/Mcp/McpOAuthGrantAccess.ts",
+    file: "rust/crates/ou-mcp/src/pg_store.rs",
     why: "a block of it refuses a member's MCP client grant; every member may connect one",
   },
 ];
@@ -488,15 +488,25 @@ describe("the checks outside the models are real", () => {
   )(
     "%s is named in the code of the file that checks it",
     (_name: string, entry: CheckedOutsideModels) => {
-      const file: string = path.join(COMMON_ROOT, entry.file);
+      const file: string =
+        entry.file.startsWith("packages/") || entry.file.startsWith("rust/")
+          ? path.join(REPOSITORY_ROOT, entry.file)
+          : path.join(COMMON_ROOT, entry.file);
 
       expect({ file: entry.file, exists: fs.existsSync(file) }).toEqual({
         file: entry.file,
         exists: true,
       });
-      expect(codeOf(file)).toMatch(
-        new RegExp(`\\bPermission\\.${entry.permission}\\b`),
-      );
+
+      if (file.endsWith(".rs")) {
+        expect(fs.readFileSync(file, "utf8")).toContain(
+          `"${entry.permission}"`,
+        );
+      } else {
+        expect(codeOf(file)).toMatch(
+          new RegExp(`\\bPermission\\.${entry.permission}\\b`),
+        );
+      }
     },
   );
 
@@ -548,13 +558,11 @@ describe("the checks outside the models are real", () => {
  * hold; and RemovePermissionsThatGrantNothing, which removes the 28).
  */
 const SCANNED_DIRECTORIES: Array<string> = [
-  "packages/Common/Server",
   "packages/Common/Types",
   "packages/Common/UI",
   "packages/Common/Utils",
   "packages/Common/Models",
   "packages/App/FeatureSet",
-  "ee/Server",
   "ee/Dashboard",
   "ee/AdminDashboard",
 ];
@@ -563,9 +571,6 @@ const NOT_SCANNED: Array<string> = [
   "packages/Common/Types/Permission.ts",
   "packages/Common/Types/PermissionHelper.ts",
   "packages/Common/Types/PermissionDescriptions.ts",
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809176500000-RemoveServiceTelemetryLinkPermissions.ts",
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809178100000-RemovePermissionsTeamsCannotBeGiven.ts",
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809178600000-RemovePermissionsThatGrantNothing.ts",
 ];
 
 const SKIPPED_DIRECTORY_NAMES: Set<string> = new Set<string>([

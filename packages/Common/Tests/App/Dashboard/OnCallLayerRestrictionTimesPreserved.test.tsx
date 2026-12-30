@@ -331,19 +331,42 @@ describe("RestrictionTimesFieldElement leaves saved restrictions alone until the
     expect(value).not.toBe(weekly);
     expect(asJSON(value)).toEqual(before);
 
-    fireEvent.click(screen.getByRole("radio", { name: "No Restrictions" }));
+    /*
+     * Business hours, picked in the times of the week, stay there: the
+     * editor does not close into the preset of the same hours (#13777).
+     */
+    expect(screen.getByTestId("restriction-preset-custom")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByRole("radio", { name: "Specific Times of the Week" }),
+    ).toBeChecked();
+
+    // Around the clock is the 24/7 choice now, not a third radio.
+    expect(
+      screen.queryByRole("radio", { name: "No Restrictions" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "24/7" }));
 
     expect(onChange).toHaveBeenCalledTimes(2);
     const none: RestrictionTimes = lastEmitted(onChange);
     expect(none.restictionType).toBe(RestrictionType.None);
     expect(none.dayRestrictionTimes).toBeNull();
     expect(none.weeklyRestrictionTimes).toEqual([]);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+    // Custom from 24/7 starts from business hours, and opens the times.
+    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(lastEmitted(onChange).weeklyRestrictionTimes).toHaveLength(5);
 
     fireEvent.click(
       screen.getByRole("radio", { name: "Specific Times of the Day" }),
     );
 
-    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenCalledTimes(4);
     const daily: RestrictionTimes = lastEmitted(onChange);
     expect(daily.restictionType).toBe(RestrictionType.Daily);
     expect(daily.dayRestrictionTimes).not.toBeNull();

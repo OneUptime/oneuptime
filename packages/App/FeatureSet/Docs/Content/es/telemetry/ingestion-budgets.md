@@ -27,8 +27,8 @@ flowchart TB
 - **Cinco señales.** Los registros, las trazas, las métricas, los perfiles y los eventos de seguridad tienen cada uno su propio presupuesto. Las reproducciones de sesiones tienen sus propios límites: consulte [Reproducción de sesiones](/docs/telemetry/session-replay).
 - **Presupuesto total combinado opcional.** Un administrador de instancia puede establecer un presupuesto diario y un límite de tasa para todas las señales juntas en **Presupuesto total predeterminado** o **Presupuesto total para este proyecto** (mostrado como la fila **Todas las señales** y publicado bajo `signal` `total`).
 - **División por señal para administradores de proyecto.** Los Propietarios del proyecto y los Administradores del proyecto pueden limitar señales individuales dentro del presupuesto diario del proyecto en **Presupuestos por señal** en la página de uso, para que una señal ruidosa no consuma todo el presupuesto.
-- **Los bytes se cuentan descomprimidos.** Una solicitud cuenta el tamaño de su cuerpo una vez descomprimido, así que comprimirla no cambia lo que cuenta. Un GB son 1024³ bytes, y un MB, 1024² bytes.
-- **Se cuenta lo que llega, no lo que se almacena.** La telemetría que un [filtro de descarte](/docs/telemetry/drop-filters-and-scrub-rules) elimina después sigue contando, así que un presupuesto puede indicar más que la página [Uso de telemetría](/docs/telemetry/usage), que cuenta lo que se almacenó.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **La última solicitud se almacena entera.** Una solicitud que llega mientras un presupuesto aún tiene margen se almacena completa, así que un presupuesto agotado puede indicar algo más del 100 %.
 - **Nada se limita hasta que se fija un presupuesto.** Toda instalación empieza sin presupuestos, y un proyecto sin presupuesto no se cuenta en absoluto.
 - **Los cambios llegan a todos los servidores en un minuto.**
@@ -51,6 +51,8 @@ En el Admin Dashboard, vaya a **Ajustes → Servidor → Presupuestos de ingesta
 ### Fijar los presupuestos diarios
 
 En la tarjeta **Presupuestos diarios predeterminados**, haga clic en **Editar presupuestos diarios predeterminados**, escriba un número de GB para cada señal que quiera limitar, por ejemplo **Registros (GB por día)**, y haga clic en **Guardar cambios**. Deje una señal vacía para no tener límite.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### Fijar los límites de frecuencia, si los necesita
 
@@ -201,7 +203,7 @@ Para recibir un aviso al 90 % del presupuesto de registros del proyecto, cree un
 ## Solución de problemas
 
 :::details Un collector registra 403 en sus exportaciones
-El presupuesto diario del proyecto o de la clave para esa señal está agotado, y el collector descarta lo que no puede enviar hasta que el presupuesto se restablezca. Consulte **Usado hoy** en la página Uso. Pida al administrador de la instancia que aumente el presupuesto del proyecto, o envíe menos: un filtro de descarte no ayuda aquí, porque elimina la telemetría después de que se haya contado.
+El presupuesto diario del proyecto o de la clave para esa señal está agotado, y el collector descarta lo que no puede enviar hasta que el presupuesto se restablezca. Consulte **Usado hoy** en la página Uso. Pida al administrador de la instancia que aumente el presupuesto del proyecto, envíe menos o añada un filtro de descarte para que los registros que sobran no se guarden.
 :::
 
 :::details La telemetría de un equipo dejó de llegar, y ningún emisor registra un error
@@ -213,7 +215,7 @@ Envía más rápido de lo que permite un límite de frecuencia. Reintenta tras e
 :::
 
 :::details «Usado hoy» es mayor que lo que muestra la página Uso de telemetría
-Un presupuesto cuenta la telemetría a medida que llega, descomprimida, incluido lo que los filtros de descarte eliminan después. La página Uso cuenta lo que se almacenó, al día siguiente.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details Los presupuestos dicen que no se pudieron leer los recuentos de hoy

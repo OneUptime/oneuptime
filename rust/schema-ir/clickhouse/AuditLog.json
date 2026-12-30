@@ -1,0 +1,620 @@
+{
+  "className": "AuditLog",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/AuditLog.ts",
+  "tableName": "AuditLogV2",
+  "singularName": "Audit Log",
+  "pluralName": "Audit Logs",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/audit-log",
+  "partitionKey": "toYYYYMM(createdAt)",
+  "primaryKeys": [
+    "projectId",
+    "createdAt"
+  ],
+  "sortKeys": [
+    "projectId",
+    "createdAt",
+    "resourceType",
+    "resourceId"
+  ],
+  "shardingKey": "cityHash64(projectId, resourceId)",
+  "defaultSortColumn": "createdAt",
+  "ttlExpression": "toStartOfDay(retentionDate) + INTERVAL 1 DAY DELETE",
+  "tableSettings": "non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SettingsAdmin",
+      "ReadAuditLog"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "tableBillingAccessControl": {
+    "create": "Enterprise",
+    "read": "Enterprise",
+    "update": "Enterprise",
+    "delete": "Enterprise",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of the project this audit log belongs to."
+    },
+    {
+      "key": "resourceType",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Resource Type",
+      "description": "Type of the resource that was changed (e.g. Incident, Monitor)."
+    },
+    {
+      "key": "resourceId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Resource ID",
+      "description": "ID of the resource that was changed."
+    },
+    {
+      "key": "resourceName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Resource Name",
+      "description": "Display name of the resource at the time of the change. \"[HIDDEN]\" when you may not read the resource itself."
+    },
+    {
+      "key": "rootResourceType",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Root Resource Type",
+      "description": "Type of the top-level resource this change belongs to. The same as Resource Type for a top-level resource, and the parent's type for a child resource (e.g. Service Level Objective for an SLO Burn Rate Rule)."
+    },
+    {
+      "key": "rootResourceId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_root_resource_id",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Root Resource ID",
+      "description": "ID of the top-level resource this change belongs to. The same as Resource ID for a top-level resource, and the parent's ID for a child resource."
+    },
+    {
+      "key": "action",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Action",
+      "description": "The action performed: Create, Update, Delete, or Download (a packet capture file was downloaded); for a person's session, SignIn, SignOut, SessionTimeout or SessionRevoked."
+    },
+    {
+      "key": "userId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "User ID",
+      "description": "ID of the user who performed the action, if any."
+    },
+    {
+      "key": "userName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "User Name",
+      "description": "Display name of the user at the time of the action."
+    },
+    {
+      "key": "userEmail",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "User Email",
+      "description": "Email of the user at the time of the action."
+    },
+    {
+      "key": "userType",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "User Type",
+      "description": "Type of actor: User, API, Automation, MasterAdmin, or System."
+    },
+    {
+      "key": "apiKeyId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "API Key ID",
+      "description": "ID of the API key used for this action, if performed via API."
+    },
+    {
+      "key": "apiKeyName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "API Key Name",
+      "description": "Display name of the API key at the time of the action."
+    },
+    {
+      "key": "mcpOAuthGrantId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "MCP Client Authorization ID",
+      "description": "ID of the MCP client authorization this action was performed through, if it was performed by a connected MCP client."
+    },
+    {
+      "key": "mcpClientName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "MCP Client Name",
+      "description": "Name of the connected MCP client that performed this action on the user's behalf, at the time of the action."
+    },
+    {
+      "key": "workflowId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow ID",
+      "description": "ID of the workflow whose step performed this action, if a workflow performed it."
+    },
+    {
+      "key": "workflowName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Name",
+      "description": "Name of the workflow whose step performed this action, at the time of the action."
+    },
+    {
+      "key": "workflowRunAs",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Ran As",
+      "description": "What the workflow whose step performed this action ran as: Default, ProjectOwner or CustomRole. Empty unless a workflow performed it."
+    },
+    {
+      "key": "workflowRunAsCustomRoleName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Ran As Custom Role",
+      "description": "Name of the custom role the workflow ran as, at the time of the action. Empty unless it ran as a custom role."
+    },
+    {
+      "key": "workflowRunAsGiverUserId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Permissions Given by User ID",
+      "description": "ID of the person whose permissions the workflow ran with, when it ran as Project Owner or a custom role and a person gave them."
+    },
+    {
+      "key": "workflowRunAsGiverApiKeyId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Permissions Given by API Key ID",
+      "description": "ID of the project API key whose permissions the workflow ran with, when it ran as Project Owner or a custom role and a key gave them."
+    },
+    {
+      "key": "workflowRunAsGiverName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Workflow Permissions Given By",
+      "description": "Name of the person or API key whose permissions the workflow ran with, at the time of the action. Empty when it ran with the default permissions."
+    },
+    {
+      "key": "changes",
+      "columnType": "JSON Array",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SettingsAdmin",
+          "ReadAuditLog"
+        ],
+        "update": []
+      },
+      "title": "Changes",
+      "description": "Field-level changes for Update actions, or full snapshot for Create/Delete. Redacted fields are omitted. A field you may not read on the resource itself is still named, with \"[HIDDEN]\" in place of its values and valueHidden set to true."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion, computed at ingest time as createdAt plus the project's audit log retention: from 7 to 180 days, 7 when it has none."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

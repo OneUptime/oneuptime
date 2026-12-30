@@ -105,7 +105,7 @@ The real impact of bad data is the dashboard someone opens. Under **BI Dashboard
 
 Hightouch and Census are reverse ETL tools: a sync that copies a table into a CRM depends on that table as a dashboard does, so it is read the same way and named on the table's alerts.
 
-Only dashboards' names and links, the tables they query, and for Power BI who opens them and how their refreshes went, are read: never their data.
+Only dashboards' names and links, the tables they query, and for Power BI who opens them and how their refreshes went, are read: never their data. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Views and refreshes in Power BI
 
@@ -120,7 +120,7 @@ Views, and refreshes on capacities, need nothing beyond the admin API access abo
 
 ### Alerts on failed refreshes
 
-Turn on **Alert on Failed Refreshes** when you add or edit a Power BI tool (a new one starts with it on), and OneUptime keeps one monitor for the tool under **Monitors**, named after it. The monitor opens an alert for each dataset whose last refresh failed or was cancelled, with the dataset and its workspace in the alert's title, and resolves it once a later refresh completes. A dataset published later is watched as soon as it is read. Turning the switch off, or removing the tool, removes the monitor; until then it is an ordinary monitor, with its owners, on-call policies and maintenance windows.
+Turn on **Alert on Failed Refreshes** when you add or edit a Power BI tool (a new one starts with it on), and OneUptime keeps one monitor for the tool under **Monitors**, named after it. The monitor opens an alert for each dataset whose last refresh failed or was cancelled, with the dataset and its workspace in the alert's title, and resolves it once a later refresh completes. A dataset published later is watched as soon as it is read. Turning the switch off, or removing the tool, removes the monitor; until then it is an ordinary monitor, with its owners, on-call policies and maintenance windows. The monitor is made with the permissions of whoever saves the tool, also over the API, where a new tool starts with the switch off. When it could not be made, the list of BI tools says that nobody is told yet, and **Set Up Alert** makes it.
 
 Failed refreshes do not use the pipeline monitors. A dataset whose refresh failed goes on showing the data of its last completed refresh until a later one completes, so its alert stays open until then, where a failed run's alert clears an hour after the run. And refreshes are read once an hour: a refresh read up to an hour after it ended would often fall outside the hour **Pipeline Run Failed** looks at, a dataset refreshed every half hour would keep turning **Pipeline Is Late**, and a refresh that ended but was not read yet would look **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ A failing check or a late table tells its owners, but the pipelines that read th
 - A late table stops it too once **Stop when a table it reads is late** is on, on the pipeline's **Circuit Breaker** page. It is off for every pipeline, since a late table may only mean a quiet day.
 - A check that could not run or has not run yet, and a table with no checks, stop nothing.
 
-The step asks with a project API key that may read Data Observability, and names the pipeline as `namespace/name`, by its name alone or by its ID. The circuit breaker reads the tables the pipeline reads from its lineage. A request can also name `tables`, or name only those, each as `schema.table`, by its name alone or by its ID; a name that matches no table comes back in `notFound`, and is never counted as a table that passed. Only the tables the API key may read are judged.
+The step asks with a project API key that may read Data Observability, and names the pipeline as `namespace/name`, by its name alone or by its ID. The circuit breaker reads the tables the pipeline reads from its lineage. A request can also name `tables`, or name only those, each as `schema.table`, by its name alone or by its ID; a name that matches no table comes back in `notFound`, and is never counted as a table that passed. A table the pipeline last read more than 30 days before its latest run is not judged any more; name it in `tables` if the pipeline still reads it now and then. Only the tables the API key may read are judged.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ When a table goes stale, every table built from it goes stale too. Before a data
 
 - It starts **acknowledged**, so nobody is paged twice for one problem, and recovers on its own once its data does.
 - Its feed and its **Data** card say which alert caused it, and it joins the cause's episode.
+
+If nobody was paged for the cause, the new alert pages like any other. An alert on a whole database counts as a cause only when it says that the database is no longer read, as **Table Health Stopped Reporting** does.
 
 The cause's **Data** card lists its **Downstream Impact**: every alert it caused. A table alert's card also shows the services that write the table, with their failed writes, and their deploys and other changes in the day before the alert.
 

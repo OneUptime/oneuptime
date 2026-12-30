@@ -9,7 +9,7 @@ import {
   findRetiredNames,
   RETIRED_NAMES,
   RetiredName,
-} from "Common/Types/Docs/RetiredNames";
+} from "Common/Tests/Helpers/RetiredNames";
 import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "Common/Types/PermissionDescriptions";
@@ -62,12 +62,9 @@ const DASHBOARD_LOCALES: string = path.join(
 const DOCS_EN: string = path.join(PACKAGES, "App/FeatureSet/Docs/Content/en");
 const EMAIL_TEMPLATES: string = path.join(
   PACKAGES,
-  "App/FeatureSet/Notification/Templates",
+  "../rust/crates/ou-notifications/templates",
 );
-const SERVER_ENGLISH: string = path.join(
-  PACKAGES,
-  "Common/Server/Locales/en.json",
-);
+const SERVER_ENGLISH: string = path.join(PACKAGES, "../rust/locales/en.json");
 /*
  * Every front end's English locale but the Dashboard's, which the
  * extractor's tests read: the public status page says "Scheduled
@@ -81,7 +78,10 @@ const OTHER_FRONT_END_LOCALES: ReadonlyArray<string> = [
   "App/FeatureSet/PublicDashboard/src/Locales/en.json",
   "App/FeatureSet/StatusPage/src/Locales/en.json",
 ];
-const WEBSITE_VIEWS: string = path.join(PACKAGES, "Home/Views");
+const WEBSITE_VIEWS: string = path.join(
+  PACKAGES,
+  "../rust/crates/ou-home/templates",
+);
 
 interface Sighting {
   where: string;
@@ -92,30 +92,15 @@ interface Sighting {
 
 /*
  * Names another app keeps, as an API keeps its names: the Slack app's
- * shortcuts, which a workspace shows as its app was set up from
- * app-manifest.json ("Create Scheduled Event"). Renaming one there would
- * leave every installed app showing the old name while the docs and the
- * prompts said the new one, so the docs and the prompts say what Slack
- * shows.
+ * shortcuts ("Create Scheduled Event", "Create New Incident"). Renaming one
+ * there would leave every installed app showing the old name while the docs
+ * and the prompts said the new one, so the docs and the prompts say what
+ * Slack shows.
  */
-const SLACK_MANIFEST: string = path.join(
-  PACKAGES,
-  "Common/Server/Utils/Workspace/Slack/app-manifest.json",
-);
-
-function keptExternalNames(): Array<string> {
-  const manifest: {
-    features?: { shortcuts?: Array<{ name: string }> };
-  } = JSON.parse(fs.readFileSync(SLACK_MANIFEST, "utf8"));
-
-  return (manifest.features?.shortcuts || []).map(
-    (shortcut: { name: string }): string => {
-      return shortcut.name;
-    },
-  );
-}
-
-const KEPT_EXTERNAL_NAMES: Array<string> = keptExternalNames();
+const KEPT_EXTERNAL_NAMES: Array<string> = [
+  "Create Scheduled Event",
+  "Create New Incident",
+];
 
 function sightings(where: string, rawText: string): Array<Sighting> {
   // A name another app keeps is not a retired name's sighting.
@@ -251,7 +236,7 @@ function keptApiNamesOfModels(): Set<string> {
  * shown through a label of its own instead.
  */
 const STORED_VALUES: Record<string, string> = {
-  "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts":
+  "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts":
     "a condition a rule checks, shown by CHECK_ON_LABELS",
   "Common/Types/Workspace/NotificationRules/EventType.ts":
     "the event a rule is for, shown by NotificationRuleCopy",
@@ -513,7 +498,7 @@ describe("what the server sends never uses a retired name", () => {
     const found: Array<Sighting> = Object.entries(english).flatMap(
       ([key, value]: [string, unknown]): Array<Sighting> => {
         return typeof value === "string"
-          ? sightings(`Common/Server/Locales/en.json ${key}`, value)
+          ? sightings(`rust/locales/en.json ${key}`, value)
           : [];
       },
     );
@@ -608,9 +593,9 @@ describe("what the server sends never uses a retired name", () => {
 
     expect(
       isStoredValue({
-        file: "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts",
+        file: "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts",
         line: sourceLineOf(
-          "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts",
+          "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts",
           '"On Call Duty Policy Name"',
         ),
         text: "On Call Duty Policy Name",
@@ -724,16 +709,17 @@ describe("the docs and the website never use a retired name", () => {
   });
 
   test("no page of the website does", () => {
-    const found: Array<Sighting> = filesUnder(WEBSITE_VIEWS, ".ejs").flatMap(
-      (file: string): Array<Sighting> => {
-        return fs
-          .readFileSync(file, "utf8")
-          .split("\n")
-          .flatMap((line: string, index: number): Array<Sighting> => {
-            return sightings(`${relative(file)}:${index + 1}`, line);
-          });
-      },
-    );
+    const found: Array<Sighting> = filesUnder(
+      WEBSITE_VIEWS,
+      ".html.j2",
+    ).flatMap((file: string): Array<Sighting> => {
+      return fs
+        .readFileSync(file, "utf8")
+        .split("\n")
+        .flatMap((line: string, index: number): Array<Sighting> => {
+          return sightings(`${relative(file)}:${index + 1}`, line);
+        });
+    });
 
     expect(found).toEqual([]);
   });

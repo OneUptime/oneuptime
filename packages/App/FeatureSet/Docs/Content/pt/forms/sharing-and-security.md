@@ -45,7 +45,7 @@ O link de um modelo é o link do formulário: funciona enquanto o formulário es
 
 ### Desativar um formulário
 
-Para parar de aceitar envios sem excluir o formulário, desative **Aceita envios**. O link passa a mostrar "Este formulário não está disponível. Ele pode ter sido desativado ou o link pode estar desatualizado.", e o cartão **Link de compartilhamento** lembra você de que o formulário está desativado. Ative-o de novo e o mesmo link volta a funcionar. Os domínios personalizados do formulário mostram a mesma mensagem enquanto ele está desativado.
+Para parar de aceitar envios sem excluir o formulário, desative **Aceita envios**. O link passa a mostrar "Este formulário não está disponível. Ele pode ter sido desativado ou o link pode estar desatualizado.", e o cartão **Link de compartilhamento** lembra você de que o formulário está desativado. Ative-o de novo e o mesmo link volta a funcionar. Os domínios personalizados do formulário mostram a mesma mensagem enquanto ele está desativado. As solicitações que ele já recebeu continuam abertas para [quem as acompanha](/docs/forms/follow-ups).
 
 ### A mensagem de agradecimento
 
@@ -162,7 +162,7 @@ Cada linha é uma destas:
 | --- | --- | --- |
 | Um endereço IPv4 | `203.0.113.7` | |
 | Um endereço IPv6 | `2001:db8::7` | Corresponde não importa como esteja escrito, em maiúsculas ou com os zeros por extenso. |
-| Um intervalo IPv4, em notação CIDR | `10.0.0.0/8` | Intervalos IPv6 não são suportados — liste cada endereço IPv6 em uma linha própria. |
+| Um intervalo IPv4 ou IPv6, em notação CIDR | `10.0.0.0/8`, `2001:db8::/32` | Intervalos `/0` são recusados — deixe a lista vazia para permitir todas as redes. |
 
 Um endereço IPv4 precisa ser escrito como tal: escrito do jeito IPv6, como `::ffff:203.0.113.7`, ele é recusado. A lista é verificada sempre que é salva — pelo painel, pela API, pelo Terraform ou por um fluxo de trabalho —, e uma linha que nunca poderia corresponder é recusada com uma mensagem que a indica. Deixe a lista vazia para permitir todas as redes. Assim que ela tiver uma entrada, uma solicitação cujo endereço não possa ser determinado é recusada.
 
@@ -210,7 +210,7 @@ Quando a sua instância do OneUptime tem o hCaptcha ativado, o formulário mostr
 
 Uma instalação auto-hospedada pode fazer o ClamAV verificar se há malware em cada arquivo que as pessoas enviam, antes de guardá-lo: os arquivos de um formulário e os que as pessoas enviam conectadas ou com uma chave de API. Defina `CLAMAV_HOST` (e `CLAMAV_PORT`, `3310` por padrão) com um daemon do ClamAV. Com Docker Compose, `COMPOSE_PROFILES=clamav` e `CLAMAV_HOST=clamav` no `config.env` iniciam o ClamAV que acompanha o OneUptime; com Helm, ative `clamav.enabled`. Um arquivo que o ClamAV sinaliza é recusado, dizendo qual, e nada do envio é guardado. Enquanto o ClamAV não responde, todo arquivo é recusado com "No momento não é possível verificar vírus nos arquivos, por isso eles não foram aceitos. Tente novamente em alguns minutos." (503), então nenhum arquivo é guardado sem verificação. Sem `CLAMAV_HOST`, os arquivos não são verificados, como antes.
 
-O ClamAV incluído no OneUptime baixa as suas assinaturas de `database.clamav.net` ao iniciar e as mantém atualizadas: uma conexão para fora da sua rede. Numa rede sem acesso à internet, defina `CLAMAV_HOST` (`clamav.host` no chart do Helm) com um daemon do ClamAV seu, mantido atualizado a partir de um espelho dentro dessa rede: veja [Instalação air-gapped](/docs/installation/air-gapped#o-que-ainda-sai-da-rede). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+O ClamAV incluído no OneUptime baixa as suas assinaturas de `database.clamav.net` ao iniciar e as mantém atualizadas: uma conexão para fora da sua rede. Numa rede sem acesso à internet, defina `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` no Docker Compose) para baixá-las de um espelho interno de assinaturas CVD (com `ssl.trustedCaBundle` ou `TRUSTED_CA_CERTIFICATES_FILE` para espelhos HTTPS com uma CA interna), defina `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) com assinaturas pré-carregadas em `clamav.existingSignaturesPvc`, ou defina `CLAMAV_HOST` (`clamav.host` no chart do Helm) com um daemon do ClamAV seu: veja [Instalação air-gapped](/docs/installation/air-gapped#o-que-ainda-sai-da-rede).
 
 ## Solução de problemas
 
@@ -265,7 +265,7 @@ A resposta de um modelo só é usada enquanto ainda se encaixa na pergunta: uma 
 :::
 
 :::details Ninguém foi acionado
-O incidente de um formulário executa as políticas de plantão que as configurações e o modelo dele indicam, e o que as suas regras de plantão adicionam, como qualquer outro incidente; o alerta de um formulário, as políticas que as configurações dele indicam e o que as suas regras de plantão de alertas adicionam. Sem nenhuma delas, ninguém é acionado. Um alerta que começa em um estado posterior, como **Confirmado**, não aciona ninguém, de propósito. Adicione uma política de plantão na página **Ao enviar** do formulário, ou escreva uma regra de plantão que corresponda aos incidentes ou alertas dele — por um rótulo que o formulário sempre adiciona, por exemplo.
+O incidente de um formulário executa as políticas de plantão que as configurações dele indicam, ou as do modelo quando elas não indicam nenhuma, e o que as suas regras de plantão adicionam, como qualquer outro incidente; o alerta de um formulário, as políticas que as configurações dele indicam e o que as suas regras de plantão de alertas adicionam. Sem nenhuma delas, ninguém é acionado. Um alerta que começa em um estado posterior, como **Confirmado**, não aciona ninguém, de propósito. Adicione uma política de plantão na página **Ao enviar** do formulário, ou escreva uma regra de plantão que corresponda aos incidentes ou alertas dele — por um rótulo que o formulário sempre adiciona, por exemplo.
 :::
 
 ## Próximos passos

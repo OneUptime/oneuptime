@@ -608,6 +608,7 @@
     "filterClosed": "Geschlossen ({{count}})",
     "noRequests": "Noch keine Anfragen.",
     "noMatchingRequests": "Keine Anfragen entsprechen diesem Filter.",
+    "onlyNewest": "Hier werden nur die neuesten Anfragen angezeigt und gezählt. Eine ältere lässt sich über den Link in ihren E-Mails öffnen.",
     "noFormsTitle": "Keine Formulare verfügbar",
     "noFormsDescription": "Dieser Statusseite sind derzeit keine aktiven Formulare zugeordnet.",
     "lastActivity": "Letzte Aktivität: {{when}}",

@@ -33,7 +33,7 @@ Vilken du ska använda:
 | [Ping](/docs/monitor/ping-monitor) | Ett värdnamn eller en IP-adress | Du känner till värden via namn; namnet slås upp vid varje kontroll, så monitorn följer DNS-ändringar. |
 
 > [!NOTE]
-> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls kontrollerar i stället TCP-port `80` på adressen, så att monitorn ändå säger om den kan nås. Paketförlust och jitter mäts då inte.
+> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls ansluter i stället till TCP-port `80` på adressen. En adress som accepterar eller avvisar anslutningen är online, och en som slutar svara där är offline. Paketförlust och jitter mäts då inte.
 
 En sond som har förlorat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din adress som offline.
 
@@ -90,7 +90,7 @@ Kriterier avgör när adressen räknas som online, försämrad eller offline, oc
 | **Svarstid (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Svarens genomsnittliga tur och retur-tid. |
 | **Paketförlust (i %)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Andelen av de fem ekobegäranden som inte fick svar. |
 | **Jitter (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Standardavvikelsen för tur och retur-tiderna över paketen i en kontroll. |
-| **Är begärandetimeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. |
+| **Är begärandetimeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. Det gäller även en värd som rapporteras som onåbar, men inte en ping som sonden inte kunde skicka. |
 
 Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste matcha eller om **Valfri** av dem räcker. Ett kriteriums **Åtgärder** avgör vad det gör: ändrar monitorns status, skapar ett larm, deklarerar en incident eller flera av dessa.
 
@@ -102,6 +102,8 @@ En ny IP-monitor börjar med två kriterier:
 - **Uppe** — adressen svarar. Monitorn markeras som **Fungerar**.
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. När inget matchar visar monitorn sin standardstatus: **Fungerar**, om du inte väljer en annan under **Fler fält** under kriterierna.
+
+En adress som inte svarar på någon av ekobegärandena har en paketförlust på 100 %, så ett kriterium för **Paketförlust (i %)** matchar också. Sätt det under kriteriet för **Är online**, så att adressen markeras som offline och inte bara som försämrad. Om det står ovanför kontrollerar OneUptime ändå kriteriet för **Är online** först när inget svar kommer tillbaka.
 
 ### Utvärdering över en tidsperiod
 
@@ -144,12 +146,18 @@ Gör fönstret längre än övervakningsintervallet så att det rymmer flera kon
 Adressen, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på den adressen med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
 :::
 
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder kan skicka ping, och adressen svarar inte heller på TCP-port `80`, så ingenting säger om den är uppe. Monitorns status förblir den senast registrerade, och efter 15 minuter får ägarna besked. Sondens sida säger under **Självkontroller** varför den inte kan skicka ping. Kör monitorn på en sond som kan det, eller se till att den här sonden kan skicka ping igen: se [vad en sond behöver för att skicka ping](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga).
+:::
+
 :::details En IPv6-adress misslyckas alltid
 Sonden som körde kontrollen saknar IPv6-anslutning; felet säger det. Kör monitorn på en sond med IPv6: se [Anpassade sonder](/docs/probe/custom-probe).
 :::
 
 :::details Paketförlust och jitter är tomma
-Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+Om bara jittret är tomt svarade adressen inte på någon av ekobegärandena: paketförlusten är 100 %, och utan svar finns inget jitter.
+
+Om båda är tomma skickade sonden inga ping. En sond som inte kan skicka ping kontrollerar i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
 :::
 
 ## Nästa steg

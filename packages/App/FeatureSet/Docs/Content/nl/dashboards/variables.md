@@ -57,7 +57,7 @@ De **Bron** bepaalt waar de waarden van een variabele vandaan komen, en welke wi
 
 ### Telemetry Attribute
 
-Stel de **Attribuutsleutel** in, zoals `service.name`, `host.name` of `k8s.namespace.name`; het veld stelt de sleutels voor die je telemetrie bevat. De kiezer biedt tot 100 waarden van die sleutel, gelezen uit je metrics van de afgelopen dag, zodat een nieuwe service erin verschijnt zonder dat je het dashboard bewerkt.
+Stel de **Attribuutsleutel** in, zoals `service.name`, `host.name` of `k8s.namespace.name`; het veld stelt de sleutels voor die je telemetrie bevat. De kiezer biedt de waarden van die sleutel, gelezen uit je metrics van de afgelopen dag, zodat een nieuwe service erin verschijnt zonder dat je het dashboard bewerkt. Hij toont de eerste 100 op naam; typ een deel van een naam om de andere te vinden.
 
 Dit is de meest gebruikte bron, omdat er geen eigen lijst voor nodig is: de waarden zijn degene die je al verstuurt.
 

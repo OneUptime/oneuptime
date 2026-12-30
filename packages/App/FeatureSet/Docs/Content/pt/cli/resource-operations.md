@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-Uma listagem pede ao OneUptime cada campo de cada registro que a chave pode ler. `--fields` pede, em vez disso, os que nomeia e, depois de um ponto, um campo de um registro relacionado, como em `currentIncidentState.name`. Uma tabela mostra seis campos; o JSON mostra todos (veja [Formatos de saída](/docs/cli/output-formats)). `--all` lê todas as páginas, 100 registros por vez, até 100.000; `count` diz quantos são.
+Uma listagem pede ao OneUptime cada campo de cada registro que a chave pode ler. `--fields` pede, em vez disso, os que nomeia e, depois de um ponto, um campo de um registro relacionado, como em `currentIncidentState.name`. Uma tabela mostra seis campos; o JSON mostra todos (veja [Formatos de saída](/docs/cli/output-formats)). `--all` lê todas as páginas, 100 registros por vez, até 100.000; `count` diz quantos são. Os campos secretos, como o segredo de uma chave de ingestão de telemetria ou a chave de uma sonda, ficam de fora, a menos que `--fields` os indique.
 
 Os rótulos são listados por nome, e não dos mais recentes para os mais antigos: primeiro os rótulos cujo nome começa com um número, na ordem desse número (`2. Team` antes de `10. Owner`), depois os demais em ordem alfabética. Os registros que você ordena arrastando-os, como os estados de incidente, são listados nessa ordem. Para listá-los em outra ordem, informe `--sort`.
 
@@ -113,6 +113,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 ```
 
 Uma tabela mostra uma linha para cada campo do registro, com cada valor cortado em 60 caracteres; `-o json` mostra os valores inteiros. Um ID que não nomeia nenhum registro que sua chave possa ler responde `Not found`, e o comando termina com o código `3`.
+
+Os campos secretos ficam de fora, como em uma lista. Para ler um deles, informe o nome: `oneuptime llm-provider get <id> --fields name,apiKey`.
 
 ## Criar um registro
 

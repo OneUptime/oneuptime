@@ -13,7 +13,6 @@ import EndpointAttachmentUtil, {
   endpointRefreshSlot,
   normalizeMac,
 } from "../../../Utils/Monitor/EndpointAttachmentUtil";
-import { getEndpointSightingWindowMs } from "../../../Utils/Monitor/NetworkTopologyUtil";
 import FdbEntry from "../../../Types/Monitor/SnmpMonitor/FdbEntry";
 import ArpEntry from "../../../Types/Monitor/SnmpMonitor/ArpEntry";
 
@@ -1585,11 +1584,8 @@ describe("endpointRefreshSlot", () => {
     ).toBe(48 * 8);
   });
 
-  test("the walk window is the map's: an hour, the device staleness window at the default interval", () => {
+  test("the walk window is an hour, the device staleness window at the default interval", () => {
     expect(ENDPOINT_WALK_WINDOW_MS).toBe(60 * MINUTE);
-    expect(getEndpointSightingWindowMs(undefined)).toBe(
-      ENDPOINT_WALK_WINDOW_MS,
-    );
   });
 
   /*

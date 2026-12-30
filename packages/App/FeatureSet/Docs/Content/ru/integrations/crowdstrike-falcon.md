@@ -164,7 +164,7 @@ IOC, который Falcon отклоняет, отображается в сп�
 :::details Last Error начинается с `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: токен принят, но у клиента API нет области **Alerts → Read**. Включите её для клиента в **API clients and keys** и сохраните. Она применяется к следующему токену, поэтому повторите проверку через минуту.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API отклонил токен, что почти всегда означает, что **Облако Falcon** — не то облако, которое выдало клиент.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` или `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon ограничивает частоту запросов этого клиента API. HTTP-клиент OneUptime не сохраняет заголовки ответа при ошибке, поэтому сообщение обычно заканчивается словами `the X-RateLimit-RetryAfter header was not available`, а не приводит значение. Запланированные опросы повторяют попытку сами. Если это повторяется, выдайте OneUptime собственный клиент API, а не общий с другими инструментами.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` или `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon ограничивает частоту запросов этого клиента API. Сообщение заканчивается на `X-RateLimit-RetryAfter: ...`, то есть моментом в секундах с 1970 года, с которого Falcon снова принимает запросы, или говорит, что заголовок был недоступен. Запланированные опросы повторяют попытку сами. Если это повторяется, выдайте OneUptime собственный клиент API, а не общий с другими инструментами.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon отклонил запрос. Подключение отправляет фиксированный фильтр FQL по `created_timestamp`, поэтому скопируйте отчёт и отправьте его в поддержку OneUptime.
 - `CrowdStrike Falcon alerts query returned ...` или `CrowdStrike Falcon alerts fetch returned ...`: Falcon ответил `200`, но с телом не в формате JSON или в форме, которую подключение не знает. Об этом сообщается, а не считается пустым окном, чтобы курсор никогда не проходил мимо оповещений, которые никто не прочитал.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: список оповещений получен, но выборка самих оповещений не удалась по тем же причинам, что и запрос. Код `403` здесь означает, что область была удалена между двумя вызовами.
@@ -175,7 +175,7 @@ IOC, который Falcon отклоняет, отображается в сп�
 :::
 
 :::details Last Error называет неизвестное облако
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` означает, что сохранённое облако не входит в число известных подключению. Отредактируйте подключение и выберите облако из списка.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` означает, что сохранённое облако не входит в число известных подключению. Отредактируйте подключение и выберите облако из списка.
 :::
 
 :::details Запуск имеет статус Partial

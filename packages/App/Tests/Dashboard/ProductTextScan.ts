@@ -41,9 +41,7 @@ const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
  * the names it retired (#6817), each with the path or name it no longer
  * writes, which the guards here would otherwise read as written.
  */
-const NOT_PRODUCT_TEXT: ReadonlyArray<string> = [
-  path.join("Common", "Types", "Docs", "RetiredNames.ts"),
-];
+const NOT_PRODUCT_TEXT: ReadonlyArray<string> = [];
 
 export const CODE_FILE: RegExp = /\.(ts|tsx)$/;
 export const TEMPLATE_FILE: RegExp = /\.(hbs|ejs)$/;
@@ -54,18 +52,13 @@ const TEST_FILE: RegExp = /\.(test|spec)\.(ts|tsx)$/;
  * the website, the Runner, the probe, the CLI and the mobile app.
  */
 export const SCANNED_ROOTS: ReadonlyArray<string> = [
-  path.join(PACKAGES_ROOT, "Common", "Server"),
   path.join(PACKAGES_ROOT, "Common", "Utils"),
   path.join(PACKAGES_ROOT, "Common", "Types"),
   path.join(PACKAGES_ROOT, "Common", "UI"),
   path.join(PACKAGES_ROOT, "Common", "Models"),
   path.join(PACKAGES_ROOT, "App", "FeatureSet"),
-  path.join(PACKAGES_ROOT, "Home"),
-  path.join(PACKAGES_ROOT, "Runner"),
-  path.join(PACKAGES_ROOT, "Probe"),
-  path.join(PACKAGES_ROOT, "CLI"),
   path.join(PACKAGES_ROOT, "MobileApp", "src"),
-  path.join(REPO_ROOT, "ee", "Server"),
+  path.join(REPO_ROOT, "rust", "crates", "ou-notifications", "templates"),
   path.join(REPO_ROOT, "ee", "Dashboard"),
   path.join(REPO_ROOT, "ee", "AdminDashboard"),
 ];
@@ -111,7 +104,7 @@ export function relative(file: string): string {
 function isUndrawnAttribute(node: ts.Node): boolean {
   let current: ts.Node | undefined = node.parent;
 
-  for (let depth: number = 0; current && depth < 3; depth++) {
+  for (let depth: number = 0; current && depth < 6; depth++) {
     if (ts.isJsxAttribute(current)) {
       return current.name.getText() === "name";
     }

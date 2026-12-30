@@ -41,18 +41,26 @@ Open het incident en klik in het zijmenu onder **Onderzoek** op **Postmortem**. 
 
 Klik in het postmortem, onder de feiten, en typ. Selecteer woorden om ze op te maken: een menu erboven, of eronder op een aanraakscherm, biedt **Vet**, **Cursief**, **Doorhalen**, **Code** en **Koppeling**. Koppen, lijsten, takenlijsten, tabellen en citaten zijn blokken. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
 
+Klik op een koppeling om die te volgen: een kaart eronder toont waar die heen gaat, en een klik op het adres opent die in een nieuw tabblad. Naast het adres verandert **Link bewerken** waar die heen gaat, en laat **Link verwijderen** de woorden als gewone tekst staan. Ctrl+klik (⌘+klik op een Mac) of een klik met de middelste muisknop opent een koppeling meteen, net als Alt+Enter (⌥↵ op een Mac) met de cursor in de koppeling. Wie het postmortem alleen kan lezen, opent een koppeling met een klik.
+
 ### Samen schrijven
 
 Iedereen die het postmortem open heeft, kan er tegelijk aan schrijven: elke bewerking verschijnt bij de anderen terwijl die wordt getypt, met de cursor en de naam van wie schrijft. De kop van de kaart toont wie het verder nog open heeft, en of uw bewerkingen zijn bewaard: **Opslaan…**, daarna **Opgeslagen**.
 
+### Afbeeldingen toevoegen
+
+Plak een schermafbeelding waar die hoort, of sleep er afbeeldingen vanaf uw computer naartoe. U kunt ook `/` typen en **Afbeelding uploaden** kiezen. Een afbeelding mag tot 10 MB groot zijn. De anderen zien haar een paar seconden nadat ze is geüpload. Klik op een afbeelding om het formaat te wijzigen of haar weg te halen.
+
+Iedereen die het postmortem kan lezen, ziet de afbeeldingen: uw team en, zodra het postmortem daar is gepubliceerd, de bezoekers van uw statuspagina.
+
 ### Bestanden bijvoegen
 
-Schermafbeeldingen, rapporten en tijdlijnen horen op de kaart **Publicatie**, onder het postmortem: klik op **Publicatie bewerken**, voeg ze toe onder **Postmortem-bijlagen** en klik op **Wijzigingen opslaan**.
+Rapporten, tijdlijnen en andere bestanden horen op de kaart **Publicatie**, onder het postmortem: klik op **Publicatie bewerken**, voeg ze toe onder **Postmortem-bijlagen** en klik op **Wijzigingen opslaan**.
 :::
 
 Er is geen knop om op te slaan: elke bewerking wordt bewaard terwijl die wordt getypt. De postmortem-notitie van het incident volgt drie seconden nadat het typen stopt, en zolang het typen doorgaat minstens elke 20 seconden, zodat de statuspagina, OneUptime AI en de API lezen wat uw team schreef. De eerste woorden zetten de status van het postmortem van **Niet gestart** op **Concept**: zie [Hoe een postmortem verschuift](#hoe-een-postmortem-verschuift).
 
-Een bewerkingssessie eindigt zodra niemand het postmortem twee minuten lang heeft bewerkt. Een sessie die het heeft gewijzigd, wordt één keer vastgelegd in de feed van het incident, met het postmortem zoals het er dan uitziet, en gepost in het Slack- of Microsoft Teams-kanaal van het incident als het er een heeft. Ze wordt ook als versie bewaard: zie [Versiegeschiedenis](#versiegeschiedenis). Zolang het postmortem niet is gepubliceerd, hoort geen abonnee van de statuspagina ervan.
+Een bewerkingssessie eindigt zodra niemand het postmortem twee minuten lang heeft bewerkt. Een sessie die het heeft gewijzigd, wordt één keer vastgelegd in de feed van het incident, met het postmortem zoals het er dan uitziet, en gepost in het Slack- of Microsoft Teams-kanaal van het incident als het er een heeft. Ze wordt ook als versie bewaard: zie [Versiegeschiedenis](#versiegeschiedenis). Zolang het postmortem niet is gepubliceerd, hoort geen abonnee van de statuspagina ervan. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 Een postmortem schrijven vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident. Wie het incident kan lezen, kan ook het postmortem lezen. Wie het niet kan schrijven, ziet **Alleen bekijken** in de kop van de kaart, en het postmortem zoals het geschreven is.
 
@@ -70,7 +78,7 @@ Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het po
 Om iemand te vermelden, typt u `@` en een deel van de naam, in het postmortem of in een opmerking, en kiest u de persoon uit de mensen van het project. Die krijgt per e-mail en push bericht, met de woorden rond de vermelding en een link naar het postmortem, tenzij die de instelling **Vermeld in een postmortem** wijzigt onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Incidenten**.
 
 - Een opmerking informeert de mensen die ze vermeldt binnen een minuut, ieder van hen één keer, ook als ze later wordt bewerkt.
-- Het postmortem informeert hen zodra de bewerkingssessie eindigt, dus een naam die wordt getypt en weer gewist, informeert niemand, en wie het al eerder vermeldde, krijgt niet opnieuw bericht.
+- Het postmortem informeert hen zodra de bewerkingssessie eindigt, dus een naam die wordt getypt en weer gewist, informeert niemand, en wie het al eerder vermeldde, krijgt niet opnieuw bericht. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Alleen leden van het project die het incident kunnen lezen, krijgen bericht, nooit de persoon die hen vermeldde.
 
 Opmerkingen plaatsen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de bijbehorende machtiging voor postmortem-opmerkingen: Create Postmortem Comment om opmerkingen te plaatsen en te antwoorden, Edit Postmortem Comment om uw eigen opmerkingen te bewerken en discussies op te lossen of te heropenen, en Delete Postmortem Comment om uw eigen opmerkingen te verwijderen. Opmerkingen lezen vereist hetzelfde als het incident lezen. De opmerkingen van een privé-incident zijn, net als het incident zelf, alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren.
@@ -95,7 +103,7 @@ Een versie opslaan vereist de rol Projecteigenaar, Projectbeheerder, Projectlid,
 
 ### Een sjabloon toepassen
 
-**Sjabloon toepassen** verschijnt zodra het project een postmortem-sjabloon heeft. Sjablonen maakt u onder **Incidenten → Instellingen → Postmortem-sjablonen**: zie [Postmortem-sjablonen](/docs/incidents/settings#postmortem-sjablonen). In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
+**Sjabloon toepassen** verschijnt zodra het project een postmortem-sjabloon heeft. Sjablonen maakt u onder **Incidenten → Instellingen → Sjablonen en notities → Postmortem-sjablonen**: zie [Postmortem-sjablonen](/docs/incidents/settings#postmortem-sjablonen). In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
 
 Klik op **Sjabloon toepassen**, kies er een onder **Selecteer sjabloon** in het dialoogvenster **Postmortemsjabloon toepassen** en klik op **Sjabloon toepassen**. Heeft het project maar één sjabloon, dan is dat al gekozen.
 
@@ -105,7 +113,7 @@ Klik op **Generate with AI**. Het dialoogvenster **Postmortem maken met AI** bie
 
 Klik onderaan het dialoogvenster op **Generate with AI**. OneUptime AI leest het incident (de beschrijving, de oorzaak en de oplossing, de statustijdlijn, de openbare en privénotities, de berichten in het Slack- of Microsoft Teams-kanaal, en wat er in [de gesprekken](/docs/workspace-connections/video-calls#transcripties-van-gesprekken) is gezegd) en schrijft het postmortem in uw opzet. Het komt erin op dezelfde manier als een sjabloon.
 
-Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident: andere rollen kunnen het postmortem schrijven, maar niet genereren.
+Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident: wie het postmortem kan schrijven, kan het ook genereren.
 
 ### OneUptime AI het laten opstellen wanneer een incident is opgelost
 
@@ -113,6 +121,7 @@ Met **Een postmortem opstellen wanneer een incident is opgelost** aan stelt OneU
 
 - Het vervangt nooit een notitie die al is geschreven.
 - Het schrijft nooit in een postmortem dat al is gepubliceerd, waar het concept ongecontroleerd op de statuspagina zou komen.
+- Schrijft of publiceert uw team het postmortem terwijl het concept wordt opgesteld, dan blijft het postmortem zoals het is. Het concept wordt in de [versiegeschiedenis](#versiegeschiedenis) bewaard als **Draft by OneUptime AI**, om te lezen of te herstellen, en de feed van het incident vermeldt dat.
 - Het vereist dat AI voor het project is ingeschakeld, en stopt voor die dag zodra het project zijn dagelijkse AI-limieten bereikt. Zie [Automatisch postmortem](/docs/ai/ai-sre#automatisch-postmortem).
 - Is de transcriptie van het gesprek van het incident nog onderweg wanneer het incident wordt opgelost, dan wacht het tot OneUptime AI die heeft gelezen, zodat het concept meeneemt wat er in het gesprek is gezegd: tot zes uur terwijl de aanbieder de transcriptie maakt. Zie [Elk gesprek opnemen en transcriberen](/docs/workspace-connections/video-calls#elk-gesprek-opnemen-en-transcriberen).
 
@@ -187,7 +196,7 @@ Klik op de status, op de pagina **Postmortem** van het incident of in de rij in 
 
 ### Eigen statussen maken
 
-Heeft uw proces een eigen stap, zoals een beoordeling, voeg er dan een status voor toe. Open **Incidenten → Instellingen → Postmortem-statussen**, klik op **Postmortem-status aanmaken** en geef de status een naam, zoals **Ter beoordeling**, een kleur en een beschrijving. Een nieuwe status komt direct boven **Voltooid**; sleep een status om de plaats ervan te wijzigen.
+Heeft uw proces een eigen stap, zoals een beoordeling, voeg er dan een status voor toe. Open **Incidenten → Instellingen → Sjablonen en notities → Postmortem-statussen**, klik op **Postmortem-status aanmaken** en geef de status een naam, zoals **Ter beoordeling**, een kleur en een beschrijving. Een nieuwe status komt direct boven **Voltooid**; sleep een status om de plaats ervan te wijzigen. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
 
 Waar een status staat, bepaalt waarvoor hij telt, getoond onder **Telt als**: boven **Concept** telt hij als **Niet gestart**, vanaf **Concept** omlaag als **Bezig**, vanaf **Voltooid** omlaag als **Klaar**, en dan staat het niet meer open. **Ter beoordeling**, daartussen, staat nog open; **Niet nodig**, onder **Voltooid**, niet.
 
@@ -250,7 +259,7 @@ Actiepunten lezen vereist hetzelfde als het incident lezen. Ze toevoegen, wijzig
 
 Een incidentepisode heeft ook een pagina **Postmortem**, onder **Onderzoek**: één verslag voor elk incident in de episode. Klik op **Postmortem bewerken** om het te schrijven, en op **Wijzigingen opslaan** om het op te slaan: het postmortem van een episode wordt in een dialoogvenster geschreven, niet samen, en heeft geen opmerkingen of versiegeschiedenis. **Sjabloon toepassen** en **Generate with AI**, op de kaart ervan, openen dat dialoogvenster met het postmortem ingevuld, om te lezen en aan te passen voordat u het opslaat, en de AI leest de episode en de incidenten die erin zitten.
 
-Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
+Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
 
 Waarschuwingen en onderhoudsgebeurtenissen hebben geen postmortem.
 
@@ -281,11 +290,11 @@ De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postm
 :::
 
 :::details Sjabloon toepassen staat niet op de kaart
-Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maak er een onder **Incidenten → Instellingen → Postmortem-sjablonen**. In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
+Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maak er een onder **Incidenten → Instellingen → Sjablonen en notities → Postmortem-sjablonen**. In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
 :::
 
 :::details Generate with AI meldt dat AI uit staat, of dat u de machtiging mist
-Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident, ook voor iemand die het postmortem kan bewerken.
+Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident.
 :::
 
 :::details Het postmortem staat niet op de statuspagina

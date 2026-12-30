@@ -246,13 +246,13 @@ Jede Binärdatei wird anhand ihrer UUID 400 Tage lang aufbewahrt, sodass ein Rel
 :::
 
 > [!NOTE]
-> Apple übergibt die Diagnosen von MetricKit erst bei einem späteren Start an die App, ab iOS 15 sofort und davor einmal am Tag, sodass ein Absturz oder ein Hänger Minuten oder einen Tag nach seinem Auftreten ankommen kann und gezählt wird, wenn er ankommt. „0 Abstürze in der letzten Stunde“ auf der Übersicht einer iOS-App ist also noch keine gute Nachricht. Eine Diagnose trägt die Sitzung, die sie gemeldet hat, nicht die, die sie beendet hat.
+> Apple übergibt die Diagnosen von MetricKit erst bei einem späteren Start an die App, ab iOS 15 sofort und davor einmal am Tag, sodass ein Absturz oder ein Hänger Minuten oder einen Tag nach seinem Auftreten ankommen kann. Ein [Ausnahmen-Monitor](/docs/monitor/exceptions-monitor) zählt ihn, wenn er ankommt, sofern er nicht mehr als einen Tag zuvor passiert ist, und die Warnung sagt, wann er passiert ist. „0 Abstürze in der letzten Stunde“ auf der Übersicht einer iOS-App ist also noch keine gute Nachricht. Eine Diagnose trägt die Sitzung, die sie gemeldet hat, nicht die, die sie beendet hat.
 
 opentelemetry-swift zeichnet keinen Span auf, wenn die App startet, daher bleiben die Kacheln **App-Starts** und **Kaltstart (p95)** leer, bis Ihre App einen aufzeichnet: einen Span namens `AppStart`, bei dem `start.type` auf `cold`, `warm` oder `hot` gesetzt ist, vom Start des Prozesses, bis der erste Bildschirm bereit ist.
 
 ### Wenn auch KSCrash einen Absturz meldet
 
-opentelemetry-swift kann Abstürze auch über KSCrash melden, das seinen Bericht als Protokolleintrag `device.crash` sendet, wenn die App das nächste Mal geöffnet wird, mit dem Zeitpunkt, zu dem die App abgestürzt ist. Eine App, die beide registriert, meldet jeden Absturz zweimal: KSCrash beim nächsten Start, MetricKit beim nächsten Start oder bis zu einen Tag später. OneUptime zählt einen solchen Absturz einmal: Der zuerst ankommende Bericht ist das Vorkommen, und der zweite wird daneben aufbewahrt, in derselben Ausnahme, als Beleg für denselben Absturz, und in keiner Kachel, keinem Diagramm und keinem Monitor gezählt. Unter **Vorkommen** der Ausnahme steht bei diesem Vorkommen **Zweimal gemeldet**.
+opentelemetry-swift kann Abstürze auch über KSCrash melden, das seinen Bericht als Protokolleintrag `device.crash` sendet, wenn die App das nächste Mal geöffnet wird, mit dem Zeitpunkt, zu dem die App abgestürzt ist. Ein Monitor zählt den Absturz, wenn er ankommt. Eine App, die beide registriert, meldet jeden Absturz zweimal: KSCrash beim nächsten Start, MetricKit beim nächsten Start oder bis zu einen Tag später. OneUptime zählt einen solchen Absturz einmal: Der zuerst ankommende Bericht ist das Vorkommen, und der zweite wird daneben aufbewahrt, in derselben Ausnahme, als Beleg für denselben Absturz, und in keiner Kachel, keinem Diagramm und keinem Monitor gezählt. Unter **Vorkommen** der Ausnahme steht bei diesem Vorkommen **Zweimal gemeldet**.
 
 Zwei Berichte gelten nur dann als ein einziger Absturz, wenn all dies zutrifft:
 
@@ -298,7 +298,7 @@ Native Android- und iOS-Apps und die anderen Plattformen haben keinen Sitzungsre
 :::details Die Schlüsselprüfung liefert 401, oder der Schlüssel wird abgelehnt
 Ein `401` bedeutet, dass der Schlüssel unbekannt, widerrufen, ausgeschaltet oder abgelaufen ist: Erstellen Sie einen Mobil-Schlüssel und bauen Sie die App damit neu.
 
-Ein Browser-Schlüssel besteht die Prüfung, aber jeder Export aus einer Mobil-App wird mit einem `422` abgelehnt, das lautet: `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Verwenden Sie einen **Mobil**-Schlüssel. Auch ein Mobil-Schlüssel wird mit einem `422` abgelehnt: über gRPC, von einer Webseite aus und für eine Sitzungswiedergabe, deren `appIdentifier` nicht der Name aus **Festgelegter Dienstname** ist. Exportieren Sie über OTLP/HTTP, und geben Sie dem Replay-SDK den festgelegten Namen des Schlüssels.
+Ein Browser-Schlüssel besteht die Prüfung, aber jeder Export aus einer Mobil-App wird mit einem `422` abgelehnt, das lautet: `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Verwenden Sie einen **Mobil**-Schlüssel. Auch ein Mobil-Schlüssel wird abgelehnt: mit einem `422` über gRPC und von einer Webseite aus, und mit einem `403` für eine Sitzungswiedergabe, deren `appIdentifier` nicht der Name aus **Festgelegter Dienstname** ist. Exportieren Sie über OTLP/HTTP, und geben Sie dem Replay-SDK den festgelegten Namen des Schlüssels.
 :::
 
 :::details Die App erscheint unter Dienste statt unter Real User Monitoring

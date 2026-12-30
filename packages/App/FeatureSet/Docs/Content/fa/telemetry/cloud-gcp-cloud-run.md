@@ -21,7 +21,7 @@ flowchart TB
     ou -->|"faas.name"| fn["توابع بدون سرور<br/>یکی برای هر سرویس"]
 ```
 
-تشخیص‌دهندهٔ منبع GCP در اپن‌تلمتری، سرور فراداده و متغیرهای محیطی `K_SERVICE` و `K_REVISION` را می‌خواند و این‌ها را تنظیم می‌کند:
+تشخیص‌دهندهٔ منبع GCP در OpenTelemetry، سرور فراداده و متغیرهای محیطی `K_SERVICE` و `K_REVISION` را می‌خواند و این‌ها را تنظیم می‌کند:
 
 | ویژگی | مقدار روی Cloud Run | کاربرد |
 | ------------------ | ------------------------------ | ----------------------------------------------------------------------------------------- |
@@ -41,7 +41,7 @@ flowchart TB
 
 - **یک کلید دریافت داده.** در **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** یک کلید **سرور** بسازید و توکن آن را کپی کنید.
 - **`gcloud`**، واردشده به پروژه، با API Secret Manager روشن: `gcloud services enable secretmanager.googleapis.com`.
-- **برنامهٔ شما که با یک SDK اپن‌تلمتری ابزارگذاری شده** و OTLP صادر می‌کند.
+- **برنامهٔ شما که با یک SDK OpenTelemetry ابزارگذاری شده** و OTLP صادر می‌کند.
 
 ## انتخاب این‌که تله‌متری چگونه از سرویس خارج شود
 
@@ -217,12 +217,15 @@ spec:
                   resourcedetection:
                     detectors: [env, gcp]
                     timeout: 5s
-                  batch: {}
                 exporters:
                   otlphttp/oneuptime:
                     endpoint: https://oneuptime.com/otlp
                     headers:
                       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                    sending_queue:
+                      sizer: items
+                      queue_size: 100000
+                      batch: {}
                 extensions:
                   health_check:
                     endpoint: 0.0.0.0:13133
@@ -231,15 +234,15 @@ spec:
                   pipelines:
                     traces:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     metrics:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     logs:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
           startupProbe:
             httpGet:

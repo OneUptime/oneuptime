@@ -7,5 +7,11 @@
 # autoprefixer, which the build runs every frontend's stylesheet through,
 # is named nowhere else (Tests/UI/EsbuildTailwind.test.ts holds it to
 # Common's devDependencies).
+#
+# `buffer` is the browser Buffer polyfill resolved via `require.resolve("buffer/")`
+# in UI/esbuild-config.js and re-exported by UI/BufferInBrowser.ts for frontend
+# esbuild bundles. depcheck skips `"buffer"` because it matches Node's built-in
+# module name and does not detect `require.resolve("buffer/")`.
 ignores:
   - autoprefixer
+  - buffer

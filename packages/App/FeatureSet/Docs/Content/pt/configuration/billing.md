@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | O plano | Um preço por usuário e por mês, cobrado mensal ou anualmente. Cada pessoa do projeto é um assento. |
 | Telemetria | $0.10 por GB ingerido, com 15 dias de retenção. Uma retenção maior custa mais, e uma retenção de menos de 7 dias é cobrada como 7 dias: veja [Quanto custa a retenção](/docs/telemetry/data-retention#quanto-custa-a-retenção). |
-| Session Replays | $2 por GB, com 15 dias de retenção. |
+| Session Replays | $2 por GB, com 15 dias de retenção. Só a partir do plano Growth: em um plano inferior, nada é gravado e nada é cobrado. |
 | Monitores ativos | $1 por monitor por mês. Todo monitor, exceto um manual, é ativo, mesmo quando está desativado. |
 | SMS, chamadas, WhatsApp e Telegram | Pagos com o saldo do projeto conforme cada mensagem é enviada. |
 | OneUptime AI | Paga com os créditos de IA do projeto, a não ser que rode no seu próprio provedor de LLM. |
@@ -65,6 +65,8 @@ Clique em **Salvar alterações**. Um plano pago é cobrado a partir do momento 
 
 As chaves de API só funcionam a partir do plano Growth, e abaixo do plano Scale as conexões SCIM só removem pessoas. Um plano que as interrompe diz quantas antes de você escolhê-lo, e a página **Cobrança** mostra **Não incluído neste plano** enquanto estiverem interrompidas. Nada é excluído: elas voltam a funcionar em um plano que as inclua.
 
+As substituições de retenção que ainda estão definidas continuam valendo abaixo do plano Scale, e a telemetria é cobrada pelos dias que elas definem. Você pode [removê-las](/docs/telemetry/data-retention#quando-o-plano-ou-a-licença-não-inclui-mais-as-substituições) em todos os planos.
+
 > [!NOTE]
 > Comprou o OneUptime por um revendedor ou por um marketplace de nuvem (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace ou Vercel Marketplace)? A página **Cobrança** informa isso. Um revendedor muda o seu plano por você, e um marketplace cobra o plano e o uso do projeto na sua fatura de nuvem.
 
@@ -92,7 +94,7 @@ O cartão **Detalhes da empresa / Endereço de cobrança** reúne o que suas fat
 | Etapa | Campos |
 | --- | --- |
 | **Endereço de cobrança** | **Detalhes da empresa / Endereço de cobrança**: a razão social da sua empresa, o endereço e o número fiscal ou de IVA. **País**: o seu país de cobrança. |
-| **Faturas** | **E-mail de Finanças / Contabilidade**: para onde vão as faturas, os recibos e os avisos de cobrança, vários endereços separados por vírgulas. **Enviar faturas por e-mail**: enviar cada fatura para lá assim que é emitida. |
+| **Faturas** | **E-mail de Finanças / Contabilidade**: para onde vão as faturas, os recibos e os avisos de cobrança, vários endereços separados por vírgulas. **Enviar faturas por e-mail**: enviar cada fatura para lá assim que é emitida, e a de uma recarga assim que é paga. |
 
 ## Faturas
 
@@ -113,7 +115,7 @@ Quando o seu banco ainda está processando um pagamento, o OneUptime avisa: algu
 | **Dia** | O dia em que foi enviada. |
 | **Serviço** | O serviço, ou o host, o cluster ou outro recurso, que a enviou. |
 | **Dados Ingeridos (em GB)** | Quanto chegou. |
-| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida. |
+| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida: a média, quando uma parte é mantida por mais tempo que o restante. Cada entrada é cobrada pelos dias em que é mantida. |
 | **Custo total** | Quanto custou, em dólares americanos. |
 
 O uso de um dia aparece quando o dia termina, até por volta das 08:00 UTC do dia seguinte. Filtre por **Produto**, **Dia** ou **Serviço** para encontrar o que cresceu.
@@ -171,6 +173,8 @@ No OneUptime Cloud, estas configurações de administração precisam de um plan
 | Substituições de retenção | Scale |
 | Registros de auditoria | Enterprise |
 
+A [Reprodução de sessões](/docs/telemetry/session-replay) e a [Análise de produto](/docs/rum/product-analytics) também precisam do plano Growth.
+
 ## Cancelar o plano
 
 Para deixar de pagar por assentos, mude o projeto para o plano gratuito. No cartão **Cancelar plano**, clique em **Mudar para o plano gratuito**: o OneUptime diz o que deixa de funcionar no plano gratuito e muda o projeto quando você clica de novo em **Mudar para o plano gratuito**. Como em qualquer mudança de plano, é preciso um Proprietário do projeto ou **Manage Billing**, e um método de pagamento.
@@ -179,7 +183,7 @@ Para deixar de pagar por assentos, mude o projeto para o plano gratuito. No cart
 - **O uso continua a ser cobrado.** O pagamento conforme o uso continua no plano gratuito: a telemetria que seus serviços enviam, e cada monitor que não é um monitor manual. Pare de enviar telemetria e exclua os monitores de que não precisa mais para parar também essas cobranças.
 - **Dúvidas sobre a sua fatura?** Clique em **Falar com o suporte** no mesmo cartão para escrever para support@oneuptime.com.
 
-Excluir o projeto para toda a cobrança, e remove tudo o que há nele para sempre: veja [Excluir o projeto](/docs/configuration/project-settings#excluir-o-projeto). Um projeto comprado por um revendedor é cancelado com o revendedor, e um comprado por um marketplace de nuvem, no marketplace.
+Excluir o projeto para toda a cobrança, e remove tudo o que há nele para sempre, a telemetria em até um dia: veja [Excluir o projeto](/docs/configuration/project-settings#excluir-o-projeto). Um projeto comprado por um revendedor é cancelado com o revendedor, e um comprado por um marketplace de nuvem, no marketplace.
 
 ## Solução de problemas
 
@@ -189,6 +193,13 @@ Um projeto no plano Free precisa de um método de pagamento antes de criar monit
 
 :::details Um aviso vermelho diz que há faturas não pagas
 Um projeto com faturas não pagas fica inativo, e é excluído se elas continuarem sem pagamento. Abra **Faturas** e clique em **Pagar fatura** em cada uma que ainda está em aberto.
+:::
+
+:::details Um aviso vermelho diz que a compra em um marketplace terminou
+A compra no AWS Marketplace, Microsoft Marketplace ou Google Cloud Marketplace que pagava o projeto foi cancelada. O projeto está inativo: nada nele é monitorado, e tudo o que há nele é mantido. Um Proprietário do projeto ou alguém com **Manage Billing** pode continuar com ele de duas maneiras. Ele volta a funcionar na hora, e o que usou antes não é cobrado de novo.
+
+- **Pagar com cartão.** Na página **Cobrança**, adicione um método de pagamento, clique em **Pagar com cartão** no cartão **Plano Atual**, escolha um plano e clique em **Salvar alterações**. A partir daí, o plano é cobrado no cartão.
+- **Comprar o OneUptime de novo** em um desses marketplaces e escolher este projeto ao configurar a compra.
 :::
 
 :::details Alterar plano abre Add a Payment Method

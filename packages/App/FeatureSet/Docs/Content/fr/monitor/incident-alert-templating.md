@@ -175,6 +175,8 @@ Ces variables décrivent la série pour laquelle un moniteur groupé a ouvert l'
 | `seriesResourceBlock` | Chaque label de la série, sous forme de liste Markdown. Idéal dans une description. |
 | `seriesDebugCommands` | Des commandes en lecture seule pour cette ressource précise, comme `kubectl` ou `docker`, sous forme de liste Markdown. |
 
+Les labels et les commandes sont destinés à votre équipe. Ce que votre modèle ne place pas, OneUptime l'ajoute à la fin de la description, sous **Affected resource** et **Start here**. Une page de statut, son flux RSS et les messages à ses abonnés affichent la description sans ces deux blocs. Le titre est affiché tel quel, avec le nom de la série.
+
 ## Variables par type de moniteur
 
 ### Moniteurs de sites web et d'API

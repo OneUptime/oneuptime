@@ -32,6 +32,9 @@ import {
  *     blank keeps what is stored, and is never required;
  *   - left blank, it is not sent, so the stored value stays; filled in, it
  *     is sent like any other field.
+ *
+ * Those who may read it see what is stored in its box, and take it away by
+ * emptying that (Types/Database/BlankColumnValue).
  */
 
 let permissionsForTest: Array<unknown> = [];
@@ -712,4 +715,23 @@ describe("an edit form for a Project Owner, who may read the key", () => {
     ).toBe("sk-stored");
     expect(screen.queryByText(new RegExp(KEEP_HINT))).toBeNull();
   });
+
+  test.each([
+    ["emptied: the stored key is taken away", "", null],
+    ["with spaces alone: the same", "   ", null],
+    ["typed anew: the new key", "sk-new", "sk-new"],
+  ])(
+    "the key's box %s",
+    async (_case: string, typed: string, sent: string | null) => {
+      await renderEditForm([FIELDS[0]!, { ...FIELDS[1]!, required: false }]);
+
+      fireEvent.change(screen.getByPlaceholderText("sk-..."), {
+        target: { value: typed },
+      });
+
+      await save();
+
+      expect(savedModels[0]).toHaveProperty("apiKey", sent);
+    },
+  );
 });

@@ -1,7 +1,7 @@
-import {
-  getUserAvatarStyle,
+import PersonColors, {
   getUserInitials,
 } from "../OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import {
   getLeftOutText,
   getMention,
@@ -126,6 +126,7 @@ const UserGroupRow: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const view: WorkspaceUserGroupView = props.view;
   const copy: UserGroupsWorkspaceCopy =
     USER_GROUPS_COPY[view.workspaceType as UserGroupWorkspaceType];
@@ -260,7 +261,7 @@ const UserGroupRow: FunctionComponent<ComponentProps> = (
     return (
       <span
         className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-full text-[10px] font-semibold"
-        style={getUserAvatarStyle(person.userId)}
+        style={colors.getAvatarStyle(person.userId)}
         aria-hidden="true"
       >
         {getUserInitials(person.name, person.email)}

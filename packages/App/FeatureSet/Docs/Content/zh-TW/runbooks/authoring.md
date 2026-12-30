@@ -29,7 +29,7 @@
 
 ### 新增步驟
 
-在 **開始編寫運行手冊** 下選擇第一個步驟的類型；在最後一個步驟下方， **再新增一個步驟** 提供同樣的七種類型。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。Runbook 有了一個步驟後，卡片頂端的 **新增步驟** 會新增一個 Manual 步驟。
+在 **開始編寫運行手冊** 下選擇第一個步驟的類型。Runbook 有了一個步驟後，最後一個步驟下方的 **新增步驟** 會開啟同樣的七種類型，並說明每種類型的作用：選擇一種即可將它新增到末尾。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。
 
 ### 調整步驟順序
 
@@ -74,7 +74,7 @@
 
 ### JavaScript
 
-一段在 `isolated-vm` 沙箱中執行的 JavaScript，執行於 [Runbook 代理程式](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在您的某個 Runner 上，或在步驟未選擇 Runner 時，在 [全域 Runner](/docs/runbooks/agents#全域-runner) 上。
+一段在 Runner 自己的 JavaScript 沙箱中執行的 JavaScript，執行於 [Runbook 代理程式](/docs/runbooks/agents) 上，而不是 OneUptime Worker 上：在您的某個 Runner 上，或在步驟未選擇 Runner 時，在 [全域 Runner](/docs/runbooks/agents#全域-runner) 上。
 
 | 欄位 | 作用 | 預設值 |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ config = {
 | **執行逾時** | Runner 在以 `SIGKILL` 終止指令碼之前允許它執行的時間。若步驟確實需要幾分鐘，請調高此值。 | 30 秒 |
 | **領取逾時** | Worker 等待 Runner 認領工作的時間。 | 2 分鐘 |
 
-指令碼在 Runner 的容器中執行，可使用映像檔內附的工具，例如 `curl`、`wget` 和 `ssh` 用戶端，並擁有其所在主機的網路存取權。例如，檢查只有您的網路才能連到的服務：
+指令碼在 Runner 的容器中執行，並擁有其所在主機的網路存取權。例如，檢查只有您的網路才能連到的服務：
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+步驟以映像檔的使用者 `node`（UID 1000）執行，其主目錄是 `/home/node`：請把步驟使用的金鑰和 kubeconfig 掛載到 `/home/node/.ssh` 和 `/home/node/.kube`，並讓該使用者可以讀取。映像檔內附 Debian 的基本命令，以及 `bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget` 和 `xz`。
 
 如果執行到達此步驟時所選的 Runner 離線，步驟會等待至 **claim timeout** （預設 2 分鐘），然後因逾時而失敗。在依賴 Bash 步驟之前，請在 **運行手冊 → Runner** 下新增一個代理程式。
 

@@ -94,7 +94,7 @@ Hvis du vil at vellykkede forespørsler skal vises som OK, legger du til en spor
 ## Slik evalueres den
 
 - **Hvert minutt.** En trasemonitor sjekkes ikke av sonder, så den har ikke noe intervall å angi og ingen side **Sonder og intervall**.
-- **Ett tall per evaluering.** Monitoren teller spans som samsvarer med alle filtre og startet innenfor **Tidsvindu** før evalueringen. Med **Siste 5 minutter** ser hver evaluering fem minutter tilbake, så vinduene for evalueringer som følger etter hverandre, overlapper.
+- **Ett tall per evaluering.** Monitoren teller spans som samsvarer med alle filtre og startet innenfor **Tidsvindu** før evalueringen. Med **Siste 5 minutter** ser hver evaluering fem minutter tilbake, så vinduene for evalueringer som følger etter hverandre, overlapper. Et span teller etter når det startet, men kommer først inn når det er ferdig: Velg et vindu som er lengre enn de tregeste forespørslene du vil oppdage.
 - **Ingen spans er et antall på 0.** En tjeneste som slutter å sende traser, gir 0, og det er det **Forespørsler uteblir** ser etter.
 - **OneUptimes eget nedetid er ikke stillhet.** Så lenge tidsvinduet inneholder tid da OneUptime selv ikke mottok data (det startet på nytt, ble oppgradert eller tok igjen et etterslep), venter sjekken: statusen endres ikke, og ingen hendelse eller varsel åpnes eller løses. Se [Når OneUptime ikke mottar data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier fra topp til bunn.** Det første kriteriet som samsvarer, avgjør, så legg det mest alvorlige øverst.
@@ -107,7 +107,7 @@ Når **Grupper etter attributter** er angitt, teller monitoren de samsvarende sp
 
 En enhet som slutter å sende spans, etterlater ingen span i vinduet som en gruppe kan lages av. Derfor teller en gruppert monitor med en regel som kan samsvare når det ikke er noen spans, for eksempel **Færre enn** `1`, også som 0 hver gruppe som sendte spans i uken før vinduet, men ingen i det. En gruppe som har vært stille lenger enn den uken, faller ut, og varselet dens løses.
 
-Når ingen av gruppene sender et span, har hele appen blitt stille, ikke én enhet: ingen gruppe varsler, og de åpne varslene forblir åpne til det kommer spans. En ugruppert monitor, for eksempel **App Stopped Reporting**, varsler om det. Høyst 100 grupper vurderes i én sjekk, de stille først.
+Når ingen av gruppene sender et span, har hele appen blitt stille, ikke én enhet: ingen gruppe varsler, og de åpne varslene forblir åpne til det kommer spans. En ugruppert monitor, for eksempel **App Stopped Reporting**, varsler om det. Hver gruppe vurderes ved hver sjekk, opptil 10 000 som har sendt spans, og 10 000 som har blitt stille. Er det flere, åpnes eller løses ingenting for resten i den sjekken, og loggen til monitoren sier hvor mange de er: snevre inn monitorens filtre, eller grupper etter attributter med færre verdier.
 
 ## Kriterier
 
@@ -124,7 +124,7 @@ Kriteriene til en trasemonitor har én **Filtertype**: **Antall spans**, antalle
 | **Unormalt lav** | under det området |
 | **Avvikende** | utenfor det området, i hvilken som helst retning |
 
-Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. OneUptime gjør antallet om til en rate per minutt og sammenligner den med vinduer av samme lengde rundt samme tidspunkt i tidligere uker, så langt tilbake som **Grunnlinjevindu** rekker; det som skjer nå, er aldri del av sammenligningen. Grunnlinjen dekker bare monitorens tjenester og span-statuser: filtrene på span-navn og attributter inngår ikke. Minutter uten spans teller også, så en tjeneste som ofte er stille, regnes ikke som uvanlig lav fordi den er stille. Et vindu regnes bare som uvanlig høyt mot vinduene som hadde spans, og bare med minst 20, 10 eller 5 spans ved følsomheten Lav, Middels eller Høy, så verken en jobbs vanlige utbrudd eller de første spansene fra en stille tjeneste utløser det. Inntil monitorens tjenester har to ukers historikk, lærer kriteriet fortsatt og utløses ikke.
+Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. OneUptime gjør antallet om til en rate per minutt og sammenligner den med vinduer av samme lengde rundt samme tidspunkt i tidligere uker, så langt tilbake som **Grunnlinjevindu** rekker; det som skjer nå, er aldri del av sammenligningen. Grunnlinjen teller med alle monitorens filtre, også filtrene på span-navn og attributter. En monitor med et av dem trenger de lagrede spanene for mer enn to uker: der de oppbevares kortere, fortsetter kriteriet å lære og utløses aldri. Minutter uten spans teller også, så en tjeneste som ofte er stille, regnes ikke som uvanlig lav fordi den er stille. Et vindu regnes bare som uvanlig høyt mot vinduene som hadde spans, og bare med minst 20, 10 eller 5 spans ved følsomheten Lav, Middels eller Høy, så verken en jobbs vanlige utbrudd eller de første spansene fra en stille tjeneste utløser det. Inntil monitorens tjenester har to ukers historikk, lærer kriteriet fortsatt og utløses ikke.
 
 En trasemonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne monitoren fortelle deg om?**:
 
@@ -133,7 +133,7 @@ En trasemonitor som er opprettet i Opprett monitor, starter med regelen for det 
 | **For mange mislykkede forespørsler** | **Span-status** **Feil**, **Mer enn** `10` i **Siste 5 minutter** | Oppretter et varsel, som løser seg selv |
 | **Forespørsler uteblir** | **Nøyaktig** `0` i **Siste 10 minutter** | Erklærer en hendelse, som løser seg selv |
 
-En trasemonitor som er opprettet via API-et eller Terraform uten kriterier, starter med disse kriteriene:
+En trasemonitor som er opprettet via API-et eller Terraform, har bare kriteriene du gir den. Uten kriterier blir den aldri vurdert og blir stående i statusen den startet i. Disse to er en begynnelse:
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ De fleste instrumenteringer lar vellykkede spans stå som UNSET, ikke OK (se [Sp
 :::
 
 :::details Et avvikskriterium utløses aldri
-Det lærer fortsatt: monitorens tjenester har ikke to ukers historikk ennå innenfor **Grunnlinjevindu**.
+Det lærer fortsatt: monitorens tjenester har ikke to ukers historikk ennå innenfor **Grunnlinjevindu**, eller monitoren filtrerer på span-navn eller attributt, og spanene oppbevares ikke i mer enn to uker. På en monitor med **Grupper etter attributter** samsvarer avviksvilkår aldri; bruk en terskel der.
 :::
 
 ## Neste steg

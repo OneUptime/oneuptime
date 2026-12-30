@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | 按键确认 |
 | POST | `/notification/incoming-call/voice` | 可选：来电指令 |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | 可选：来电路由结果 |
+| POST | `/notification/incoming-call/ended` | 可选：来电结束 |
 
 OneUptime 会自动生成短信、通话结果和确认的 URL。不要用固定的 webhook URL 替换其中的令牌。来电请按照[来电策略](/docs/on-call/incoming-call-policy)操作，关联号码时会为该号码配置 webhook。
 

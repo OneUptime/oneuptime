@@ -1,15 +1,22 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { Argument } from "Common/Types/Workflow/Component";
 import ComponentID from "Common/Types/Workflow/ComponentID";
 import MattermostComponents, {
   MATTERMOST_MAX_MESSAGE_LENGTH,
 } from "Common/Types/Workflow/Components/Mattermost";
 import { WorkflowDocsPaths } from "Common/Types/Workflow/Documentation/DocumentationLinks";
-import { TRUNCATED_TEXT_NOTE } from "Common/Utils/MessageFit";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { drawnStepName } from "./DocsWorkflowStepNames";
+
+const RUST_MARKDOWN_FIT: string = fs.readFileSync(
+  path.resolve(__dirname, "../../../../../rust/crates/ou-markdown/src/fit.rs"),
+  "utf8",
+);
+const TRUNCATED_TEXT_NOTE_MATCH: RegExpMatchArray | null =
+  RUST_MARKDOWN_FIT.match(/pub const TRUNCATED_TEXT_NOTE: &str = "([^"]+)";/);
+const TRUNCATED_TEXT_NOTE: string = TRUNCATED_TEXT_NOTE_MATCH?.[1] || "";
 
 /*
  * The Mattermost step's section of the workflow Components guide, and the

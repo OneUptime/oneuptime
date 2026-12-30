@@ -155,5 +155,18 @@
   "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
   "Open video": "باز کردن ویدیو",
   "[video: {{alt}}]": "[ویدیو: {{alt}}]",
-  "[video]": "[ویدیو]"
+  "[video]": "[ویدیو]",
+  "All": "همه",
+  "All arrays": "همه آرایه‌ها",
+  "All clouds": "همه ابرها",
+  "All clusters": "همه خوشه‌ها",
+  "All hosts": "همه میزبان‌ها",
+  "All pools": "همه استخرها",
+  "All vCenters": "همهٔ vCenterها",
+  "Loading…": "در حال بارگذاری…",
+  "No matches found": "موردی پیدا نشد",
+  "No options available": "گزینه‌ای در دسترس نیست",
+  "Search values": "جستجوی مقدارها",
+  "{{count}} selected": "{{count}} مورد انتخاب شد",
+  "{{count}} selected_one": "{{count}} مورد انتخاب شد"
 }

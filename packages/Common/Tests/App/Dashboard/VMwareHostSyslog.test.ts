@@ -1,7 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import {
   VMWARE_HOST_HOSTNAME_COMMAND,
   VMWARE_PROBE_OR_AGENT_DOCS_PATH,

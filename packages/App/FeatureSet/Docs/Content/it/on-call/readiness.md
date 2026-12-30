@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Sì"| delivered{"I suoi ultimi avvisi<br/>sono stati consegnati?"}
     delivered -->|"Su nessun metodo"| unreachable
     delivered -->|"Non su uno dei metodi"| setup
-    delivered -->|"Sì"| rules{"Una regola per<br/>ogni gravità?"}
+    delivered -->|"Sì"| rules{"Una regola funzionante<br/>per ogni gravità?"}
     rules -->|"No"| setup["Da configurare"]
     rules -->|"Sì"| ready["Pronto"]
 ```
@@ -30,11 +30,11 @@ Un destinatario è chiunque una policy di reperibilità possa avvisare: una pers
 
 | Stato | Che cosa significa |
 | --- | --- |
-| **Pronto** | Ha un metodo verificato su un canale che il progetto ha attivato, e una regola per ogni gravità, su ogni scheda delle sue regole di reperibilità. |
-| **Da configurare** | È raggiungibile, ma alcune gravità non hanno una regola, oppure gli ultimi avvisi inviati a uno dei suoi metodi non sono stati consegnati. La riga conta queste lacune, oppure indica **Mancata consegna**. |
+| **Pronto** | Ha un metodo verificato su un canale che il progetto ha attivato, e una regola funzionante per ogni gravità, su ogni scheda delle sue regole di reperibilità. |
+| **Da configurare** | È raggiungibile, ma alcune gravità non hanno una regola funzionante, oppure gli ultimi avvisi inviati a uno dei suoi metodi non sono stati consegnati. La riga conta queste lacune, oppure indica **Mancata consegna**. |
 | **Irraggiungibile** | Niente lo raggiunge: nessun metodo verificato, ogni metodo verificato è su un canale che il progetto ha disattivato o i suoi ultimi avvisi non sono stati consegnati, oppure non è membro del progetto. |
 
-Una lacuna è una gravità senza regola, sulla scheda degli incidenti, degli episodi di incidenti, degli avvisi o degli episodi di avvisi. Una regola che disattiva di proposito una gravità non è una lacuna. Un avviso che trova una lacuna raggiunge comunque la persona sui suoi metodi verificati, a meno che il progetto non abbia disattivato questo ripiego: vedi [Quando nessuna regola corrisponde](/docs/notifications/index#quando-nessuna-regola-corrisponde).
+Una lacuna è una gravità senza regola, sulla scheda degli incidenti, degli episodi di incidenti, degli avvisi o degli episodi di avvisi. Una gravità è una lacuna anche finché nessuna delle sue regole può avvisare la persona: ognuna passa da un canale disattivato, o va a un dispositivo che non riceve più notifiche. **Copertura** sulla sua riga indica allora il canale e chi può attivarlo. Una regola così accanto a una che funziona non è una lacuna. Una regola che disattiva di proposito una gravità non è una lacuna. Un avviso che trova una lacuna raggiunge comunque la persona sui suoi metodi verificati, a meno che il progetto non abbia disattivato questo ripiego: vedi [Quando nessuna regola corrisponde](/docs/notifications/index#quando-nessuna-regola-corrisponde).
 
 La prontezza guarda anche l'esito degli ultimi avvisi inviati a ogni numero SMS e WhatsApp. Quando i 3 più recenti degli ultimi 30 giorni sono tutti falliti per un motivo che dipende dal numero, come l'errore Twilio 30003 (il telefono è spento o non raggiungibile), 30005 (il numero è sconosciuto) o 21610 (la persona ha risposto STOP), quel numero non conta più come un modo per raggiungerla. **Copertura** nella sua riga lo segna come **Mancata consegna** e ne indica il motivo, con il codice di errore. Gli avvisi continuano a essere inviati a quel numero, e il primo che viene consegnato lo fa contare di nuovo. Un errore che non dipende dal numero, come uno del vostro account Twilio, non conta. Chiamate e notifiche push non vengono valutate in questo modo.
 

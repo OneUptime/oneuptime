@@ -94,7 +94,7 @@ const INSTALL_STEP_IN_SCRIPT = /node (\.\/Scripts\/Install\/[\w.-]+\.js)/g;
 const SHELL_STEP_IN_SCRIPT = /sh (\.\/Scripts\/Install\/[\w.-]+\.sh)/g;
 // The step that starts Compose, with config.env's settings loaded, and the doctor when it fails.
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up --remove-orphans -d $npm_config_services";
 
 const GB = 1000 * 1000 * 1000;
 
@@ -168,6 +168,10 @@ function renderedConfig(changes) {
         network_mode: "host",
         environment: { PORT: given.probe || "3874" },
         depends_on: { postgres: {} },
+      },
+      "browser-runner": {
+        network_mode: "host",
+        environment: { BIND_HOST: "127.0.0.1", PORT: "4100" },
       },
       "global-runner": {
         environment: { PORT: "3877" },
@@ -1918,7 +1922,7 @@ describe("memory and disk", () => {
     expect(freeDiskBytes(docker.runCommand, "/var/lib/docker")).toBe(
       117187500 * 1024,
     );
-    expect(docker.calls[0].line).toBe("df -Pk /var/lib/docker");
+    expect(docker.calls[0].line).toBe("df -Pk -- /var/lib/docker");
     expect(
       freeDiskBytes(
         commands({
@@ -1955,7 +1959,7 @@ describe("npm start and the disk Docker keeps OneUptime's data on (#12919)", () 
     const result = await runWith({
       config: TEMPLATE,
       docker: healthyDocker({
-        "df -Pk /var/lib/docker": mounted([ROOT]),
+        "df -Pk -- /var/lib/docker": mounted([ROOT]),
         "df -Pkl": mounted([ROOT, "tmpfs 3274240 0 3274240 0% /dev/shm", DATA]),
       }),
     });
@@ -1972,7 +1976,7 @@ describe("npm start and the disk Docker keeps OneUptime's data on (#12919)", () 
   test("less than a fifth of a large disk free: said, with the guide's section, and df lists no other disk", async () => {
     const docker = healthyDocker({
       // 60 GB free of 500 GB: 12%.
-      "df -Pk /var/lib/docker": mounted([
+      "df -Pk -- /var/lib/docker": mounted([
         "/dev/vda1 488281250 429687500 58593750 88% /",
       ]),
     });
@@ -2018,6 +2022,7 @@ describe("the ports the stack publishes", () => {
       "ingress *:80 ONEUPTIME_HTTP_PORT",
       "ingress *:443 STATUS_PAGE_HTTPS_PORT",
       "probe-1 *:3874 GLOBAL_PROBE_1_PORT",
+      "browser-runner 127.0.0.1:4100 GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
     ]);
   });
 
@@ -2089,7 +2094,17 @@ describe("the ports the stack publishes", () => {
 
   test("all free: one line naming them", async () => {
     expect(await portsWith(healthyDocker(), [])).toEqual([
-      { level: "ok", message: "Ports 80, 443, 3874 and 5400 are free." },
+      { level: "ok", message: "Ports 80, 443, 3874, 4100 and 5400 are free." },
+    ]);
+  });
+
+  test("the port of the synthetic monitors' browsers taken by another program is said and stops nothing: the rest of OneUptime runs without them (#16934)", async () => {
+    expect(await portsWith(healthyDocker(), ["127.0.0.1:4100"])).toEqual([
+      {
+        level: "warn",
+        message:
+          "Port 4100 of 127.0.0.1 is already in use by another program, and browser-runner, which runs the browsers of synthetic monitors, listens on it. Stop that program, or set GLOBAL_PROBE_1_BROWSER_RUNNER_PORT in config.env to a free port, such as GLOBAL_PROBE_1_BROWSER_RUNNER_PORT=4110. Until then OneUptime runs, but its probe checks no synthetic monitor.",
+      },
     ]);
   });
 
@@ -2179,12 +2194,18 @@ describe("the ports the stack publishes", () => {
         ],
       }),
       JSON.stringify({ Service: "probe-1", State: "running", Publishers: [] }),
+      JSON.stringify({
+        Service: "browser-runner",
+        State: "running",
+        Publishers: [],
+      }),
     ].join("\n");
     const probes = portsInUse([
       "127.0.0.1:80",
       "127.0.0.1:443",
       "127.0.0.1:5400",
       "127.0.0.1:3874",
+      "127.0.0.1:4100",
     ]);
     const findings = await portFindings({
       runCommand: commands(healthyDocker({ "docker compose ps": answered(ps) }))
@@ -2197,7 +2218,7 @@ describe("the ports the stack publishes", () => {
       {
         level: "ok",
         message:
-          "Ports 80, 443, 3874 and 5400 are free or used by this OneUptime.",
+          "Ports 80, 443, 3874, 4100 and 5400 are free or used by this OneUptime.",
       },
     ]);
     // Its own ports are not even tried.
@@ -2294,6 +2315,7 @@ describe("the ports the stack publishes", () => {
       "ingress",
       "postgres",
       "probe-1",
+      "browser-runner",
       "probe-2",
     ]);
   });
@@ -2418,6 +2440,7 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .sort(),
     ).toEqual([
       "3874 GLOBAL_PROBE_1_PORT",
+      "4100 GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
       "4317 ONEUPTIME_OTLP_GRPC_PORT",
       "443 STATUS_PAGE_HTTPS_PORT",
       "5400 DATABASE_PUBLISHED_PORT",
@@ -2452,6 +2475,7 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
     const config = renderCompose(["docker-compose.yml"], {
       ONEUPTIME_HTTP_PORT: "127.0.0.1:8080",
       GLOBAL_PROBE_1_PORT: "3884",
+      GLOBAL_PROBE_1_BROWSER_RUNNER_PORT: "4110",
     });
     const found = publishedPortsOf(config, servicesToStart(config, ""));
 
@@ -2463,7 +2487,13 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .map((port) => {
           return `${port.address || "*"}:${port.port}`;
         }),
-    ).toEqual(["127.0.0.1:8080", "*:443", "*:4317", "*:3884"]);
+    ).toEqual([
+      "127.0.0.1:4110",
+      "127.0.0.1:8080",
+      "*:443",
+      "*:4317",
+      "*:3884",
+    ]);
   });
 
   test("an empty or unset ONEUPTIME_OTLP_GRPC_PORT publishes no port the checks look at, and one with an address is checked there", () => {
@@ -2809,21 +2839,19 @@ describe("HOST's DNS", () => {
 });
 
 /*
- * On a server where Docker has less than 16 GB, npm start gives each service
- * a memory limit of its own in config.env (Scripts/Install/MemoryBudget.js,
- * whose own tests have the sizes; #12131): a new install, an install from
- * before the limits, the low-RAM override, and a server below the minimum.
+ * On a server where Docker has less than 16 GB, npm start gives ClickHouse,
+ * Valkey and probe-1 a memory limit of their own in config.env
+ * (Scripts/Install/MemoryBudget.js, whose own tests have the sizes; #12131),
+ * and keeps a share of the memory for OneUptime's own services, which have
+ * no limit to set (#14756): a new install, an install from before the
+ * limits, the low-RAM override, and a server below the minimum.
  */
-describe("each service's memory limit, on a server with less than 16 GB", () => {
+describe("the memory limits, on a server with less than 16 GB", () => {
   const EIGHT_GB_SERVER = 8100000000;
   const EIGHT_GB_LIMITS = [
-    "APP_NODE_MAX_HEAP_MB=1920",
     "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
     "VALKEY_MAX_MEMORY=448mb",
-    "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
     "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
-    "INGRESS_NODE_MAX_HEAP_MB=384",
-    "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
   ];
   const LIMIT_KEYS = EIGHT_GB_LIMITS.map((line) => {
     return line.split("=")[0];
@@ -2859,8 +2887,8 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       "  ✓ Docker 29.8.1 with Docker Compose 5.5.1.",
       "  ✓ 8.1 GB of memory.",
       "  ✓ 120 GB free for Docker's images and data.",
-      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
-      "  ✓ Ports 80, 443, 3874 and 5400 are free.",
+      "  ✓ Sized the memory limits to the 8.1 GB Docker has, in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb and GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      "  ✓ Ports 80, 443, 3874, 4100 and 5400 are free.",
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
     expect(limitsIn(result.config)).toEqual(EIGHT_GB_LIMITS);
@@ -2912,18 +2940,14 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
 
     expect(result.code).toBe(0);
     expect(limitsIn(result.config)).toEqual([
-      "APP_NODE_MAX_HEAP_MB=1920",
       "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
       "VALKEY_MAX_MEMORY=2gb",
-      "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
       "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
-      "INGRESS_NODE_MAX_HEAP_MB=384",
-      "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
     ]);
     // Added at the end, after everything config.env had.
     expect(result.config.startsWith(earlier)).toBe(true);
     expect(result.lines).toContain(
-      "  ! The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
+      "  ! The memory limits in config.env and what is kept for OneUptime's own services come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
     );
   });
 
@@ -2936,7 +2960,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
     );
     const sized =
-      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.";
+      "  ✓ Sized the memory limits to the 8.1 GB Docker has, in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560 and VALKEY_MAX_MEMORY=448mb. With PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to 6.7 GB, 83% of it. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.";
     const heldBack =
       "  ! probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. config.env sets GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4 and GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736, which the probe keeps whatever its limit is, so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, which holds one check at a time. Empty them there, and npm start sets that limit and the probe fits its checks to it.";
 
@@ -2989,7 +3013,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
         return line.includes("memory limit");
       }),
     ).toEqual([
-      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      "  ✓ Sized the memory limits to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     ]);
   });
 
@@ -3011,13 +3035,13 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
         return line.includes("memory limit");
       }),
     ).toEqual([
-      "  ✓ Docker has 32 GB now, so npm start emptied the memory limits it had sized for 8.1 GB in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. Each service takes its own default again, as on any server of 16 GB or more.",
+      "  ✓ Docker has 32 GB now, so npm start emptied the memory limits it had sized for 8.1 GB in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb and GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. Each service takes its own default again, as on any server of 16 GB or more.",
     ]);
 
     // A limit someone changed stays: on the way up, and back down.
     const edited = first.config.replace(
-      /^APP_NODE_MAX_HEAP_MB=1920$/m,
-      "APP_NODE_MAX_HEAP_MB=3000",
+      /^VALKEY_MAX_MEMORY=448mb$/m,
+      "VALKEY_MAX_MEMORY=600mb",
     );
     const bigger = await runWith({
       config: edited,
@@ -3029,15 +3053,15 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
     });
 
     expect(edited).not.toBe(first.config);
-    expect(readSettings(bigger.config).get("APP_NODE_MAX_HEAP_MB")).toBe(
-      "3000",
-    );
-    expect(limitsIn(smaller.config)).toEqual(
-      ["APP_NODE_MAX_HEAP_MB=3000"].concat(EIGHT_GB_LIMITS.slice(1)),
-    );
+    expect(readSettings(bigger.config).get("VALKEY_MAX_MEMORY")).toBe("600mb");
+    expect(limitsIn(smaller.config)).toEqual([
+      EIGHT_GB_LIMITS[0],
+      "VALKEY_MAX_MEMORY=600mb",
+      EIGHT_GB_LIMITS[2],
+    ]);
   });
 
-  test("with the scale overlay in config.env, a 16 GB server is sized too, its workers', critical workers' and telemetry writers' heaps with the rest (#12918, #12914)", async () => {
+  test("with the scale overlay in config.env, a 16 GB server is sized too, with a share kept for its workers, critical workers and telemetry writers (#12918, #12914, #14756)", async () => {
     const config = `${TEMPLATE}COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,critical-worker,telemetry-writer\n`;
     const result = await runWith({
       config: config,
@@ -3046,17 +3070,29 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
     const settings = readSettings(result.config);
 
     expect(result.code).toBe(0);
-    expect(settings.get("WORKER_NODE_MAX_HEAP_MB")).toBe("512");
-    expect(settings.get("CRITICAL_WORKER_NODE_MAX_HEAP_MB")).toBe("512");
-    expect(settings.get("TELEMETRY_WRITER_NODE_MAX_HEAP_MB")).toBe("384");
-    expect(settings.get("APP_NODE_MAX_HEAP_MB")).toBe("1856");
+    expect(settings.get("CLICKHOUSE_MAX_SERVER_MEMORY_USAGE")).toBe(
+      "2013265920",
+    );
+    expect(settings.get("GLOBAL_PROBE_1_MEMORY_LIMIT")).toBe("2048m");
+    // No Node.js heap is written for them.
+    for (const setting of [
+      "APP_NODE_MAX_HEAP_MB",
+      "WORKER_NODE_MAX_HEAP_MB",
+      "CRITICAL_WORKER_NODE_MAX_HEAP_MB",
+      "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+    ]) {
+      expect({ setting, value: settings.get(setting) }).toEqual({
+        setting,
+        value: undefined,
+      });
+    }
     expect(settings.get("ONEUPTIME_MEMORY_SIZED_FOR")).toBe("16000000000");
     expect(
       result.lines.filter((line) => {
         return line.includes("memory limit");
       }),
     ).toEqual([
-      "  ✓ Sized each service's memory limit to the 16 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1856, WORKER_NODE_MAX_HEAP_MB=512, CRITICAL_WORKER_NODE_MAX_HEAP_MB=512, TELEMETRY_WRITER_NODE_MAX_HEAP_MB=384, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2013265920, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With Valkey's memory and PostgreSQL's shared buffers, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      "  ✓ Sized the memory limits to the 16 GB Docker has, in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2013265920 and GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With Valkey's memory, PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to 14 GB, 85% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     ]);
   });
 
@@ -3083,7 +3119,7 @@ describe("each service's memory limit, on a server with less than 16 GB", () => 
       "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start again.",
     );
     expect(result.lines).toContain(
-      "  ✓ Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
+      "  ✓ Sized the memory limits to the 3.8 GB Docker has, in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb and GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
     );
   });
 
@@ -3221,7 +3257,7 @@ describe("the low-RAM profile, offered below 8 GB (#12848)", () => {
     expect(result.code).toBe(0);
     expect(settings.get("ONEUPTIME_COMPOSE_OVERLAY")).toBe("none");
     expect(settings.get("SERVER_PRODUCTS")).toBe("everything");
-    expect(settings.get("APP_NODE_MAX_HEAP_MB")).toBe("1536");
+    expect(settings.get("VALKEY_MAX_MEMORY")).toBe("256mb");
     expect(result.lines).toContain(
       "  ✓ Kept the full stack: ONEUPTIME_COMPOSE_OVERLAY=none in config.env, so npm start does not ask again. To run the low-RAM profile later, set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages there.",
     );
@@ -3508,7 +3544,7 @@ describe("a start, from the first line to the last", () => {
       "  ✓ Docker 29.8.1 with Docker Compose 5.5.1.",
       "  ✓ 16 GB of memory.",
       "  ✓ 120 GB free for Docker's images and data.",
-      "  ✓ Ports 80, 443, 3874 and 5400 are free.",
+      "  ✓ Ports 80, 443, 3874, 4100 and 5400 are free.",
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
     expect(result.config).toBe(TEMPLATE);
@@ -4058,13 +4094,15 @@ describe("npm start", () => {
       }).toEqual({ key, placeholder: false });
     }
     // Compose starts; npm start records the release the app runs (RunningVersion.js).
-    expect(result.calls.slice(-4)).toEqual([
+    expect(result.calls.slice(-5)).toEqual([
       "compose up --remove-orphans -d",
       "compose ps --all --quiet app",
       expect.stringMatching(
         /^ps --all --quiet --filter label=com\.docker\.compose\.project\.working_dir=/,
       ),
       "status-check",
+      // Which services config.env turns off (StopTurnedOffServices.js --after-start).
+      "compose config --format json",
     ]);
   });
 
@@ -4556,64 +4594,68 @@ describe("the scale overlay's tiers", () => {
       return loaded.exports;
     }
 
+    const rustQueuesSource = fs.readFileSync(
+      path.join(REPO_ROOT, "rust", "crates", "ou-workers", "src", "queues.rs"),
+      "utf8",
+    );
+
     // The values of the server's QueueName enum, in its order.
     function serverQueueNames() {
-      const source = fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "packages",
-          "Common",
-          "Server",
-          "Infrastructure",
-          "Queue.ts",
-        ),
-        "utf8",
+      const start = rustQueuesSource.indexOf("pub enum QueueName {");
+      const body = rustQueuesSource.slice(
+        start,
+        rustQueuesSource.indexOf("\n}", start),
       );
-      const start = source.indexOf("export enum QueueName {");
-      const body = source.slice(start, source.indexOf("\n}", start));
 
-      return Array.from(body.matchAll(/^\s+\w+ = "(\w+)",$/gm)).map((match) => {
+      return Array.from(body.matchAll(/^\s+([A-Z]\w+),$/gm)).map((match) => {
         return match[1];
       });
     }
 
-    const WorkerQueuesModule = loadCommonModule("Types/Queue/WorkerQueues.ts");
+    // The critical queues from Rust's QueueName::is_critical.
+    function serverCriticalQueueNames() {
+      const match = rustQueuesSource.match(
+        /pub const fn is_critical\(self\) -> bool \{[\s\S]*?matches!\(\s*self,([\s\S]*?)\)/,
+      );
+
+      return Array.from(
+        (match ? match[1] : "").matchAll(/Self::([A-Z]\w+)/g),
+      ).map((entry) => {
+        return entry[1];
+      });
+    }
 
     test("knows the server's queues, and the critical workers' among them", () => {
       expect(QUEUE_NAMES).toEqual(serverQueueNames());
-      expect(CRITICAL_QUEUE_NAMES).toEqual(
-        WorkerQueuesModule.CRITICAL_WORKER_QUEUES,
-      );
+      expect(CRITICAL_QUEUE_NAMES).toEqual(serverCriticalQueueNames());
     });
 
     test.each([
-      "",
-      "-critical",
-      "critical",
-      "all",
-      "-all",
-      "Telemetry",
-      "telemetry,workercritical",
-      "Telemtry",
-      "-Telemetry",
-      "all,-WorkerCritical",
-      " - critical , Telemetry",
-      "-critical,MonitorIngest",
-      "WorkerCritical,MonitorIngest,TelemetryMonitorEvaluation,RecordCreatedFollowUp",
+      ["", []],
+      ["-critical", CRITICAL_QUEUE_NAMES],
+      ["critical", []],
+      ["all", []],
+      ["-all", CRITICAL_QUEUE_NAMES],
+      ["Telemetry", CRITICAL_QUEUE_NAMES],
+      [
+        "telemetry,workercritical",
+        CRITICAL_QUEUE_NAMES.filter((queue) => {
+          return queue !== "WorkerCritical";
+        }),
+      ],
+      ["Telemtry", []],
+      ["-Telemetry", []],
+      ["all,-WorkerCritical", ["WorkerCritical"]],
+      [" - critical , Telemetry", CRITICAL_QUEUE_NAMES],
+      ["-critical,MonitorIngest", CRITICAL_QUEUE_NAMES],
+      [
+        "WorkerCritical,MonitorIngest,TelemetryMonitorEvaluation,RecordCreatedFollowUp",
+        [],
+      ],
     ])(
       "reads WORKER_QUEUES=%j as the app and the worker containers do",
-      (value) => {
-        const setting = WorkerQueuesModule.readWorkerQueues({
-          value: value,
-          role: undefined,
-          allQueues: serverQueueNames(),
-        });
-
-        expect(criticalQueuesLeftOut(value)).toEqual(
-          CRITICAL_QUEUE_NAMES.filter((queue) => {
-            return setting.leftOut.indexOf(queue) !== -1;
-          }),
-        );
+      (value, expectedLeftOut) => {
+        expect(criticalQueuesLeftOut(value)).toEqual(expectedLeftOut);
       },
     );
 

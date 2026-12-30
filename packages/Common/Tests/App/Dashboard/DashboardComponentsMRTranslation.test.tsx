@@ -202,7 +202,7 @@ const GERMAN: Record<string, string> = {
   "a team": "ein Team",
   "an on-call schedule": "einen Bereitschaftsplan",
   // NetworkDevice/DeviceStatusUtil.ts
-  "No poll has been attempted in the last {{minutes}} minutes, so this verdict may be out of date — check that this device's probe is online and keeping up with its fleet.":
+  "No poll in the last {{minutes}} minutes has said whether this device is up, so this verdict may be out of date. Check that its probe is online, can send pings and keeps up with its fleet.":
     "In den letzten {{minutes}} Minuten wurde keine Abfrage versucht; der Status kann veraltet sein.",
   // MessageQueue/MessageQueueOverviewPresentation.ts
   "Not seen recently": "Länger nicht gesehen",

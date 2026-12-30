@@ -25,7 +25,7 @@ import {
   TOPOLOGY_API_FORMAT_VERSION,
   TopologyApiPath,
 } from "Common/Types/Topology/TopologyApi";
-import TopologyRequest from "Common/Server/Utils/Topology/TopologyRequest";
+import TopologyRequest from "../Helpers/TopologyRequest";
 import {
   compareCollateC,
   isReferenceActive,
@@ -33,7 +33,7 @@ import {
   referenceEpochMs,
   referenceInfrastructure,
   referenceServiceMap,
-} from "Common/Tests/Server/Utils/Topology/TopologyReference";
+} from "../Helpers/TopologyReference";
 
 function envelope(rangeStart) {
   return {

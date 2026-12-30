@@ -42,7 +42,7 @@ Im Schritt **Delivery** ist **Page everyone through this channel** eingeschaltet
 
 Personen sehen den Kanal unter **Benutzereinstellungen**, dann **Benachrichtigungsmethoden**, dann **Benutzerdefinierte Kanäle**, mit einer Schaltfläche **Test senden**, und wählen ihn in ihren Bereitschaftsregeln als `Custom Channel: CorpoApp`. Sie richten nichts ein: Ihr Dienst erfährt, für wen jeder Alarm ist.
 
-Um das Senden zu stoppen, ohne die Regeln von jemandem zu ändern, wählen Sie im ⋯-Menü des Kanals **Deaktivieren**, oder bearbeiten Sie den Kanal und schalten **An** aus; **Aktivieren** im selben Menü schaltet ihn wieder ein. Alarme, die an ihn gegangen wären, werden im Bereitschaftsprotokoll als nicht gesendet erfasst. Wenn Sie einen Kanal löschen, wird jede Bereitschaftsregel gelöscht, die ihn verwendet.
+Um das Senden zu stoppen, ohne die Regeln von jemandem zu ändern, wählen Sie im ⋯-Menü des Kanals **Deaktivieren**, oder bearbeiten Sie den Kanal und schalten **An** aus; **Aktivieren** im selben Menü schaltet ihn wieder ein. Alarme, die an ihn gegangen wären, werden im Bereitschaftsprotokoll als nicht gesendet erfasst. Beim Aktivieren erhalten Personen, die einem Projekt beigetreten sind, während der Kanal aus war, den Kanal, wenn **Page everyone through this channel** eingeschaltet ist; die Regeln aller anderen bleiben, wie sie sind. Wenn Sie einen Kanal löschen, wird jede Bereitschaftsregel gelöscht, die ihn verwendet.
 
 ## Was Ihr Dienst empfängt
 

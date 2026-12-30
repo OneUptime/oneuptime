@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-En liste beder OneUptime om hvert felt i hver post, som nøglen må læse. `--fields` beder i stedet om dem, den nævner, og efter et punktum om et felt i en tilknyttet post, som i `currentIncidentState.name`. En tabel viser seks felter; JSON viser dem alle (se [Outputformater](/docs/cli/output-formats)). `--all` læser hver side, 100 poster ad gangen, op til 100.000; `count` fortæller, hvor mange der er.
+En liste beder OneUptime om hvert felt i hver post, som nøglen må læse. `--fields` beder i stedet om dem, den nævner, og efter et punktum om et felt i en tilknyttet post, som i `currentIncidentState.name`. En tabel viser seks felter; JSON viser dem alle (se [Outputformater](/docs/cli/output-formats)). `--all` læser hver side, 100 poster ad gangen, op til 100.000; `count` fortæller, hvor mange der er. Hemmelige felter, såsom en telemetri-indtagelsesnøgles hemmelighed eller en sondes nøgle, udelades, medmindre `--fields` nævner dem.
 
 Etiketter vises efter navn i stedet for de nyeste først: etiketter, hvis navn begynder med et tal, kommer først, i rækkefølge efter tallet (`2. Team` før `10. Owner`), derefter de øvrige alfabetisk. Poster, du ordner ved at trække dem, som hændelsestilstande, vises i den rækkefølge. Vil du have dem i en anden rækkefølge, så angiv `--sort`.
 
@@ -113,6 +113,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 ```
 
 En tabel viser én række for hvert felt i posten, med hver værdi skåret af ved 60 tegn; `-o json` viser værdierne hele. Et ID, der ikke nævner nogen post, din nøgle må læse, får svaret `Not found`, og kommandoen afslutter med koden `3`.
+
+Hemmelige felter udelades, som i en liste. For at læse et skal du nævne det: `oneuptime llm-provider get <id> --fields name,apiKey`.
 
 ## Opret en post
 

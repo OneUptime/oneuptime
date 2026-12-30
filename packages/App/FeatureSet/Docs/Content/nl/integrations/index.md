@@ -53,17 +53,17 @@ Begin bovenaan de tabel: hoe hoger een manier staat, hoe minder er te onderhoude
 | [Huntress](/docs/integrations/huntress) | Inkomend | Roept de dienst op voor incidentrapporten van Huntress en lost het incident op wanneer het rapport sluit. |
 | [Google SecOps](/docs/integrations/google-secops) | Beide | Brengt detecties en indicatoren van Google SecOps naar Beveiligingsgebeurtenissen, en stuurt er wat OneUptime vindt naartoe. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Beide | Brengt incidenten van Microsoft Sentinel naar Beveiligingsgebeurtenissen, en stuurt er wat OneUptime vindt naartoe. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Inkomend | Brengt alerts van Microsoft Defender XDR naar Beveiligingsgebeurtenissen. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Inkomend | Brengt alerts van CrowdStrike Falcon naar Beveiligingsgebeurtenissen. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Beide | Brengt alerts van Microsoft Defender XDR naar Beveiligingsgebeurtenissen, en blokkeert in Defender de domeinen, adressen en bestanden op je blokkeerlijst. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Beide | Brengt alerts van CrowdStrike Falcon naar Beveiligingsgebeurtenissen, en blokkeert in CrowdStrike de bestanden op je blokkeerlijst. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Beide | Brengt notable events van Splunk naar Beveiligingsgebeurtenissen, en stuurt er wat OneUptime vindt naartoe. |
 | [Elastic Security](/docs/integrations/elastic-security) | Beide | Brengt detectie-alerts van Elastic Security naar Beveiligingsgebeurtenissen, en stuurt er wat OneUptime vindt naartoe. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Inkomend | Brengt bevindingen van AWS Security Hub naar Beveiligingsgebeurtenissen. |
-| [Okta System Log](/docs/integrations/okta) | Inkomend | Brengt aanmeldingen, accountwijzigingen en dreigingsdetecties van Okta naar Beveiligingsgebeurtenissen. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Inkomend | Brengt aanmeldingen en directorywijzigingen van Microsoft Entra ID, en het Microsoft 365-auditlogboek, naar Beveiligingsgebeurtenissen. |
-| [Google Workspace](/docs/integrations/google-workspace) | Inkomend | Brengt aanmeldingen, beheerderswijzigingen en detecties van Google Workspace naar Beveiligingsgebeurtenissen. |
-| [Cloudflare](/docs/integrations/cloudflare) | Inkomend | Brengt wat de firewall van Cloudflare heeft geblokkeerd, uitgedaagd en vastgelegd naar Beveiligingsgebeurtenissen, naast wat je app bereikte. |
-| [CrowdSec](/docs/integrations/crowdsec) | Inkomend | Brengt alerts van CrowdSec naar Beveiligingsgebeurtenissen, en bant in CrowdSec de adressen die je blokkeert. |
-| [NeuVector](/docs/integrations/neuvector) | Inkomend | Brengt container-runtime-waarschuwingen en CVE-scanrapporten van NeuVector naar Beveiligingsgebeurtenissen, en plaatst gecompromitteerde containers vanuit playbooks in quarantaine. |
+| [Okta System Log](/docs/integrations/okta) | Beide | Brengt aanmeldingen, accountwijzigingen en dreigingsdetecties van Okta naar Beveiligingsgebeurtenissen, en schort vanuit playbooks gebruikers in Okta op. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Beide | Brengt aanmeldingen en directorywijzigingen van Microsoft Entra ID, en het Microsoft 365-auditlogboek, naar Beveiligingsgebeurtenissen, en schort vanuit playbooks gebruikers in Microsoft Entra ID op. |
+| [Google Workspace](/docs/integrations/google-workspace) | Beide | Brengt aanmeldingen, beheerderswijzigingen en detecties van Google Workspace naar Beveiligingsgebeurtenissen, en schort vanuit playbooks gebruikers in Google Workspace op. |
+| [Cloudflare](/docs/integrations/cloudflare) | Beide | Brengt wat de firewall van Cloudflare heeft geblokkeerd, uitgedaagd en vastgelegd naar Beveiligingsgebeurtenissen, naast wat je app bereikte, en blokkeert in Cloudflare de adressen op je blokkeerlijst. |
+| [CrowdSec](/docs/integrations/crowdsec) | Beide | Brengt alerts van CrowdSec naar Beveiligingsgebeurtenissen, en bant in CrowdSec de adressen die je blokkeert. |
+| [NeuVector](/docs/integrations/neuvector) | Beide | Brengt container-runtime-waarschuwingen en CVE-scanrapporten van NeuVector naar Beveiligingsgebeurtenissen, en plaatst gecompromitteerde containers vanuit playbooks in quarantaine. |
 
 ### Ticketing en IT-servicemanagement
 

@@ -140,6 +140,7 @@ export type ScanWarningKey =
   | "searchTimeLimitAfterIndices"
   | "searchBytesAfterIndices"
   | "searchFailuresInARow"
+  | "searchDocumentsOutOfMemory"
   | "searchExposureNotChecked"
   | "bigQueryTablesNotListedAtLimit"
   | "bigQueryCouldNotListTables"
@@ -149,9 +150,11 @@ export type ScanWarningKey =
   | "objectsTimeLimitWhileListing"
   | "objectsCouldNotList"
   | "objectsListedFirst"
+  | "objectsLeftToTheNextScans"
   | "objectsPatternsNotSampled"
   | "objectsTimeLimitAfterObjects"
   | "objectsBytesAfterObjects"
+  | "objectsContainersLeft"
   | "objectsCouldNotRead"
   | "objectsCouldNotClassify"
   | "patternFormatNotSupported"
@@ -179,7 +182,8 @@ export type ScanWarningKey =
   | "telemetryCouldNotClassify"
   | "telemetryApplicationGone"
   | "telemetryServiceGone"
-  | "telemetryTooManyAttributes";
+  | "telemetryTooManyAttributes"
+  | "findingsNotSaved";
 
 /*
  * Every warning a content or telemetry scan writes, and the model's. The
@@ -318,6 +322,12 @@ export const SCAN_WARNINGS: Readonly<
     ),
     values: { count: COUNT },
   },
+  searchDocumentsOutOfMemory: {
+    english: translationKey(
+      "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.",
+    ),
+    values: { read: COUNT, index: NAME, size: COUNT },
+  },
   searchExposureNotChecked: {
     english: translationKey(
       "Whether it answers without credentials was not checked: {{error}}",
@@ -374,9 +384,16 @@ export const SCAN_WARNINGS: Readonly<
     ),
     values: { store: NAME, error: TEXT },
   },
+  // From when each scan began with the first name.
   objectsListedFirst: {
     english: translationKey(
       "Listed the first {{count}} objects of {{store}}; the patterns of the objects after them were not sampled.",
+    ),
+    values: { count: COUNT, store: NAME },
+  },
+  objectsLeftToTheNextScans: {
+    english: translationKey(
+      "Listed {{count}} objects of {{store}}; those after them are left to the next scans.",
     ),
     values: { count: COUNT, store: NAME },
   },
@@ -397,6 +414,12 @@ export const SCAN_WARNINGS: Readonly<
       "The scan read its {{bytes}} bytes after {{read}} of {{total}} objects.",
     ),
     values: { bytes: COUNT, read: COUNT, total: COUNT },
+  },
+  objectsContainersLeft: {
+    english: translationKey(
+      "Containers left to the next scan, which starts with them: {{count}} of {{total}}.",
+    ),
+    values: { count: COUNT, total: COUNT },
   },
   objectsCouldNotRead: {
     english: translationKey("Could not read {{key}}: {{error}}"),
@@ -563,6 +586,13 @@ export const SCAN_WARNINGS: Readonly<
       "More than {{max}} different attributes: the ones after them were not read.",
     ),
     values: { max: COUNT },
+  },
+  // Any of these scans, once it wrote down what it found.
+  findingsNotSaved: {
+    english: translationKey(
+      "Could not save {{count}} of this scan's findings; the next scan looks for them again.",
+    ),
+    values: { count: COUNT },
   },
 };
 

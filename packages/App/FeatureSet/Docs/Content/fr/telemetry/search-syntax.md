@@ -53,6 +53,8 @@ flowchart TB
 
 Un `key:value` nu dont la clé n'est pas un champ connu est traité comme un attribut : `k8s.pod:api-0` et `@k8s.pod:api-0` veulent donc dire la même chose. Le préfixe `@` signifie toujours « chercher dans les attributs », avec une exception : dans l'explorateur des exceptions, `@type:`, `@service:`, `@env:` et `@class:` filtrent toujours ces champs.
 
+Un attribut que la ligne n'a pas elle-même est lu dans sa ressource, là où OpenTelemetry met `service.name` et `host.name`. `@service.name:checkout` et `@resource.service.name:checkout` trouvent donc tous deux ce que le service `checkout` a envoyé.
+
 Un texte qui contient simplement un deux-points reste du texte : `https://example.com` et `12:30` sont cherchés comme des mots, pas lus comme des filtres.
 
 ## Faire correspondre des valeurs
@@ -197,6 +199,7 @@ Les puces font partie de la vue enregistrée et de l'URL de la page : un filtre 
 - Les comparaisons numériques fonctionnent sur des valeurs d'attribut stockées en texte ; une valeur qui n'est pas un nombre ne satisfait jamais une comparaison.
 - Sur les journaux et les traces, une valeur exacte, comme `@http.route:/orders`, `@k:(a OR b)` ou une valeur cliquée dans la barre latérale des facettes, est cherchée dans un index : la recherche d'une valeur que peu de lignes portent reste donc rapide sur de longues périodes. Les jokers, « contient », les exclusions et les comparaisons lisent chaque ligne de journal ou span de la période : quand l'une de ces recherches est lente, ajoutez une valeur exacte ou choisissez une période plus courte.
 - Une recherche qui dure plus de 45 secondes est arrêtée. L'explorateur l'indique là où les résultats s'afficheraient, garde votre recherche et vos filtres tels quels et propose **Réessayer** ; le graphique et le décompte des filtres l'indiquent à leur propre place quand ils manquent de temps. Pour qu'elle aboutisse, choisissez une période plus courte ou ajoutez une valeur exacte.
+- Quand plus de 10 000 spans correspondent, la barre latérale des facettes compte les genres, les noms et les attributs dans les 10 000 plus récents et l'indique à cet endroit. Les services et autres ressources, les statuts, les types de span et les exceptions sont comptés dans tous les spans de la période.
 - Dès que vous tapez `@key:` et marquez une pause, le champ de recherche propose des valeurs de cet attribut, prises dans la période affichée. Ces suggestions viennent d'un échantillon de cette période, si bien qu'une valeur rarement utilisée peut ne pas y figurer : saisissez-la et appuyez sur Entrée.
 
 ## Étapes suivantes

@@ -38,10 +38,7 @@ const output = path.join(
 const port = Number(process.env.PUBLIC_DASHBOARD_THEME_FIXTURE_PORT || 4351);
 
 const template = path.join(publicDashboard, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 const logos = {
   logo: path.join(__dirname, "logo.svg"),
   "dark-theme-logo": path.join(__dirname, "logo-dark.svg"),

@@ -223,18 +223,20 @@ Fügen Sie pro Feld, das Sie prüfen möchten, einen Filter hinzu; jeder kann ei
 
 | Name | Was es ist |
 | --- | --- |
-| `axios` | Ein Promise-basierter HTTP-Client: Rufen Sie `axios(...)` auf, oder `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` und `create`. Anfrage- und Antwortgröße sind begrenzt (je 10 MB), Weiterleitungen werden nicht verfolgt, und der Proxy einer Sonde wird nicht verwendet. |
-| `crypto` | `createHash` und `createHmac` (`update()` einmal aufrufen, dann `digest()`), `randomBytes`, `randomInt` und `randomUUID`. Es ist nicht das `crypto`-Modul von Node.js: Es gibt keine Chiffren und keine Signaturen. |
+| `axios` | Ein Promise-basierter HTTP-Client: Rufen Sie `axios(...)` auf, oder `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` und `create`. Alle Anfragen eines Laufs zusammen sind auf 10 MB begrenzt, ebenso alle Antworten, Weiterleitungen werden nicht verfolgt, und der Proxy einer Sonde wird nicht verwendet. |
+| `crypto` | `createHash` und `createHmac` (`update()` mit jedem Teil aufrufen, dann `digest()`), `randomBytes`, `randomInt` und `randomUUID`. Es ist nicht das `crypto`-Modul von Node.js: Es gibt keine Chiffren und keine Signaturen. |
 | `http`, `https` | Nur ihre Klasse `Agent`, um sie an `axios` zu übergeben — zum Beispiel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Es gibt kein `request` und kein `get`. |
 | `console.log` | Protokolliert Daten zur Fehlersuche. Es gibt nur `console.log`; `console.error` und die anderen gibt es nicht. |
 | `oneuptime.captureMetric` | Erfasst eine benutzerdefinierte Metrik. Siehe [Benutzerdefinierte Metriken](#benutzerdefinierte-metriken). |
 | `oneuptime.getTotpCode` | Erzeugt den aktuellen Code eines Einmalcode-Geheimnisses: `await oneuptime.getTotpCode("NAME")`. Siehe [Monitor-Geheimnisse verwenden](#monitor-geheimnisse-verwenden). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Im Skript warten. Eine Verzögerung läuft nie über das Zeitlimit des Skripts hinaus. |
 
+Die Sprache selbst ist vollständig: alles, was aktuelles JavaScript hat, und `Intl` mit allen Sprachen und Zeitzonen. Absichtlich nicht enthalten sind `Temporal`, `WebAssembly`, `Atomics` und Module (`import`). `Intl.Segmenter` zerlegt chinesische, japanische, thailändische, laotische, Khmer- und birmanische Texte mit einem eigenen Wörterbuch in Wörter, ein seltenes Wort kann also an einer anderen Stelle getrennt werden als in einem Browser.
+
 ## Zu beachten
 
 - **Zeitlimit.** Ein Skript, das länger als 60 Sekunden läuft, wird gestoppt, und die Prüfung schlägt mit "Script execution timed out" fehl. Auf einer selbst gehosteten Sonde ändert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` die Grenze.
-- **Speicher.** Jeder Lauf erhält eine eigene Sandbox mit einem Speicherlimit von 128 MB.
+- **Speicher.** Jeder Lauf erhält eine eigene Sandbox mit einem Speicherlimit von 128 MB. Ein Lauf, der mehr als 2 MB braucht, nimmt den Rest aus dem, was die Sonde für alle Skripte hat, 512 MB. Wenn andere Läufe diesen Speicher belegen, wartet er, bis sie fertig sind, und das Warten zählt nicht zu seinem Zeitlimit.
 - **Weiterleitungen.** `axios` folgt ihnen nicht, eine URL mit Weiterleitung lässt die Anfrage also fehlschlagen. Verwenden Sie die endgültige URL.
 
 ## Fehlerbehebung

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import {
+  DEVICE_SNMP_PORT_DESCRIPTION,
   getNetworkDeviceSnmpFormFields,
   getSnmpConfigFormFields,
   MAXIMUM_SNMP_PORT,
@@ -974,6 +975,21 @@ describe("getNetworkDeviceSnmpFormFields — the device's v3 context", () => {
       expect(device[index]!.fieldType).toBe(shared[index]!.fieldType);
       expect(device[index]!.required).toEqual(shared[index]!.required);
     }
+  });
+
+  // The port is the device's as its context is (#20657), but a scan has one too.
+  test("the device's port says when its credential profile's is used", () => {
+    const port: Field<NetworkDevice> | undefined = deviceFields({
+      stepId: "snmp",
+    }).find((field: Field<NetworkDevice>) => {
+      return getFieldKey(field) === FIELD_KEY_PORT;
+    });
+
+    expect(port?.description).toBe(DEVICE_SNMP_PORT_DESCRIPTION);
+    expect(DEVICE_SNMP_PORT_DESCRIPTION).toContain("credential profile");
+    expect(getField(FIELD_KEY_PORT).description).toBe(
+      "UDP port the agent listens on. Defaults to 161.",
+    );
   });
 
   test("the scan's and the credential profiles' shared fields never ask it", () => {

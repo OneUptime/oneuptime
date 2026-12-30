@@ -1,0 +1,24 @@
+[package]
+name = "ou-blob"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+object_store.workspace = true
+ou-config.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

@@ -54,7 +54,7 @@ const { APP_SERVICE, appAnswerOf } = require("./DoctorInContainers");
  *
  * NO SECRET, AND NOTHING SENT
  *
- * What is secret is packages/Common/Server/Utils/SecretPatterns.json's,
+ * What is secret is packages/Common/Utils/SecretPatterns.json's,
  * which the app's support bundle and diagnose.sh read too: a setting whose
  * name matches holds a secret, and the patterns of secretsInText find one in
  * text. Every file goes through the same scrub: each secret setting's value
@@ -78,7 +78,6 @@ const SECRET_PATTERNS_FILE = path.join(
   "..",
   "packages",
   "Common",
-  "Server",
   "Utils",
   "SecretPatterns.json",
 );
@@ -310,7 +309,7 @@ const settingsHiddenIn = (text, isSecretName) => {
  * what secretsInText's patterns find, in their order, and without the
  * value of each setting its name says is secret: as diagnose.sh's
  * scrub_text, which gives the same text for each line of
- * Common/Tests/Server/Utils/SecretPatternsCorpus.json.
+ * Tests/Ops/Fixtures/SecretPatternsCorpus.json.
  */
 const scrubberOf = (patterns, hiddenValues) => {
   const isSecretName = secretNameTestOf(patterns);
@@ -859,12 +858,47 @@ const askForTheBundle = async (given) => {
   };
 };
 
+const isMissingCommand = (result) => {
+  if (!result || result.status === 0) {
+    return false;
+  }
+
+  const stderr = String(result.stderr || "");
+
+  return (
+    result.status === 126 ||
+    result.status === 127 ||
+    /executable file not found|not found|no such file/i.test(stderr)
+  );
+};
+
 /*
  * The app's support bundle, asked inside its container: as
- * DoctorInContainers.js's appAnswerOf reads the line the script prints. The
- * command line holds the script, never the key.
+ * DoctorInContainers.js's appAnswerOf reads the line it prints. The
+ * distroless Rust app image runs `oneuptime in-container support-bundle`
+ * directly (no Node.js or shell); falls back to `node -e` only on older Node
+ * images that lack the `oneuptime` binary. The command line never holds the key.
  */
 const askTheAppInItsContainer = (run) => {
+  const rustResult = run(
+    "docker",
+    [
+      "compose",
+      "exec",
+      "-T",
+      APP_SERVICE,
+      "oneuptime",
+      "in-container",
+      "support-bundle",
+    ],
+    { timeout: APP_BUNDLE_COMMAND_TIMEOUT_MS },
+  );
+  const answer = appAnswerOf(rustResult);
+
+  if (answer || !isMissingCommand(rustResult)) {
+    return answer;
+  }
+
   return appAnswerOf(
     run(
       "docker",

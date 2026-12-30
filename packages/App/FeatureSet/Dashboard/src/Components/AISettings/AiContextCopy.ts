@@ -76,7 +76,7 @@ export const AI_RULE_AI_CONTEXT_FIELD_COPY: {
 } = {
   title: translationKey("AI context"),
   description: translationKey(
-    "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.",
+    "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.",
   ),
   placeholder: translationKey(
     "For example: checkout's logs are in Loki under app=checkout, and payments-db is its database.",
@@ -336,6 +336,24 @@ export function describeAiContextLeftOut(
     leftOutCount,
     { max: translator.formatNumber(AI_CONTEXT_RUN_MAX_CHARACTERS) },
   );
+}
+
+/*
+ * All a line of plain text says of what a run read, in a list whose lines
+ * are one text each: "Read the AI context of the project and 2 AI rules ·
+ * about 590 tokens", and the warning when a rule's did not fit.
+ */
+export function describeAiContextRead(
+  activity: AiContextActivity,
+  translator: Translator,
+): string {
+  const said: Array<string | null> = [
+    describeAiContextActivity(activity, translator),
+    describeAiContextActivityDetail(activity, translator),
+    describeAiContextLeftOut(activity, translator),
+  ];
+
+  return said.filter(Boolean).join(" · ");
 }
 
 /*

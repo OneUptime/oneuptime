@@ -29,7 +29,7 @@ flowchart TB
 
 ## 啟用它們
 
-在 OneUptime 擁有 OpenTelemetry 匯出器之前，什麼都不會記錄：沒有匯出器時，這些指標不會產生任何成本，也不會儲存在任何地方。將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime 需要同時設定端點和標頭：沒有標頭時它什麼都不傳�
 
 ### 向 OneUptime 專案傳送差量
 
-OneUptime 依 OpenTelemetry 的預設方式傳送計數器和直方圖：每個資料點保存的是該伺服器程序啟動以來的累計總數。指標瀏覽器會把圖表每個步長內的資料點相加，因此只有從差量，也就是保存自上一個資料點以來所發生情況的資料點中，它才能準確讀出一個時間範圍的計數和百分位數。當指標送往 OneUptime 專案時，請傳送差量：
+OneUptime 依 OpenTelemetry 的預設方式傳送計數器和直方圖：每個資料點保存的是該伺服器程序啟動以來的累計總數。指標瀏覽器會把計數器在圖表每個步長內的資料點相加，因此只有從差量，也就是保存自上一個資料點以來所發生情況的資料點中，它才能數出一個時間範圍內發生了多少次。當指標送往 OneUptime 專案時，請傳送差量：
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | 直到 SIP 語音閘道回報狀態 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不計時：回條只說明 Apple 或 Google 是否收下了推播，不說明何時 |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | 直到 Meta 回報狀態 |
-| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | 直到郵件服務回報狀態 |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered`、`failed` | 直到郵件服務回報狀態 |
 
-響鈴無人接、忙線或被拒接的電話為 `not_answered`。傳給已不存在之 App 的推播為 `undelivered`，已讀的 WhatsApp 訊息算作已傳遞，永久退信的電子郵件為 `undelivered`。被標記為垃圾郵件的電子郵件只計入投訴率：它已送達。只有透過專案自己的簡訊和電話提供者傳送的簡訊和電話，`notification.provider.config` 才為 `project`。
+響鈴無人接、忙線或被拒接的電話為 `not_answered`。傳給已不存在之 App 的推播為 `undelivered`，已讀的 WhatsApp 訊息算作已傳遞，永久退信的電子郵件為 `undelivered`。郵件服務沒有傳送的電子郵件，或已停止嘗試傳遞的電子郵件，為 `failed`。被標記為垃圾郵件的電子郵件只計入投訴率：它已送達。只有透過專案自己的簡訊和電話提供者傳送的簡訊和電話，`notification.provider.config` 才為 `project`。
 
 只有在提供者能夠回報的地方才會收到狀態：
 
@@ -272,7 +272,7 @@ Twilio 為安裝自己的帳戶接受的待命簡訊中，最多 5% 未能傳遞
 檢查 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` 和 `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` 是否都已設定，在 Docker Compose 中還要檢查 `DISABLE_TELEMETRY_FOR_APP` 是否為 `false`，然後重新啟動 OneUptime。OneUptime 啟動時，如果有無法讀取的標頭，或者它什麼都不傳送，會在日誌中記錄一則警告。指標只有在記錄了內容之後才會出現，因此請先傳送一則通知。
 :::
 
-:::details 計數只增不減，或百分位數幾乎不動
+:::details 計數只增不減
 指標以累計總數的形式送達。請傳送差量：請參閱[向 OneUptime 專案傳送差量](#向-oneuptime-專案傳送差量)。
 :::
 

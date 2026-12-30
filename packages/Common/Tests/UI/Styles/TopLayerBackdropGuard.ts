@@ -670,7 +670,7 @@ function childDirectoriesOf(parent: string): Array<string> {
 
 /*
  * Where the frontends' styles come from: every feature set whole (its src,
- * views, public pages and static assets), Common/UI, Common's server views,
+ * views, public pages and static assets), Common/UI, Common/Views,
  * the website, and the Enterprise screens when ee/ is in the checkout.
  */
 export function listStyleRoots(repositoryRoot: string): Array<string> {
@@ -679,14 +679,7 @@ export function listStyleRoots(repositoryRoot: string): Array<string> {
   );
 
   roots.push(path.join(repositoryRoot, "packages", "Common", "UI"));
-
-  for (const serverViews of childDirectoriesOf(
-    path.join(repositoryRoot, "packages", "Common", "Server"),
-  )) {
-    if (path.basename(serverViews).toLowerCase() === "views") {
-      roots.push(serverViews);
-    }
-  }
+  roots.push(path.join(repositoryRoot, "packages", "Common", "Views"));
 
   roots.push(path.join(repositoryRoot, "packages", "Home"));
 

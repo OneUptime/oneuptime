@@ -13,7 +13,7 @@
 {{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
+{{- /* Under platform.preset, the preset's in place of the probe's own (_security-context.tpl). */}}
 {{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
@@ -91,7 +91,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
       {{- with $val.serviceAccountName }}
       serviceAccountName: {{ . | quote }}
       {{- end }}
@@ -150,14 +150,16 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           volumeMounts:
+            # The browser runner's browsers write here (_browser-runner.tpl
+            # mounts both volumes into its container too).
             - name: synthetic-runtime-tmp
               mountPath: /tmp
-            # Not used by the synthetic runtime's browsers: Playwright starts
-            # Chromium with --disable-dev-shm-usage, so Chromium keeps its
-            # shared memory in the per-execution run directory under /tmp
-            # (above), and Firefox uses memfd.
+            # Not used by the browsers: Playwright starts Chromium with
+            # --disable-dev-shm-usage, so Chromium keeps its shared memory
+            # under /tmp (above), and Firefox uses memfd.
             - name: dshm
               mountPath: /dev/shm
+            {{- with include "oneuptime.probe.browserRunner.keyVolumeMount" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $probeExtraVolumeMounts }}
             {{- $probeExtraVolumeMounts | nindent 12 }}
             {{- end }}
@@ -260,14 +262,9 @@ spec:
             - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
               value: {{ $val.syntheticMonitorMaxConcurrency | squote }}
             {{- end }}
-            {{- if $val.syntheticMonitorMaxProcessTreeRssBytes }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
-              value: {{ printf "%.0f" (float64 $val.syntheticMonitorMaxProcessTreeRssBytes) | squote }}
-            {{- end }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
-              value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
-            - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
-              value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+            # The browser runner beside it runs its synthetic checks, and holds
+            # each to the disk and memory limits (_browser-runner.tpl).
+            {{- with include "oneuptime.probe.browserRunner.env" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
             # Whether API, Website, External Status Page, Custom JavaScript
             # Code and Synthetic monitors on this probe may reach private
             # network addresses.
@@ -335,28 +332,8 @@ spec:
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- if $val.enableProfiling }}
-            - name: ENABLE_PROFILING
-              value: {{ $val.enableProfiling | quote }}
-            {{- end }}
-            {{- if and $val.proxy $val.proxy.httpProxyUrl }}
-            - name: HTTP_PROXY_URL
-              value: {{ $val.proxy.httpProxyUrl | squote }}
-            {{- end }}
-            {{- if and $val.proxy $val.proxy.httpsProxyUrl }}
-            - name: HTTPS_PROXY_URL
-              value: {{ $val.proxy.httpsProxyUrl | squote }}
-            {{- end }}
-            {{- if and $val.proxy $val.proxy.noProxy }}
-            - name: NO_PROXY
-              value: {{ $val.proxy.noProxy | squote }}
-            {{- end }}
-            {{- /* The chart's outbound proxy, for a probe that sets no proxy of its own (#12973). */}}
-            {{- if not (and $val.proxy (or $val.proxy.httpProxyUrl $val.proxy.httpsProxyUrl $val.proxy.noProxy)) }}
-            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
-            {{- end }}
+            {{- with include "oneuptime.probe.proxyEnv" (dict "Probe" $val "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
-            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $val.nodeMaxHeapMb "Resources" $probeEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $val.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $val.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $probeExtraEnv) | nindent 12 }}
             {{- if $probeExtraEnv }}
             {{- $probeExtraEnv | nindent 12 }}
@@ -372,6 +349,7 @@ spec:
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}
           {{- end }}
+        {{- with include "oneuptime.probe.browserRunner.container" (dict "Probe" $val "Root" $ "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $val.additionalContainers }}
         {{ toYaml $val.additionalContainers | nindent 8 }}
         {{- end }}
@@ -383,6 +361,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: {{ default "512Mi" $val.syntheticMonitorSharedMemorySizeLimit | quote }}
+        {{- with include "oneuptime.probe.browserRunner.keyVolume" (dict "Probe" $val) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $probeExtraVolumes }}
         {{- $probeExtraVolumes | nindent 8 }}
         {{- end }}

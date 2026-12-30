@@ -1541,6 +1541,8 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
                     : "The connection is not working yet"
                 }
                 title={testResult.message}
+                // What to do can hold commands, each on lines of its own.
+                textClassName="whitespace-pre-wrap break-words"
               />
               {testResult.results.map(
                 (

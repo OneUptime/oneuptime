@@ -22,7 +22,7 @@ Open **Producten → Beveiligingsgebeurtenissen**. Klik op **Overzicht** op **Aa
 
 ### Een testaanval versturen
 
-Klik op **Testaanval sturen**. Een dozijn mislukte aanmeldingen vanaf een documentatieadres gaat door de echte verwerking: ze worden opgeslagen, de brute-forceregel herkent ze en er wordt een zaak geopend. Niemand wordt opgeroepen en geen enkele SIEM ontvangt ze.
+Klik op **Testaanval sturen**. Een dozijn mislukte aanmeldingen vanaf een documentatieadres gaat door de echte verwerking: ze worden opgeslagen, de brute-forceregel herkent ze en er wordt een zaak geopend. Niemand wordt opgeroepen en geen enkele SIEM ontvangt ze. Deze gebeurtenissen horen alleen bij de test: uw andere regels, feeds met dreigingsinformatie en monitoren tellen ze niet mee, en **Uitvoeren op eerdere gebeurtenissen** laat ze weg.
 
 ### De zaak openen
 

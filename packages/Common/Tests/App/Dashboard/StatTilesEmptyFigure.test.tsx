@@ -337,6 +337,27 @@ describe("ResourceOverview's tile", () => {
 });
 
 describe("InsightStatusSummary", () => {
+  function figureOf(language: Language, count: number | null): HTMLElement {
+    const { container } = renderIn(
+      language,
+      <InsightStatusSummary
+        buckets={[
+          {
+            label: "Open",
+            value: "open",
+            dotClassName: "bg-amber-500",
+            count: count,
+          },
+        ]}
+        selectedValue="open"
+        isLoading={false}
+        onSelect={() => {}}
+      />,
+    );
+
+    return container.querySelector(".text-2xl.font-semibold") as HTMLElement;
+  }
+
   test.each(
     LANGUAGES.map((language: Language) => {
       return [language];
@@ -344,27 +365,19 @@ describe("InsightStatusSummary", () => {
   )(
     "in %s, a count that could not be read is the figure's quiet dash",
     (language: Language) => {
-      const { container } = renderIn(
-        language,
-        <InsightStatusSummary
-          buckets={[
-            {
-              label: "Open",
-              value: "open",
-              dotClassName: "bg-amber-500",
-              count: null,
-            },
-          ]}
-          selectedValue="open"
-          isLoading={false}
-          onSelect={() => {}}
-        />,
-      );
+      expectEmptyFigure(figureOf(language, null), language);
+    },
+  );
 
-      const figure: HTMLElement = container.querySelector(
-        ".text-2xl.font-semibold",
-      ) as HTMLElement;
-      expectEmptyFigure(figure, language);
+  test.each([
+    ["en", "1,234"],
+    ["de", "1.234"],
+    ["ar", "1,234"],
+    ["fa", "۱٬۲۳۴"],
+  ] as Array<[Language, string]>)(
+    "in %s, a count is written as the language writes numbers",
+    (language: Language, written: string) => {
+      expect(figureOf(language, 1234)).toHaveTextContent(written);
     },
   );
 });

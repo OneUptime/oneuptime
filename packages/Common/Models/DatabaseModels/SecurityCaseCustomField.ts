@@ -8,8 +8,6 @@ import CustomFieldType from "../../Types/CustomField/CustomFieldType";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A FIELD OF A PROJECT'S OWN ON ITS SECURITY CASES.
@@ -91,9 +88,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "Fields a project adds to its security cases, filled in on each case.",
 })
-@Entity({
-  name: "SecurityCaseCustomField",
-})
 export default class SecurityCaseCustomField extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -107,18 +101,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     title: "Project",
     description: "Relation to the project this custom field belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -126,7 +108,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -134,11 +115,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     title: "Project ID",
     description: "ID of the project this custom field belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -156,11 +132,6 @@ export default class SecurityCaseCustomField extends BaseModel {
       "The field's name, as each case shows it and as its value is kept under in the case's customFields.",
     example: "Business Unit",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -177,11 +148,6 @@ export default class SecurityCaseCustomField extends BaseModel {
       "What the field is for, shown under it when a case's fields are edited.",
     example: "The business unit whose systems the case is about.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -197,11 +163,6 @@ export default class SecurityCaseCustomField extends BaseModel {
       "What the field holds: text, a number, yes or no, a date, a choice from a list, and the rest.",
     example: "Text",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public customFieldType?: CustomFieldType = undefined;
 
   @ColumnAccessControl({
@@ -216,10 +177,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     description:
       'Options and optional colors for dropdown fields, in the order they are listed. Plain one-per-line values remain supported. Records store an option as its text: changing an option here keeps the values records already hold. To rename an option and move those values with it, send the renames with the update, in miscDataProps: {"renamedDropdownOptions": [{"from": "Old text", "to": "New text"}]}. "to" must be one of the options.',
     example: "Finance\nEngineering\nOperations",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public dropdownOptions?: string = undefined;
 
@@ -244,11 +201,6 @@ export default class SecurityCaseCustomField extends BaseModel {
       "Related resource this field copies its value from. Empty means values are entered by hand.",
     example: "Monitor",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mapFromResourceType?: CustomFieldMappingSourceResource = undefined;
 
   @ColumnAccessControl({
@@ -264,11 +216,6 @@ export default class SecurityCaseCustomField extends BaseModel {
       "Name of the custom field on the related resource this field copies its value from.",
     example: "Vendor",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mapFromCustomFieldName?: string = undefined;
 
   @ColumnAccessControl({
@@ -283,17 +230,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     title: "Created by User",
     description: "The person who added the field.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -306,11 +242,6 @@ export default class SecurityCaseCustomField extends BaseModel {
     title: "Created by User ID",
     description: "ID of the person who added the field.",
     example: "a3f2b1c0-d9e8-4f5a-8b7c-6d5e4f3a2b1c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -95,7 +95,7 @@ Ook een niveau waarvan geen enkele oproep is afgeleverd, wordt meteen overgeslag
 - een telefoonoproep die overging maar niet werd beantwoord: die heeft de telefoon bereikt;
 - iemand van wie de regels nog iets te versturen hebben, zoals een telefoonoproep na 5 minuten, of een melding die zich herhaalt tot ze is bevestigd.
 
-Een oproep die na een mislukking opnieuw wordt verstuurd, geldt pas als mislukt wanneer de laatste poging mislukt. Het laatste niveau van het beleid wacht altijd zijn wachttijd af voordat het beleid opnieuw begint of stopt, zodat een telefoon die uitstaat niet binnen een minuut opnieuw wordt opgeroepen. Het oproepen stopt zoals gewoonlijk zodra het incident of de waarschuwing is bevestigd of opgelost.
+Ook een bericht dat niet kan worden verstuurd omdat de provider niet antwoordt, geldt als mislukt: het beleid gaat verder, en OneUptime blijft proberen het te versturen tot de oproep is beantwoord, hooguit een dag lang. Het laatste niveau van het beleid wacht altijd zijn wachttijd af voordat het beleid opnieuw begint of stopt, zodat een telefoon die uitstaat niet binnen een minuut opnieuw wordt opgeroepen. Het oproepen stopt zoals gewoonlijk zodra het incident of de waarschuwing is bevestigd of opgelost.
 
 Om een beleid te herhalen, klikt u op **Bewerken** op de kaart **Herhaalbeleid**, kiest u **Opnieuw beginnen bij Level 1** en vult u **Hoe vaak nog?** in.
 
@@ -180,7 +180,7 @@ Een oproep die niet wordt verstuurd, zegt waarom in de **Bereikbaarheidslogboeke
 
 De Projecteigenaren krijgen daar één keer een e-mail over, totdat het saldo is aangevuld of het kanaal weer aan staat.
 
-Een oproep die de meldingsdienst van OneUptime niet kon bereiken, zegt `Could not reach the Notification service to send this (ECONNREFUSED).`, met de code van de netwerkfout tussen de haakjes. Een oproep waarvan het verzenden nooit klaar was, bijvoorbeeld omdat een server tijdens het verzenden opnieuw opstartte, zegt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Als het verzenden toch nog klaar is, vervangt het resultaat dat bericht.
+Een oproep waarvan het verzenden nooit klaar was, bijvoorbeeld omdat een server tijdens het verzenden opnieuw opstartte, zegt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Als het verzenden toch nog klaar is, vervangt het resultaat dat bericht.
 
 Op OneUptime Cloud wordt elke SMS, oproep, WhatsApp- en Telegram-bericht betaald uit het saldo van het project op **Projectinstellingen > Meldingen > Meldingskanalen**: de exacte kosten gaan van het saldo af wanneer de provider het bericht aanneemt, hoeveel berichten er ook tegelijk uitgaan.
 
@@ -272,7 +272,7 @@ De kaart van elke regel heeft **Regel bewerken**, en een **⋯**-menu met de and
 
 Escalatieregels zijn de resource `/api/on-call-duty-policy-escalation-rule`; de personen, teams en schema's die een regel oproept, zijn de resources `/api/on-call-duty-policy-escalation-rule-user`, `-team` en `-schedule`.
 
-- Een regel die zonder `name` wordt gemaakt, wordt net als in het dashboard naar zijn niveau genoemd: **Level 3** voor een regel die het derde niveau van zijn beleid wordt. De Terraform-resource voor escalatieregels vraagt nog steeds om een naam.
+- Een regel die zonder `name` wordt gemaakt, wordt net als in het dashboard naar zijn niveau genoemd: **Level 3** voor een regel die het derde niveau van zijn beleid wordt.
 - `escalateAfterInMinutes` heeft buiten het dashboard geen standaardwaarde. Een regel die zonder deze waarde wordt gemaakt, wacht niet: het volgende niveau wordt opgeroepen zodra dit niveau is uitgevoerd. Stel de waarde expliciet in — het dashboard stelt 30 voor.
 - Een regel die wordt gemaakt met `onCallSchedules`, `teams` of `users` (lijsten met id's) in de `miscDataProps`, krijgt die ontvangers; zo stuurt de kiezer **Op de hoogte stellen** van het dashboard ze mee. Een regel die zonder deze lijsten wordt gemaakt, roept niemand op totdat u ontvangers toevoegt via de resources hierboven.
 - Een regel die wordt gemaakt met `nextInRotationSchedules` (een lijst met schema-id's) in de `miscDataProps`, roept de volgende persoon in de rotatie van elk van die schema's op. Op de resource `-schedule` doet een rij met `pageNextInRotation` op `true` hetzelfde; die waarde wordt gezet wanneer de rij wordt gemaakt.

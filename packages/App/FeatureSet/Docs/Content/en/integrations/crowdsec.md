@@ -276,7 +276,7 @@ The lists are CrowdSec's: you may use them in your own tools, not pass them on. 
 | **Sign in to the Local API** | `POST /v1/watchers/login` accepts the machine and its password, or its client certificate, and names the machine it signed in as. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` answers, and how many addresses and ranges they hold. A Local API older than 1.6.8, which has none, passes. |
 | **Block with CrowdSec** | Only with **Block addresses with CrowdSec** on: the machine can read OneUptime's decisions back, and how many are in force. It changes nothing. |
-| **Background workers**, **Security event storage** | OneUptime's own side: a process takes the Worker queue's jobs, which store what CrowdSec sends, and the store of security events answers. |
+| **Background workers**, **Security event storage** | OneUptime's own side: a process takes the Worker queue's jobs, which put your blocks into CrowdSec, and the store of security events, where CrowdSec's alerts go, answers. |
 | **Alerts received** | For a saved connection: when the last alert arrived. None yet is a warning, with how to send a test alert. |
 
 A test never bans or removes anything. **Copy report** copies the checklist as JSON, without the password or tokens.
@@ -317,7 +317,7 @@ Hover its **Enforced At**: it names an allowlist that holds the address, a chall
 :::
 
 :::details CrowdSec sends its alerts, but none is stored
-What CrowdSec sends is stored by the background workers: on a self-hosted install with `DISABLE_QUEUE_WORKERS=true` on the app and no separate worker deployment, alerts are taken in and never stored. **Test connection** shows it as a failed **Background workers** check. Set it to `false`, or run the worker deployment (Helm: `worker.enabled: true`).
+OneUptime stores what CrowdSec sends within the request that brings it, whether or not background workers run: nothing is stored later. When it cannot store an alert, it answers `503` with `Retry-After`, and **Test connection** shows a failed **Security event storage** check. On a self-hosted install, check that ClickHouse runs and that the app can reach it.
 :::
 
 ## Next steps

@@ -95,15 +95,22 @@ describe("the Theme section of the sharing guide", () => {
   });
 
   it("says a dashboard made before the setting is Light, as the migration and the column give it", () => {
-    const migration: string = fs.readFileSync(
+    const migrations: string = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "Common/Server/Infrastructure/Postgres/SchemaMigrations/1804860000000-AddDashboardTheme.ts",
+        "../rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
       ),
       "utf8",
     );
+    const schema: string = fs.readFileSync(
+      path.join(REPO_ROOT, "../rust/crates/ou-db-pg/baseline/schema.sql"),
+      "utf8",
+    );
 
-    expect(migration).toContain(`DEFAULT '${DashboardTheme.Light}'`);
+    expect(migrations).toContain("AddDashboardTheme1804860000000");
+    expect(schema).toContain(
+      `theme character varying(100) DEFAULT '${DashboardTheme.Light}'::character varying`,
+    );
     expect(section).toContain(
       "Dashboards made before the setting existed are **Light**, so they look as they always have.",
     );

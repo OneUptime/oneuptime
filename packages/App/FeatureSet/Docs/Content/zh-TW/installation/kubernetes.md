@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 除非你的快照告訴 OneUptime，否則它看不到這些快照。請讓你的備份工具在每次備份完成時執行這個指令，失敗的備份則以 `failed` 取代 `succeeded`：
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 這個指令會在持有叢集金鑰的 OneUptime app Pod 中執行，並告訴 OneUptime 剛剛有一個備份完成了。請在 `kubectl` 能連到你叢集的任何地方執行它。
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 如果你的備份無法執行這個指令，請改為在「備份」項目上按一下 **此伺服器已有備份**，OneUptime 會相信你的說法。
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending：** 沒有任何節點具有 Pod 要求的 CPU 或記憶體，或其磁碟區宣告尚未繫結。`kubectl describe pod` 會說明是哪一種。
-- **Running，但未就緒：** 啟動時，app、worker、遙測寫入器和 ingest 的每個 Pod 都會等到 PostgreSQL、Valkey 和 ClickHouse 有回應，因此 Kubernetes 不會重新啟動它。它的記錄會說明它在等哪一個以及原因，例如資料庫拒絕的密碼。請在你的 Helm values 中修正該行指出的問題，然後執行 `helm upgrade`。升級之後，新的 Pod 也會等待該版本的遷移：請參閱 [migrate Job 失敗](#migrate-job-失敗)。
+- **Running，但未就緒：** 啟動時，app、worker、遙測寫入器和 ingest 的每個 Pod 都會等到 PostgreSQL 有回應，因此 Kubernetes 不會重新啟動它。它的記錄會說明等待的原因，例如資料庫拒絕的密碼。請在你的 Helm values 中修正該行指出的問題，然後執行 `helm upgrade`。沒有 Pod 會等待 ClickHouse 或 Valkey：當其中一個沒有回應時，Pod 的記錄和 **OneUptime Health** 會說明。升級之後，新的 Pod 也會等待該版本的遷移：請參閱 [migrate Job 失敗](#migrate-job-失敗)。
 - **CrashLoopBackOff：** 上次重新啟動之前那次執行的記錄會說明它停止的原因，`diagnose.sh` 會指出該容器、它上次執行的結束方式，以及那次執行記錄中的第一行錯誤。`kubectl describe pod` 中的 `OOMKilled` 表示它需要更多記憶體：請在你的 Helm values 中它的區段調高 `resources.limits.memory`，然後執行 `helm upgrade`。
 - **ImagePullBackOff：** 叢集無法拉取映像。請確認其節點能連到登錄庫。
 

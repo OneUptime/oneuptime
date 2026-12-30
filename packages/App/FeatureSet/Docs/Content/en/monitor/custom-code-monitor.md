@@ -223,18 +223,20 @@ Add one filter per field you want to check; each can have its own condition and 
 
 | Name | What it is |
 | --- | --- |
-| `axios` | A promise-based HTTP client: call `axios(...)`, or `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` and `create`. Request and response sizes are limited (10 MB each), redirects are not followed, and a probe's proxy is not used. |
-| `crypto` | `createHash` and `createHmac` (call `update()` once, then `digest()`), `randomBytes`, `randomInt` and `randomUUID`. It is not Node.js's `crypto` module: there are no ciphers or signatures. |
+| `axios` | A promise-based HTTP client: call `axios(...)`, or `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` and `create`. All requests of one run together are limited to 10 MB, and so are all its answers, redirects are not followed, and a probe's proxy is not used. |
+| `crypto` | `createHash` and `createHmac` (call `update()` with each chunk, then `digest()`), `randomBytes`, `randomInt` and `randomUUID`. It is not Node.js's `crypto` module: there are no ciphers or signatures. |
 | `http`, `https` | Only their `Agent` class, to pass to `axios` — for example `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. There is no `request` or `get`. |
 | `console.log` | Logs data for debugging. Only `console.log` exists; `console.error` and the others do not. |
 | `oneuptime.captureMetric` | Captures a custom metric. See [Custom Metrics](#custom-metrics). |
 | `oneuptime.getTotpCode` | Makes the current code of a one-time code secret: `await oneuptime.getTotpCode("NAME")`. See [Using Monitor Secrets](#using-monitor-secrets). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Wait inside the script. A delay never runs past the script's timeout. |
 
+The language itself is complete: everything that current JavaScript has, and `Intl` with all languages and time zones. Left out on purpose are `Temporal`, `WebAssembly`, `Atomics` and modules (`import`). `Intl.Segmenter` cuts Chinese, Japanese, Thai, Lao, Khmer and Burmese texts into words with a dictionary of its own, so a rare word can be cut in another place than in a browser.
+
 ## Things to consider
 
 - **Timeout.** A script that runs longer than 60 seconds is stopped and the check fails with "Script execution timed out". On a self-hosted probe, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` changes the limit.
-- **Memory.** Each run gets its own sandbox with a 128 MB memory limit.
+- **Memory.** Each run gets its own sandbox with a 128 MB memory limit. A run that needs more than 2 MB takes the rest from what the probe has for all scripts, 512 MB. When other runs hold that, it waits until they end, and the wait doesn't count toward its timeout.
 - **Redirects.** `axios` does not follow them, so a URL that redirects fails the request. Use the final URL.
 
 ## Troubleshooting

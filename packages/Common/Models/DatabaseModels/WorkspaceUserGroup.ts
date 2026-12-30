@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,15 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { WorkspaceUserGroupSyncState } from "../../Types/Workspace/WorkspaceUserGroup";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A Slack user group, or a Microsoft Teams tag, whose members OneUptime
@@ -90,10 +79,6 @@ import {
   readableBelowPlan: true,
 })
 @CrudApiEndpoint(new Route("/workspace-user-group"))
-@Entity({
-  name: "WorkspaceUserGroup",
-})
-@Index(["projectId", "workspaceType", "workspaceGroupId"], { unique: true })
 @TableMetadata({
   tableName: "WorkspaceUserGroup",
   singularName: "On-Call User Group",
@@ -131,18 +116,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -172,11 +145,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -210,11 +178,6 @@ export default class WorkspaceUserGroup extends BaseModel {
       "Where the group is: Slack (a user group) or MicrosoftTeams (a tag in a team).",
     example: "Slack",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   @ColumnAccessControl({
@@ -247,11 +210,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     example: "S0604QSJC",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public workspaceGroupId?: string = undefined;
 
   @ColumnAccessControl({
@@ -281,11 +239,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     title: "Workspace Team ID",
     description:
       "Microsoft Teams: the team the tag is in (its Microsoft 365 group id). Slack installed for a whole Enterprise organization: the workspace the user group is in (T...). Empty for a Slack user group of a project connected to one workspace.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public workspaceTeamId?: string = undefined;
 
@@ -319,11 +272,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     example: "Payments on-call",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -355,11 +303,6 @@ export default class WorkspaceUserGroup extends BaseModel {
       "Slack only: the handle people type to mention the group, without the @, such as payments-oncall.",
     example: "payments-oncall",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public handle?: string = undefined;
 
@@ -399,23 +342,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     description:
       "The on-call schedules the group follows: it holds whoever is on call in any of them right now.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "WorkspaceUserGroupOnCallDutyPolicySchedule",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyScheduleId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "workspaceUserGroupId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicySchedules?: Array<OnCallDutyPolicySchedule> =
     undefined;
 
@@ -440,10 +366,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     description:
       "What the last sync came to: who OneUptime put in the group, who is on call but could not be added and why, whether the group is turned off while nobody is on call, and what stopped the sync, if anything.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public syncState?: WorkspaceUserGroupSyncState = undefined;
 
   @ColumnAccessControl({
@@ -466,10 +388,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     title: "Synced At",
     description: "When the group last matched who was on call.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public syncedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -486,7 +404,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     required: false,
@@ -494,10 +411,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     title: "Next Sync At",
     description:
       "When OneUptime looks at the group again, besides every hand-off: to undo changes made to it by hand, and to try again after the workspace refused a change.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public nextSyncAt?: Date = undefined;
 
@@ -530,17 +443,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -569,11 +471,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

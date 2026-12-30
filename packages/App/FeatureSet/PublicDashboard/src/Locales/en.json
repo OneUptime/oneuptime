@@ -155,5 +155,18 @@
   "Unable to play video.": "Unable to play video.",
   "Open video": "Open video",
   "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  "[video]": "[video]",
+  "All": "All",
+  "All arrays": "All arrays",
+  "All clouds": "All clouds",
+  "All clusters": "All clusters",
+  "All hosts": "All hosts",
+  "All pools": "All pools",
+  "All vCenters": "All vCenters",
+  "Loading…": "Loading…",
+  "No matches found": "No matches found",
+  "No options available": "No options available",
+  "Search values": "Search values",
+  "{{count}} selected": "{{count}} selected",
+  "{{count}} selected_one": "{{count}} selected"
 }

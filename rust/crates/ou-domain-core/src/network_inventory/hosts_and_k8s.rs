@@ -1,0 +1,720 @@
+//! Inventory overview, HostAPI, HostLogSessionAPI, KubernetesResourceAPI, KubernetesClusterAiAccessAPI, and hypervisor/storage/IoT summaries.
+
+use super::*;
+
+pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
+    Router::new()
+        // The pages of Inventory
+        .route(
+            "/inventory-item/overview",
+            post(inventory_overview::overview),
+        )
+        .route(
+            "/inventory-item/placement-options",
+            post(inventory_places::placement_options),
+        )
+        // HostAPI & HostLogSessionAPI
+        .route("/host/needs-attention", post(host_needs_attention))
+        .route("/host/{id}/cloud-machine", post(host_cloud_machine))
+        .route(
+            "/host/{id}/try-collector-config-again",
+            post(host_try_collector_config_again),
+        )
+        .route(
+            "/host/{id}/retry-probe-collection",
+            post(host_retry_probe_collection),
+        )
+        .route(
+            "/host/of-cloud-resource/{cloudResourceId}",
+            post(host_of_cloud_resource),
+        )
+        .route(
+            "/host-log-session/{id}/lines",
+            get(host_log_session_lines).post(host_log_session_lines),
+        )
+        // KubernetesResourceAPI & KubernetesClusterAiAccessAPI
+        .route(
+            "/kubernetes-resource/inventory-summary/{clusterId}",
+            post(k8s_inventory_summary),
+        )
+        .route(
+            "/kubernetes-resource/needs-attention/{clusterId}",
+            post(k8s_needs_attention),
+        )
+        .route("/kubernetes-resource/part/{clusterId}", post(k8s_part))
+        .route(
+            "/kubernetes-resource/compliance/{clusterId}",
+            post(k8s_compliance),
+        )
+        .route(
+            "/kubernetes-resource/latest-pod-metrics-by-namespace/{clusterId}",
+            post(k8s_latest_pod_metrics_by_namespace),
+        )
+        .route(
+            "/kubernetes-resource/latest-pod-metrics-by-owner/{clusterId}/{ownerKind}",
+            post(k8s_latest_pod_metrics_by_owner),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/status",
+            post(ai_access::k8s_ai_access_status),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/test",
+            post(ai_access::k8s_ai_access_test),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/reset-agent",
+            post(ai_access::k8s_ai_access_reset_agent),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/logs",
+            post(ai_logs_insights::k8s_ai_access_logs),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/insights",
+            post(ai_logs_insights::k8s_ai_access_insights),
+        )
+        // Other hypervisors / storage / IoT
+        .route(
+            "/docker-swarm-resource/inventory-summary/{clusterId}",
+            post(docker_swarm_summary),
+        )
+        .route(
+            "/proxmox-resource/inventory-summary/{clusterId}",
+            post(proxmox_summary),
+        )
+        .route(
+            "/proxmox-resource/remove-node/{clusterId}",
+            post(proxmox_remove_node),
+        )
+        .route(
+            "/vmware-resource/inventory-summary/{vcenterId}",
+            post(vmware_summary),
+        )
+        .route(
+            "/ceph-resource/inventory-summary/{clusterId}",
+            post(ceph_summary),
+        )
+        .route(
+            "/storage-array-resource/inventory-summary/{storageArrayId}",
+            post(storage_array_summary),
+        )
+        .route(
+            "/xcp-ng-resource/inventory-summary/{poolId}",
+            post(xcp_ng_summary),
+        )
+        .route(
+            "/iot-device/inventory-summary/{fleetId}",
+            post(iot_device_summary),
+        )
+}
+
+// ============================================================================
+// HostAPI & HostLogSessionAPI
+// ============================================================================
+
+pub(super) async fn host_needs_attention(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let found = hosts_needing_attention::read(&state, &project_id, &props).await?;
+    Ok(Json(json!({
+        "hosts": found.hosts,
+        "isTruncated": found.is_truncated,
+    })))
+}
+
+pub(super) async fn host_cloud_machine(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let hid = parse_uuid(&id, "Invalid host ID.")?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    // As Node's `CloudHostLinks.vmOfHost`, the host is read as the caller: refused without
+    // permission to read hosts, and no machine for a host they do not see (another project's,
+    // or one its labels or owners keep from them), as Node answered rather than a 404.
+    if !caller_sees(&state, "Host", &hid, &project_id, &props).await? {
+        return Ok(Json(json!({ "machine": null })));
+    }
+    let machine = state
+        .store
+        .get_host_cloud_machine(&project_id, &hid)
+        .await?;
+    // As Node's `CloudHostLinks.vmOfHost`, the VM is read as the caller once the host is found
+    // to be it: refused without permission to read cloud resources, none where its labels or
+    // owners keep it from them.
+    let vm = machine
+        .as_ref()
+        .and_then(|machine| machine.get("cloudResourceId"))
+        .and_then(Value::as_str)
+        .filter(|vm| !vm.is_empty())
+        .map(str::to_string);
+    let machine = match vm {
+        Some(vm) => {
+            if caller_sees(&state, "CloudResource", &vm, &project_id, &props).await? {
+                machine
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    Ok(Json(json!({ "machine": machine })))
+}
+
+pub(super) async fn host_try_collector_config_again(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let retry = HostRetry::CollectorConfig;
+    Ok(Json(
+        infra_inventory::retry_host(&state, retry, &id, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn host_retry_probe_collection(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let retry = HostRetry::ProbeCollection;
+    Ok(Json(
+        infra_inventory::retry_host(&state, retry, &id, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn host_of_cloud_resource(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(cloud_resource_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let crid = parse_uuid(&cloud_resource_id, "Invalid cloudResourceId.")?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    // As Node's `CloudHostLinks.hostOfVm`: the VM is read as the caller, then the host it is,
+    // once found, as the caller too.
+    if !caller_sees(&state, "CloudResource", &crid, &project_id, &props).await? {
+        return Ok(Json(json!({ "host": null })));
+    }
+    let host = state
+        .store
+        .get_host_of_cloud_resource(&project_id, &crid)
+        .await?;
+    let host_id = host
+        .as_ref()
+        .and_then(|host| host.get("hostId"))
+        .and_then(Value::as_str)
+        .filter(|host_id| !host_id.is_empty())
+        .map(str::to_string);
+    let host = match host_id {
+        Some(host_id) => {
+            if caller_sees(&state, "Host", &host_id, &project_id, &props).await? {
+                host
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    Ok(Json(json!({ "host": host })))
+}
+
+pub(super) async fn host_log_session_lines(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    const NOT_FOUND: &str =
+        "This log session was not found in this project. It may have been deleted with its device.";
+    let sid = parse_uuid(
+        &id,
+        "That is not a log session's ID. Open the session from a device's Logs page and download its lines there.",
+    )?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_reads_project_records(&props, &project_id)?;
+    assert_can_see(
+        &state,
+        "HostLogSession",
+        &sid,
+        &project_id,
+        &props,
+        NOT_FOUND,
+    )
+    .await?;
+    let session = state
+        .store
+        .get_host_log_session(&project_id, &sid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound(NOT_FOUND.to_string()))?;
+    let file = log_session_file(&state, &project_id, &props, &session).await?;
+    Ok(Json(file))
+}
+
+// ============================================================================
+// KubernetesResourceAPI & KubernetesClusterAiAccessAPI
+// ============================================================================
+
+pub(super) async fn k8s_inventory_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_inventory_summary(&st, &cid, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn k8s_needs_attention(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_needs_attention(&st, &cid, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn k8s_part(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_part(&st, &cid, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn k8s_compliance(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_compliance(&st, &cid, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn k8s_latest_pod_metrics_by_namespace(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_latest_pod_metrics(&st, &cid, None, &headers, qp, &body)
+            .await?,
+    ))
+}
+
+pub(super) async fn k8s_latest_pod_metrics_by_owner(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((cluster_id, owner_kind)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let kind = Some(owner_kind.as_str());
+    Ok(Json(
+        infra_inventory::kubernetes_latest_pod_metrics(
+            &state,
+            &cluster_id,
+            kind,
+            &headers,
+            qp,
+            &body,
+        )
+        .await?,
+    ))
+}
+
+// ============================================================================
+// Other Hypervisors, Storage & IoT Summaries
+// ============================================================================
+
+pub(super) async fn infra_inventory_summary(
+    state: Arc<CoreDomainState>,
+    platform: InventoryPlatform,
+    scope_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::inventory_summary(&state, platform, &scope_id, &headers, qp, &body)
+            .await?,
+    ))
+}
+
+pub(super) async fn docker_swarm_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::DockerSwarm, id, headers, qp, body).await
+}
+
+pub(super) async fn proxmox_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::Proxmox, id, headers, qp, body).await
+}
+
+pub(super) async fn proxmox_remove_node(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(cluster_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::remove_proxmox_node(&state, &cluster_id, &headers, qp, &body).await?,
+    ))
+}
+
+pub(super) async fn vmware_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::VMware, id, headers, qp, body).await
+}
+
+pub(super) async fn ceph_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::Ceph, id, headers, qp, body).await
+}
+
+pub(super) async fn storage_array_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::StorageArray, id, headers, qp, body).await
+}
+
+pub(super) async fn xcp_ng_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::XcpNg, id, headers, qp, body).await
+}
+
+pub(super) async fn iot_device_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, InventoryPlatform::IoT, id, headers, qp, body).await
+}
+
+#[cfg(test)]
+mod coverage_push_tests {
+    use super::super::ai_access::{k8s_ai_access_reset_agent, k8s_ai_access_status};
+    use super::super::ai_access_org::{mint_cloud_ai_agent_key, persist_cloud_account_agent_key};
+    use super::super::ai_logs_insights::{k8s_ai_access_insights, k8s_ai_access_logs};
+    use super::*;
+    use crate::pg_store::PgCoreStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore, ResourceAiAgentRecord};
+    use crate::NetworkInventoryStore;
+    use axum::http::HeaderValue;
+    use ou_base_api::{
+        AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+    };
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+    use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, MAX_PENDING_KEYS};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn make_state(
+        project_id: &str,
+        user_id: &str,
+        store: Arc<dyn CoreStore>,
+    ) -> Result<(Arc<CoreDomainState>, HeaderMap), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("hk-test-key"));
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            user_id,
+            project_id,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![Uuid::new_v4().to_string()],
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-hk".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+        headers.insert(HEADER_PROJECT_ID, HeaderValue::from_str(project_id)?);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver as Arc<dyn AuthResolver>,
+            store,
+        ));
+        Ok((state, headers))
+    }
+
+    #[test]
+    fn coverage_push_ai_agent_key_rotation() {
+        let (k, h) = mint_cloud_ai_agent_key("ACC-1");
+        assert!(k.starts_with("ouca_acc-1_"));
+        let now = chrono::Utc::now();
+        let mut keys = AccountAgentKeys::with_new(None, &h, Some("u-1"), now);
+        for i in 0..7 {
+            keys = AccountAgentKeys::with_new(Some(keys), &format!("h-{i}"), None, now);
+        }
+        assert_eq!(
+            keys.to_stored()["pending"].as_array().map(Vec::len),
+            Some(MAX_PENDING_KEYS)
+        );
+    }
+
+    #[tokio::test]
+    async fn coverage_push_k8s_ai_access_cloud_key_and_logs_insights_pg() -> TestResult {
+        let pid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let cid = Uuid::new_v4();
+        let acct_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+
+        // In-memory k8s_ai_access_* paths
+        let mem = Arc::new(InMemoryCoreStore::new());
+        mem.upsert_resource_ai_agent(ResourceAiAgentRecord {
+            project_id: pid.to_string(),
+            resource_type: "kubernetes-cluster".to_string(),
+            resource_id: cid.to_string(),
+            connected: true,
+            agent_key_hash: Some("hash".to_string()),
+            agent_key_hint: Some("hint".to_string()),
+            reset_count: 0,
+        })
+        .await?;
+        let (mem_state, headers) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            mem as Arc<dyn CoreStore>,
+        )?;
+        let body = Bytes::from(json!({"clusterId": cid.to_string()}).to_string());
+        let Json(st_mem) = k8s_ai_access_status(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert!(st_mem.get("aiAgent").is_some());
+        let _ = k8s_ai_access_logs(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        let _ = k8s_ai_access_insights(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        let Json(rst) = k8s_ai_access_reset_agent(
+            State(Arc::clone(&mem_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(rst["ok"], true);
+
+        // Real PG paths
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sfx = pid.simple().to_string();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'HkCo', $2, 1)"#)
+            .bind(pid).bind(format!("hk-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version") VALUES ($1, $2, 'prod-k8s', $3, 'prod-k8s', 1)"#)
+            .bind(cid).bind(pid).bind(format!("pk-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version") VALUES ($1, $2, 'AWS', 'aws', '123456789012', 1)"#)
+            .bind(acct_id).bind(pid).execute(&pool).await?;
+
+        // persist_cloud_account_agent_key (missing -> none, existing -> the keys before and after)
+        assert!(persist_cloud_account_agent_key(
+            &pool,
+            pid,
+            Uuid::new_v4(),
+            "h0",
+            Some(&uid.to_string()),
+            chrono::Utc::now(),
+        )
+        .await?
+        .is_none());
+        let (were, are) = persist_cloud_account_agent_key(
+            &pool,
+            pid,
+            acct_id,
+            "h1",
+            Some(&uid.to_string()),
+            chrono::Utc::now(),
+        )
+        .await?
+        .ok_or("the account is there")?;
+        assert_eq!(were, Value::Null);
+        assert_eq!(are["pending"][0]["hash"], "h1");
+
+        // Seed KubernetesAiAgent, RunnerJob (investigation + remediation fix), AutoRemediationSuggestion
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent"
+               ("_id", "projectId", "kubernetesClusterId", "agentVersion", "connectionStatus", "lastAliveAt", "lastRegisteredAt", "posture", "version")
+               VALUES ($1, $2, $3, '1.2.3', 'connected', NOW(), NOW(), '{"readOnly": true}'::jsonb, 1)"#,
+        )
+        .bind(Uuid::new_v4()).bind(pid).bind(cid).execute(&pool).await?;
+        for (k_cid, r_id, r_type, origin) in [
+            (Some(cid), None, None, "investigation"),
+            (Some(cid), None, None, "remediation-fix"),
+            (None, Some(res_id), Some("host"), "fix"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob"
+                   ("_id", "projectId", "kubernetesClusterId", "resourceId", "resourceType",
+                    "stepId", "stepType", "script", "timeoutInMs", "claimDeadlineAt", "status", "origin", "version")
+                   VALUES ($1, $2, $3, $4, $5, 's1', 'shell', 'echo hi', 5000, NOW() + interval '5 minutes', 'Completed', $6, 1)"#,
+            )
+            .bind(Uuid::new_v4()).bind(pid).bind(k_cid).bind(r_id).bind(r_type).bind(origin)
+            .execute(&pool).await?;
+        }
+        for (k_cid, r_id, r_type) in [(Some(cid), None, None), (None, Some(res_id), Some("host"))] {
+            sqlx::query(
+                r#"INSERT INTO "AutoRemediationSuggestion"
+                   ("_id", "projectId", "kubernetesClusterId", "resourceId", "resourceType",
+                    "executionMode", "status", "suggestionType", "ruleNameSnapshot", "version")
+                   VALUES ($1, $2, $3, $4, $5, 'Manual', 'Proposed', 'Restart', 'OOM Rule', 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(k_cid)
+            .bind(r_id)
+            .bind(r_type)
+            .execute(&pool)
+            .await?;
+        }
+
+        let pg_store = Arc::new(PgCoreStore::new(pool));
+        let (pg_state, _) = make_state(
+            &pid.to_string(),
+            &uid.to_string(),
+            pg_store as Arc<dyn CoreStore>,
+        )?;
+        let Json(st_pg) = k8s_ai_access_status(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert!(st_pg.get("aiAgent").is_some());
+        let Json(logs_pg) = k8s_ai_access_logs(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        assert!(logs_pg.get("investigations").is_some());
+        assert!(logs_pg.get("fixes").is_some());
+        let Json(ins_pg) = k8s_ai_access_insights(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body.clone(),
+        )
+        .await?;
+        let ins_pg = serde_json::to_value(&ins_pg)?;
+        assert!(ins_pg.get("windowInDays").is_some());
+        assert!(ins_pg.get("totals").is_some());
+        assert!(ins_pg.get("insights").is_some());
+
+        // k8s_ai_access_reset_agent updates KubernetesCluster.aiAgentResetAt on PG & refuses unknown cluster
+        let Json(reset_pg) = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers.clone(),
+            Query(HashMap::new()),
+            body,
+        )
+        .await?;
+        assert_eq!(reset_pg["ok"], true);
+        let missing_reset = k8s_ai_access_reset_agent(
+            State(Arc::clone(&pg_state)),
+            headers,
+            Query(HashMap::new()),
+            Bytes::from(json!({"clusterId": Uuid::new_v4().to_string()}).to_string()),
+        )
+        .await;
+        assert!(missing_reset.is_err());
+
+        Ok(())
+    }
+}

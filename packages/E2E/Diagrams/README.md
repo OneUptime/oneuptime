@@ -7,7 +7,7 @@ them, in a real browser:
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/dashboard` | The production `MarkdownViewer` (`Common/UI/Components/Markdown.tsx`), bundled with the frontends' esbuild config, so with mermaid built from its source (`Common/UI/esbuild-mermaid.js`).                                   |
 | `/docs`      | The docs' real `<head>` (`App/FeatureSet/Docs/Views/Partials/Head.ejs`, rendered with ejs, and the diagram script it links, `Static/js/diagrams.js`) above diagrams written the way the docs' Markdown renderer writes them. |
-| `/blog`      | A post body with no h2 heading under the blog's real scripts and stylesheet, taken out of `Home/Views/Blog/Post.ejs`: the highlight.js loader, the page script and the diagrams module.                                      |
+| `/blog`      | A post body with no h2 heading under the blog's real scripts and stylesheet, taken out of `rust/crates/ou-home/templates/Blog/Post.html.j2`: the highlight.js loader, the page script and the diagrams module.                                      |
 
 `?diagrams=` picks the diagrams: a flowchart with a `$$...$$` label and a
 sequence diagram by default, `none` for none, and `broken` for one that does

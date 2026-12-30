@@ -29,10 +29,10 @@ Despliega **Reglas** y tienes nueve páginas más: **Reglas de agrupación**, **
 
 ## Plantillas de incidente
 
-Una plantilla de incidente es el esqueleto guardado de un incidente. En lugar de volver a escribir el mismo título, la misma lista de monitores y la misma política de guardia cada vez que el clúster de pagos se tambalea, lo guardas una vez y declaras a partir de él.
+Una plantilla de incidente es el esqueleto guardado de un incidente. En lugar de volver a escribir el mismo título, la misma lista de monitores y la misma política de guardia cada vez que el clúster de pagos se tambalea, lo guardas una vez y declaras a partir de él. En OneUptime Cloud, las plantillas de incidente requieren el plan **Growth** o superior.
 
 :::steps
-1. Ve a **Incidentes → Ajustes → Plantillas de incidente** (`/dashboard/{projectId}/incidents/settings/templates`). La tarjeta se titula **Plantillas de incidente**.
+1. Ve a **Incidentes → Ajustes → Plantillas y notas → Plantillas de incidente** (`/dashboard/{projectId}/incidents/settings/templates`). La tarjeta se titula **Plantillas de incidente**.
 2. Haz clic en **Crear Plantilla de incidente**. Pon nombre a la plantilla en **Información de la plantilla** y luego rellena en **Detalles del incidente** el incidente que declara: un **Título**, una **Gravedad del incidente** y una **Descripción**.
 3. Pulsa **Siguiente** para recorrer los pasos opcionales —los recursos a los que afecta, sus campos personalizados y sus políticas de guardia—, rellenando lo que comparte cada incidente de este tipo.
 4. Haz clic en **Crear Plantilla de incidente** en el último paso. A partir de ahora, **Crear desde plantilla** de la lista de incidentes ofrece la plantilla.
@@ -56,7 +56,7 @@ Algunas reglas rápidas:
 - Cualquiera que pueda editar una plantilla puede cambiar sus detalles y sus recursos afectados, **Estado inicial del incidente** y **Cambiar el estado del monitor a** incluidos: los Propietarios del proyecto, Administradores del proyecto y Miembros del proyecto, los Administradores de incidentes y Miembros de incidentes, y un rol con **Edit Incident Template**.
 - Las plantillas admiten importación y exportación JSON, así que puedes mover una de un proyecto a otro.
 - Sin plantillas, la lista dice **Todavía no hay plantillas de incidente** con **Crear Plantilla de incidente** justo debajo.
-- Tampoco sin plantillas, **Crear desde plantilla** de la lista de incidentes abre un diálogo **No hay plantillas de incidente** que dice dónde se crean las plantillas, y su botón **Crear plantilla** abre **Incidentes → Ajustes → Plantillas de incidente**.
+- Tampoco sin plantillas, **Crear desde plantilla** de la lista de incidentes abre un diálogo **No hay plantillas de incidente** que dice dónde se crean las plantillas, y su botón **Crear plantilla** abre **Incidentes → Ajustes → Plantillas y notas → Plantillas de incidente**.
 
 ### Cómo se aplica una plantilla
 
@@ -118,10 +118,10 @@ Un campo que no aparece sigue sus propios ajustes, como con `Default`. Una solic
 
 ## Plantillas de notas
 
-Las plantillas de notas dan a los respondedores texto preparado para las actualizaciones del incidente, para que una actualización de la página de estado a las tres de la madrugada no la escriba desde cero alguien medio dormido.
+Las plantillas de notas dan a los respondedores texto preparado para las actualizaciones del incidente, para que una actualización de la página de estado a las tres de la madrugada no la escriba desde cero alguien medio dormido. En OneUptime Cloud, las plantillas de notas requieren el plan **Growth** o superior.
 
 :::steps
-1. Ve a **Incidentes → Ajustes → Plantillas de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). La tarjeta se titula **Plantillas de notas públicas o privadas para incidentes**: una sola biblioteca sirve para ambos tipos de nota.
+1. Ve a **Incidentes → Ajustes → Plantillas y notas → Plantillas de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). La tarjeta se titula **Plantillas de notas públicas o privadas para incidentes**: una sola biblioteca sirve para ambos tipos de nota.
 2. Haz clic en **Crear Plantilla de nota de incidente** y rellena su única página: **Nombre de la plantilla** y **Descripción de la plantilla**, ambos obligatorios, y luego la **Nota** en sí, en Markdown, obligatoria: el texto con el que empieza una nota cuando se elige la plantilla.
 3. Guárdala. La plantilla se ofrece en **Plantillas** en ambas páginas de notas, y en **Seleccionar plantilla de nota** en los diálogos **Reconocer incidente** y **Resolver incidente**.
 :::
@@ -161,7 +161,7 @@ Las plantillas de notas aparecen donde de verdad las necesitas: los diálogos de
 **Aprobación de notas públicas** hace que las notas públicas de los incidentes y de los episodios de incidente se aprueben antes de publicarse, para las actualizaciones que necesitan un segundo par de ojos antes de que las lean los clientes. Está desactivada en todos los proyectos hasta que la activas.
 
 :::steps
-1. Ve a **Incidentes → Ajustes → Aprobación de notas públicas** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Ve a **Incidentes → Ajustes → Plantillas y notas → Aprobación de notas públicas** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. En **Quién aprueba**, haz clic en **Añadir Paso de aprobación** y elige los **Aprobadores** del paso: personas, equipos o ambos, cualquiera de los cuales puede aprobar una nota para ese paso. Un **Nombre**, como Legal, es opcional: las notas que esperan al paso lo muestran.
 3. Activa **Exigir aprobación antes de publicar las notas públicas**. Desde entonces, una nota pública nueva, igual que la edición de una publicada, espera hasta que se aprueba.
 :::
@@ -178,7 +178,7 @@ Solo los Propietarios del proyecto y los Administradores del proyecto pueden cam
 
 ## Notificaciones a suscriptores
 
-Cuando alguien declara un incidente, **Notificar a suscriptores de la página de estado** empieza marcada, así que los suscriptores de la página de estado se enteran del incidente salvo que quien lo declara desmarque la casilla. Si tu equipo trabaja en un incidente antes de que nadie de fuera se entere, haz que la casilla empiece desmarcada: ve a **Incidentes → Ajustes → Notificaciones a suscriptores** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) y desactiva **Notificar a los suscriptores de la página de estado de forma predeterminada**. Está activado en todos los proyectos hasta que lo desactives, y se guarda en cuanto lo cambias. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; para todos los demás, el interruptor está bloqueado y dice qué permiso necesita.
+Cuando alguien declara un incidente, **Notificar a suscriptores de la página de estado** empieza marcada, así que los suscriptores de la página de estado se enteran del incidente salvo que quien lo declara desmarque la casilla. Si tu equipo trabaja en un incidente antes de que nadie de fuera se entere, haz que la casilla empiece desmarcada: ve a **Incidentes → Ajustes → Plantillas y notas → Notificaciones a suscriptores** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) y desactiva **Notificar a los suscriptores de la página de estado de forma predeterminada**. Está activado en todos los proyectos hasta que lo desactives, y se guarda en cuanto lo cambias. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; para todos los demás, el interruptor está bloqueado y dice qué permiso necesita.
 
 Mientras está desactivado, la casilla empieza desmarcada en **Declarar nuevo incidente**, tanto si el incidente se declara desde la lista de incidentes como desde una plantilla, una alerta o un monitor, y su descripción dice que está desmarcada de forma predeterminada en este proyecto. Los suscriptores solo se enteran si quien declara la marca. En el resumen, antes de enviar, su **No** tiene al lado **Cambiar a Sí**, que marca la casilla sin volver a **Recursos afectados**. No se ofrece para un incidente privado, que ninguna página de estado muestra. El interruptor solo cambia cómo empieza la casilla: el incidente guarda cómo quedó la casilla, y uno declarado sin notificar sigue en silencio, como explica [Declarar un incidente](/docs/incidents/declaring-incidents).
 
@@ -186,10 +186,10 @@ Los formularios de incidente de Slack y Microsoft Teams también preguntan: su c
 
 ## Plantillas de post mortem
 
-Una plantilla de post mortem es el esqueleto del informe que escribes después de un incidente —tus encabezados, tus indicaciones, tus preguntas de siempre—, para que cada revisión del proyecto siga la misma forma.
+Una plantilla de post mortem es el esqueleto del informe que escribes después de un incidente —tus encabezados, tus indicaciones, tus preguntas de siempre—, para que cada revisión del proyecto siga la misma forma. En OneUptime Cloud, las plantillas de post mortem requieren el plan **Growth** o superior.
 
 :::steps
-1. Ve a **Incidentes → Ajustes → Plantillas de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La tarjeta se titula **Plantillas de post mortem**.
+1. Ve a **Incidentes → Ajustes → Plantillas y notas → Plantillas de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La tarjeta se titula **Plantillas de post mortem**.
 2. Haz clic en **Crear Plantilla de post mortem de incidente** y rellena su única página: **Nombre de la plantilla** y **Descripción de la plantilla**, ambos obligatorios, y luego **Plantilla de análisis post mortem**, el cuerpo en sí, en Markdown, obligatorio.
 3. Guárdala. La página **Post mortem** de cada incidente ofrece ahora **Aplicar plantilla**: en el menú **⋯** de la tarjeta **Post mortem**, y en **Empezar con**, debajo del post mortem, mientras está vacío.
 :::
@@ -198,16 +198,16 @@ Una se aplica desde el incidente, no desde los ajustes. Abre un incidente, elige
 
 ## Estados de post mortem
 
-El post mortem de cada incidente está en uno de los estados de post mortem del proyecto, así que **Incidentes → Informes post mortem** puede mostrar qué post mortem siguen pendientes. Edítalos en **Incidentes → Ajustes → Estados de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un proyecto nuevo tiene **No iniciado**, **Borrador**, **Completado** y **No necesario**, y añades los tuyos, como **En revisión**, con **Crear Estado del post mortem**.
+El post mortem de cada incidente está en uno de los estados de post mortem del proyecto, así que **Incidentes → Informes post mortem** puede mostrar qué post mortem siguen pendientes. Edítalos en **Incidentes → Ajustes → Plantillas y notas → Estados de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un proyecto nuevo tiene **No iniciado**, **Borrador**, **Completado** y **No necesario**, y añades los tuyos, como **En revisión**, con **Crear Estado del post mortem**. En OneUptime Cloud, añadir o cambiar un estado requiere el plan **Growth** o superior.
 
 **No iniciado**, **Borrador** y **Completado** son predefinidos: OneUptime mueve los post mortem a ellos a medida que se escriben y se publican, así que se pueden renombrar, pero no eliminar ni archivar. La posición de un estado decide si un post mortem en él sigue pendiente, y se muestra en **Cuenta como**. Consulta [Informes post mortem](/docs/incidents/postmortems#seguir-en-qué-punto-está-cada-post-mortem).
 
 ## Campos personalizados
 
-Los campos personalizados te permiten llevar tus propios metadatos en cada incidente —un nombre de servicio interno, la referencia de un ticket de cambio, un nivel de cliente— y hacer las mismas preguntas cada vez que se declara un incidente, como su impacto y cuándo se espera resolverlo.
+Los campos personalizados te permiten llevar tus propios metadatos en cada incidente —un nombre de servicio interno, la referencia de un ticket de cambio, un nivel de cliente— y hacer las mismas preguntas cada vez que se declara un incidente, como su impacto y cuándo se espera resolverlo. En OneUptime Cloud, los campos personalizados requieren el plan **Growth** o superior.
 
 :::steps
-1. Ve a **Incidentes → Ajustes → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La página se titula **Campos personalizados de incidente** y lista los campos en su **Orden**, cada uno solo con su **Nombre del campo** y su **Tipo de campo**.
+1. Ve a **Incidentes → Ajustes → Campos y flujo de trabajo → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La página se titula **Campos personalizados de incidente** y lista los campos en su **Orden**, cada uno solo con su **Nombre del campo** y su **Tipo de campo**.
 2. Haz clic en **Crear Campo personalizado de incidente** y rellena su **Nombre del campo**, su **Descripción del campo** y su **Tipo de campo**, y, para un tipo desplegable, sus opciones, justo debajo del tipo.
 3. Para preguntar el campo siempre que se declare un incidente, abre **Más campos** y activa **Mostrar al crear**, y **Obligatorio al crear** si hay que responderlo.
 4. Guárdalo y luego arrastra la fila por su asa hasta donde deba listarse el campo. **Editar** en la fila de un campo abre el resto de sus ajustes.
@@ -301,6 +301,8 @@ En `POST /api/incident` y en las actualizaciones de un incidente, `customFields`
 }
 ```
 
+Una actualización sustituye los valores de todos los campos personalizados del incidente: cada campo que omite pierde su valor, y un archivo que solo tenía ese campo se elimina con él. Para cambiar un campo y conservar los demás, lee los `customFields` del incidente, cambia en ellos tu campo y envíalos todos.
+
 Cuando un usuario o una clave de API crean o actualizan un incidente, cada valor que la solicitud define o cambia debe encajar en su campo, o la solicitud se rechaza con un error `400` que nombra el campo y el valor enviado:
 
 | Tipo de campo                                                         | Acepta                                                         |
@@ -328,7 +330,7 @@ Un incidente que un formulario o el paso **Crear Incidente (individual)** de un 
 
 ### Renombrar un campo
 
-Los valores se guardan con el nombre del campo, así que renombrar un campo tiene que moverlos. Cuando guardas un nuevo **Nombre del campo**, OneUptime mueve el valor del campo al nuevo nombre en cada incidente y cada plantilla de incidente del proyecto, y actualiza las vistas guardadas de la lista de incidentes que muestran el campo o filtran por él. El movimiento no inicia ningún flujo de trabajo **Al actualizar Incidente**, y no cambia la hora de última actualización de ningún incidente. La **Variable de plantilla** del campo se queda como estaba, así que las plantillas de notas, las plantillas personalizadas de notificación a suscriptores y las integraciones por webhook que la usan siguen funcionando.
+Los valores se guardan con el nombre del campo, así que renombrar un campo tiene que moverlos. Cuando guardas un nuevo **Nombre del campo**, OneUptime mueve el valor del campo al nuevo nombre en cada incidente y cada plantilla de incidente del proyecto, y actualiza las vistas guardadas de la lista de incidentes que muestran el campo o filtran por él. El movimiento no inicia ningún flujo de trabajo **Al actualizar Incidente**, y no cambia la hora de última actualización de ningún incidente. La **Variable de plantilla** del campo se queda como estaba, así que las plantillas de notas, las plantillas personalizadas de notificación a suscriptores y las integraciones por webhook que la usan siguen funcionando. Los campos personalizados de todos los demás recursos se renombran igual, y un campo que copia un campo de monitor lo sigue copiando con su nuevo nombre.
 
 Se rechazan dos renombrados: uno a un nombre que ya tiene otro campo personalizado de incidente (comparado sin distinguir mayúsculas), y una solicitud a la API que renombraría varios campos a la vez. Los flujos de trabajo y los clientes de la API que leen o escriben un valor con el nombre antiguo del campo tienen que cambiar al nuevo.
 
@@ -349,7 +351,7 @@ Las opciones de un campo **Desplegable (selección única)** o **Desplegable (se
 
 Al abrirse, el formulario cuenta cuántos incidentes tienen cada valor. **Ya no son opciones** lista cada opción que quitas y que un incidente todavía tiene, y cada valor que tienen incidentes y que nunca fue una opción (uno escrito por la API, por ejemplo), cada uno con cuántos incidentes lo tienen. Para cada uno, consérvalo tal cual o elige la opción que deben tener esos incidentes en su lugar. **Deshacer** recupera una opción que quitaste por error.
 
-Al guardar, una opción renombrada y un valor para el que eliges una opción se mueven: en cada incidente y cada plantilla de incidente del proyecto, en las vistas guardadas de la lista de incidentes que filtran por él, y en las respuestas que dan para el campo las [plantillas de formulario](/docs/forms/building). Como con un campo renombrado, el movimiento no inicia ningún flujo de trabajo **Al actualizar Incidente** ni cambia la hora de última actualización de ningún incidente; si falla, no se mueve nada y el campo conserva sus opciones antiguas. Los flujos de trabajo, los clientes de la API y las configuraciones de Terraform que escriben una opción con su texto antiguo necesitan el texto nuevo.
+Al guardar, una opción renombrada y un valor para el que eliges una opción se mueven: en cada incidente y cada plantilla de incidente del proyecto, en las vistas guardadas de la lista de incidentes que filtran por él, y en las respuestas que dan para el campo las [plantillas de formulario](/docs/forms/building). Una pregunta de un formulario que solo se muestra con esa opción se sigue mostrando con ella. Como con un campo renombrado, el movimiento no inicia ningún flujo de trabajo **Al actualizar Incidente** ni cambia la hora de última actualización de ningún incidente; si falla, no se mueve nada y el campo conserva sus opciones antiguas. Los flujos de trabajo, los clientes de la API y las configuraciones de Terraform que escriben una opción con su texto antiguo necesitan el texto nuevo.
 
 Un incidente cuyo valor ya no ofrece su campo muestra el valor, marcado como _ya no es una opción_, en su página **Campos personalizados** y en la lista de incidentes. Editar sus otros campos lo conserva; elige otra opción para cambiarlo.
 
@@ -378,7 +380,7 @@ Omite `sort_order` y un campo nuevo va al final de la lista. Un número que das 
 
 Una medición es el tiempo entre dos momentos de un incidente. El **tiempo hasta el reconocimiento** es el tiempo desde que se declara un incidente hasta que alguien lo reconoce; el **tiempo hasta la resolución** va desde que se declara hasta que se resuelve. Configuras una medición una vez, y OneUptime la calcula para cada incidente, incluidos los pasados, y la representa en un gráfico, para que veas si tu equipo va siendo más rápido.
 
-Ve a **Incidentes → Ajustes → Mediciones** (`/dashboard/{projectId}/incidents/settings/measurements`) y elige **Crear Medición de incidente**. Cada definición tiene un **nombre**, un **punto de inicio** y un **punto final**. Su **clave** permanente se forma a partir del nombre mientras lo escribes —«Time to Detect» da `time-to-detect`—, así que no hay nada que rellenar. Para elegir una clave propia, elige **Editar** junto a ella antes de crear la medición.
+Ve a **Incidentes → Ajustes → Campos y flujo de trabajo → Mediciones** (`/dashboard/{projectId}/incidents/settings/measurements`) y elige **Crear Medición de incidente**. Cada definición tiene un **nombre**, un **punto de inicio** y un **punto final**. Su **clave** permanente se forma a partir del nombre mientras lo escribes —«Time to Detect» da `time-to-detect`—, así que no hay nada que rellenar. Para elegir una clave propia, elige **Editar** junto a ella antes de crear la medición.
 
 ```mermaid title="Una medición es el tiempo entre dos momentos"
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
     resolved -->|"Tiempo hasta el post mortem"| postmortem["Se publica el post mortem"]
 ```
 
-Las alertas y los eventos de mantenimiento tienen la misma función, en **Alertas → Ajustes → Mediciones** y **Mantenimiento programado → Ajustes → Mediciones**. Todo lo que sigue se aplica a los tres, cada uno con sus propios momentos.
+Las alertas y los eventos de mantenimiento tienen la misma función, en **Alertas → Ajustes → Plantillas y campos → Mediciones** y **Mantenimiento programado → Ajustes → Mediciones**. Todo lo que sigue se aplica a los tres, cada uno con sus propios momentos.
 
 ### Mediciones listas para usar
 
@@ -437,7 +439,7 @@ Unas pocas opciones que la mayoría de las mediciones nunca cambian están plega
 - **Resumen del gráfico** es cómo resume **Ver gráfico** muchos incidentes: **Promedio** por defecto, o **Mediana**, el percentil 90, 95 o 99, **La más larga** o **La más corta**.
 - **Mostrar en las páginas de incidentes** pone la medición en la tarjeta **Mediciones** de la página de cada incidente (consulta más abajo). Está activado por defecto; desactívalo para una medición que solo quieras en un gráfico. Las alertas y el mantenimiento programado lo llaman **Mostrar en las páginas de alertas** y **Mostrar en las páginas de eventos de mantenimiento**.
 
-Editar una medición añade un interruptor **Habilitado**: desactívalo para dejar de medir incidentes. Los números ya registrados se conservan.
+Editar una medición añade un interruptor **Habilitado**: desactívalo para dejar de medir incidentes. Sus números desaparecen de los gráficos y de las páginas de los incidentes, también de los pasados, hasta que lo actives de nuevo.
 
 ### Qué informa una medición
 
@@ -488,7 +490,7 @@ Un incidente por el que no se avisó a nadie no tiene valor: **Aún no ha empeza
 
 Cada medición se vuelve a calcular desde cero siempre que cambian los datos que tiene debajo: una entrada de la cronología de estados creada, editada o eliminada, `Impact Started At`, `Declared At` o `Postmortem Posted At` corregidos en el incidente, o el envío de su primer aviso. Nada se parchea de forma incremental, así que no hay ningún valor desfasado que reparar.
 
-El campo **Comienza en** de una entrada de la cronología de estados es editable. Si un incidente se reconoció a las 09:12 pero la entrada dice 09:29, corrige la entrada y cada medición derivada de ella se mueve con ella.
+El campo **Comienza en** de una entrada de la cronología de estados es editable. Si un incidente se reconoció a las 09:12 pero la entrada dice 09:29, corrige la entrada y cada medición derivada de ella se mueve con ella. La entrada anterior termina entonces a la nueva hora, que debe quedar entre los comienzos de las entradas anterior y siguiente.
 
 ### Gráficos, API y Terraform
 
@@ -511,18 +513,18 @@ Si vienes de una herramienta con definiciones declarativas de mediciones, se tra
 | Time to Mitigate        | **Otra cosa**: **Se declara el incidente** → **El incidente pasa a un estado que tú elijas**, un estado **Mitigado** que añades entre Reconocido y Resuelto |
 | Time to Resolve         | El **Tiempo hasta la resolución** listo para usar                                                   |
 
-Time to Mitigate necesita un estado que no existe por defecto. Añádelo en **Incidentes → Ajustes → Estado del incidente**: un estado nuevo se añade justo por encima del estado resuelto, y puedes arrastrarlo a cualquier lugar entre los demás.
+Time to Mitigate necesita un estado que no existe por defecto. Añádelo en **Incidentes → Ajustes → Estados y gravedades → Estado del incidente**: un estado nuevo se añade justo por encima del estado resuelto, y puedes arrastrarlo a cualquier lugar entre los demás.
 
 > [!NOTE]
 > **Una cosa que conviene saber sobre el historial.** Una medición que creas hoy también se calcula para los incidentes pasados, en segundo plano: el valor en cada incidente y su punto en el gráfico. Cambiar dónde empieza o termina una medición, o su unidad, la vuelve a calcular para cada incidente. Para conservar los números antiguos, crea una medición nueva en su lugar.
 
 ## Roles de incidente
 
-Los roles de incidente son los puestos con nombre a los que asignas personas durante una respuesta. Defínelos en **Incidentes → Ajustes → Roles de incidente** (`/dashboard/{projectId}/incidents/settings/roles`). La tabla lista el nombre y la descripción de cada rol.
+Los roles de incidente son los puestos con nombre a los que asignas personas durante una respuesta. Defínelos en **Incidentes → Ajustes → Campos y flujo de trabajo → Roles de incidente** (`/dashboard/{projectId}/incidents/settings/roles`). La tabla lista el nombre y la descripción de cada rol.
 
 Un proyecto nuevo empieza con un rol, **Comandante de incidente**, la persona a cargo de la respuesta. OneUptime lo cubre por ti: cuando declaras un incidente desde el panel sin elegir a nadie para el rol, pasas a ser su Comandante de incidente, y un incidente que todavía no tiene ninguno recibe a la primera persona que cambia su estado, salvo que ya tenga otro rol en él. Comandante de incidente se puede renombrar, pero no eliminar, y siempre lo ocupa una sola persona. Su **Eliminar** está bloqueado, y dice por qué.
 
-Añade los demás roles que usa tu equipo, como Respondedor, Responsable de comunicaciones o Escriba, con **Crear Rol de incidente**. El formulario es de una sola página: un nombre y una descripción, y luego **Más campos**, plegado, con **Permitir varios usuarios**, el icono del rol y su color. El color de un rol nuevo ya viene elegido, uno que todavía no usan los roles de la lista, y el icono es opcional, así que solo abres **Más campos** para cambiarlos. Un rol lo ocupa una sola persona por incidente salvo que actives **Permitir varios usuarios**. Los proyectos creados con versiones anteriores de OneUptime también empezaban con Responder, Communications Lead y Observer. Los conservan hasta que los elimines.
+Añade los demás roles que usa tu equipo, como Respondedor, Responsable de comunicaciones o Escriba, con **Crear Rol de incidente**. El formulario es de una sola página: un nombre y una descripción, y luego **Más campos**, plegado, con **Permitir varios usuarios**, el icono del rol y su color. El color de un rol nuevo ya viene elegido, uno que todavía no usan los roles de la lista, y el icono es opcional, así que solo abres **Más campos** para cambiarlos. Un rol lo ocupa una sola persona por incidente salvo que actives **Permitir varios usuarios**. Mientras alguien lo ocupa, se rechaza a una segunda persona, también desde la API y en un flujo de trabajo, y se dice quién lo ocupa: pásalo con **Reasignar**. Los proyectos creados con versiones anteriores de OneUptime también empezaban con Responder, Communications Lead y Observer. Los conservan hasta que los elimines. En OneUptime Cloud, añadir o cambiar un rol requiere el plan **Growth** o superior.
 
 Los roles son solo definiciones. Asignas personas a ellos en cada incidente: el asistente de declaración lo pregunta en su paso **Guardia y roles**, con un campo **Asignar roles del incidente**, y cada incidente tiene una página **Roles** en su menú lateral. Los criterios de un monitor y una regla de agrupación de incidentes pueden elegir personas para ellos de antemano. Cada uno de estos formularios pregunta con las mismas tarjetas, una por rol: un rol marcado como **Principal** es Comandante de incidente u otro rol principal, y un rol que admite una sola persona quita su selector en cuanto tiene una. En la tarjeta **Roles** de un incidente, un rol que admite varias personas ofrece **Añadir más**. **Reasignar** pasa un rol de la persona que lo tiene a otra en un solo paso y necesita permiso para cambiar los roles del incidente (**Edit Incident Member** en un rol personalizado); **Eliminar** quita a alguien de un rol y necesita **Delete Incident Member**. En un incidente al que tu permiso no llega, porque está limitado a algunas etiquetas o a los incidentes de los que eres propietario, están bloqueados y dicen por qué.
 
@@ -584,7 +586,7 @@ Las alertas y los eventos de mantenimiento tienen la misma tarjeta en sus págin
 
 ## Interruptores de alertas vinculadas
 
-Vincular alertas a un incidente nunca cambia su estado por sí solo. Tres interruptores del proyecto, en la tarjeta **Alertas vinculadas** de **Incidentes → Ajustes → Alertas vinculadas** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), mantienen el incidente y sus alertas vinculadas sincronizados: los dos primeros permiten que el incidente arrastre consigo sus alertas vinculadas, y el tercero permite que las alertas resuelvan el incidente:
+Vincular alertas a un incidente nunca cambia su estado por sí solo. Tres interruptores del proyecto, en la tarjeta **Alertas vinculadas** de **Incidentes → Ajustes → Campos y flujo de trabajo → Alertas vinculadas** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), mantienen el incidente y sus alertas vinculadas sincronizados: los dos primeros permiten que el incidente arrastre consigo sus alertas vinculadas, y el tercero permite que las alertas resuelvan el incidente:
 
 - **Reconocer las alertas vinculadas cuando se reconoce el incidente** — reconocer el incidente reconoce cada alerta vinculada que aún no está reconocida, lo que detiene los escalados de guardia de esas alertas.
 - **Resolver las alertas vinculadas cuando se resuelve el incidente** — resolver el incidente resuelve cada alerta vinculada que aún no está resuelta, salvo una alerta que siga vinculada a otro incidente que no está resuelto.
@@ -594,7 +596,7 @@ Los dos primeros están activados en los proyectos nuevos; un proyecto creado an
 
 ## Pertenencia a episodios
 
-Un incidente puede estar en varios episodios a la vez. **Incidentes → Ajustes → Pertenencia a episodios** (`/dashboard/{projectId}/incidents/settings/episode-membership`) tiene un solo interruptor, **Un incidente solo puede estar en un episodio**: mientras está activado, un incidente que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y se guarda en cuanto lo cambias. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; para todos los demás, el interruptor está bloqueado y dice qué permiso necesita. Activarlo no saca ningún incidente de un episodio. [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente) explica qué hace cada forma de añadir mientras está activado.
+Un incidente puede estar en varios episodios a la vez. **Incidentes → Ajustes → Campos y flujo de trabajo → Pertenencia a episodios** (`/dashboard/{projectId}/incidents/settings/episode-membership`) tiene un solo interruptor, **Un incidente solo puede estar en un episodio**: mientras está activado, un incidente que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y se guarda en cuanto lo cambias. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; para todos los demás, el interruptor está bloqueado y dice qué permiso necesita. Activarlo no saca ningún incidente de un episodio. [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente) explica qué hace cada forma de añadir mientras está activado.
 
 ## Política de guardia
 
@@ -699,7 +701,7 @@ Una regla de propietarios de incidentes también puede pertenecer a equipos: **E
 
 Todo lo demás que puede hacer una regla está plegado en **Más campos**, al final del paso **Agrupación**, en tres grupos: **Guardia y propiedad** (las políticas de guardia que se ejecutan cuando la regla abre un episodio, **Propietarios del episodio** y las asignaciones de roles del episodio), **Ciclo de vida del episodio** (esperar más incidentes antes de abrir un episodio —un interruptor con un número—, después reabrir episodios resueltos recientemente, esperar antes de resolver un episodio y resolver episodios tranquilos, cada uno un interruptor con sus minutos) y **Detalles** (la descripción de la regla, las plantillas de título y descripción del episodio, mostrar episodios en las páginas de estado y las etiquetas del episodio). Plegado, su cabecera nombra lo que contiene, y cada ajuste que usa una regla dice su valor —"Políticas de guardia: 2", "Reabrir episodios resueltos recientemente: 30 minutos"—, así que editar una regla nunca oculta lo que hace. Abrirlo no añade ningún paso: **Crear regla de agrupación de incidentes** está en **Qué incidentes**, el último paso. El formulario de alertas no tiene ajustes de páginas de estado ni de roles de episodio.
 
-Reabrir episodios resueltos recientemente es la única forma de que un episodio vuelva a subir por su lista de estados. Cuando un incidente que coincide llega dentro de los minutos configurados, OneUptime devuelve el episodio resuelto a tu estado de creación y le añade el incidente. Nadie más puede hacerlo: un cambio de estado de un episodio está sujeto al orden de tus estados de incidente exactamente igual que el de un incidente, ya se haga desde el panel, Slack, Microsoft Teams, la API o Terraform (consulta [El orden es una restricción real](/docs/incidents/states-and-severities#el-orden-es-una-restricción-real-no-una-preferencia-de-visualización)). La reapertura tampoco hace retroceder los incidentes del episodio: los que ya estaban resueltos siguen resueltos. Las reglas de agrupación de alertas reabren los episodios de alertas de la misma manera.
+Reabrir episodios resueltos recientemente es la única forma de que un episodio vuelva a subir por su lista de estados. Cuando un incidente que coincide llega dentro de los minutos configurados, OneUptime devuelve el episodio resuelto a tu estado de creación y le añade el incidente. Nadie más puede hacerlo: un cambio de estado de un episodio está sujeto al orden de tus estados de incidente exactamente igual que el de un incidente, ya se haga desde el panel, Slack, Microsoft Teams, la API o Terraform (consulta [El orden es una restricción real](/docs/incidents/states-and-severities#el-orden-es-una-restricción-real-no-una-preferencia-de-visualización)). La reapertura tampoco hace retroceder los incidentes del episodio: los que ya estaban resueltos siguen resueltos. Las reglas de agrupación de alertas reabren los episodios de alertas de la misma manera. Un episodio reabierto ejecuta de nuevo sus políticas de guardia, como uno nuevo.
 
 **Los incidentes que añade una regla se anuncian juntos.** Los incidentes que una regla de agrupación añade a un episodio en los 10 segundos posteriores a que se sume uno se nombran en una sola entrada del feed del episodio, fechada cuando se sumó el primero de ellos, y esa entrada se publica una sola vez en el canal de Slack o Microsoft Teams del episodio. Una tormenta de mil incidentes es un mensaje, no mil. Los incidentes que añades tú, o mediante la API o un flujo de trabajo, se publican a medida que los añades. Las reglas de agrupación de alertas anuncian de la misma manera las alertas que añaden.
 

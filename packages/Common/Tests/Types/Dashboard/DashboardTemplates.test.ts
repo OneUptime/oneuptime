@@ -174,4 +174,60 @@ describe("DashboardTemplates", () => {
       });
     },
   );
+
+  /*
+   * OpenTelemetry has no metric of how many requests there were, nor of how
+   * many failed (#20443): both are counted from how long each took.
+   */
+  describe("the Metrics template's request and error rates", () => {
+    const failedRequests: JSONObject = {
+      attributes: {
+        "http.response.status_code": {
+          _type: ObjectType.GreaterThanOrEqual,
+          value: 500,
+        },
+      },
+    };
+
+    test.each([
+      { title: "Request Rate", filters: {} },
+      { title: "Request Rate Over Time", filters: {} },
+      { title: "Error Rate", filters: failedRequests },
+      { title: "Error Rate Over Time", filters: failedRequests },
+    ])(
+      "$title counts the requests OpenTelemetry timed, per second",
+      (entry: { title: string; filters: JSONObject }) => {
+        const widget: DashboardBaseComponent | undefined = getTemplateConfig(
+          DashboardTemplateType.Metrics,
+        )!.components.find((component: DashboardBaseComponent): boolean => {
+          const args: JSONObject = component.arguments as JSONObject;
+
+          return (args["title"] || args["chartTitle"]) === entry.title;
+        });
+
+        expect(widget).toBeDefined();
+
+        // As it is stored.
+        const query: JSONObject = JSON.parse(
+          JSON.stringify(
+            (widget!.arguments as JSONObject)["metricQueryConfig"],
+          ),
+        ) as JSONObject;
+
+        expect({
+          filterData: (query["metricQueryData"] as JSONObject)["filterData"],
+          unit: (query["metricAliasData"] as JSONObject)["legendUnit"],
+          isPerSecond: query["transformAsRate"],
+        }).toEqual({
+          filterData: {
+            metricName: "http.server.request.duration",
+            aggegationType: "Count",
+            ...entry.filters,
+          },
+          unit: "req/s",
+          isPerSecond: true,
+        });
+      },
+    );
+  });
 });

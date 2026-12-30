@@ -31,7 +31,7 @@ const listRoute: string = `${applicationRoute}/session-replay`;
 const usersRoute: string = `${applicationRoute}/session-replay-users`;
 const interFont: string = path.resolve(
   __dirname,
-  "../../Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "../../Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 const INTER_FONT_PATH: string = "/__list-header-font/InterVariable.woff2";
 const INTER_FONT_FACE: string = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('${INTER_FONT_PATH}') format('woff2');}*{font-family:Inter,ui-sans-serif,system-ui,sans-serif}`;

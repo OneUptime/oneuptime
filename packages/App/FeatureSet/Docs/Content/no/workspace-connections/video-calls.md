@@ -158,7 +158,7 @@ Microsoft lar apper lese transkripsjoner bare fra Teams-møter som står i en ka
 
 Denne delen handler om å koble til en leverandør med tjenesteidentiteten til din egen app: en Zoom-app av typen Server-to-Server OAuth, en Google-tjenestekonto, en Microsoft Entra-appregistrering. En tjenesteidentitet er aldri avhengig av en person, så den fortsetter å fungere uansett hvem som slutter. For å koble til ved å logge på i stedet, se [Koble til med ett klikk](#koble-til-med-ett-klikk).
 
-Påloggingsinformasjon krypteres ved lagring og returneres aldri av API-et. Når du redigerer en tilkobling, beholder et felt for påloggingsinformasjon som står tomt, den lagrede verdien.
+Påloggingsinformasjon krypteres ved lagring og returneres aldri av API-et. Når du redigerer en tilkobling, beholder et felt for påloggingsinformasjon som står tomt, den lagrede verdien. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres tenanten eller kontoen, må den oppgis på nytt.
 
 **Start test meeting** i tilkoblingsskjemaet, og **Test** i en tilkoblings rad, oppretter et ekte møte med tilkoblingens innstillinger og viser lenken. Det er den ene sjekken som beviser at påloggingsinformasjonen, tillatelsen hos leverandøren og verten fungerer sammen. Ingenting publiseres noe sted.
 

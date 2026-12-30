@@ -490,16 +490,27 @@ export function getNotificationRuleCardColumns(
       type: FieldType.Element,
       disableSort: true,
       showInListIf: (item: WorkspaceNotificationRule): boolean => {
+        const rule: IncidentNotificationRule = ruleOf(item);
+
         return (
           !newRulesPostEveryUpdate ||
           NotificationRuleUpdates.getChoice({
-            rule: ruleOf(item),
+            rule: rule,
             eventType: eventType,
-          }) !== NotificationRuleUpdatesChoice.EveryUpdate
+          }) !== NotificationRuleUpdatesChoice.EveryUpdate ||
+          (NotificationRuleUpdates.canPostUpdatesInThread(eventType) &&
+            NotificationRuleUpdates.isPostingUpdatesInThread(rule) &&
+            rule?.shouldPostToExistingChannel === true)
         );
       },
       getElement: (item: WorkspaceNotificationRule): ReactElement => {
-        return <UpdatesRuleSummary rule={ruleOf(item)} eventType={eventType} />;
+        return (
+          <UpdatesRuleSummary
+            rule={ruleOf(item)}
+            eventType={eventType}
+            workspaceType={item.workspaceType || data.workspaceType}
+          />
+        );
       },
     });
   }

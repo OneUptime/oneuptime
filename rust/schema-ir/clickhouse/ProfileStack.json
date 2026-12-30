@@ -1,0 +1,108 @@
+{
+  "className": "ProfileStack",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/ProfileStack.ts",
+  "tableName": "ProfileStackV1",
+  "singularName": "Profile Stack",
+  "pluralName": "Profile Stacks",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMMDD(retentionDate)",
+  "primaryKeys": [
+    "projectId",
+    "stacktraceHash"
+  ],
+  "sortKeys": [
+    "projectId",
+    "stacktraceHash"
+  ],
+  "shardingKey": "cityHash64(projectId, stacktraceHash)",
+  "defaultSortColumn": "stacktraceHash",
+  "ttlExpression": "retentionDate DELETE",
+  "tableSettings": "index_granularity = 128, ttl_only_drop_parts = 1",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": false,
+  "tableAccessControl": {
+    "create": [],
+    "read": [],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "The project whose samples the stack is of: a stack is stored once a project."
+    },
+    {
+      "key": "stacktraceHash",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Stacktrace Hash",
+      "description": "The SHA-256 of the stack's frames joined by \"|\", as its samples' stacktraceHash."
+    },
+    {
+      "key": "stacktrace",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Stacktrace",
+      "description": "The stack's frames (function@file:line), leaf first, as its samples carried them."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Retention Date",
+      "description": "When the row is dropped: once no sample it was written for may be on disk, rounded up to the next boundary of PROFILE_STACK_RETENTION_STEP_IN_DAYS days."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

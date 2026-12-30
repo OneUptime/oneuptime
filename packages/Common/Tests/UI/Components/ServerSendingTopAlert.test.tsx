@@ -519,7 +519,7 @@ describe("SMS, calls and push failing", () => {
     );
   });
 
-  test("SMS failing: 'SMS is failing', since when, Twilio's words and Check call and SMS settings", () => {
+  test("SMS failing: 'SMS is failing', since when, the provider's words and Check call and SMS settings", () => {
     drawWithLinks(failing(ServerSendingChannel.SMS));
 
     const banner: HTMLElement = screen.getByTestId("server-sending-alert");
@@ -530,11 +530,11 @@ describe("SMS, calls and push failing", () => {
     );
     expect(banner).toHaveTextContent("SMS is failing");
     expect(banner).toHaveTextContent(
-      "No SMS has gone out through this server's Twilio account since",
+      "No SMS has gone out from this server since",
     );
     expect(banner).toHaveTextContent("2026");
     expect(banner).toHaveTextContent(
-      "Twilio said: Authenticate (Twilio error 20003)",
+      "The SMS provider said: Authenticate (Twilio error 20003)",
     );
 
     const action: HTMLElement = screen.getByTestId(
@@ -584,13 +584,43 @@ describe("SMS, calls and push failing", () => {
     expect(banner).not.toHaveTextContent("No SMS has gone out");
   });
 
-  test("calls failing with no reason kept say since when, and no provider", () => {
+  test("calls failing with no reason kept say since when, and nothing a provider said", () => {
     drawWithLinks(failing(ServerSendingChannel.Call, { lastFailure: null }));
 
     const banner: HTMLElement = screen.getByTestId("server-sending-alert");
 
     expect(banner).toHaveTextContent("Phone calls are failing");
-    expect(banner).not.toHaveTextContent("Twilio said");
+    expect(banner).toHaveTextContent(
+      "No phone call has gone out from this server since",
+    );
+    expect(banner).not.toHaveTextContent("said");
+  });
+
+  test("another provider's refusal is said as its own, with no word of Twilio", () => {
+    const lastFailure: string =
+      "Vonage did not take the call (401). Check the API key.";
+
+    for (const isUndelivered of [false, true]) {
+      drawWithLinks(
+        failing(ServerSendingChannel.Call, { isUndelivered, lastFailure }),
+      );
+
+      const banner: HTMLElement = screen.getByTestId("server-sending-alert");
+
+      expect(banner).toHaveTextContent(
+        `The call provider said: ${lastFailure}`,
+      );
+      expect(banner).not.toHaveTextContent("Twilio");
+      cleanup();
+    }
+  });
+
+  test("no sentence of the banner names an SMS or call provider", () => {
+    const copy: string = JSON.stringify(SERVER_SENDING_ALERT_COPY);
+
+    for (const provider of ["Twilio", "Telnyx", "Vonage", "Plivo", "Sinch"]) {
+      expect(copy).not.toContain(provider);
+    }
   });
 
   test("SMS and calls not set up, and push untested, say nothing", () => {

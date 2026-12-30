@@ -41,8 +41,8 @@ const configWith = (lines) => {
     .join("\n");
 };
 
-const DRY_RUN = "run --rm app node AdoptEncryptionSecret.js";
-const APPLY = "run --rm app node AdoptEncryptionSecret.js --apply";
+const DRY_RUN = "run --rm app adopt-encryption-secret --database-only";
+const APPLY = "run --rm app adopt-encryption-secret --database-only --apply";
 
 // Every effect run() takes, recorded; compose answers from `answers`.
 const fakeEffects = (options = {}) => {
@@ -123,7 +123,7 @@ describe("npm run adopt-encryption-secret", () => {
     await expect(run([], fake.effects)).resolves.toBe(3);
 
     expect(fake.lines).toEqual([
-      "The dry run did not finish (the app image exited 3): read what it said above. Nothing was changed. If it could not find AdoptEncryptionSecret.js, the app image is older than this command: run npm run update first.",
+      "The dry run did not finish (the app image exited 3): read what it said above. Nothing was changed. If it did not recognize adopt-encryption-secret, the app image is older than this command: run npm run update first.",
     ]);
   });
 
@@ -194,7 +194,7 @@ describe("npm run adopt-encryption-secret", () => {
     await expect(run(["--apply"], fake.effects)).resolves.toBe(3);
 
     expect(fake.lines[fake.lines.length - 1]).toBe(
-      "ENCRYPTION_SECRET was not adopted (the app image exited 3): read what it said above. If it could not find AdoptEncryptionSecret.js, the app image is older than this command: run npm run update first.",
+      "ENCRYPTION_SECRET was not adopted (the app image exited 3): read what it said above. If it did not recognize adopt-encryption-secret, the app image is older than this command: run npm run update first.",
     );
   });
 
@@ -253,23 +253,22 @@ describe("how it is run", () => {
   });
 
   test("the app image has the command it runs there, and keeps what it needs", () => {
-    expect(
-      fs.existsSync(
-        path.join(REPO_ROOT, "packages/App/AdoptEncryptionSecret.ts"),
-      ),
-    ).toBe(true);
-
-    const dockerfile = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/App/Dockerfile.tpl"),
+    const encryptionSecret = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-ops/src/encryption_secret.rs"),
       "utf8",
     );
-    const entries =
-      dockerfile.match(/--entry \/usr\/src\/app\/AdoptEncryptionSecret\.ts/g) ||
-      [];
-    const migrateEntries =
-      dockerfile.match(/--entry \/usr\/src\/app\/Migrate\.ts/g) || [];
+    const opsDispatch = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/bins/oneuptime/src/ops.rs"),
+      "utf8",
+    );
+    const dockerfile = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/Dockerfile.app"),
+      "utf8",
+    );
 
-    expect(entries.length).toBe(migrateEntries.length);
-    expect(entries.length).toBeGreaterThan(0);
+    expect(encryptionSecret).toContain("pub struct AdoptEncryptionSecretArgs");
+    expect(encryptionSecret).toContain("pub async fn run_adopt(");
+    expect(opsDispatch).toContain("adopt-encryption-secret");
+    expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/oneuptime"]');
   });
 });

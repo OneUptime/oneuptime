@@ -37,7 +37,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **En Projektejer eller Projektadministrator.** Kun de kan forbinde, teste og redigere cloudkonti.
+- **En Projektejer, Projektadministrator eller Cloudadministrator.** Kun de kan forbinde, teste og redigere cloudkonti.
 - **Din clouds terminal** (AWS CloudShell, Azure Cloud Shell eller Google Cloud Shell), logget ind som en, der må oprette en IAM-rolle eller -bruger, en appregistrering eller en tjenestekonto.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-OneUptime læser hvert abonnement, appen kan læse, op til 50, medmindre du angiver nogle under **Abonnementer**. Appens hemmelighed holder op med at virke på sin udløbsdato: Fra 30 dage før advarer hver læsning om det. Kør kommandoen igen, og indsæt det, den udskriver, for at give den en ny.
+OneUptime læser hvert abonnement, appen kan læse, op til 50, medmindre du angiver nogle under **Abonnementer**. Appens hemmelighed holder op med at virke på sin udløbsdato: Fra 30 dage før advarer hver læsning om det. Kør kommandoen igen, og indsæt det, den udskriver, for at give den en ny. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller dens cloud, skal den indtastes igen.
 
 I hvert abonnement viser OneUptime ressourcerne af hver type, den læser metrikker fra, med deres tags, regioner og ressourcegrupper, og desuden hvert virtuelt netværks undernet og hver netværkssikkerhedsgruppe med dens regler. Den registrerer også, hvordan de hænger sammen: det undernet og virtuelle netværk, hver virtuel maskine, netværksgrænseflade og skaleringssæt kører i, og de netværkssikkerhedsgrupper, der beskytter den, på dens grænseflader og på dens undernet, hvor hver load balancer og application gateway sender trafik hen, og netværket og node-skaleringssættene i hver AKS-klynge. **Monitoring Reader** læser det hele, så der er intet mere at tildele.
 
@@ -322,7 +322,7 @@ En sag læser kun en ændring gennem en forbindelse, der når den konto, ændrin
 | Læses hvert | 10. minut | 5. minut | 5. minut |
 | En slettet ressource | Arkiveres, når en fuld liste ikke længere har den | Arkiveres, når en fuld liste ikke længere har den | Arkiveres, når en fuld liste ikke længere har den |
 
-Hver læsning fortsætter, hvor den forrige stoppede, så hvert datapunkt og hver ændring skrives én gang. Med **Cloud-auditlogs** slået til i Sikkerhedshændelser gemmer de samme læsninger også kontienes auditlogs som [sikkerhedshændelser](/docs/telemetry/security-events#læs-auditlogs-fra-dine-cloudkonti). En ny forbindelses første læsning starter inden for et minut og går en time tilbage for metrikker og 2 timer tilbage for ændringer; efter en pause går en læsning højst 6 timer tilbage. En ressource, der kun rapporterer metrikker, og som ingen liste har, arkiveres efter 7 dage uden metrikker. Omkostninger læses to gange om dagen, og måderne at bruge mindre på og forpligtelserne én gang om dagen.
+Hver læsning fortsætter, hvor den forrige stoppede, så hvert datapunkt og hver ændring skrives én gang. Med **Cloud-auditlogs** slået til i Sikkerhedshændelser gemmer de samme læsninger også kontienes auditlogs som [sikkerhedshændelser](/docs/telemetry/security-events#læs-auditlogs-fra-dine-cloudkonti). En ny forbindelses første læsning starter inden for et minut og går en time tilbage for metrikker og 2 timer tilbage for ændringer; efter en pause går en læsning højst 6 timer tilbage for de fleste metrikker og højst 24 timer tilbage for ændringer. En ressource, der kun rapporterer metrikker, og som ingen liste har, arkiveres efter 7 dage uden metrikker. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Omkostninger læses to gange om dagen, og måderne at bruge mindre på og forpligtelserne én gang om dagen.
 
 De kald, OneUptime foretager, faktureres til din cloudkonto til din clouds priser. At vise ressourcer, læse ændringer og sundhedshændelser, læse måderne at bruge mindre på og læse Azures omkostninger koster intet; at læse metrikker gør, og det samme gør det at læse AWS' og Google Clouds omkostninger. Testen anslår prisen for det, den finder, og at læse sjældnere koster mindre: Skift **Interval for læsning af metrikker** under **Flere felter**.
 

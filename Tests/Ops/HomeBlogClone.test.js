@@ -931,13 +931,6 @@ describe("CloneBlog.sh's defaults, and what it does between attempts", () => {
 
 describe("the Home image clones the blog with the script", () => {
   const template = fs.readFileSync(TEMPLATE, "utf8");
-  const developmentAt = template.indexOf(
-    '{{ if eq .Env.ENVIRONMENT "development" }}',
-  );
-  const elseAt = template.indexOf("{{ else }}", developmentAt);
-  const endAt = template.indexOf("{{ end }}", elseAt);
-  const development = template.slice(developmentAt, elseAt);
-  const production = template.slice(elseAt, endAt);
   const instructions = (text) => {
     return text
       .split("\n")
@@ -949,14 +942,8 @@ describe("the Home image clones the blog with the script", () => {
       });
   };
 
-  test("the template has its two branches (the checks below are not vacuous)", () => {
-    expect(developmentAt).toBeGreaterThan(0);
-    expect(elseAt).toBeGreaterThan(developmentAt);
-    expect(endAt).toBeGreaterThan(elseAt);
-  });
-
-  test("production clones the blog in an isolated blog stage as node, reads its history and builds the stylesheet from it, and copies it in before Home", () => {
-    const lines = instructions(production);
+  test("clones the blog in an isolated blog stage as node, reads its history and builds the stylesheet from it, and copies it in before Home", () => {
+    const lines = instructions(template);
     const blogStage = lines.indexOf("FROM base AS blog");
     const run = lines.findIndex((line) => {
       return (
@@ -971,11 +958,16 @@ describe("the Home image clones the blog with the script", () => {
     const stylesheet = lines.indexOf(
       "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog",
     );
-    const finalStage = lines.indexOf("FROM base", buildStage + 1);
+    const finalStage = lines.indexOf(
+      "FROM mirror.gcr.io/library/alpine:3.23",
+      buildStage + 1,
+    );
     const copyBlog = lines.indexOf(
       "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
     );
-    const copyHome = lines.indexOf("COPY --from=build /usr/src /usr/src");
+    const copyHome = lines.indexOf(
+      "COPY --from=rust-build /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home",
+    );
 
     expect(blogStage).toBeGreaterThanOrEqual(0);
     expect(run).toBeGreaterThan(blogStage);
@@ -999,25 +991,13 @@ describe("the Home image clones the blog with the script", () => {
     ).toEqual([lines[run], lines[history], lines[stylesheet], lines[copyBlog]]);
   });
 
-  test("development copies the script in, runs it into /usr/src/blog and removes it", () => {
-    const lines = instructions(development);
-    const copy = lines.indexOf(
-      "COPY ./packages/Home/Scripts/CloneBlog.sh /usr/src/CloneBlog.sh",
-    );
-
-    expect(copy).toBeGreaterThan(0);
-    expect(lines[copy + 1]).toBe(
-      "RUN bash /usr/src/CloneBlog.sh /usr/src/blog && rm /usr/src/CloneBlog.sh",
-    );
-  });
-
   test("nothing in the template clones the blog any other way", () => {
     expect(
       instructions(template).filter((line) => {
         return /\bgit\s+clone\b/.test(line);
       }),
     ).toEqual([]);
-    expect(template.split("CloneBlog.sh /usr/src/blog").length - 1).toBe(2);
+    expect(template.split("CloneBlog.sh /usr/src/blog").length - 1).toBe(1);
   });
 
   test("the script is in the image's build context: .dockerignore lets it through", () => {

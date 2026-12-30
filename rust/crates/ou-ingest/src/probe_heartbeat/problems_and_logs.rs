@@ -1,0 +1,595 @@
+//! Probe recent problems, fleet logs/processes, raised log level, self-monitoring, and pending-work hints.
+
+use super::*;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_admin::admin_self_monitoring::read_sending_key;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::probe_extras::ProbePendingWork;
+use ou_runtime::log_level::RaisedLogLevel;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+// ============================================================================
+// 3. Recent Problems (`ProbeRecentProblemsStore`)
+// ============================================================================
+
+fn cut_text(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}\u{2026}")
+}
+
+fn clean_single_line(value: Option<&Value>, max_len: usize) -> Option<String> {
+    let raw = value?.as_str()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !((c as u32) < 0x20 || (c as u32) == 0x7f))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(cut_text(trimmed, max_len))
+}
+
+fn clean_multiline(value: Option<&Value>, max_len: usize) -> Option<String> {
+    let raw = value?.as_str()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\r' | '\t') || !((c as u32) < 0x20 || (c as u32) == 0x7f))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(cut_text(trimmed, max_len))
+}
+
+/// Redacts common credential patterns (`Bearer ...`, `key=...`, `secret=...`,
+/// `password=...`, `token=...`, URL userinfo) before persisting recent problem texts.
+pub fn redact_problem_text(text: &str) -> String {
+    let mut result = text.to_string();
+    // Redact Bearer tokens (case-insensitive)
+    result = redact_bearer_tokens(&result);
+    // Redact URL embedded credentials (`scheme://user:pass@host`)
+    result = redact_url_userinfo(&result);
+    // Redact sensitive key=value / key: value pairs
+    for marker in [
+        "probeKey=",
+        "probe_key=",
+        "PROBE_KEY=",
+        "apiKey=",
+        "api_key=",
+        "password=",
+        "secret=",
+        "token=",
+        "authorization:",
+        "x-oneuptime-probe-key:",
+    ] {
+        result = redact_after_marker(&result, marker);
+    }
+    result
+}
+
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = input[cursor..].find("://") {
+        let scheme_end = cursor + rel + 3;
+        out.push_str(&input[cursor..scheme_end]);
+        let rest = &input[scheme_end..];
+        let auth_end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str("[REDACTED]@");
+            out.push_str(&authority[at_pos + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        cursor = scheme_end + auth_end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("bearer ") {
+        let pos = cursor + rel;
+        out.push_str(&input[cursor..pos + 7]);
+        let rest = &input[pos + 7..];
+        let token_len = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+            .unwrap_or(rest.len());
+        if token_len > 0 {
+            out.push_str("[REDACTED]");
+        }
+        cursor = pos + 7 + token_len;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_after_marker(input: &str, marker: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let m_lower = marker.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find(&m_lower) {
+        let pos = cursor + rel;
+        let after = pos + marker.len();
+        out.push_str(&input[cursor..after]);
+        let rest = &input[after..];
+        let ws_len = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..ws_len]);
+        let val = &rest[ws_len..];
+        let val_len = val
+            .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ',' | ';' | '}'))
+            .unwrap_or(val.len());
+        if val_len > 0 {
+            out.push_str("[REDACTED]");
+        }
+        cursor = after + ws_len + val_len;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+/// One log line inside `ProbeRecentProblems`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeRecentLogLine {
+    pub time: String,
+    pub level: String,
+    pub message: String,
+}
+
+/// One connectivity self-test stage inside a `ProbeDisconnection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSelfTestStage {
+    pub stage: String,
+    pub outcome: String,
+    pub elapsed_in_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// Connectivity self-test summary inside a `ProbeDisconnection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSelfTest {
+    pub tested_at: String,
+    pub through_proxy: bool,
+    pub stages: Vec<ProbeSelfTestStage>,
+}
+
+/// Disconnection period reported by a probe replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeDisconnection {
+    pub from: String,
+    pub to: String,
+    pub failed_request_count: u64,
+    pub stalled_at: String,
+    pub error: Option<String>,
+    pub self_test: Option<ProbeSelfTest>,
+}
+
+/// Stored per-replica recent problems snapshot (`ProbeReplicaRecentProblems`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeReplicaRecentProblems {
+    pub instance_id: String,
+    pub hostname: String,
+    pub received_at: String,
+    pub startup_settings: Option<String>,
+    pub lines: Vec<ProbeRecentLogLine>,
+    pub disconnections: Vec<ProbeDisconnection>,
+}
+
+pub(super) fn parse_recent_problems_report(
+    raw: &Value,
+    received_at: DateTime<Utc>,
+) -> Option<ProbeReplicaRecentProblems> {
+    let obj = raw.as_object()?;
+    let instance_id = clean_single_line(obj.get("instanceId"), MAX_REPLICA_DIAGNOSTICS_ID_LENGTH)?;
+    let hostname = clean_single_line(obj.get("hostname"), MAX_REPLICA_DIAGNOSTICS_HOSTNAME_LENGTH)
+        .unwrap_or_else(|| instance_id.clone());
+    let startup_settings = clean_multiline(
+        obj.get("startupSettings"),
+        MAX_PROBE_STARTUP_SETTINGS_LENGTH,
+    )
+    .map(|s| redact_problem_text(&s));
+
+    let mut lines = Vec::new();
+    if let Some(arr) = obj.get("lines").and_then(Value::as_array) {
+        let start = arr.len().saturating_sub(MAX_PROBE_RECENT_LOG_LINES);
+        for item in &arr[start..] {
+            let Some(lo) = item.as_object() else {
+                continue;
+            };
+            let Some(time) = read_optional_iso_timestamp(lo.get("time")) else {
+                continue;
+            };
+            let level = match lo
+                .get("level")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_uppercase())
+                .as_deref()
+            {
+                Some("WARN" | "WARNING") => "WARN".to_string(),
+                Some("ERROR" | "FATAL") => "ERROR".to_string(),
+                _ => continue,
+            };
+            let Some(msg) = clean_multiline(lo.get("message"), MAX_PROBE_RECENT_LOG_LINE_LENGTH)
+            else {
+                continue;
+            };
+            lines.push(ProbeRecentLogLine {
+                time,
+                level,
+                message: redact_problem_text(&msg),
+            });
+        }
+    }
+
+    let mut disconnections = Vec::new();
+    if let Some(arr) = obj.get("disconnections").and_then(Value::as_array) {
+        let start = arr.len().saturating_sub(MAX_PROBE_DISCONNECTIONS);
+        for item in &arr[start..] {
+            let Some(d) = item.as_object() else {
+                continue;
+            };
+            let Some(from) = read_optional_iso_timestamp(d.get("from")) else {
+                continue;
+            };
+            let Some(to) = read_optional_iso_timestamp(d.get("to")) else {
+                continue;
+            };
+            let failed_request_count =
+                read_non_negative_u64(d.get("failedRequestCount")).min(MAX_FAILED_REQUEST_COUNT);
+            let stalled_at = match d.get("stalledAt").and_then(Value::as_str) {
+                Some(
+                    s @ ("SocketAssignment"
+                    | "TcpConnect"
+                    | "TlsHandshake"
+                    | "RequestSend"
+                    | "WaitingForServerResponse"
+                    | "ResponseBody"
+                    | "Unknown"),
+                ) => s.to_string(),
+                _ => "Unknown".to_string(),
+            };
+            let error = clean_multiline(d.get("error"), MAX_DISCONNECTION_ERROR_LENGTH)
+                .map(|s| redact_problem_text(&s));
+            let self_test = d.get("selfTest").and_then(parse_self_test);
+            disconnections.push(ProbeDisconnection {
+                from,
+                to,
+                failed_request_count,
+                stalled_at,
+                error,
+                self_test,
+            });
+        }
+    }
+
+    if startup_settings.is_none() && lines.is_empty() && disconnections.is_empty() {
+        return None;
+    }
+
+    Some(ProbeReplicaRecentProblems {
+        instance_id,
+        hostname,
+        received_at: received_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        startup_settings,
+        lines,
+        disconnections,
+    })
+}
+
+fn parse_self_test(raw: &Value) -> Option<ProbeSelfTest> {
+    let obj = raw.as_object()?;
+    let tested_at = read_optional_iso_timestamp(obj.get("testedAt"))?;
+    let through_proxy = obj
+        .get("throughProxy")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut stages = Vec::new();
+    if let Some(arr) = obj.get("stages").and_then(Value::as_array) {
+        for item in arr.iter().take(8) {
+            let Some(so) = item.as_object() else {
+                continue;
+            };
+            let stage = match so.get("stage").and_then(Value::as_str) {
+                Some(s @ ("dns" | "tcp" | "tls" | "http")) => s.to_string(),
+                _ => continue,
+            };
+            let outcome = match so.get("outcome").and_then(Value::as_str) {
+                Some(o @ ("passed" | "failed" | "skipped")) => o.to_string(),
+                _ => continue,
+            };
+            let elapsed_in_ms = read_nullable_non_negative_u64(so.get("elapsedInMs"))
+                .map(|v| v.min(MAX_ELAPSED_MS));
+            let error = clean_multiline(so.get("error"), MAX_SELF_TEST_ERROR_LENGTH)
+                .map(|s| redact_problem_text(&s));
+            stages.push(ProbeSelfTestStage {
+                stage,
+                outcome,
+                elapsed_in_ms,
+                error,
+            });
+        }
+    }
+    Some(ProbeSelfTest {
+        tested_at,
+        through_proxy,
+        stages,
+    })
+}
+
+pub(super) fn merge_recent_problems(
+    kept: Option<ProbeReplicaRecentProblems>,
+    report: ProbeReplicaRecentProblems,
+) -> ProbeReplicaRecentProblems {
+    let kept = kept.filter(|k| k.instance_id == report.instance_id);
+    let line_key = |l: &ProbeRecentLogLine| format!("{}\n{}\n{}", l.time, l.level, l.message);
+
+    let mut lines: Vec<ProbeRecentLogLine> =
+        kept.as_ref().map(|k| k.lines.clone()).unwrap_or_default();
+    let mut seen: HashSet<String> = lines.iter().map(line_key).collect();
+    for line in report.lines {
+        if seen.insert(line_key(&line)) {
+            lines.push(line);
+        }
+    }
+    if lines.len() > MAX_PROBE_RECENT_LOG_LINES {
+        lines.drain(..lines.len() - MAX_PROBE_RECENT_LOG_LINES);
+    }
+
+    let mut disc_by_start: BTreeMap<String, ProbeDisconnection> = BTreeMap::new();
+    if let Some(k) = &kept {
+        for d in &k.disconnections {
+            disc_by_start.insert(d.from.clone(), d.clone());
+        }
+    }
+    for d in report.disconnections {
+        disc_by_start.insert(d.from.clone(), d);
+    }
+    let mut disconnections: Vec<ProbeDisconnection> = disc_by_start.into_values().collect();
+    if disconnections.len() > MAX_PROBE_DISCONNECTIONS {
+        disconnections.drain(..disconnections.len() - MAX_PROBE_DISCONNECTIONS);
+    }
+
+    let startup_settings = report
+        .startup_settings
+        .or_else(|| kept.and_then(|k| k.startup_settings));
+
+    ProbeReplicaRecentProblems {
+        instance_id: report.instance_id,
+        hostname: report.hostname,
+        received_at: report.received_at,
+        startup_settings,
+        lines,
+        disconnections,
+    }
+}
+
+/// What each copy of a probe last had trouble with (`ProbeRecentProblemsStore`): the hash
+/// `probe-recent-problems:<probeId>` of the server's cache.
+#[derive(Clone)]
+pub struct ProbeRecentProblemsStore {
+    pub(super) reports: ReplicaReports,
+}
+
+impl Default for ProbeRecentProblemsStore {
+    fn default() -> Self {
+        Self::new(Arc::new(LocalCacheBackend::new(PROBES_KEPT_WITHOUT_CACHE)))
+    }
+}
+
+impl std::fmt::Debug for ProbeRecentProblemsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeRecentProblemsStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProbeRecentProblemsStore {
+    /// Creates a recent-problems store in `cache`, the server's.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            reports: ReplicaReports {
+                cache,
+                key_prefix: PROBE_RECENT_PROBLEMS_KEY_PREFIX,
+                ttl_secs: PROBE_RECENT_PROBLEMS_TTL_SECS,
+                max_replicas: MAX_PROBE_RECENT_PROBLEMS_REPLICAS,
+            },
+        }
+    }
+
+    /// The key of the hash of `probe_id` (`probe-recent-problems:<lowercaseProbeId>`).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn key_for(probe_id: &str) -> String {
+        key_of(PROBE_RECENT_PROBLEMS_KEY_PREFIX, probe_id)
+    }
+
+    /// Parses, redacts, merges, and persists a `recentProblems` report (best-effort).
+    pub async fn record(&self, probe_id: &str, raw_report: &Value, now: DateTime<Utc>) -> bool {
+        let Some(report) = parse_recent_problems_report(raw_report, now) else {
+            return false;
+        };
+        let instance_id = report.instance_id.clone();
+        let kept = self.reports.of(probe_id, &instance_id, now).await;
+        let kept = kept.and_then(|kept| serde_json::from_value(kept).ok());
+        let Ok(merged) = serde_json::to_value(merge_recent_problems(kept, report)) else {
+            return false;
+        };
+        self.reports
+            .keep(probe_id, &instance_id, &merged, now)
+            .await
+    }
+}
+
+// ============================================================================
+// 4. Running Global Probe Processes (`ProbeCheckInProcess`)
+// ============================================================================
+
+/// Running global probe process record kept in `fleet-processes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetProbeProcess {
+    pub role: String,
+    pub hostname: String,
+    pub version: Option<String>,
+    pub started_at: Option<String>,
+    pub last_seen_at: String,
+}
+
+/// Computes `startedAt` from `diagnostics.reportedAt` and `diagnostics.uptimeSeconds`
+/// (`ProbeCheckInProcess.probeStartedAt`).
+pub fn probe_started_at(diagnostics: &Value) -> Option<String> {
+    let reported = diagnostics
+        .get("reportedAt")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))?;
+    let uptime_secs = diagnostics.get("uptimeSeconds").and_then(Value::as_u64)?;
+    let started = ou_tz::earlier(
+        reported,
+        ChronoDuration::try_seconds(i64::try_from(uptime_secs).unwrap_or(0)),
+    );
+    Some(started.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// Fleet field key format matching Node (`["probe","<hostname>"]`).
+pub fn fleet_probe_field(hostname: &str) -> String {
+    json!(["probe", hostname]).to_string()
+}
+
+// ============================================================================
+// 5. Raised Log Level & Self-Monitoring (`/alive` answers for global probes)
+// ============================================================================
+
+/// The log level that a master admin raised for the global probes, while it holds at `now`.
+/// `None` as well when the cache does not answer in time.
+pub(super) async fn read_probe_raised_log_level(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    now: DateTime<Utc>,
+) -> Option<RaisedLogLevel> {
+    let stored = tokio::time::timeout(VALKEY_FAST_TIMEOUT, cache?.get(RAISED_LOG_LEVEL_PROBE_KEY))
+        .await
+        .ok()?
+        .ok()??;
+    RaisedLogLevel::stored_for("probe", &stored).filter(|raise| raise.is_active(now))
+}
+
+/// How long this process goes by the key that it read.
+const SELF_MONITORING_KEY_IS_KNOWN_FOR: ChronoDuration = ChronoDuration::minutes(1);
+
+/// What this process last read of the key.
+#[derive(Default)]
+struct KnownKey {
+    read_at: Option<DateTime<Utc>>,
+    key: Option<String>,
+    /// Whether that read failed, so that the log says it once.
+    is_failing: bool,
+}
+
+/// The key that the global probes are told to send their own telemetry with, read once a minute
+/// (`SelfMonitoringWatcher.getIngestionKey`).
+#[derive(Clone, Default)]
+pub struct SelfMonitoringKeyReader {
+    source: Option<(PgPool, KeySecrets)>,
+    known: Arc<Mutex<KnownKey>>,
+}
+
+impl std::fmt::Debug for SelfMonitoringKeyReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelfMonitoringKeyReader")
+            .field("has_source", &self.source.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SelfMonitoringKeyReader {
+    /// Reads the key in `pool`, and decrypts it with `secrets`.
+    pub(super) fn new(pool: PgPool, secrets: KeySecrets) -> Self {
+        Self {
+            source: Some((pool, secrets)),
+            known: Arc::default(),
+        }
+    }
+
+    /// The key at `now`: none while Monitor This OneUptime is off. A read that fails changes
+    /// nothing: a probe that is told no key stops sending.
+    pub(super) async fn key_at(&self, now: DateTime<Utc>) -> Option<String> {
+        let (pool, secrets) = self.source.as_ref()?;
+        {
+            let known = self.known.lock();
+            let is_fresh =
+                |read_at: DateTime<Utc>| (now - read_at).abs() < SELF_MONITORING_KEY_IS_KNOWN_FOR;
+            if known.read_at.is_some_and(is_fresh) {
+                return known.key.clone();
+            }
+        }
+        let read = read_sending_key(pool, |stored| secrets.reveal(stored)).await;
+        let mut known = self.known.lock();
+        known.read_at = Some(now);
+        let has_failed = read.is_err();
+        match read {
+            Ok(key) => known.key = key,
+            Err(error) if !known.is_failing => tracing::warn!(
+                %error,
+                "Could not read whether OneUptime monitors itself (Admin Dashboard > Settings > Monitor This OneUptime): the global probes go on as they were, and it is read again every minute."
+            ),
+            Err(_) => {}
+        }
+        known.is_failing = has_failed;
+        known.key.clone()
+    }
+}
+
+// ============================================================================
+// 6. Pending-Work Hints Wire Formatting (`ProbePendingWorkState.toResponse`)
+// ============================================================================
+
+/// Formats a [`ProbePendingWork`] snapshot into Node's wire response fields:
+/// `pendingWork`, `pendingWorkRefreshInMs`, and optional relative `pendingWorkDueInMs`.
+pub fn pending_work_to_response_fields(
+    pending_work: &ProbePendingWork,
+    now_ms: i64,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    if pending_work.flags.is_empty() {
+        return out;
+    }
+    out.insert("pendingWork".to_string(), json!(pending_work.flags));
+    out.insert(
+        "pendingWorkRefreshInMs".to_string(),
+        json!(PROBE_PENDING_WORK_REFRESH_INTERVAL_MS),
+    );
+    let mut due_in = BTreeMap::new();
+    for (feature, &due_at) in &pending_work.due_at_ms {
+        if pending_work.flags.get(feature) == Some(&false) {
+            let delta = (due_at - now_ms).clamp(0, MAX_PROBE_PENDING_WORK_DUE_IN_MS);
+            due_in.insert(feature.clone(), delta);
+        }
+    }
+    if !due_in.is_empty() {
+        out.insert("pendingWorkDueInMs".to_string(), json!(due_in));
+    }
+    out
+}

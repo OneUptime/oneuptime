@@ -51,6 +51,7 @@ const OWN_NO_PROXY = [
 const NEVER_CALLED = [
   "probe-1",
   "probe-2",
+  "browser-runner",
   "global-runner",
   "fluentd",
   "fluent-bit",
@@ -124,6 +125,16 @@ describe("docker-compose.base.yml", () => {
     expect(services["probe-1"].environment.HTTPS_PROXY_URL).toContain(
       "GLOBAL_PROBE_1_HTTPS_PROXY_URL",
     );
+  });
+
+  test("probe-1's proxy reaches its synthetic monitors' browsers, which run in browser-runner (#16934)", () => {
+    const { services } = readCompose("docker-compose.base.yml");
+
+    for (const name of ["HTTP_PROXY_URL", "HTTPS_PROXY_URL", "NO_PROXY"]) {
+      expect(services["browser-runner"].environment[name]).toBe(
+        services["probe-1"].environment[name],
+      );
+    }
   });
 });
 

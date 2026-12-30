@@ -26,7 +26,8 @@ const crypto = require("crypto");
  *
  * What pg_restore writes of a few tables of the dump, on its standard input:
  *
- *   docker run ... pg_restore --data-only --table=InstanceEncryptionKeyCheck
+ *   docker run ... pg_restore --data-only --file=-
+ *     --table=InstanceEncryptionKeyCheck
  *     --table=EncryptionSecretPendingRehash --table=GlobalConfig ...
  *     <the dump> | node Scripts/Install/EncryptionKeyCheck.js
  *

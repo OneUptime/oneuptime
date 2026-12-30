@@ -11,7 +11,6 @@ import {
   validateAddressNameName,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkTraffic/NetworkAddressNameFormFields";
 import NetworkAddressName from "Common/Models/DatabaseModels/NetworkAddressName";
-import { Service as NetworkAddressNameServiceType } from "Common/Server/Services/NetworkAddressNameService";
 import Field from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -30,24 +29,6 @@ function values(data: {
   address?: unknown;
 }): FormValues<NetworkAddressName> {
   return data as unknown as FormValues<NetworkAddressName>;
-}
-
-function serverTakesAddress(value: unknown): boolean {
-  try {
-    NetworkAddressNameServiceType.readAddress(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function serverTakesName(value: unknown): boolean {
-  try {
-    NetworkAddressNameServiceType.readName(value);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 describe("the Address Name form's fields", () => {
@@ -101,62 +82,68 @@ describe("the Address Name form's fields", () => {
   });
 });
 
-describe("the form takes what the server keeps, and refuses what it refuses", () => {
-  const ADDRESSES: Array<unknown> = [
-    "10.0.0.5",
-    " 10.0.0.5 ",
-    "2001:DB8::5",
-    "10.18.167.0/24",
-    "10.18.167.35/24",
-    "2001:db8:1::/48",
-    "::ffff:10.0.0.5",
-    "0.0.0.0/0",
-    "",
-    "   ",
-    "fileserver-01",
-    "10.0.0.1-10.0.0.9",
-    "10.0.0.5:443",
-    "10.0.0.0/33",
-    "fe80::1%eth0",
-    undefined,
-    null,
-    5,
+describe("the form accepts valid addresses and names and refuses invalid ones", () => {
+  const ADDRESS_CASES: Array<[unknown, boolean]> = [
+    ["10.0.0.5", true],
+    [" 10.0.0.5 ", true],
+    ["2001:DB8::5", true],
+    ["10.18.167.0/24", true],
+    ["10.18.167.35/24", true],
+    ["2001:db8:1::/48", true],
+    ["::ffff:10.0.0.5", true],
+    ["0.0.0.0/0", true],
+    ["", false],
+    ["   ", false],
+    ["fileserver-01", false],
+    ["10.0.0.1-10.0.0.9", false],
+    ["10.0.0.5:443", false],
+    ["10.0.0.0/33", false],
+    ["fe80::1%eth0", false],
+    [undefined, false],
+    [null, false],
+    [5, false],
   ];
 
-  test.each(ADDRESSES)("address %p", (value: unknown) => {
-    const message: string | null = validateAddressNameAddress(
-      values({ name: "x", address: value }),
-    );
+  test.each(ADDRESS_CASES)(
+    "address %p -> valid=%s",
+    (value: unknown, valid: boolean) => {
+      const message: string | null = validateAddressNameAddress(
+        values({ name: "x", address: value }),
+      );
 
-    expect(message === null).toBe(serverTakesAddress(value));
+      expect(message === null).toBe(valid);
 
-    if (message !== null) {
-      expect(message).toBe(ADDRESS_NAME_ADDRESS_VALIDATION_MESSAGE);
-    }
-  });
+      if (message !== null) {
+        expect(message).toBe(ADDRESS_NAME_ADDRESS_VALIDATION_MESSAGE);
+      }
+    },
+  );
 
-  const NAMES: Array<unknown> = [
-    "Payroll SaaS",
-    "  Mumbai office ",
-    "حقوق و دستمزد",
-    "a",
-    "",
-    "   ",
-    "\n\t",
-    undefined,
-    null,
-    7,
+  const NAME_CASES: Array<[unknown, boolean]> = [
+    ["Payroll SaaS", true],
+    ["  Mumbai office ", true],
+    ["حقوق و دستمزد", true],
+    ["a", true],
+    ["", false],
+    ["   ", false],
+    ["\n\t", false],
+    [undefined, false],
+    [null, false],
+    [7, false],
   ];
 
-  test.each(NAMES)("name %p", (value: unknown) => {
-    const message: string | null = validateAddressNameName(
-      values({ name: value, address: "10.0.0.5" }),
-    );
+  test.each(NAME_CASES)(
+    "name %p -> valid=%s",
+    (value: unknown, valid: boolean) => {
+      const message: string | null = validateAddressNameName(
+        values({ name: value, address: "10.0.0.5" }),
+      );
 
-    expect(message === null).toBe(serverTakesName(value));
+      expect(message === null).toBe(valid);
 
-    if (message !== null) {
-      expect(message).toBe(ADDRESS_NAME_NAME_VALIDATION_MESSAGE);
-    }
-  });
+      if (message !== null) {
+        expect(message).toBe(ADDRESS_NAME_NAME_VALIDATION_MESSAGE);
+      }
+    },
+  );
 });

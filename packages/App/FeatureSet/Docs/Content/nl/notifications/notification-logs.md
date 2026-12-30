@@ -1,6 +1,6 @@
 # Meldingslogboeken
 
-Meldingslogboeken tonen elk bericht dat OneUptime voor je project heeft verzonden, met een tabblad per kanaal, en wat er van elk bericht is geworden: of het is vertrokken, of het is aangekomen en, zo niet, waarom. Open ze via **Projectinstellingen → Meldingen → Meldingslogboeken**, of via **Meldingslogboeken** bij een incident, een waarschuwing, een onderhoudsgebeurtenis, een statuspagina of een bereikbaarheidsbeleid, voor wat erover is verzonden.
+Meldingslogboeken tonen elk bericht dat OneUptime voor je project heeft verzonden, met een tabblad per kanaal, en wat er van elk bericht is geworden: of het is vertrokken, of het is aangekomen en, zo niet, waarom. Open ze via **Projectinstellingen → Meldingen → Meldingslogboeken**, of via **Meldingslogboeken** bij een incident, een waarschuwing, een onderhoudsgebeurtenis, een statuspagina of een bereikbaarheidsbeleid, voor wat erover is verzonden. In het bericht van een oproep staat `[link]` in plaats van de links die hem bevestigen en escaleren: die zijn alleen voor de persoon aan wie hij is verzonden.
 
 :::cards
 - [Een status lezen](#een-status-lezen): De kleur zegt waar het bericht is, en wie ernaar wijst, ziet wat het betekent.
@@ -83,8 +83,8 @@ Een code die niet van Twilio is, zoals de HTTP-status waarmee je sms- en belgate
 
 | Status | Wat het betekent |
 | --- | --- |
-| **Bezig met bellen** | Twilio heeft het gesprek gestart. Dit verandert zodra Twilio meldt hoe het gesprek is geëindigd. |
-| **Succes** | Het gesprek is beantwoord, en **Statusbericht bekijken** vertelt hoe lang het duurde. Een gesprek dat de eigen sms- en belgateway van de server heeft aangenomen, staat op **Succes** zodra de gateway het accepteert. |
+| **Bezig met bellen** | De provider heeft het gesprek gestart. Dit verandert zodra de provider meldt hoe het gesprek is geëindigd. |
+| **Succes** | Het gesprek is beantwoord, en **Statusbericht bekijken** vertelt hoe lang het duurde. Een gesprek dat de eigen sms- en belgateway van de server heeft aangenomen, staat op **Succes** zodra de gateway het accepteert, tenzij de gateway meldt hoe gesprekken eindigen. |
 | **Gemiste oproep** | De telefoon ging over zonder antwoord: niemand nam op. |
 | **Bezet** | De lijn was bezet, of de oproep werd geweigerd. |
 | **Voicemail** | De voicemail heeft een bereikbaarheidsoproep aangenomen. **Statusbericht bekijken** vertelt of er een bericht is achtergelaten. |
@@ -101,7 +101,7 @@ Telegram meldt niets meer nadat het een bericht heeft aangenomen, dus **Verzonde
 
 Deze tabbladen tonen **Succes** of **Fout**, en een e-mail kan meer zeggen, zoals hieronder. **Succes** betekent dat de mailserver de e-mail heeft geaccepteerd, de pushdienst de melding, het adres van de webhook heeft geantwoord dat het het verzoek heeft aangenomen, of de werkruimte heeft gedaan wat er werd gevraagd, en een pushmelding gaat naar **Fout** als de pushdienst later meldt dat hij niet is afgeleverd.
 
-Waar de server de bounces en spamklachten van zijn maildienst leest (zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen)), gaat een e-mail die via de eigen instellingen van de server is verstuurd verder dan **Succes**: naar **Afgeleverd** zodra de mailserver van de ontvanger hem aanneemt, naar **Onbestelbaar** als die server hem definitief heeft geweigerd, of naar **Als spam gemarkeerd** als de ontvanger hem zo heeft gemarkeerd. Elders, en voor een e-mail die via de eigen mailserver van je project is verstuurd, is **Succes** de laatste status.
+Waar de server de bounces en spamklachten van zijn maildienst leest (zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen)), gaat een e-mail die via de eigen instellingen van de server is verstuurd verder dan **Succes**: naar **Afgeleverd** zodra de mailserver van de ontvanger hem aanneemt, naar **Onbestelbaar** als die server hem definitief heeft geweigerd, of naar **Als spam gemarkeerd** als de ontvanger hem zo heeft gemarkeerd. Een e-mail die de maildienst niet heeft verstuurd, of niet langer probeert af te leveren, gaat naar **Fout**. Elders, en voor een e-mail die via de eigen mailserver van je project is verstuurd, is **Succes** de laatste status.
 
 **Statusbericht bekijken** vertelt waarom een bericht op **Fout** of **Onbestelbaar** staat, zoals **Reden** dat doet op het tabblad **Werkruimte**.
 

@@ -28,7 +28,11 @@ import { isInsideComponent } from "../../../Types/UseComponentOutsideClick";
 export interface LogSearchBarProps {
   value: string;
   onChange: (value: string) => void;
-  onSubmit: () => void;
+  /*
+   * Enter: search for what the bar holds, or for `search` when the bar does
+   * not hold it yet, as when its last filter just became a chip.
+   */
+  onSubmit: (search?: string) => void;
   // Top-level field names (e.g. "severity", "service") — used as `field:value`.
   suggestions?: Array<string> | undefined;
   // Telemetry attribute keys (no leading `@`) — used as `@attr:value`.
@@ -374,6 +378,12 @@ const LogSearchBar: React.ForwardRefExoticComponent<
               parts.pop();
               const remaining: string = parts.join(" ");
               props.onChange(remaining ? remaining + " " : "");
+
+              // Enter applies all that was typed: the filters before the chip too.
+              if (remaining) {
+                props.onSubmit(remaining);
+              }
+
               setShowSuggestions(false);
               setShowHelp(false);
               e.preventDefault();

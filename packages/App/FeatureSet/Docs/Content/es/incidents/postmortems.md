@@ -41,18 +41,26 @@ Abra el incidente y haga clic en **Post mortem**, en **Investigación** dentro d
 
 Haga clic dentro del post mortem, debajo de los datos, y escriba. Seleccione palabras para darles formato: un menú encima de ellas, o debajo en una pantalla táctil, ofrece **Negrita**, **Cursiva**, **Tachado**, **Código** y **Enlace**. Los encabezados, las listas, las listas de tareas, las tablas y las citas son bloques. Escriba `/` para añadir un bloque: **Cronología del incidente** inserta los cambios de estado y las notas del incidente como una tabla, del más antiguo al más reciente, y **Secciones del post mortem**, las secciones que responde un post mortem, desde el resumen hasta las lecciones aprendidas, cada una con una línea que dice qué va en ella. Mientras el post mortem está vacío, **Empezar con**, debajo de él, ofrece lo mismo, además de una plantilla o un borrador de OneUptime AI: consulte [Partir de una plantilla o de un borrador de IA](#partir-de-una-plantilla-o-de-un-borrador-de-ia).
 
+Para seguir un enlace, haga clic en él: una tarjeta debajo muestra adónde lleva, y un clic en la dirección lo abre en una pestaña nueva. Junto a la dirección, **Editar enlace** cambia adónde lleva y **Quitar enlace** deja sus palabras como texto sin formato. Ctrl+clic (⌘+clic en un Mac) o un clic con el botón central abre un enlace al instante, igual que Alt+Enter (⌥↵ en un Mac) con el cursor dentro del enlace. Quien solo puede leer el post mortem abre un enlace con un clic.
+
 ### Escribirlo en equipo
 
 Todos los que tienen el post mortem abierto pueden escribirlo a la vez: cada cambio aparece para los demás mientras se escribe, con el cursor y el nombre de quien escribe. La cabecera de la tarjeta muestra quién más lo tiene abierto y si sus cambios se conservan: **Guardando…** y después **Guardado**.
 
+### Añadir imágenes
+
+Pegue una captura de pantalla donde corresponda, o arrastre hasta allí imágenes desde su ordenador. También puede escribir `/` y elegir **Subir imagen**. Una imagen puede ocupar hasta 10 MB. Los demás la ven unos segundos después de que se haya subido. Haga clic en una imagen para cambiar su tamaño o quitarla.
+
+Todos los que pueden leer el post mortem ven sus imágenes: su equipo y, una vez que el post mortem está publicado allí, los visitantes de su página de estado.
+
 ### Adjuntar archivos
 
-Las capturas de pantalla, los informes y las cronologías van en la tarjeta **Publicación**, debajo del post mortem: haga clic en **Editar publicación**, añádalos en **Adjuntos del análisis post mortem** y haga clic en **Guardar cambios**.
+Los informes, las cronologías y otros archivos van en la tarjeta **Publicación**, debajo del post mortem: haga clic en **Editar publicación**, añádalos en **Adjuntos del análisis post mortem** y haga clic en **Guardar cambios**.
 :::
 
 No hay botón de guardar: cada cambio se conserva mientras se escribe. La nota de post mortem del incidente se actualiza tres segundos después de cada pausa al escribir, y al menos cada 20 segundos mientras se sigue escribiendo, para que la página de estado, OneUptime AI y la API lean lo que escribió su equipo. Las primeras palabras pasan el estado del post mortem de **No iniciado** a **Borrador**: consulte [Cómo avanza un post mortem](#cómo-avanza-un-post-mortem).
 
-Una sesión de edición termina cuando nadie ha editado el post mortem durante dos minutos. Una sesión que lo cambió queda registrada una vez en el feed del incidente, con el post mortem tal como está en ese momento, y se publica en el canal de Slack o de Microsoft Teams del incidente si tiene uno. También se conserva como versión: consulte [Historial de versiones](#historial-de-versiones). Mientras el post mortem no esté publicado, ningún suscriptor de la página de estado sabe de él.
+Una sesión de edición termina cuando nadie ha editado el post mortem durante dos minutos. Una sesión que lo cambió queda registrada una vez en el feed del incidente, con el post mortem tal como está en ese momento, y se publica en el canal de Slack o de Microsoft Teams del incidente si tiene uno. También se conserva como versión: consulte [Historial de versiones](#historial-de-versiones). Mientras el post mortem no esté publicado, ningún suscriptor de la página de estado sabe de él. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 Escribir un post mortem requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident. Quien puede leer el incidente puede leer su post mortem. Quien no puede escribirlo ve **Solo lectura** en la cabecera de la tarjeta, y el post mortem tal como está escrito.
 
@@ -70,7 +78,7 @@ Debata el post mortem donde se escribe. **Comentarios**, junto al post mortem en
 Para mencionar a alguien, escriba `@` y parte de su nombre, en el post mortem o en un comentario, y elija a la persona entre las del proyecto. Se le avisa por correo electrónico y notificación push, con las palabras que rodean la mención y un enlace al post mortem, salvo que cambie su ajuste **Mencionado en un post mortem** en **Ajustes de usuario → Ajustes de notificaciones**, en la pestaña **Incidentes**.
 
 - Un comentario avisa a las personas que menciona en menos de un minuto, a cada una una sola vez, aunque se edite después.
-- El post mortem les avisa cuando termina su sesión de edición, así que un nombre escrito y borrado de nuevo no avisa a nadie, y a quien ya mencionaba antes no se le vuelve a avisar.
+- El post mortem les avisa cuando termina su sesión de edición, así que un nombre escrito y borrado de nuevo no avisa a nadie, y a quien ya mencionaba antes no se le vuelve a avisar. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Solo se avisa a los miembros del proyecto que pueden leer el incidente, nunca a la persona que los mencionó.
 
 Comentar requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso correspondiente sobre los comentarios de post mortem: Create Postmortem Comment para comentar y responder, Edit Postmortem Comment para editar sus propios comentarios y para resolver o reabrir hilos, y Delete Postmortem Comment para eliminar los suyos. Leer los comentarios requiere lo mismo que leer el incidente. Igual que el incidente, los comentarios de un incidente privado solo son visibles para sus usuarios propietarios, los miembros de sus equipos propietarios, los Administradores del proyecto y los Propietarios del proyecto.
@@ -95,7 +103,7 @@ Guardar una versión requiere el rol Propietario del proyecto, Administrador del
 
 ### Aplicar una plantilla
 
-**Aplicar plantilla** aparece en cuanto el proyecto tiene una plantilla de post mortem. Las plantillas se crean en **Incidentes → Ajustes → Plantillas de post mortem**: consulte [Plantillas de post mortem](/docs/incidents/settings#plantillas-de-post-mortem). En OneUptime Cloud, las plantillas requieren el plan Growth.
+**Aplicar plantilla** aparece en cuanto el proyecto tiene una plantilla de post mortem. Las plantillas se crean en **Incidentes → Ajustes → Plantillas y notas → Plantillas de post mortem**: consulte [Plantillas de post mortem](/docs/incidents/settings#plantillas-de-post-mortem). En OneUptime Cloud, las plantillas requieren el plan Growth.
 
 Haga clic en **Aplicar plantilla**, elija una en **Seleccionar plantilla** dentro del diálogo **Aplicar plantilla de análisis post mortem** y haga clic en **Aplicar plantilla**. Si el proyecto solo tiene una plantilla, ya aparece elegida.
 
@@ -105,7 +113,7 @@ Haga clic en **Generar con IA**. El diálogo **Generar post mortem con IA** ofre
 
 Haga clic en **Generar con IA** al final del diálogo. OneUptime AI lee el incidente (su descripción, su causa raíz y su remediación, su cronología de estados, sus notas públicas y privadas, los mensajes de su canal de Slack o de Microsoft Teams, y lo que se dijo en [sus llamadas](/docs/workspace-connections/video-calls#transcripciones-de-llamadas)) y escribe el post mortem con su esquema. Entra en el post mortem igual que una plantilla.
 
-Generarlo requiere que la IA esté activada para el proyecto, en **Ajustes del proyecto → IA → Funciones de IA**, y un proveedor de LLM: consulte [Proveedores de LLM](/docs/ai/llm-provider). También requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident: otros roles pueden escribir el post mortem, pero no generarlo.
+Generarlo requiere que la IA esté activada para el proyecto, en **Ajustes del proyecto → IA → Funciones de IA**, y un proveedor de LLM: consulte [Proveedores de LLM](/docs/ai/llm-provider). También requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident: quien puede escribir el post mortem también puede generarlo.
 
 ### Dejar que OneUptime AI lo redacte cuando se resuelve un incidente
 
@@ -113,6 +121,7 @@ Con **Redactar un post mortem cuando se resuelve un incidente** activado, OneUpt
 
 - Nunca sustituye una nota que ya está escrita.
 - Nunca escribe en un post mortem ya publicado, donde el borrador llegaría a la página de estado sin revisar.
+- Si su equipo escribe o publica el post mortem mientras se prepara el borrador, el post mortem queda como está. El borrador se conserva en su [historial de versiones](#historial-de-versiones) como **Draft by OneUptime AI**, para leerlo o restaurarlo, y el feed del incidente lo indica.
 - Requiere que la IA esté activada para el proyecto, y se detiene durante el día en cuanto el proyecto alcanza sus límites diarios de IA. Consulte [Post mortem automático](/docs/ai/ai-sre#post-mortem-automático).
 - Si la transcripción de la llamada del incidente aún está en camino cuando se resuelve el incidente, espera a que OneUptime AI la lea, para que el borrador recoja lo que se dijo en la llamada: hasta seis horas mientras el proveedor prepara la transcripción. Consulte [Grabar y transcribir cada llamada](/docs/workspace-connections/video-calls#grabar-y-transcribir-cada-llamada).
 
@@ -187,7 +196,7 @@ Haga clic en el estado, en la página **Post mortem** del incidente o en su fila
 
 ### Adaptar los estados a su proceso
 
-Si su proceso tiene un paso propio, como una revisión, añada un estado para él. Abra **Incidentes → Ajustes → Estados de post mortem**, haga clic en **Crear Estado del post mortem** y dele un nombre, como **En revisión**, un color y una descripción. Un estado nuevo se coloca justo encima de **Completado**; arrastre un estado para cambiar su posición.
+Si su proceso tiene un paso propio, como una revisión, añada un estado para él. Abra **Incidentes → Ajustes → Plantillas y notas → Estados de post mortem**, haga clic en **Crear Estado del post mortem** y dele un nombre, como **En revisión**, un color y una descripción. Un estado nuevo se coloca justo encima de **Completado**; arrastre un estado para cambiar su posición. En OneUptime Cloud, añadir o cambiar un estado requiere el plan **Growth** o superior.
 
 La posición de un estado decide cómo cuenta, y se muestra en **Cuenta como**: por encima de **Borrador**, **No iniciado**; desde **Borrador** hacia abajo, **En curso**; desde **Completado** hacia abajo, **Hecho**, y ya no queda pendiente. **En revisión**, entre ambos, sigue pendiente; **No necesario**, debajo de **Completado**, no.
 
@@ -250,7 +259,7 @@ Leer las acciones de seguimiento requiere lo mismo que leer el incidente. Añadi
 
 Un episodio de incidentes también tiene una página **Post mortem**, en **Investigación**: un solo informe para todos los incidentes del episodio. Haga clic en **Editar análisis post mortem** para escribirlo, y en **Guardar cambios** para guardarlo: el post mortem de un episodio se escribe en un diálogo, no en conjunto, y no tiene comentarios ni historial de versiones. **Aplicar plantilla** y **Generar con IA**, en su tarjeta, abren ese diálogo con el post mortem rellenado, para leerlo y cambiarlo antes de guardarlo, y la IA lee el episodio y sus incidentes miembros.
 
-El post mortem de un episodio es solo la nota: no tiene adjuntos, y ninguna página de estado lo muestra. OneUptime AI no redacta uno por sí mismo cuando se resuelve un episodio. Generarlo requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident Episode. Tampoco tiene estado, y la lista de post mortem no lo incluye.
+El post mortem de un episodio es solo la nota: no tiene adjuntos, y ninguna página de estado lo muestra. OneUptime AI no redacta uno por sí mismo cuando se resuelve un episodio. Generarlo requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident Episode. Tampoco tiene estado, y la lista de post mortem no lo incluye.
 
 Las alertas y los eventos de mantenimiento no tienen post mortem.
 
@@ -281,11 +290,11 @@ Las acciones de seguimiento de un post mortem son registros propios, en `/api/in
 :::
 
 :::details Aplicar plantilla no aparece en la tarjeta
-El proyecto aún no tiene una plantilla de post mortem, o su rol no puede leerlas. Cree una en **Incidentes → Ajustes → Plantillas de post mortem**. En OneUptime Cloud, las plantillas requieren el plan Growth.
+El proyecto aún no tiene una plantilla de post mortem, o su rol no puede leerlas. Cree una en **Incidentes → Ajustes → Plantillas y notas → Plantillas de post mortem**. En OneUptime Cloud, las plantillas requieren el plan Growth.
 :::
 
 :::details Generar con IA indica que la IA está desactivada, o que le falta el permiso
-Active la IA en **Ajustes del proyecto → IA → Funciones de IA**. Generarlo requiere el rol Propietario del proyecto o Administrador del proyecto, o un rol personalizado con el permiso Edit Incident, incluso para quien puede editar el post mortem.
+Active la IA en **Ajustes del proyecto → IA → Funciones de IA**. Generarlo requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident.
 :::
 
 :::details El post mortem no aparece en la página de estado

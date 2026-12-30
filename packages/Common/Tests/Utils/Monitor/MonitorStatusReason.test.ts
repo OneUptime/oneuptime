@@ -33,7 +33,6 @@ import {
   readMonitorStatusReason,
   REASON_FACTS_SHOWN,
 } from "../../../Utils/Monitor/MonitorStatusReason";
-import MonitorCriteriaEvaluator from "../../../Server/Utils/Monitor/MonitorCriteriaEvaluator";
 import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
@@ -121,7 +120,7 @@ function responseSnapshot(): Array<string> {
     "",
     "**Response Snapshot**",
     mdText`- Response Status Code: ${503}`.toString(),
-    mdText`- Response Time: ${MonitorCriteriaEvaluator.formatMilliseconds(411) as string}`.toString(),
+    mdText`- Response Time: ${"411.0 ms"}`.toString(),
     mdText`- Timed Out: ${"No"}`.toString(),
     mdText`- Attempts: ${3}`.toString(),
   ];

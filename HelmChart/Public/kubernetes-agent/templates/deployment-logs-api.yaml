@@ -1,24 +1,49 @@
 {{- $windowsOnly := eq (include "kubernetes-agent.windowsPodLogsEnabled" .) "true" }}
 {{- if eq (include "kubernetes-agent.logTailerEnabled" .) "true" }}
+{{- $logsApiImageRepo := toString ((.Values.logs.api.image | default dict).repository | default "") -}}
+{{- if regexMatch "(^|/)kubernetes-log-tailer$" $logsApiImageRepo }}
+{{- fail (printf "logs.api.image.repository (%s) names the removed Node kubernetes-log-tailer image, which crashes when passed --collector=k8s-logs. Switch logs.api.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $logsApiImageRepo) }}
+{{- end }}
+{{- /*
+  logs.api.replicas log tailers share the pods among them. Each is a Deployment
+  of its own, as each has to know which share is its own. The first keeps the
+  name and the labels that it has alone.
+*/}}
+{{- $tailers := int (.Values.logs.api.replicas | default 1) }}
+{{- range $shard := until $tailers }}
+{{- with $ }}
+{{- $name := printf "%s-logs" (include "kubernetes-agent.fullname" .) }}
+{{- if $shard }}
+{{- $name = printf "%s-%d" $name (add1 $shard) }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "kubernetes-agent.fullname" . }}-logs
+  name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "kubernetes-agent.labels" . | nindent 4 }}
     component: log-collector
 spec:
-  replicas: {{ .Values.logs.api.replicas | default 1 }}
+  # Every pod of one Deployment reads the same share of the cluster's pods, so
+  # more of them would send each line more than once.
+  replicas: 1
   selector:
     matchLabels:
       {{- include "kubernetes-agent.selectorLabels" . | nindent 6 }}
       component: log-collector
+      {{- if $shard }}
+      oneuptime.com/log-tailer: {{ add1 $shard | quote }}
+      {{- end }}
   template:
     metadata:
       labels:
         {{- include "kubernetes-agent.selectorLabels" . | nindent 8 }}
         component: log-collector
+        {{- if $shard }}
+        oneuptime.com/log-tailer: {{ add1 $shard | quote }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "kubernetes-agent.serviceAccountName" . }}
       # Linux nodes only — the image is linux-only, and Windows pools
@@ -28,14 +53,17 @@ spec:
       # No privileged containers, no hostPath, no hostNetwork — GKE Autopilot
       # compatible. The tailer only needs the ServiceAccount's API access.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) | nindent 8 }}
+        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532) | nindent 8 }}
       containers:
         - name: log-tailer
           image: "{{ .Values.logs.api.image.repository }}:{{ .Values.logs.api.image.tag | default "release" }}"
           imagePullPolicy: {{ .Values.logs.api.image.pullPolicy }}
+          args:
+            - --collector=k8s-logs
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
             capabilities:
               drop:
                 - ALL
@@ -62,6 +90,8 @@ spec:
             {{- $podLogExclude := include "kubernetes-agent.namespaceRulePatterns" (dict "root" . "action" "exclude" "scope" "podLogs") | fromJsonArray }}
             - name: NAMESPACE_INCLUDE
               value: {{ join "," $podLogInclude | quote }}
+            # Empty when no rule excludes a namespace, and then none is left
+            # out: without the variable the tailer leaves out kube-system.
             - name: NAMESPACE_EXCLUDE
               value: {{ join "," $podLogExclude | quote }}
             {{- if $windowsOnly }}
@@ -71,12 +101,19 @@ spec:
             - name: NODE_OS_INCLUDE
               value: "windows"
             {{- end }}
+            {{- if gt $tailers 1 }}
+            # Which pods this tailer reads follows from each pod's UID alone,
+            # so every pod has one reader, whatever the other tailers do.
+            - name: SHARD_INDEX
+              value: {{ $shard | quote }}
+            - name: SHARD_COUNT
+              value: {{ $tailers | quote }}
+            {{- end }}
             # This mode posts OTLP straight to OneUptime, so it never passes
             # through the collector's filter/telemetry processor. The tailer
-            # applies the same threshold VALUE itself (KubernetesLogTailer/
-            # Config.ts) — but lines with no recognizable severity are kept
-            # here, while the DaemonSet path assigns stdout/stderr fallback
-            # severities and filters them. See OTLPBatcher.ts for why.
+            # applies the same threshold VALUE itself, but lines with no
+            # recognizable severity are kept here, while the DaemonSet path
+            # assigns stdout/stderr fallback severities and filters them.
             - name: MIN_SEVERITY
               value: {{ (((.Values.filters).logs).minSeverity) | default "" | quote }}
             - name: AGENT_NAMESPACE
@@ -95,13 +132,15 @@ spec:
               value: "13133"
             - name: LOG_LEVEL
               value: {{ .Values.logs.api.logLevel | default "info" | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.logs.api.logLevel | default "info" | quote }}
           ports:
             - name: health
               containerPort: 13133
               protocol: TCP
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: health
             initialDelaySeconds: 15
             periodSeconds: 30
@@ -114,4 +153,6 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.logs.api.resources | nindent 12 }}
+{{- end }}
+{{- end }}
 {{- end }}

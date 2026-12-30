@@ -100,14 +100,12 @@ import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 /*
  * Spans a destination needs inside one discovery window before traces
  * create a queue for it (DEFAULT_MESSAGE_QUEUE_MIN_SPANS in
- * Common/Server/Utils/Telemetry/MessageQueueDiscovery, which a self-hosted
- * install changes with MESSAGE_QUEUE_MIN_SPANS). That module is server code
- * the dashboard bundle cannot import, so the number is repeated here and
- * MessageQueueSetupGuide.test holds it equal to the server's.
+ * Common/Server/Utils/Telemetry/MessageQueueDiscovery). That module is
+ * server code the dashboard bundle cannot import, so the number is repeated
+ * here and MessageQueueSetupGuide.test holds it equal to the server's.
+ * MESSAGE_QUEUE_MIN_SPANS no longer changes it (#14400).
  */
 export const MESSAGE_QUEUE_GUIDE_MIN_SPANS: number = 3;
-export const MESSAGE_QUEUE_MIN_SPANS_ENV_NAME: string =
-  "MESSAGE_QUEUE_MIN_SPANS";
 
 export const MESSAGE_QUEUE_DOCS_PATH: string = "/docs/telemetry/queues";
 
@@ -304,13 +302,17 @@ function exporterLines(vars: SetupGuideVariables): Array<string> {
     `    endpoint: ${quoted(`${vars.oneuptimeUrl}/otlp`)}`,
     "    headers:",
     `      x-oneuptime-token: ${quoted(vars.apiKey)}`,
+    "    sending_queue:",
+    "      sizer: items",
+    "      queue_size: 100000",
+    "      batch: {}",
   ];
 }
 
 /*
- * A metrics-only collector config: optional extensions, the receivers, a
- * batch processor, the OneUptime exporter and the pipeline — the shape of
- * every broker config on the docs page.
+ * A metrics-only collector config: optional extensions, the receivers, the
+ * OneUptime exporter (with exporter-level batching) and the pipeline — the
+ * shape of every broker config on the docs page.
  */
 function metricsCollectorConfig(data: {
   vars: SetupGuideVariables;
@@ -326,9 +328,6 @@ function metricsCollectorConfig(data: {
   lines.push(
     ...data.receiverLines,
     "",
-    "processors:",
-    "  batch: {}",
-    "",
     ...exporterLines(data.vars),
     "",
     "service:",
@@ -340,7 +339,6 @@ function metricsCollectorConfig(data: {
     "  pipelines:",
     "    metrics:",
     `      receivers: [${data.receivers.join(", ")}]`,
-    "      processors: [batch]",
     "      exporters: [otlphttp]",
   );
   return codeLines("yaml", lines);
@@ -730,7 +728,6 @@ function bullMqTransformConfig(vars: SetupGuideVariables): string {
     "    metric_statements:",
     '      - set(datapoint.attributes["messaging.system"], "bullmq") where datapoint.attributes["bullmq.queue.name"] != nil and datapoint.attributes["messaging.system"] == nil',
     '      - set(datapoint.attributes["messaging.destination.name"], datapoint.attributes["bullmq.queue.name"]) where datapoint.attributes["messaging.system"] == "bullmq" and datapoint.attributes["messaging.destination.name"] == nil',
-    "  batch: {}",
     "",
     ...exporterLines(vars),
     "",
@@ -738,11 +735,11 @@ function bullMqTransformConfig(vars: SetupGuideVariables): string {
     "  pipelines:",
     "    traces:",
     "      receivers: [otlp]",
-    "      processors: [transform/bullmq, batch]",
+    "      processors: [transform/bullmq]",
     "      exporters: [otlphttp]",
     "    metrics:",
     "      receivers: [otlp]",
-    "      processors: [transform/bullmq, batch]",
+    "      processors: [transform/bullmq]",
     "      exporters: [otlphttp]",
   ]);
 }
@@ -1540,7 +1537,7 @@ function verificationStep(context: GuideContext): SetupGuideStep {
 
   if (!context.queue) {
     lines.push(
-      `Send a few messages through your queues. Every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes OneUptime reads the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES}${NO_BREAK_SPACE}minutes of spans and lists, under **Queues**, each destination at least ${MESSAGE_QUEUE_GUIDE_MIN_SPANS} of them name (spans of any kind but SERVER). On a self-hosted OneUptime, \`${MESSAGE_QUEUE_MIN_SPANS_ENV_NAME}\` sets that number.`,
+      `Send a few messages through your queues. Every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes OneUptime reads the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES}${NO_BREAK_SPACE}minutes of spans and lists, under **Queues**, each destination at least ${MESSAGE_QUEUE_GUIDE_MIN_SPANS} of them name (spans of any kind but SERVER).`,
       "",
     );
     const creates: Array<string> = [];

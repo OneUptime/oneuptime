@@ -163,6 +163,20 @@ describe("the event type filter's labels", () => {
     expect(
       getFeedEventTypeLabel(DataSecurityIssueFeedEventType.AiFixRequested),
     ).toBe("AI Fix Requested");
+    expect(
+      getFeedEventTypeLabel(DataSecurityIssueFeedEventType.AiContext),
+    ).toBe("AI Context");
+  });
+
+  test("the notes OneUptime AI read look the same on both timelines", () => {
+    const kind: FeedEntryKind = { icon: IconProp.Book, tone: FeedTone.AI };
+
+    expect(
+      getDataSecurityIssueFeedKind(DataSecurityIssueFeedEventType.AiContext),
+    ).toEqual(kind);
+    expect(getDataStoreFeedKind(DataStoreFeedEventType.AiContext)).toEqual(
+      kind,
+    );
   });
 
   test("every other event type is its name in words", () => {

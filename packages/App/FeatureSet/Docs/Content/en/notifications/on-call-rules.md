@@ -25,7 +25,7 @@ flowchart TB
     ack["You acknowledge"] -.->|"stops the rest"| third
 ```
 
-Most messages can acknowledge the page: emails, texts and WhatsApp, Telegram, Slack, Microsoft Teams and Mattermost messages carry an acknowledge link, and a call asks you to press 1. When you cannot take a page, the same messages let you escalate it, and a call asks you to press 2: the policy pages its next level straight away, and you are not paged again for it. See [Escalating a page](/docs/on-call/escalation-rules#escalating-a-page). Each page you get is listed under **User Settings → On-Call Logs**, where **View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.
+Most messages can acknowledge the page: emails, texts and WhatsApp, Telegram, Slack, Microsoft Teams and Mattermost messages carry an acknowledge link, and a call asks you to press 1. When you cannot take a page, the same messages let you escalate it, and a call asks you to press 2: the policy pages its next level straight away, and you are not paged again for it. See [Escalating a page](/docs/on-call/escalation-rules#escalating-a-page). Each page you get is listed under **User Settings → Paging & Calls → On-Call Logs**, where **View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.
 
 ### What a phone call says
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-If you press a key the call did not offer, such as 3, # or *, the call says "That key does nothing." and asks for the keys again. It asks again at most twice, as often as it says the keys when you press none; after that, a wrong key ends the call and the page stays unacknowledged. Keys 1 and 2 work as they always have.
+If you press a key the call did not offer, such as 3, # or *, the call says "That key does nothing." and asks for the keys again. It asks again at most twice, as often as it says the keys when you press none; after that, a wrong key ends the call and the page stays unacknowledged. Keys 1 and 2 work as they always have. A call through your own [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) offers 3 too, which resolves what the page is about.
 
 The call names your project. A call that is not for a project, such as a verification code, names OneUptime, or the name your self-hosted installation goes by. A title longer than about 100 characters is cut after a whole word, and OneUptime keeps the full title. The letters of a number such as `INC-42` are said one at a time, so the voice never reads them as a word.
 
@@ -72,7 +72,7 @@ Click a step's time, such as **At once**, and pick another, up to an hour: the w
 Click **Save Changes**, which shows once something has changed. It writes the same rules into every card of every tab: the rules you would add to each card by hand.
 :::
 
-**Test your pages**, at the foot of the page, sends you a test page through them.
+**Test your pages**, at the foot of the page, sends you a test page through them. Under **Severity**, pick which of them to test: those for incidents, incident episodes, alerts or alert episodes of a severity.
 
 When your server cannot send email, SMS or phone calls right now, a step of that kind is marked **Not sent right now**, and the page says once who can set it up.
 
@@ -97,7 +97,7 @@ A severity your project has archived comes after the others, marked **Archived**
 
 ## The rules you start with
 
-Every method you verify gets a rule on every card of every tab, sent as soon as you are paged. Your sign-in email has them from the day you join, so a page always reaches you. Verify a phone number for SMS, and every page texts you too. When your project has a default ladder, a method you verify follows it instead: see [The default ladder](#the-default-ladder).
+Every method you verify gets a rule on every card of every tab, sent as soon as you are paged. Your sign-in email has them from the day you join, so a page always reaches you. Verify a phone number for SMS, and every page texts you too. A severity you turned off on purpose stays off. When your project has a default ladder, a method you verify follows it instead: see [The default ladder](#the-default-ladder).
 
 That is a safe start, and usually too much. Trim it to what each severity deserves:
 
@@ -167,7 +167,7 @@ A severity your project adds later gets rules within a few minutes, made from th
 A page that still finds no rule is sent to your verified methods anyway, and you are emailed about it; see [When no rule matches](/docs/notifications/index#when-no-rule-matches).
 
 :::details Turning a severity off on purpose
-The API can store an opt-out rule, with `isOptOut` set and no method: you are then not paged for that kind of page and severity at all, and nothing falls back. The row reads **Muted - notifications turned off for this rule**, and deleting it turns paging back on. A severity added later is muted too, when every rule you have on that tab is an opt-out.
+The API can store an opt-out rule, with `isOptOut` set and no method: you are then not paged for that kind of page and severity at all, and nothing falls back. The row reads **Muted - notifications turned off for this rule**, and deleting it turns paging back on. Until you delete it, a method you verify later gets no rule there. A severity added later is muted too, when every rule you have on that tab is an opt-out.
 :::
 
 :::details Turning the fallback off for a whole project

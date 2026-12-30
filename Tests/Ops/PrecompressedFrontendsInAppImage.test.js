@@ -26,7 +26,7 @@ const {
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
-const DOCKERFILE = "packages/App/Dockerfile.tpl";
+const DOCKERFILE = "rust/Dockerfile.app";
 const CHECK = "RUN node /usr/src/Common/UI/esbuild-precompress.js --check";
 const COMMON_BUILD = /require\("Common\/UI\/esbuild-config"\)/;
 
@@ -34,13 +34,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
-const stages = parseStages(
-  render(read(DOCKERFILE), "production", {
-    fileExists: (relativePath) => {
-      return fs.existsSync(path.join(REPO_ROOT, relativePath));
-    },
-  }),
-);
+const stages = parseStages(read(DOCKERFILE));
 
 function instructionsOf(name) {
   const stage = stages.find((candidate) => {
@@ -123,7 +117,7 @@ describe("the frontends the App image compresses", () => {
 
 describe("the App image's build", () => {
   test("checks every frontend it built, right after building them", () => {
-    const lines = instructionsOf("community-build");
+    const lines = instructionsOf("frontends");
     const built = lines.indexOf("RUN npm run build-frontends:prod");
 
     expect(built).toBeGreaterThan(-1);
@@ -136,7 +130,7 @@ describe("the App image's build", () => {
   });
 
   test("checks the two the Enterprise build rebuilds, after rebuilding them", () => {
-    const lines = instructionsOf("enterprise-build");
+    const lines = instructionsOf("enterprise-frontends");
     const rebuilt = lines.findIndex((line) => {
       return line.includes(
         "scripts/frontend-run.sh FeatureSet/Dashboard build",
@@ -183,7 +177,7 @@ function writtenFolders(line) {
 
 describe("the files the App image copies rather than builds", () => {
   test("the vendor assets, the brand images and mermaid's build are compressed right after mermaid is built", () => {
-    const lines = instructionsOf("base");
+    const lines = instructionsOf("frontends");
     const mermaid = lines.indexOf(
       "RUN node /usr/src/Common/Scripts/build-mermaid-browser.js",
     );
@@ -191,14 +185,14 @@ describe("the files the App image copies rather than builds", () => {
     expect(mermaid).toBeGreaterThan(-1);
     expect(lines[mermaid + 1].startsWith(WRITE)).toBe(true);
     expect(writtenFolders(lines[mermaid + 1])).toEqual([
-      "/usr/src/Common/Server/Static/Brand",
-      "/usr/src/Common/Server/Static/Vendor",
+      "/usr/src/Common/Static/Brand",
+      "/usr/src/Common/Static/Vendor",
       "/usr/src/Common/build/mermaid-browser",
     ]);
   });
 
   test("the docs' own files and the two Tailwind stylesheets are compressed right after the stylesheets are built", () => {
-    const lines = instructionsOf("community-build");
+    const lines = instructionsOf("frontends");
     const built = lines.indexOf("RUN npm run build-docs-css");
 
     expect(built).toBeGreaterThan(-1);
@@ -211,27 +205,25 @@ describe("the files the App image copies rather than builds", () => {
   });
 
   test("the session recorder's scripts are compressed right after the frontends' build is checked", () => {
-    const lines = instructionsOf("community-build");
+    const lines = instructionsOf("frontends");
     const built = lines.indexOf("RUN npm run build-frontends:prod");
 
     expect(built).toBeGreaterThan(-1);
     expect(lines[built + 1].startsWith(CHECK)).toBe(true);
-    expect(lines[built + 2].startsWith(WRITE)).toBe(true);
-    expect(writtenFolders(lines[built + 2])).toEqual([
+    // Right after the Community bundle Enterprise-UI refusal check.
+    expect(lines[built + 2]).toContain("ONEUPTIME_EE_DASHBOARD_PLUGIN_v1");
+    expect(lines[built + 3].startsWith(WRITE)).toBe(true);
+    expect(writtenFolders(lines[built + 3])).toEqual([
       "FeatureSet/BrowserRecorder/public/dist",
     ]);
     // Where the App finds the artifacts it sends.
     expect(read("packages/App/FeatureSet/BrowserRecorder/Manifest.ts")).toMatch(
       /DIST_DIRECTORY: string = nodePath\.(?:join|resolve)\([\s\S]*?"public",\s*"dist",?\s*\)/,
     );
-    expect(
-      read("packages/App/FeatureSet/Telemetry/API/SessionReplayIngest.ts"),
-    ).toContain("await PrecompressedFiles.sendFile(");
   });
 
   test("each folder it compresses is one the App serves its files from", () => {
-    const vendorAssets = read("packages/Common/Server/Utils/VendorAssets.ts");
-    const docsTailwind = read("packages/App/Utils/DocsTailwind.ts");
+    const docsTailwind = read("packages/App/scripts/DocsTailwind.ts");
     const mermaid = require(
       path.join(REPO_ROOT, "packages/Common/UI/esbuild-mermaid.js"),
     );
@@ -239,11 +231,8 @@ describe("the files the App image copies rather than builds", () => {
     // Common's folders, which every image copies to /usr/src/Common.
     for (const folder of ["Vendor", "Brand"]) {
       expect(
-        fs.existsSync(
-          path.join(REPO_ROOT, "packages/Common/Server/Static", folder),
-        ),
+        fs.existsSync(path.join(REPO_ROOT, "packages/Common/Static", folder)),
       ).toBe(true);
-      expect(vendorAssets).toContain(`"Static",\n  "${folder}",`);
     }
 
     expect(
@@ -267,17 +256,10 @@ describe("the files the App image copies rather than builds", () => {
     );
   });
 
-  test("the folder handlers send what the image compressed", () => {
-    expect(read("packages/App/FeatureSet/Docs/Index.ts")).toMatch(
-      /app\.use\(\s*"\/docs\/static",\s*PrecompressedFiles\.getStaticFilesHandler\(/,
+  test("the Rust server sends precompressed files", () => {
+    expect(read("rust/crates/ou-frontend-host/src/ingress.rs")).toContain(
+      "serve_precompressed_file",
     );
-    expect(read("packages/App/Utils/TailwindStylesheet.ts")).toContain(
-      "PrecompressedFiles.sendFile(",
-    );
-    expect(
-      read("packages/Common/Server/Utils/VendorAssets.ts").match(
-        /PrecompressedFiles\.getHandler\(/g,
-      ),
-    ).toHaveLength(4);
+    expect(read("rust/crates/ou-app/src/frontend/files.rs")).toContain(".br");
   });
 });

@@ -132,7 +132,7 @@ La carte évalue chaque valeur selon les seuils Core Web Vitals publiés par Goo
 | FCP | moins de 1800 ms | de 1800 à 3000 ms | 3000 ms ou plus |
 | TTFB | moins de 800 ms | de 800 à 1800 ms | 1800 ms ou plus |
 
-La carte affiche la **moyenne** sur la période choisie, pas le 75e percentile que rapportent les outils de terrain de Google. C'est voulu : OneUptime lit les percentiles d'un histogramme à partir de ses buckets, si bien qu'un percentile n'est jamais plus précis que les buckets, tandis que la moyenne vient de la somme et du nombre exacts de l'histogramme. Avec les buckets par défaut d'OpenTelemetry (`0, 5, 10, 25, 50, …`), chaque valeur de CLS tombe dans le premier bucket, et un 75e percentile afficherait 2,5 pour une page qui bouge à peine.
+La carte affiche la **moyenne** sur la période choisie, pas le 75e percentile que rapportent les outils de terrain de Google. C'est voulu : OneUptime lit les percentiles d'un histogramme à partir de ses buckets, si bien qu'un percentile n'est jamais plus précis que les buckets, tandis que la moyenne vient de la somme et du nombre exacts de l'histogramme. Avec les buckets par défaut d'OpenTelemetry (`0, 5, 10, 25, 50, …`), chaque valeur de CLS tombe dans le premier bucket, et un 75e percentile afficherait 2,5 pour une page qui bouge à peine. Chaque valeur compte une seule fois, quand elle a été mesurée, quel que soit le temps pendant lequel son onglet reste ouvert.
 
 > [!TIP]
 > Lisez la carte comme une tendance. Pour le 75e percentile, enregistrez avec les bornes de buckets ci-dessus, puis tracez la métrique dans la page **Métriques** avec l'agrégation **P75**. Un moniteur de métriques offre le même choix.
@@ -292,7 +292,7 @@ Enregistrer l'URL concrète au lieu du modèle de route crée une série tempore
 
 ## Alerter sur un vital
 
-La page **Recommandations** de l'application propose un moniteur prêt à l'emploi pour chaque vital. Chacun lit la moyenne sur cinq minutes de sa métrique et se déclenche quand elle atteint le seuil « mauvais » de Google :
+La page **Recommandations** de l'application propose un moniteur prêt à l'emploi pour chaque vital. Chacun lit la moyenne de ce qui a été mesuré dans les cinq dernières minutes et se déclenche quand elle atteint le seuil « mauvais » de Google :
 
 | Recommandation | Métrique | Se déclenche à | Gravité |
 | --- | --- | --- | --- |

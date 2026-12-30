@@ -16,7 +16,7 @@ Een Server- / VM-monitor bewaakt één machine via de OneUptime-infrastructuurag
 
 De agent draait als systeemservice. Elke 30 seconden verzamelt hij een rapport en stuurt het naar uw OneUptime-URL, ondertekend met de geheime sleutel van de monitor. OneUptime slaat de waarden op als metrieken van de monitor en toetst het rapport aan de criteria van de monitor.
 
-Stilte wordt apart gecontroleerd. Elke minuut evalueert OneUptime opnieuw de **Is online**-criteria van elke Server- / VM-monitor die 3 minuten of langer niets heeft gerapporteerd, en een server die langer stil is dan zijn criteria toestaan (standaard 3 minuten), telt als offline. Een monitor zonder **Is online**-criterium wordt nooit offline gemarkeerd alleen omdat de agent stil is gevallen. Voor die stilte telt alleen tijd waarin OneUptime ontving: tijd waarin OneUptime zelf herstartte, werd bijgewerkt of een achterstand inhaalde, telt niet mee, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+Stilte wordt apart gecontroleerd. Elke minuut evalueert OneUptime opnieuw de **Is online**-criteria van elke Server- / VM-monitor die 3 minuten of langer niets heeft gerapporteerd, en een server die langer stil is dan zijn criteria toestaan (standaard 3 minuten), telt als offline. Een monitor zonder **Is online**-criterium wordt nooit offline gemarkeerd alleen omdat de agent stil is gevallen. Wat de andere criteria hebben geopend, blijft intussen open: een incident over een volle schijf wordt opgelost door een later rapport, niet door de stilte. Voor die stilte telt alleen tijd waarin OneUptime ontving: tijd waarin OneUptime zelf herstartte, werd bijgewerkt of een achterstand inhaalde, telt niet mee, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ```mermaid title="Hoe een Server- / VM-monitor zijn gegevens krijgt"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - Een Server- / VM-monitor in uw project.
 - Toestemming om monitors te bewerken. De geheime sleutel, en de installatieopdrachten die hem bevatten, worden alleen getoond aan wie monitors mag bewerken.
 - Root-rechten (Linux, macOS) of beheerdersrechten (Windows) op de server. De agent installeert zichzelf als systeemservice.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Uitgaand HTTPS van de server naar uw OneUptime-URL, rechtstreeks of via een HTTP-proxy.
 
 ## De agent koppelen
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Bij het starten controleert de agent de geheime sleutel bij OneUptime en stuurt hij direct zijn eerste rapport. Zolang hij OneUptime niet bereikt, blijft hij het proberen: opnieuw na 5 seconden, daarna telkens na twee keer zo lang, tot elke 5 minuten.
+Bij het starten controleert de agent de geheime sleutel bij OneUptime en stuurt hij direct zijn eerste rapport. Zolang hij OneUptime niet bereikt, blijft hij het proberen: opnieuw na 5 seconden, daarna telkens na twee keer zo lang, tot ongeveer één keer per minuut.
 
 ### Controleren of hij rapporteert
 
@@ -151,6 +152,12 @@ Voer `sudo oneuptime-infrastructure-agent status` uit (zonder `sudo` op Windows)
 :::
 
 ## Naslag van de agent
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### Opdrachten
 
@@ -209,6 +216,8 @@ Elk rapport bevat de hostnaam van de server en:
 
 Waarden die het besturingssysteem niet levert, worden weggelaten, en een criterium op een waarde die het rapport niet heeft, wordt niet vervuld: een ontbrekende waarde is geen 0. Het tabblad **Metrieken** van de monitor toont grafieken van beschikbaarheid, CPU, geheugen, schijfgebruik en -I/O, gemiddelde belasting, swap, netwerkverkeer en -fouten, verbindingen, uptime en het aantal processen.
 
+Op macOS delen de volumes van een schijf de vrije ruimte, dus het gebruik van elk volume, zoals `/`, is dat van de hele schijf. `df` telt daar alleen de bestanden van dat ene volume als gebruikt.
+
 ## Bewakingscriteria
 
 Criteria bepalen wanneer de monitor online, verminderd of offline is, en wanneer hij een waarschuwing of een incident opent. Elk filter in een criterium heeft een **Filtertype**, een **Filtervoorwaarde** en bij de meeste typen een waarde.
@@ -264,7 +273,7 @@ De optie **Alle waarden** komt pas overeen als het venster echt met gegevens is 
 
 :::details De agent rapporteert niet
 - Controleer of de service draait: `sudo oneuptime-infrastructure-agent status`.
-- Lees het logboek: `sudo oneuptime-infrastructure-agent logs -n 50`. Een regel `Metrics successfully pushed to OneUptime server` betekent dat OneUptime een rapport heeft ontvangen, niet dat het dat heeft geaccepteerd: OneUptime antwoordt voordat het de geheime sleutel controleert. Dat het tabblad **Metrieken** van de monitor grafieken van de server toont, laat zien dat het ze heeft geaccepteerd.
+- Lees het logboek: `sudo oneuptime-infrastructure-agent logs -n 50`. Een regel `Metrics successfully pushed to OneUptime server` betekent dat OneUptime de geheime sleutel heeft gecontroleerd en een rapport heeft geaccepteerd. Het tabblad **Metrieken** van de monitor toont grafieken van de server zodra OneUptime het rapport heeft verwerkt.
 - De agent controleert de geheime sleutel bij het starten en stopt als OneUptime hem weigert, met de logregel `Secret key is invalid`. Vergelijk de sleutel met die op de pagina **Instellingen** van de monitor, onder **Geheime sleutel voor servermonitor opnieuw instellen**. Zolang OneUptime onbereikbaar is, logt de agent `The secret key could not be verified with OneUptime yet` en probeert hij het opnieuw.
 - Zorg dat de server uw OneUptime-URL via HTTPS kan bereiken en dat geen firewall uitgaande verbindingen blokkeert.
 :::

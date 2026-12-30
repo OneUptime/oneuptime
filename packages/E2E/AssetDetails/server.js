@@ -126,7 +126,7 @@ config.logLevel = "warning";
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 /*
  * What every index.ejs loads right after the runtime: left and right follow
@@ -147,7 +147,7 @@ const readingDirection = path.join(
  */
 const inter = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 const dashboardIndex = fs.readFileSync(
   path.join(repository, "packages/App/FeatureSet/Dashboard/views/index.ejs"),

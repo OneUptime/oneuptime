@@ -61,10 +61,10 @@ Flödets sida öppnas med dess hemlighet, som visas bara en gång: OneUptime spa
 Ett flödes URL är `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, och flödets sida visar den ifylld för din brandvägg. Med `?comments=1` ser listan ut så här:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Ett flöde levererar de aktiva blockeringar vars åtgärd är **Blockera**. Det levererar aldrig en utmaning, som en brandvägg inte kan utföra, och ett flöde som levererar endast IPv4 eller endast IPv6 utelämnar de andra adresserna. Filen för nftables utelämnar en adress som ett intervall i listan redan täcker, eftersom nftables avvisar överlappande poster i ett set.
@@ -96,6 +96,8 @@ En blockering räknas som tillämpad hos ett flöde när en brandvägg har hämt
 Efter tio minuter utan hämtning säger chippet att brandväggen inte har hämtat flödet sedan dess: brandväggen kanske fortfarande blockerar adressen, men OneUptime kan inte veta det. Låt därför din brandvägg hämta flödet var femte minut eller oftare. En brandvägg som hämtar mer sällan, till exempel OPNsense, blockerar fortfarande mellan sina hämtningar, och OneUptime räknar blockeringen som tillämpad där bara under de tio minuterna efter varje hämtning.
 
 En blockering som upphör eller hävs är borta från nästa hämtning, och dess chip väntar på att en brandvägg ska hämta listan utan den. När OneUptime inte kan läsa vilka adresser som är skyddade svarar flödet med `503 Service Unavailable` och `Retry-After: 60` i stället för med en lista som kanske innehåller en av dem, och brandväggen behåller listan den har.
+
+Ett flöde innehåller högst 20 000 adresser och intervall. När fler är blockerade innehåller det först dem en person har blockerat, sedan de nyaste, och dess chip under **Tillämpad hos** säger att flödet är fullt på varje blockering som inte får plats.
 
 ## När en brandvägg slutar läsa
 

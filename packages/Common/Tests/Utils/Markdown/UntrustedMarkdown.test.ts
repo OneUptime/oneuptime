@@ -5,7 +5,6 @@ import {
   neutralizeUntrustedMarkdown,
   neutralizeUntrustedPlainText,
 } from "../../../Utils/Markdown/UntrustedMarkdown";
-import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
 import { FORM_TEXT_ANSWER_MAX_LENGTH } from "../../../Types/Form/FormField";
 import { FORM_DESCRIPTION_MAX_LENGTH } from "../../../Types/Form/FormTargetCatalog";
 import { renderAsDashboard } from "./DashboardMarkdownRenderer";
@@ -90,18 +89,6 @@ function codeSpans(markdown: string): Array<string> {
 // What marked renders, as the owners' and on-call emails are rendered.
 function html(markdown: string): string {
   return marked.parse(markdown, { async: false }) as string;
-}
-
-// The sections the bot posts to Slack for the text.
-function slackText(markdown: string): string {
-  return JSON.stringify(
-    SlackUtil.getMarkdownBlocks({
-      payloadMarkdownBlock: {
-        _type: "WorkspacePayloadMarkdown",
-        text: markdown,
-      },
-    }),
-  );
 }
 
 function withoutJoiners(text: string): string {
@@ -418,35 +405,6 @@ describe("neutralizeChatControlSequences", () => {
       expect(neutralizeChatControlSequences(value)).toBe("");
     },
   );
-
-  /*
-   * What decides it: the text as the bot posts it to Slack. slackify keeps
-   * <!here> and <@U1> as they are - in text and in code - and Slack reads
-   * them as mentions; with the word joiner the "<" is escaped instead.
-   */
-  test("no Slack mention survives the bot's Markdown conversion", () => {
-    const text: string =
-      "**<!channel> Checkout is down**\n\n<!here> <!everyone> <!subteam^S1> <@U0123ABC> <#C0123ABC>\n\n`<!here>`\n\n```\n<@U1>\n```";
-
-    const before: string = JSON.stringify(
-      SlackUtil.getMarkdownBlocks({
-        payloadMarkdownBlock: { _type: "WorkspacePayloadMarkdown", text: text },
-      }),
-    );
-    const after: string = JSON.stringify(
-      SlackUtil.getMarkdownBlocks({
-        payloadMarkdownBlock: {
-          _type: "WorkspacePayloadMarkdown",
-          text: neutralizeChatControlSequences(text),
-        },
-      }),
-    );
-
-    // The unneutralised text really does carry live mentions.
-    expect(before).toMatch(/<(![a-z]|@[A-Z0-9]|#C)/);
-    expect(after).not.toMatch(/<(![a-z]|@[A-Z0-9]|#C)/);
-    expect(after).toContain("&lt;");
-  });
 });
 
 describe("neutralizeMarkdownImagesAndDiagrams - images", () => {
@@ -1226,7 +1184,6 @@ describe("neutralizeUntrustedPlainText", () => {
 
     for (const markdown of placed) {
       expectInert(markdown);
-      expect(slackText(markdown)).not.toMatch(/<(![a-z]|@[A-Z0-9]|#C)/);
     }
 
     expectInertInDashboard(placed);

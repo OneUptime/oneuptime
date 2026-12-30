@@ -26,7 +26,7 @@ flowchart TB
 Quand une vérification échoue, la sonde trace aussi la route vers l'hôte et recherche son nom, puis joint ce qu'elle a trouvé au résultat sous **Chemin réseau au moment de l'échec**, pour que vous voyiez où la route s'est interrompue.
 
 > [!NOTE]
-> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings vérifie à la place le port TCP `80` de l'hôte, pour que le moniteur dise quand même si l'hôte est joignable. La perte de paquets et la gigue ne sont alors pas mesurées.
+> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings se connecte à la place au port TCP `80` de l'hôte. Un hôte qui accepte ou refuse la connexion est en ligne, et celui qui cesse d'y répondre est hors ligne. La perte de paquets et la gigue ne sont alors pas mesurées.
 
 Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre hôte hors ligne.
 
@@ -85,7 +85,7 @@ Les critères décident quand l'hôte compte comme en ligne, dégradé ou hors l
 | **Temps de réponse (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps aller-retour moyen des réponses. |
 | **Perte de paquets (en %)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La part des cinq requêtes d'écho restées sans réponse. |
 | **Gigue (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | L'écart type des temps aller-retour sur les paquets envoyés lors d'une vérification. |
-| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. |
+| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. Cela inclut un hôte signalé comme injoignable, mais pas un ping que la sonde n'a pas pu envoyer. |
 
 Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** doivent correspondre ou si **Au moins un** suffit. Les **Actions** d'un critère décident de ce qu'il fait : changer l'état du moniteur, créer une alerte, déclarer un incident, ou plusieurs de ces actions.
 
@@ -97,6 +97,8 @@ Un nouveau moniteur ping commence avec deux critères :
 - **En ligne** — l'hôte répond. Le moniteur est marqué **Opérationnel**.
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. Quand aucun ne correspond, le moniteur affiche son état par défaut : **Opérationnel**, sauf si vous en choisissez un autre sous **Plus de champs**, sous les critères.
+
+Un hôte qui ne répond à aucune des requêtes d'écho a une perte de paquets de 100 %, donc un critère sur **Perte de paquets (en %)** lui correspond aussi. Placez-le sous le critère sur **En ligne**, pour que l'hôte soit marqué hors ligne et pas seulement dégradé. S'il est au-dessus, OneUptime vérifie quand même d'abord le critère sur **En ligne** quand aucune réponse ne revient.
 
 ### Évaluer sur une période
 
@@ -140,7 +142,11 @@ Pour n'alerter que lorsque la latence reste élevée, activez **Évaluer ce crit
 :::details L'hôte fonctionne, mais le moniteur le dit hors ligne
 L'hôte, ou un pare-feu devant lui, ne répond pas aux requêtes d'écho ICMP de la sonde. Beaucoup de serveurs et de réseaux cloud ignorent le ping par défaut. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur l'hôte avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
 
-Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et a vérifié le port TCP `80` à la place : un hôte qui répond aux pings mais n'a rien sur le port `80`, comme un routeur, apparaît donc hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
+Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et s'est connectée au port TCP `80` à la place. Un hôte qui y répondait auparavant et se tait maintenant apparaît hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
+:::
+
+:::details Aucune sonde ne peut vérifier ce moniteur
+Aucune de ses sondes ne peut envoyer de pings, et l'hôte ne répond pas non plus sur le port TCP `80` : rien ne dit donc s'il est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer).
 :::
 
 :::details La vérification échoue avec « This probe could not resolve » pour l'hôte
@@ -148,9 +154,11 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 :::
 
 :::details La perte de paquets et la gigue sont vides
-La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+Si seule la gigue est vide, l'hôte n'a répondu à aucune des requêtes d'écho : la perte de paquets est de 100 %, et sans réponse il n'y a pas de gigue.
 
-Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
+Si les deux sont vides, la sonde n'a envoyé aucun ping. Une sonde qui ne peut pas envoyer de pings vérifie à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+
+Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
 :::
 
 ## Étapes suivantes

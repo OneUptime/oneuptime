@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse не отвечает
 
-ClickHouse хранит журналы, метрики, трассировки и результаты мониторов. Пока он не отвечает, ничего из этого не сохраняется. Обычные причины: его контейнер или под остановился, его диск заполнен или ему не хватило памяти.
+ClickHouse хранит журналы, метрики, трассировки и результаты мониторов. Пока он не отвечает, ничего из этого не сохраняется. Мониторы журналов, метрик и трассировок ждут его. Все остальные мониторы, инциденты и вызовы дежурных продолжают работать. OneUptime запускается и без него и начинает использовать его, как только он ответит. Обычные причины: его контейнер или под остановился, его диск заполнен или ему не хватило памяти.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey не отвечает
 
-Valkey хранит очереди фоновых заданий и обновления в реальном времени. Пока он не отвечает, фоновые задания и обновления в реальном времени останавливаются. Если очереди работают на отдельном Valkey (`VALKEY_QUEUE_HOST` или `valkey.queue.enabled` в значениях Helm), находка называет его **Valkey очередей**, и тогда останавливаются также приём телеметрии и обновления от зондов. Обычные причины: его контейнер или под остановился, ему не хватило памяти или пароль, с которым подключается OneUptime, не совпадает с паролем Valkey.
+Valkey хранит кэш OneUptime, счётчики ограничений частоты и блокировки и передаёт обновления в реальном времени. Пока он не отвечает, обновления в реальном времени останавливаются и никто не может войти, потому что попытки нельзя подсчитать. Мониторы, вызовы дежурных и остальные фоновые задания продолжают работать. OneUptime запускается и без него и начинает использовать его, как только он ответит. Обычные причины: его контейнер или под остановился, ему не хватило памяти или пароль, с которым подключается OneUptime, не совпадает с паролем Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-Последняя команда отвечает `PONG`, если Valkey работает. Выполните `npm start`, чтобы снова запустить его. С собственным Valkey проверьте, что `VALKEY_HOST` и `VALKEY_QUEUE_HOST` в `config.env` указывают на него и что сервер может до него достучаться.
+Последняя команда отвечает `PONG`, если Valkey работает. Выполните `npm start`, чтобы снова запустить его. Если Valkey у вас свой, проверьте, что `VALKEY_HOST` в `config.env` указывает на него и что сервер может до него достучаться.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-Под `my-oneuptime-valkey-queue-0` есть только с `valkey.queue.enabled`. `OOMKilled` в `kubectl describe pod`: увеличьте `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` для Valkey очередей), затем выполните `helm upgrade`.
+`OOMKilled` в `kubectl describe pod`: увеличьте `valkey.master.resources.limits.memory`, затем выполните `helm upgrade`.
 :::
 
 ## Состояние PostgreSQL
@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Увеличьте размер в своих значениях Helm и выполните `helm upgrade`: том увеличится на месте, если его StorageClass разрешает расширение томов. Диск собственного PostgreSQL увеличьте там, где он работает, затем задайте в `externalPostgres.volumeSize` его новый размер.
+
+Хранилище вроде `local-path`, которое использует k3s, `hostPath` или NFS не ограничивает том его размером: тогда `df` выше показывает диск под томом, на котором места больше, чем считает находка. Сообщите OneUptime размер этого диска через `extraEnv` в своих значениях Helm, выполните `helm upgrade` и задайте значение заново, когда увеличите диск:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+Если на этом же диске хранит данные и ClickHouse, находка **Диск ClickHouse** следит за диском целиком.
 :::
 
 ### Слот репликации PostgreSQL
@@ -406,7 +416,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### Настройки сессии PostgreSQL
 
-При подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
+Если заданы `DATABASE_LOCK_TIMEOUT_MS` и `DATABASE_DISABLE_JIT`, при подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
 
 :::tabs
 @tab Docker Compose
@@ -442,7 +452,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Задайте `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, укажите в `DATABASE_SSL_CA` центр сертификации, который подписал сертификат PostgreSQL, если это не публичный центр, и выполните `npm start`. Если сертификат не проходит проверку, OneUptime не подключается, а журнал приложения объясняет почему:
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 Посмотрите, что приложение получает из ваших значений:
@@ -454,7 +464,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 Задайте `externalPostgres.ssl.verify: true`, указав в `externalPostgres.ssl.ca` центр сертификации, который подписал сертификат PostgreSQL, если это не публичный центр, и выполните `helm upgrade`. Если сертификат не проходит проверку, OneUptime не подключается, а приложение и Job migrate записывают причину в журнал:
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 
@@ -462,7 +472,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Политика вытеснения Valkey
 
-Valkey удаляет ключи, чтобы освободить место, если его `maxmemory-policy` — не `noeviction`. Очереди фоновых заданий и их блокировки хранятся в Valkey, поэтому он может молча удалить задание или блокировку.
+Valkey удаляет ключи, чтобы освободить место, если его `maxmemory-policy` — не `noeviction`. Блокировки и счётчики OneUptime хранятся в Valkey, поэтому он может молча удалить блокировку или счётчик.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +491,7 @@ Valkey чарта запускается с `noeviction`: сохраните э�
 
 ### Память Valkey
 
-Valkey близок к своему `maxmemory` или работает без него. Заполнившись, он отклоняет запись: фоновые задания нельзя поставить в очередь, а телеметрия отклоняется.
+Valkey близок к своему `maxmemory` или работает без него. Заполнившись, он отклоняет запись: никто не может войти, а телеметрия отклоняется.
 
 «Состояние OneUptime» оценивает её по одному правилу: в своих находках, на странице **Состояние > Ёмкость** и в её письмах, а также в уведомлениях о сбоях. От 70% `maxmemory` стоит взглянуть: страница «Ёмкость» сообщает, что память близка к пределу, и отправляет письмо главным администраторам. От 85% нужно исправлять: с этого порога OneUptime отклоняет телеметрию (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`; если задать его ниже, исправлять нужно уже начиная с его собственного значения), письмо о ёмкости помечается как критичное, и отправляется уведомление о сбое. Уведомление сообщает, что сбой закончился, когда заполнение Valkey снова опускается ниже 70%. На Valkey без `maxmemory` тоже стоит взглянуть: он растёт, пока на его сервере не закончится память, а затем его принудительно завершают.
 
@@ -491,18 +501,18 @@ Valkey близок к своему `maxmemory` или работает без �
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Увеличьте `VALKEY_MAX_MEMORY` в `config.env` (`2gb`, если значение пустое), затем выполните `npm start`. Если очереди продолжают расти, воркеры не успевают: см. [Когда очереди не обрабатывает ни один сервер](/docs/self-hosted/architecture#когда-очереди-не-обрабатывает-ни-один-сервер).
+Увеличьте `VALKEY_MAX_MEMORY` в `config.env` (`2gb`, если значение пустое), затем выполните `npm start`. OneUptime не хранит там ни телеметрию, ни фоновые задания, поэтому выясните, что его заполняет, например другая программа, которая использует тот же Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Увеличьте `valkey.master.resources.limits.memory` (`maxmemory` Valkey — его доля) или задайте `valkey.maxmemory`. Чтобы держать очереди отдельно от кеша, задайте `valkey.queue.enabled: true`. Затем выполните `helm upgrade`.
+Увеличьте `valkey.master.resources.limits.memory` (`maxmemory` Valkey — его доля) или задайте `valkey.maxmemory`. Затем выполните `helm upgrade`.
 :::
 
 ### Вытеснение ключей Valkey
 
-Valkey удалил ключи, чтобы освободить место, а вместе с ними фоновые задания, счётчики ограничения частоты или блокировки. Так бывает, когда политика вытеснения — не `noeviction` и память заполнена. Исправьте и то и другое, как в разделах [Политика вытеснения Valkey](#политика-вытеснения-valkey) и [Память Valkey](#память-valkey).
+Valkey удалил ключи, чтобы освободить место, а вместе с ними счётчики ограничения частоты, блокировки или данные кэша. Так бывает, когда политика вытеснения — не `noeviction` и память заполнена. Исправьте и то и другое, как в разделах [Политика вытеснения Valkey](#политика-вытеснения-valkey) и [Память Valkey](#память-valkey).
 
 Valkey считает вытесненные ключи с момента своего запуска. «Состояние OneUptime» сообщает, сколько ключей он вытеснил за последние 30 минут и сколько с момента запуска: для этого каждые несколько минут оно сохраняет показания счётчиков Valkey в самом Valkey и сравнивает их. Через полчаса после последнего вытеснения находка исчезает, и уведомление о сбое закрывается, без перезапуска Valkey. Если более раннего показания нет, вытеснения на Valkey, запущенном меньше часа назад, считаются недавними; о вытеснениях на Valkey, который работает дольше, не сообщается, так как OneUptime не может определить, когда они произошли.
 
@@ -519,7 +529,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Отклонённые подключения Valkey
 
-Valkey отклонил подключения, потому что достиг `maxclients`. Учитывается каждое подключение приложения, воркера и зонда.
+Valkey отклонил подключения, потому что достиг `maxclients`. Учитывается каждое подключение приложения и воркера.
 
 Как и с вытесненными ключами, «Состояние OneUptime» сообщает, сколько подключений он отклонил за последние 30 минут, и находка исчезает через полчаса после последнего. От 100 за это время нужно исправлять.
 
@@ -564,13 +574,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey перезапустился
 
-Valkey, в котором хранятся очереди OneUptime, перезапустился за последние сутки: его контейнер или под перезапустили, принудительно завершили из-за памяти или перенесли на другой узел, либо перезагрузился его сервер. По умолчанию Valkey ничего не хранит на диске, поэтому возвращается пустым, и каждое задание, которое в нём ждало, теряется: ещё не отправленные уведомления, например письма, SMS и звонки по только что открытому инциденту, запуски рабочих процессов, повторные попытки, ждущие своей очереди, и ещё не обработанные результаты мониторов и телеметрия. Запланированные задания не теряются: каждый сервер OneUptime снова добавляет их, когда Valkey возвращается.
+Valkey перезапустился за последние сутки: его контейнер или под был перезапущен, остановлен из-за памяти или перенесён на другой узел, либо его сервер был перезагружен. По умолчанию Valkey ничего не хранит на диске, поэтому возвращается пустым. Ни одно задание из очередей не теряется: очереди OneUptime находятся в PostgreSQL. Кэши, счётчики ограничений частоты и блокировки, которые хранил Valkey, OneUptime создаёт заново по ходу работы, поэтому остаётся выяснить, почему он перезапустился.
 
-Находка в течение суток сообщает, когда Valkey перезапустился. Если Valkey ведёт файл AOF, она сообщает, что задания в очереди сохранились. Если Valkey теряет то, что в нём было, пока OneUptime работает, OneUptime также записывает, в каких очередях были задания и сколько, и их называют находка о потерянной телеметрии и карточка «Простои и потерянная телеметрия».
-
-Когда у очередей собственный Valkey (`VALKEY_QUEUE_HOST` или `valkey.queue.enabled` в Kubernetes), каждый Valkey проверяется под своей находкой: `valkey-restarted` для основного Valkey и `valkey-restarted-queue` для Valkey очередей. Основной Valkey тогда не хранит заданий в очередях, поэтому, если он вернулся пустым, его находка сообщает, что потеряно вместо них: push-уведомления, доставку которых OneUptime ещё не проверил, блокировки, которые не дают двум серверам одновременно делать одну и ту же работу, счётчики, например неверных двухфакторных кодов, и кэши. OneUptime создаёт их заново по ходу работы, поэтому исправление — выяснить, почему он перезапустился. Valkey очередей сохраняет свои задания, только если ведёт собственный файл AOF, как описано ниже.
-
-У сохранения заданий есть цена: Valkey записывает каждое изменение на диск, в файл AOF, который синхронизируется каждую секунду, а это занимает место на диске и немного увеличивает задержку на медленном диске. В Kubernetes его лимит памяти также задаётся ниже, чтобы оставалось место для перезаписи файла.
+Valkey может сохранять свои данные после перезапуска, но у этого есть цена: он записывает каждое изменение на диск, в файл, в который данные только добавляются и который синхронизируется каждую секунду. Это занимает место на диске и добавляет небольшую задержку на медленном диске. В Kubernetes его лимит памяти также задаётся ниже, чтобы оставить место для перезаписи файла.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +586,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-Чтобы задания в очереди сохранялись при перезапуске, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Чтобы включить это, Valkey перезапускается один раз, и этот перезапуск не сохраняет то, что в нём было.
-
-Для собственного Valkey очередей (`VALKEY_QUEUE_HOST`) вместо этого задайте `appendonly yes` в его конфигурации: `VALKEY_APPEND_ONLY` действует только на Valkey, который запускает Docker Compose.
+Чтобы сохранять данные Valkey после перезапуска, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Для включения Valkey один раз перезапускается, и при этом перезапуске его данные не сохраняются.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-Чтобы задания в очереди сохранялись при перезапуске, запустите очереди на собственном Valkey, который хранит их на диске (`valkey.queue.enabled: true`), или задайте `valkey.master.persistence.enabled: true` на быстром диске, затем выполните `helm upgrade`. Kubernetes не позволяет обновлению добавить том в StatefulSet Valkey, поэтому перед этим удалите StatefulSet, оставив его под работающим: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Valkey очередей (`valkey.queue.enabled`) ведёт файл AOF, если только `valkey.queue.master.persistence.enabled` не равно `false`: задайте `true` и выполните `helm upgrade`, сначала удалив его StatefulSet тем же способом (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Для собственного Valkey очередей (`externalValkey.queue`) задайте `appendonly yes` в его конфигурации.
+Чтобы сохранять данные Valkey после перезапуска, задайте `valkey.master.persistence.enabled: true` на быстром диске, затем выполните `helm upgrade`. Kubernetes не позволяет обновлению добавить том в StatefulSet Valkey, поэтому перед этим удалите StatefulSet, оставив его под работающим: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Состояние ClickHouse
@@ -743,7 +743,7 @@ helm test my-oneuptime --logs
 
 ### Телеметрия отклоняется
 
-OneUptime отклоняет телеметрию, с которой не успевает справиться, и просит отправителей повторить попытку позже. Он отклоняет телеметрию всех проектов, пока его Valkey очередей использует больше `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` своей памяти, и телеметрию одного вида одного проекта, пока её ждут больше `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` пакетов. Мониторы в любом случае продолжают проверять.
+OneUptime отклоняет телеметрию, с которой не успевает справиться, и просит отправителей повторить попытку позже. Он отклоняет телеметрию всех проектов, пока Valkey использует больше `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` своей памяти. У буфера, где телеметрия ждёт ClickHouse, свои пределы: см. [Буфер телеметрии почти заполнен](#буфер-телеметрии-почти-заполнен). Мониторы в любом случае продолжают проверять.
 
 :::tabs
 @tab Docker Compose
@@ -752,14 +752,35 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-Для всех проектов: дайте Valkey больше памяти через `VALKEY_MAX_MEMORY` в `config.env`, затем выясните, почему в очереди так много: воркеры отстают или ClickHouse отклоняет то, что они сохраняют. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема** или увеличьте `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` в `config.env`. Затем выполните `npm start`.
+Для всех проектов: дайте Valkey больше памяти через `VALKEY_MAX_MEMORY` в `config.env`. OneUptime не хранит там ни телеметрию, ни фоновые задания, поэтому выясните, что его заполняет, например другая программа, которая использует тот же Valkey. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема**. Затем выполните `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Для всех проектов: увеличьте `valkey.master.resources.limits.memory` (`valkey.queue.master.resources.limits.memory` для отдельного Valkey очередей), затем выясните, почему в очереди так много: воркеры отстают или ClickHouse отклоняет то, что они сохраняют. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема** или увеличьте `telemetry.projectQueueLimit`. Затем выполните `helm upgrade`.
+Для всех проектов: увеличьте `valkey.master.resources.limits.memory`. OneUptime не хранит там ни телеметрию, ни фоновые задания, поэтому выясните, что его заполняет, например другая программа, которая использует тот же Valkey. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема**. Затем выполните `helm upgrade`.
+:::
+
+### Буфер телеметрии почти заполнен
+
+Каждый процесс OneUptime, принимающий телеметрию, держит её в буфере на своём диске, пока ClickHouse её не сохранит. Когда ClickHouse сохраняет телеметрию медленнее, чем она поступает, буфер заполняется: начиная с 85% процесс отклоняет телеметрию всех проектов, пока заполнение буфера снова не опустится ниже 68%, а начиная с половины отклоняет телеметрию проекта, на который приходится половина буфера или больше. Отправителям предлагается повторить попытку позже. Мониторы в любом случае продолжают проверять.
+
+:::tabs
+@tab Docker Compose
+```bash
+npm run logs -- app | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Сначала устраните то, что замедляет ClickHouse: как это сделать, описано в разделах [Обратное давление записи ClickHouse](#обратное-давление-записи-clickhouse) и [Диск ClickHouse](#диск-clickhouse). Для проекта, на который приходится большая часть буфера: задайте его бюджеты на его странице **Бюджеты приема**. Чтобы буфер вмещал больше, пока ClickHouse наверстывает отставание, увеличьте `TELEMETRY_FANIN_MAX_PENDING_BYTES` в `config.env`: на диске буфер может занять вчетверо больше. Затем выполните `npm start`.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i "wal drain"
+echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
+```
+
+Сначала устраните то, что замедляет ClickHouse: как это сделать, описано в разделах [Обратное давление записи ClickHouse](#обратное-давление-записи-clickhouse) и [Диск ClickHouse](#диск-clickhouse). Для проекта, на который приходится большая часть буфера: задайте его бюджеты на его странице **Бюджеты приема**. У каждого пода приложения свой буфер: чтобы он вмещал больше, пока ClickHouse наверстывает отставание, увеличьте `app.telemetryFanInMaxPendingBytes`; на диске пода буфер может занять вчетверо больше. Затем выполните `helm upgrade`.
 :::
 
 ### Часы расходятся
@@ -780,7 +801,7 @@ timedatectl status
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -806,40 +827,44 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 Зонд не может отправлять нативные ICMP-пинги, поэтому мониторы Ping переключаются на запасной способ или завершаются ошибкой. Зонду нужна привилегия `NET_RAW` или `net.ipv4.ping_group_range`, в который входит его пользователь.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-Зонды OneUptime `probe-1` и `probe-2` получают `NET_RAW`. Для зонда, который вы запускаете сами, добавьте `--cap-add NET_RAW` к его `docker run` или `cap_add: [NET_RAW]` к его сервису Compose.
+Зонды OneUptime `probe-1` и `probe-2` получают `NET_RAW`. Если в замечании названо `no-new-privileges`, ваши файлы Compose старше образа зонда: выполните `npm run update`, и оба будут одного выпуска. Для зонда, который вы запускаете сами, добавьте `--cap-add NET_RAW` к его `docker run` или `cap_add: [NET_RAW]` к его сервису Compose.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Чарт даёт своим зондам `NET_RAW`. Уровень Pod Security admission или политика, которые её отбрасывают, не дают пингам работать: разрешите её для подов зонда или задайте sysctl `net.ipv4.ping_group_range` равным `0 2147483647` в их контексте безопасности пода.
+Чарт даёт своим зондам `NET_RAW` и задаёт для их подов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют и там, где политика отбирает эту привилегию. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
 :::
 
 ### Синтетический браузер зонда
 
-Зонд не может надёжно выполнять синтетические проверки в браузере: Chromium отсутствует или `/dev/shm` для него слишком мал.
+Зонд не может выполнять синтетические проверки в браузере, потому что ему не отвечает `browser-runner`. Браузеры работают во втором контейнере рядом с зондом. Находка говорит, что обнаружил зонд, а синтетический монитор, который не проверяет ни один другой зонд, не проверяется, пока ответа нет.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-Образ зонда OneUptime содержит Chromium. Дайте зонду не меньше 512 МиБ общей памяти: `GLOBAL_PROBE_1_SHM_SIZE` (или `GLOBAL_PROBE_2_SHM_SIZE`) в `config.env`, `512m`, если значение пустое. Затем выполните `npm start`.
+`npm start` запускает `browser-runner` рядом с `probe-1`: выполните его, если в списке его нет. Если журнал сообщает, что порт 4100 занят, задайте в `config.env` свободный порт в `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`, затем выполните `npm start`. Зонду, который вы запускаете сами, или `probe-2` нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-Чарт монтирует `/dev/shm` в памяти размером `probes.<name>.syntheticMonitorSharedMemorySizeLimit` (`512Mi`, если значение пустое): увеличьте его, если проверкам не хватает общей памяти, затем выполните `helm upgrade`. Используйте образ зонда, который поставляет OneUptime: он содержит Chromium.
+Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### Состояние реплик зонда
 
@@ -870,7 +895,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Задайте их в своих значениях Helm, затем выполните `helm upgrade`:
 
-- Синтетические проверки ожидают: увеличьте `probes.<name>.syntheticMonitorMaxConcurrency` и соответственно `probes.<name>.resources.limits.memory` — примерно по 1,5 ГиБ на каждую. Зонд выполняет одновременно столько проверок, сколько помещается в его ограничение памяти, но не больше 4: пока ограничение не даёт ему выполнять больше, увеличьте ограничение.
+- Синтетические проверки ожидают: увеличьте `probes.<name>.syntheticMonitorMaxConcurrency` и соответственно `probes.<name>.browserRunner.resources.limits.memory` — примерно по 1,5 ГиБ на каждую. Зонд выполняет одновременно столько проверок, сколько помещается в его ограничение памяти, но не больше 4: пока ограничение не даёт ему выполнять больше, увеличьте ограничение.
 - Опросы устройств ожидают: увеличьте `probes.<name>.networkDevicePollConcurrency`.
 - Не хватает CPU: увеличьте `probes.<name>.resources.requests.cpu`, а вместе с ним и ограничение CPU, если оно задано.
 :::
@@ -895,7 +920,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Включите синхронизацию времени на узле, где часы сбиты.
@@ -1016,7 +1041,7 @@ nginx:
 - **HTTPS.** Прокси, который завершает TLS, должен отправлять `X-Forwarded-Proto: https`, иначе OneUptime пишет ссылки с `http://` и cookie входа не сохраняются по HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
 - **WebSocket-соединения.** Обновления в реальном времени открывают WebSocket на `/realtime/`. Без него страницы переходят на long-polling, который медленнее и требует, чтобы запросы каждой страницы доходили до одного и того же сервера App. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` и `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets** в разделе **Network**.
 - **Запросы размером 50 МБ.** OneUptime принимает запросы размером до 50 МБ: вложения, снимки экрана зондов, пакеты телеметрии. Nginx по умолчанию отклоняет запросы больше 1 МБ: `client_max_body_size 50M;`. ingress-nginx: аннотация `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP по gRPC.** Менять ничего не нужно, если экспортёры не отправляют OTLP по gRPC на этот адрес. Если отправляют, прокси должен поддерживать HTTP/2 и передавать `/opentelemetry.proto.collector.` на порт 4317, как показано в разделе [Через собственный прокси](/docs/installation/docker-compose#через-собственный-прокси).
+- **OTLP по gRPC.** Менять ничего не нужно, если экспортёры не отправляют OTLP по gRPC на этот адрес. Если отправляют, прокси должен поддерживать HTTP/2 и быть настроен, как описано в разделе [Через собственный прокси](/docs/installation/docker-compose#через-собственный-прокси).
 
 OneUptime узнаёт прокси по его ответам: заголовкам `Server` и `Via` и страницам ошибок. Для Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare и балансировщиков нагрузки AWS и Google Cloud даётся своя строка; для любого другого прокси — строки самых распространённых. Проверка отправляет через прокси около 55 МБ, из которых OneUptime ничего не сохраняет. `HOST`, принадлежащий самому серверу, например `localhost`, не проверяется.
 
@@ -1055,6 +1080,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 Направьте DNS-запись домена на балансировщик нагрузки кластера и дайте Let's Encrypt доступ к портам 80 и 443. С cert-manager `kubectl describe certificate` показывает, почему сертификат не продлился.
 :::
+
+### Сертификаты пользовательских доменов
+
+OneUptime не может продлить сертификаты пользовательских доменов некоторых проектов, и причина на этом сервере: порт 80 закрыт для интернета, сервер не может достучаться до Let's Encrypt, или его учётная запись Let's Encrypt достигла ограничения. Проблема показывается, когда продление не удаётся уже сутки, а у сертификата осталось меньше трёх недель, поэтому есть время, прежде чем браузеры отклонят домен. Домен, у которого причина своя, например его DNS-запись, не считается: вместо этого письмо получают владельцы его проекта.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Откройте порт 80 для интернета в брандмауэре сервера и у облачного провайдера и направьте его на OneUptime: прокси перед ним должен пропускать `/.well-known/acme-challenge/`. Дайте серверу доступ к `acme-v02.api.letsencrypt.org` по HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Дайте Let's Encrypt доступ к порту 80 балансировщика нагрузки кластера, а прокси перед OneUptime должен пропускать `/.well-known/acme-challenge/`. Дайте подам OneUptime доступ к `acme-v02.api.letsencrypt.org` по HTTPS.
+:::
+
+Перезапускать ничего не нужно: OneUptime сам попробует снова не позже чем через шесть часов после последней попытки. **Сеть и домены** показывает, сколько пользовательских доменов ещё не продлеваются, по причинам.
 
 ### Проверка сертификатов TLS
 
@@ -1191,11 +1237,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 
@@ -1232,7 +1278,7 @@ microsoftTeamsApp:
 
 ### Уведомления о сбоях никому не доходят
 
-Когда электронная почта этого сервера перестаёт работать, OneUptime не может сообщить об этом главным администраторам по почте. Он сообщает им push-уведомлением на каждое устройство, на котором они вошли в приложение OneUptime, или по SMS на номер, указанный в карточке **Уведомления о сбоях** в разделе **Настройки > Уведомления > Email** в Admin Dashboard. Находка сообщает, что ни то ни другое никому не дойдёт: ни у одного главного администратора нет устройства, до которого доходят push-уведомления, и не указан номер для SMS. Войдите в приложение OneUptime как главный администратор или укажите в этой карточке номер для SMS — они отправляются через собственные настройки SMS сервера. Затем выберите там **Отправить тест**: он покажет, что сделал каждый способ. См. [Узнавать, когда почта или зонды перестают работать](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать).
+Когда электронная почта этого сервера перестаёт работать, OneUptime не может сообщить об этом главным администраторам по почте. Он сообщает им push-уведомлением на каждое устройство, на котором они вошли в приложение OneUptime, или по SMS на номер, указанный в карточке **Уведомления о сбоях** в разделе **Состояние OneUptime** в Admin Dashboard. Находка сообщает, что ни то ни другое никому не дойдёт: ни у одного главного администратора нет устройства, до которого доходят push-уведомления, и не указан номер для SMS. Войдите в приложение OneUptime как главный администратор или укажите в этой карточке номер для SMS — они отправляются через собственные настройки SMS сервера. Затем выберите там **Отправить тест**: он покажет, что сделал каждый способ. См. [Узнавать, когда почта или зонды перестают работать](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать).
 
 :::tabs
 @tab Docker Compose

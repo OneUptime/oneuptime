@@ -20,7 +20,7 @@ flowchart TB
     Check -->|None| Default["Default status"]
 ```
 
-Every minute, OneUptime counts the logs that match the monitor's filters and arrived within its time window. It checks that count against the monitor's criteria from top to bottom, and the first criteria that matches decides what happens. When none matches, the monitor goes back to its default status.
+Every minute, OneUptime counts the logs that match the monitor's filters and were written within its time window. It checks that count against the monitor's criteria from top to bottom, and the first criteria that matches decides what happens. When none matches, the monitor goes back to its default status.
 
 ## Before you begin
 
@@ -97,7 +97,7 @@ A log that sets no severity number takes its severity from its severity text, in
 ## How it is evaluated
 
 - **Every minute.** A Logs monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
-- **One number per evaluation.** The monitor counts the logs that match every filter and arrived within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap.
+- **One number per evaluation.** The monitor counts the logs that match every filter and were written within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap.
 - **No logs is a count of 0.** A service that stops logging produces 0, which is what **Logs stop** looks for.
 - **OneUptime's own downtime is not silence.** While the time window holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria from top to bottom.** The first criteria that matches decides, so put the most severe one first. A grouped monitor works differently: it checks every criteria for every group — see [Criteria evaluation differs](#criteria-evaluation-differs).
@@ -119,7 +119,7 @@ A Logs monitor's criteria have one **Filter Type**: **Log Count**, the number of
 | **Anomalously Low** | below that range |
 | **Anomalous** | outside that range, either way |
 
-The anomaly conditions take no **Value**. Pick a **Sensitivity** — Low, Medium (the default) or High — and, in the custom criteria, a **Baseline Window** of 14 (the default), 28, 60 or 90 days. OneUptime turns the count into a per-minute rate and compares it with windows of the same length around the same time in earlier weeks, as far back as the **Baseline Window** goes; what is happening now is never part of that comparison. The baseline covers the monitor's services and severities only: its text and attribute filters are not part of it. Minutes with no logs count too, so a service that is often quiet does not read as unusually low for being quiet. A window reads as unusually high only against the windows that held logs, and only with at least 20, 10 or 5 logs in it at Low, Medium or High sensitivity, so neither a job's usual burst nor a quiet service's first few lines fire. Until the monitor's services have two weeks of history, the criteria is still learning and does not fire.
+The anomaly conditions take no **Value**. Pick a **Sensitivity** — Low, Medium (the default) or High — and, in the custom criteria, a **Baseline Window** of 14 (the default), 28, 60 or 90 days. OneUptime turns the count into a per-minute rate and compares it with windows of the same length around the same time in earlier weeks, as far back as the **Baseline Window** goes; what is happening now is never part of that comparison. The baseline counts with all of the monitor's filters, its text and attribute filters included. A monitor with one of these needs the stored logs of more than two weeks: where logs are kept for less, the criteria goes on learning and never fires. Minutes with no logs count too, so a service that is often quiet does not read as unusually low for being quiet. A window reads as unusually high only against the windows that held logs, and only with at least 20, 10 or 5 logs in it at Low, Medium or High sensitivity, so neither a job's usual burst nor a quiet service's first few lines fire. Until the monitor's services have two weeks of history, the criteria is still learning and does not fire.
 
 A Logs monitor made in Create Monitor starts on the rule of what you picked under **What should this monitor tell you about?**:
 
@@ -129,7 +129,7 @@ A Logs monitor made in Create Monitor starts on the rule of what you picked unde
 | **A message appears** | **More than** `0` in **Last 5 minutes** | Creates an alert, which resolves itself |
 | **Logs stop** | **Exactly** `0` in **Last 10 minutes** | Declares an incident, which resolves itself |
 
-A Logs monitor created through the API or Terraform without criteria starts with these criteria:
+A Logs monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two are a start:
 
 | Criteria | Filter | Effect |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ Every group-by attribute's value is a [template variable](/docs/monitor/incident
 - Up to 10 attributes. Each distinct combination of their values is one group.
 - A log that does not carry a group-by attribute is counted under an **empty value** for it, so logs missing the attribute form a group of their own whose alert names no value for it. If every alert arrives without a group value, check the attribute key - a log pipeline with a target prefix stores `con_name` as `sophos.con_name`.
 - Group values longer than 256 characters are cut to 256.
-- At most **100 groups** are evaluated per check: the 100 with the most logs. When more match, the rest are skipped for that check and a warning is logged - narrow the monitor's filters to cover them.
+- **Every group is evaluated on every check**, up to 10,000 groups. When more match, the check takes the groups with an alert or incident open first, then those with the most logs. Nothing opens or resolves for the rest on that check, and the monitor's log says how many they are. Then narrow the monitor's filters, or group by attributes with fewer values.
 
 ### Criteria evaluation differs
 
@@ -250,7 +250,7 @@ The criteria are checked from top to bottom and the first match decides. A broad
 :::
 
 :::details An anomaly criteria never fires
-It is still learning: the monitor's services do not have two weeks of history yet. On a monitor with **Group by Attributes**, anomaly conditions never match — use a threshold there.
+It is still learning: the monitor's services do not have two weeks of history yet, or the monitor filters by text or attribute and its logs are not kept for more than two weeks. On a monitor with **Group by Attributes**, anomaly conditions never match — use a threshold there.
 :::
 
 :::details Group alerts arrive without a group value

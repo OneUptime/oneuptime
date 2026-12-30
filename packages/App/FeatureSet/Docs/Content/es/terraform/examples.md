@@ -1,6 +1,6 @@
 # Ejemplos
 
-Configuraciones listas para usar para los recursos con los que empiezan la mayoría de los proyectos. Cada bloque se aplica tal cual sobre la configuración del proveedor de abajo, y la mayoría vienen de las pruebas de extremo a extremo del proveedor, que los aplican a una instancia real de OneUptime con cada cambio.
+Configuraciones listas para usar para los recursos con los que empiezan la mayoría de los proyectos. Cada bloque se aplica tal cual sobre la configuración del proveedor de abajo, salvo en _Un dominio propio_, donde se añade un registro TXT entre dos aplicaciones. La mayoría vienen de las pruebas de extremo a extremo del proveedor, que los aplican a una instancia real de OneUptime con cada cambio.
 
 :::cards
 - [Monitores](#monitores): Monitores de sitio web, API, ping, puerto, certificado SSL, heartbeat y manuales.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Un dominio propio
 
-Tres recursos trabajan juntos: un dominio de su proyecto, la página de estado y el dominio de la página de estado que los une. El servidor rellena `full_domain` y el token de verificación CNAME: no los indique. Las pruebas de extremo a extremo `12-status-page-domain` y `25-status-page-with-domain` aplican esta configuración:
+Tres recursos trabajan juntos: un dominio de su proyecto, la página de estado y el dominio de la página de estado que los une. El servidor rellena `full_domain` y el token de verificación CNAME: no los indique. Una página de estado solo admite un dominio verificado, así que la configuración se aplica en dos pasos. El primero crea el dominio y muestra el texto que lo verifica:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+En su proveedor de DNS, añada al dominio un registro TXT con este texto. Después, ponga `is_verified = true`, añada el dominio de la página de estado y ejecute `terraform apply` otra vez:
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-Un dominio nuevo debe pasar la verificación de DNS antes de que la página de estado responda en él.
+OneUptime busca el registro TXT durante esta ejecución. Si todavía no está, la ejecución se detiene y dice qué registro falta: repítala cuando su proveedor de DNS lo haya publicado. Una vez verificado, el dominio sigue verificado, diga lo que diga la configuración.
+
+La página de estado responde en la dirección en cuanto existe también su registro CNAME: consulte [Marca y dominios de la página de estado](/docs/status-pages/branding-and-domains).
 
 ## Equipos y guardias
 

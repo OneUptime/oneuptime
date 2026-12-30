@@ -101,10 +101,16 @@ points kubectl at a kubeconfig of its own for that cluster - never the one
 your shell uses.
 
 Not part of the `helm-test` job: `Tests/index.sh`, the full end-to-end install
-that pulls every image and waits for all pods to become ready. It then signs up
-an account, uninstalls, installs again under the same name, waits again, and
-signs in with that account: the new install has to keep the old one's keys and
-database passwords to let it in.
+that pulls every image and waits for all pods to become ready. It installs
+OneUptime behind ingress-nginx, with the values `configure.sh` writes for that
+and the ones the chart's `docs/configuration.md` shows for OTLP over gRPC, and
+uses it through the ingress alone, from outside the cluster
+(`Tests/lib/way-in.sh`): it signs up an account, opens a WebSocket, sends
+telemetry over gRPC, a batch of logs and a large upload, and checks that
+OneUptime sees the address they come from. Then it uninstalls, installs again
+under the same name, behind Envoy Gateway this time, waits again, and does the
+same with the account made before: the new install has to keep the old one's
+keys and database passwords to let it in.
 
 ## Subcharts
 
@@ -139,7 +145,7 @@ Microsoft Marketplace (AKS) and Google Cloud Marketplace (GKE), billed per user
 by the hour through the marketplace. Each edition is built from this chart by
 [`Marketplace/build.py`](Marketplace/build.py) at release time; see
 [Marketplace/README.md](Marketplace/README.md) and the release runbook,
-[SELF_HOSTED_RELEASING.md](../packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[self-hosted-marketplace.md](../Docs/releasing/self-hosted-marketplace.md).
 
 The Kubernetes agent (`Public/kubernetes-agent`) is on AWS Marketplace too, free,
 as an Amazon EKS add-on: `build.py --marketplace aws-eks-addon` builds it from

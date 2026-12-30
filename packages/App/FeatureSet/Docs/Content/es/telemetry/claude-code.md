@@ -210,7 +210,9 @@ Claude Code no exporta prompts, respuestas, argumentos ni salidas de herramienta
 | `OTEL_LOG_TOOL_CONTENT` | desactivado | La entrada y la salida de las herramientas, solo en spans de traza |
 | `OTEL_LOG_RAW_API_BODIES` | desactivado | Los cuerpos completos de las solicitudes y respuestas de la API (`file:<dir>` los escribe en disco en su lugar) |
 
-Te recomendamos dejarlos desactivados: las métricas y los eventos con datos ocultos ya responden quién gastó qué, con qué modelo y con qué tasa de aceptación. Capturar contenido lleva los prompts, el código fuente y la salida de las herramientas a un almacén de telemetría con controles de acceso distintos a los de tus repositorios. Si lo activas para una investigación, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` por defecto) limita cuánto viaja por registro, y las **Reglas de depuración** y los **Filtros de descarte** de las trazas, en **Trazas → Ajustes**, lo enmascaran o descartan antes de guardarlo.
+Te recomendamos dejarlos desactivados: las métricas y los eventos con datos ocultos ya responden quién gastó qué, con qué modelo y con qué tasa de aceptación. Capturar contenido lleva los prompts, el código fuente y la salida de las herramientas a un almacén de telemetría con controles de acceso distintos a los de tus repositorios. Si lo activas para una investigación, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` por defecto) limita cuánto viaja por registro.
+
+Para enmascararlo o descartarlo antes de guardarlo, usa las reglas del lugar al que llega. Los eventos son logs: se les aplican las **Reglas de depuración** y los **Filtros de descarte** de los logs, en **Registros → Ajustes**. Los spans tienen los suyos en **Trazas → Ajustes**: `OTEL_LOG_TOOL_CONTENT` pone su texto solo en spans y, en cuanto envías trazas, los prompts y los detalles de las herramientas están tanto en spans como en eventos. Una regla de un lado no toca el otro: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ## Las métricas llegan como deltas
 

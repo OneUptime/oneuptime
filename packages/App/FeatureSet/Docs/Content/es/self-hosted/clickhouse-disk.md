@@ -22,7 +22,7 @@ Cuenta el disco más lleno: en un clúster, es el disco más lleno de cualquier 
 | 80 %, el umbral de notificación | **Estado de OneUptime > Capacidad** muestra **Disco de ClickHouse** cerca de su límite, con el ajuste que le da más espacio. Cada administrador maestro recibe un correo. |
 | Previsión de llenarse en menos de 14 días | Lo mismo que en el umbral. El correo dice cuándo se llena el disco. |
 | Previsión de llenarse en menos de 3 días | Cada administrador maestro recibe el segundo correo, marcado como crítico. |
-| 90 % | Cada administrador maestro recibe el segundo correo, marcado como crítico, y un aviso de caída por push y SMS, a través de los canales elegidos en **Ajustes > Notificaciones > Correos** en el Admin Dashboard. |
+| 90 % | Cada administrador maestro recibe el segundo correo, marcado como crítico, y un aviso de caída por push y SMS, a través de los canales elegidos en **Estado de OneUptime > Avisos de caídas** en el Admin Dashboard. |
 | 5 puntos por debajo del umbral (75 %) | Vuelve a estar sano. La próxima vez que el disco se llene, se te vuelve a avisar. |
 | Por debajo del 85 % después de un aviso de caída | Un aviso de caída dice que el disco vuelve a tener espacio. |
 
@@ -32,9 +32,9 @@ Esto está activado en todos los servidores, nuevos o actualizados. Un servidor 
 
 ## Cuándo se llena
 
-OneUptime prevé cuándo se llenará cada disco de ClickHouse a partir de lo que ClickHouse ya sabe: lo que ocupa en el disco un día de telemetría, en los últimos siete días completos, y cuánto tiempo se queda un día de ella antes de que su retención lo elimine. Así, de un disco que aún se está llenando hasta lo que conserva su retención no se dice que vaya a llenarse: la telemetría que se conserva 15 días deja de hacer crecer el disco en cuanto se elimina su primer día.
+OneUptime prevé cuándo se llenará cada disco de ClickHouse a partir de lo que ClickHouse ya sabe: lo que ocupa en el disco un día de telemetría, en los últimos siete días completos, y cuánto tiempo se queda un día de ella antes de que su retención lo elimine. Así, de un disco que aún se está llenando hasta lo que conserva su retención no se dice que vaya a llenarse: la telemetría que se conserva 15 días deja de hacer crecer el disco en cuanto se elimina su primer día. La previsión abarca solo la telemetría. Lo demás que crece en el disco, como PostgreSQL, las imágenes y las copias de seguridad con Docker Compose, cuenta en lo lleno que está, y por tanto en los correos al 80 % y al 90 %.
 
-- **Estado de OneUptime > Capacidad** y **Estado de OneUptime > ClickHouse** muestran los últimos 30 días de cada disco, y dicen cuándo se llenará, como «A 40 GB al día, se llenará en unos 5 días», o en qué nivel lo mantiene su retención, como «Con su retención, se estabiliza en unos 480 GB de 500 GB».
+- **Estado de OneUptime > Capacidad** y **Estado de OneUptime > ClickHouse** muestran los últimos 30 días de cada disco, y dicen cuándo se llenará, como «A 40 GB al día, se llenará en unos 5 días», o dónde deja de crecer su telemetría, como «La telemetría deja de crecer al llegar a su retención. El disco tiene entonces ocupados unos 480 GB de 500 GB, si nada más crece en él».
 - **Estado de OneUptime > Capacidad**, en **Plan de capacidad**, dice si el disco tiene espacio para una vez y media lo que ocupan sus datos al estabilizarse, y el tamaño que lo tiene: con el `helm upgrade` que lo define en Kubernetes, o como el tamaño al que ampliar el disco del servidor en Docker Compose.
 - Un disco que, según la previsión, se llenará en menos de 14 días está cerca de su límite, sea cual sea su ocupación: cada administrador maestro recibe el correo, que dice cuándo se llena, y Estado de OneUptime muestra un hallazgo **Disco de ClickHouse** con el día. En menos de 3 días, reciben el segundo correo, marcado como crítico, y el hallazgo pasa a ser uno que hay que corregir. El aviso de caída por push y SMS se sigue enviando al 90 % de uso.
 - Un servidor nuevo dice que aún no hay historial suficiente: la previsión necesita tres días de telemetría en el disco.
@@ -72,6 +72,8 @@ La depuración automática está desactivada a menos que la actives, en la pági
 
 Cuando está activada, OneUptime elimina de forma permanente las particiones de telemetría más antiguas de todo el clúster en cuanto un disco alcanza el disparador de depuración (90 % salvo que lo cambies), hasta que todos los discos vuelven al objetivo de depuración (80 % salvo que lo cambies). La telemetría eliminada no se puede recuperar a menos que tengas una copia de seguridad.
 
+Cada ejecución está en **Estado de OneUptime > Registro de estado**, con cuánto del espacio usado en el disco más lleno era telemetría. Cuando la mayor parte era otra cosa, como con Docker Compose, donde PostgreSQL, las imágenes y las copias de seguridad están en el mismo disco, puede que la depuración nunca llegue a su objetivo: [pon los datos de OneUptime en su propio disco](/docs/installation/docker-compose#poner-los-datos-de-oneuptime-en-su-propio-disco), o elimina las imágenes de versiones anteriores con `npm run cleanup`.
+
 ## Definirlos desde tu configuración
 
 Un servidor instalado con Helm o Docker Compose puede arrancar con estos ajustes ya hechos. Defínelos en los valores `clickhouseCapacity` del chart de Helm, o en `config.env` para Docker Compose:
@@ -105,7 +107,7 @@ Todas las tablas de ClickHouse en las que OneUptime guarda telemetría están re
 
 | Hallazgo | Qué significa |
 | --- | --- |
-| **ClickHouse rechazó inserciones** | En los últimos 10 minutos, ClickHouse rechazó telemetría, y dice por qué: `NOT_ENOUGH_SPACE` (un disco lleno), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` o `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (ya no acepta la contraseña de ClickHouse de OneUptime). Esa telemetría no se guardó. |
+| **ClickHouse rechazó inserciones** | En los últimos 10 minutos, ClickHouse rechazó telemetría, y dice por qué: `NOT_ENOUGH_SPACE` (un disco lleno), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` o `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (ya no acepta la contraseña de ClickHouse de OneUptime). También dice si OneUptime conserva esa telemetría, para guardarla en cuanto ClickHouse la acepte, o si no se guardó. |
 | **Tablas de ClickHouse de solo lectura** | Las tablas que ClickHouse mantiene en solo lectura, por su nombre. |
 | **Keeper de ClickHouse** | ClickHouse no puede llegar a Keeper. |
 | **Inserciones distribuidas de ClickHouse** | La telemetría que ClickHouse retiene para sus shards y no pudo reenviar, con la tabla. |

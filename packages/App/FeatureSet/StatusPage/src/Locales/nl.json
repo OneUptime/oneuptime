@@ -608,6 +608,7 @@
     "filterClosed": "Gesloten ({{count}})",
     "noRequests": "Nog geen aanvragen.",
     "noMatchingRequests": "Geen verzoeken komen overeen met dit filter.",
+    "onlyNewest": "Hier worden alleen de nieuwste verzoeken getoond en geteld. Een ouder verzoek is te openen met de link in de e-mails erover.",
     "noFormsTitle": "Geen formulieren beschikbaar",
     "noFormsDescription": "Deze statuspagina heeft momenteel geen actieve formulieren gekoppeld.",
     "lastActivity": "Laatste activiteit: {{when}}",

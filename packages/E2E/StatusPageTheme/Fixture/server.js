@@ -42,10 +42,7 @@ const output = path.join(
 const port = Number(process.env.STATUS_PAGE_THEME_FIXTURE_PORT || 4341);
 
 const template = path.join(statusPage, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 // Left and right utilities that follow the page's reading direction.
 const readingDirection = path.join(
   common,

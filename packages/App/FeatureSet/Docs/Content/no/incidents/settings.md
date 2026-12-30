@@ -29,10 +29,10 @@ Brett ut **Regler**, så får du ni sider til: **Grupperingsregler**, **Vaktregl
 
 ## Hendelsesmaler
 
-En hendelsesmal er et lagret skjelett av en hendelse. I stedet for å skrive den samme tittelen, den samme listen over monitorer og den samme vaktpolicyen på nytt hver gang betalingsklyngen vakler, lagrer du den én gang og erklærer fra den.
+En hendelsesmal er et lagret skjelett av en hendelse. I stedet for å skrive den samme tittelen, den samme listen over monitorer og den samme vaktpolicyen på nytt hver gang betalingsklyngen vakler, lagrer du den én gang og erklærer fra den. På OneUptime Cloud krever hendelsesmaler planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Hendelsesmaler** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Hendelsesmaler**.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Hendelsesmaler**.
 2. Klikk på **Opprett Hendelsesmal**. Gi malen et navn på **Malinformasjon**, og fyll deretter ut hendelsen den erklærer, på **Hendelsesdetaljer**: en **Tittel**, en **Hendelsesalvor** og en **Beskrivelse**.
 3. Trykk **Neste** gjennom de valgfrie trinnene — ressursene den berører, de egendefinerte feltene og vaktpolicyene — og fyll ut det hver hendelse av denne typen har felles.
 4. Klikk på **Opprett Hendelsesmal** på det siste trinnet. Fra nå av tilbys malen av **Opprett fra mal** i listen over hendelser.
@@ -56,7 +56,7 @@ Noen raske regler:
 - Alle som kan redigere en mal, kan endre detaljene og de berørte ressursene, **Innledende hendelsestilstand** og **Endre monitorstatus til** inkludert: Prosjekteiere, Prosjektadministratorer og Prosjektmedlemmer, Hendelsesadministratorer og Hendelsesmedlemmer, og en rolle med **Edit Incident Template**.
 - Maler støtter import og eksport i JSON, så du kan flytte en mellom prosjekter.
 - Uten maler sier listen **Ingen hendelsesmaler ennå** med **Opprett Hendelsesmal** rett under.
-- Også uten maler åpner **Opprett fra mal** i listen over hendelser en dialog **Ingen hendelsesmaler** som sier hvor maler lages, og knappen **Create Template** åpner **Hendelser → Innstillinger → Hendelsesmaler**.
+- Også uten maler åpner **Opprett fra mal** i listen over hendelser en dialog **Ingen hendelsesmaler** som sier hvor maler lages, og knappen **Create Template** åpner **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler**.
 
 ### Slik brukes en mal
 
@@ -118,10 +118,10 @@ Et felt som ikke står i listen, følger sine egne innstillinger, som med `Defau
 
 ## Notatmaler
 
-Notatmaler gir dem som responderer, ferdig tekst til oppdateringer om hendelsen, slik at en oppdatering på statussiden klokken tre om natten ikke skrives fra bunnen av av noen som er halvveis i søvne.
+Notatmaler gir dem som responderer, ferdig tekst til oppdateringer om hendelsen, slik at en oppdatering på statussiden klokken tre om natten ikke skrives fra bunnen av av noen som er halvveis i søvne. På OneUptime Cloud krever notatmaler planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Notatmaler** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Maler for offentlige eller private notater for hendelser** — ett bibliotek dekker begge typer notater.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Notatmaler** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Maler for offentlige eller private notater for hendelser** — ett bibliotek dekker begge typer notater.
 2. Klikk på **Opprett Notatmal for hendelser**, og fyll ut den ene siden: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter selve **Notat**, i Markdown, påkrevd: teksten et notat starter med når malen velges.
 3. Lagre den. Malen tilbys av **Maler** på begge notatsidene, og av **Velg notatmal** i dialogene **Bekreft hendelse** og **Løs hendelse**.
 :::
@@ -161,7 +161,7 @@ Notatmaler dukker opp der du faktisk trenger dem: bekreftelsesdialogene **Bekref
 **Godkjenning av offentlige notater** får offentlige notater på hendelser og hendelsesepisoder godkjent før de publiseres, for oppdateringene som trenger et ekstra par øyne før kundene leser dem. Den er slått av i alle prosjekter til du slår den på.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Godkjenning av offentlige notater** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Godkjenning av offentlige notater** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klikk på **Legg til Godkjenningstrinn** under **Hvem godkjenner**, og velg trinnets **Godkjennere**: personer, team eller begge, der hvem som helst av dem kan godkjenne et notat for trinnet. Et **Navn**, som Juridisk, er valgfritt: notater som venter på trinnet, viser det.
 3. Slå på **Krev godkjenning før offentlige notater publiseres**. Fra da av venter et nytt offentlig notat, i likhet med en redigering av et publisert, til det er godkjent.
 :::
@@ -178,7 +178,7 @@ Bare Prosjekteiere og Prosjektadministratorer kan endre disse innstillingene, og
 
 ## Varslinger til abonnenter
 
-Når noen erklærer en hendelse, starter **Varsle statussideabonnenter** avkrysset, slik at abonnentene på statussiden hører om hendelsen med mindre den som erklærer den, fjerner avkrysningen. Hvis teamet ditt jobber med en hendelse før noen utenfor hører om den, kan du i stedet la boksen starte uten avkrysning: gå til **Hendelser → Innstillinger → Varslinger til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) og slå av **Varsle statussideabonnenter som standard**. Den er slått på i alle prosjekter til du slår den av, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.
+Når noen erklærer en hendelse, starter **Varsle statussideabonnenter** avkrysset, slik at abonnentene på statussiden hører om hendelsen med mindre den som erklærer den, fjerner avkrysningen. Hvis teamet ditt jobber med en hendelse før noen utenfor hører om den, kan du i stedet la boksen starte uten avkrysning: gå til **Hendelser → Innstillinger → Maler og notater → Varslinger til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) og slå av **Varsle statussideabonnenter som standard**. Den er slått på i alle prosjekter til du slår den av, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.
 
 Så lenge den er slått av, starter boksen uten avkrysning på **Erklær ny hendelse**, enten hendelsen erklæres fra hendelseslisten, en mal, et varsel eller en monitor, og beskrivelsen sier at den ikke er avkrysset som standard i dette prosjektet. Abonnentene får bare beskjed hvis den som erklærer, krysser av. På sammendraget, før du sender, står **Endre til Ja** ved siden av **Nei** og krysser av i boksen uten at du går tilbake til **Berørte ressurser**. Det tilbys ikke for en privat hendelse, som ingen statusside viser. Bryteren endrer bare hvordan boksen starter: hendelsen lagrer hvordan boksen ble latt være, og en hendelse som er erklært uten varsling, forblir stille, slik [Opprette en hendelse](/docs/incidents/declaring-incidents) beskriver.
 
@@ -186,10 +186,10 @@ Hendelsesskjemaene i Slack og Microsoft Teams spør også: boksen deres starter 
 
 ## Maler for etteranalyse
 
-En mal for etteranalyse er skjelettet til rapporten du lager etter en hendelse — overskriftene, oppfordringene, de faste spørsmålene — slik at hver gjennomgang i prosjektet følger samme form.
+En mal for etteranalyse er skjelettet til rapporten du lager etter en hendelse — overskriftene, oppfordringene, de faste spørsmålene — slik at hver gjennomgang i prosjektet følger samme form. På OneUptime Cloud krever maler for etteranalyse planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Postmortem-maler** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-maler**.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Postmortem-maler** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-maler**.
 2. Klikk på **Opprett Mal for etteranalyse av hendelser**, og fyll ut den ene siden: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter **Mal for etteranalyse**, selve teksten, i Markdown, påkrevd.
 3. Lagre den. Siden **Etteranalyse** for hver hendelse tilbyr nå **Bruk mal**: i menyen **⋯** på kortet **Etteranalyse**, og i **Begynn med**, under etteranalysen, så lenge den er tom.
 :::
@@ -198,16 +198,16 @@ Du bruker en fra hendelsen, ikke fra innstillingene. Åpne en hendelse, velg **E
 
 ## Statuser for etteranalyse
 
-Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**.
+Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Maler og notater → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
 
 **Ikke startet**, **Utkast** og **Fullført** er innebygde: OneUptime flytter etteranalyser til dem etter hvert som de skrives og publiseres, så de kan gis nytt navn, men ikke slettes eller arkiveres. Hvor en status står, avgjør om en etteranalyse i den fortsatt mangler, vist under **Teller som**. Se [Etteranalyser](/docs/incidents/postmortems#følg-hvor-langt-hver-etteranalyse-har-kommet).
 
 ## Egendefinerte felt
 
-Med egendefinerte felt bærer du dine egne metadata på hver hendelse — navnet på en intern tjeneste, en referanse til en endringssak, et kundenivå — og stiller de samme spørsmålene hver gang en hendelse erklæres, som påvirkningen og når den forventes løst.
+Med egendefinerte felt bærer du dine egne metadata på hver hendelse — navnet på en intern tjeneste, en referanse til en endringssak, et kundenivå — og stiller de samme spørsmålene hver gang en hendelse erklæres, som påvirkningen og når den forventes løst. På OneUptime Cloud krever egendefinerte felt planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Egendefinerte felt** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden heter **Egendefinerte hendelsesfelt** og viser feltene i **Rekkefølge**, hvert bare med **Feltnavn** og **Felttype**.
+1. Gå til **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden heter **Egendefinerte hendelsesfelt** og viser feltene i **Rekkefølge**, hvert bare med **Feltnavn** og **Felttype**.
 2. Klikk på **Opprett Egendefinert felt for hendelser**, og fyll ut **Feltnavn**, **Feltbeskrivelse** og **Felttype** — og, for en nedtrekkslistetype, alternativene, rett under typen.
 3. For å spørre om feltet hver gang en hendelse erklæres åpner du **Flere felt** og slår på **Vis ved opprettelse**, og **Påkrevd ved opprettelse** hvis det må besvares.
 4. Lagre det, og dra deretter raden i grepet dit feltet skal stå. **Rediger** på raden til et felt åpner resten av innstillingene.
@@ -301,6 +301,8 @@ På `POST /api/incident` og ved oppdateringer av en hendelse er `customFields` e
 }
 ```
 
+En oppdatering erstatter verdiene i alle de egendefinerte feltene til hendelsen: hvert felt den utelater, mister verdien sin, og en fil som bare det feltet hadde, slettes med den. Vil du endre ett felt og beholde de andre, leser du hendelsens `customFields`, endrer ditt felt i dem og sender alle.
+
 Når en bruker eller en API-nøkkel oppretter eller oppdaterer en hendelse, må hver verdi forespørselen setter eller endrer, passe til feltet, ellers avvises forespørselen med en feil `400` som nevner feltet og verdien det fikk:
 
 | Felttype                                                           | Godtar                                                         |
@@ -328,7 +330,7 @@ En hendelse som et skjema eller trinnet **Opprett Hendelse (én post)** i en arb
 
 ### Gi et felt nytt navn
 
-Verdier lagres under feltets navn, så et nytt navn på et felt må flytte dem. Når du lagrer et nytt **Feltnavn**, flytter OneUptime feltets verdi til det nye navnet på hver hendelse og hver hendelsesmal i prosjektet, og oppdaterer de lagrede visningene av listen over hendelser som viser feltet eller filtrerer på det. Flyttingen starter ingen arbeidsflyt **Ved oppdatering: Hendelse**, og den endrer ikke tidspunktet for siste oppdatering på noen hendelse. Feltets **Malvariabel** blir som den var, så notatmaler, egendefinerte maler for abonnentvarslinger og webhook-integrasjoner som bruker den, fortsetter å fungere.
+Verdier lagres under feltets navn, så et nytt navn på et felt må flytte dem. Når du lagrer et nytt **Feltnavn**, flytter OneUptime feltets verdi til det nye navnet på hver hendelse og hver hendelsesmal i prosjektet, og oppdaterer de lagrede visningene av listen over hendelser som viser feltet eller filtrerer på det. Flyttingen starter ingen arbeidsflyt **Ved oppdatering: Hendelse**, og den endrer ikke tidspunktet for siste oppdatering på noen hendelse. Feltets **Malvariabel** blir som den var, så notatmaler, egendefinerte maler for abonnentvarslinger og webhook-integrasjoner som bruker den, fortsetter å fungere. De egendefinerte feltene på alle andre ressurser får nytt navn på samme måte, og et felt som kopierer et monitorfelt, fortsetter å kopiere det under det nye navnet.
 
 To nye navn avvises: ett til et navn et annet egendefinert hendelsesfelt allerede har (sammenlignet uten hensyn til store og små bokstaver), og en API-forespørsel som ville gi flere felt nytt navn på én gang. Arbeidsflyter og API-klienter som leser eller skriver en verdi etter feltets gamle navn, må endres til det nye.
 
@@ -349,7 +351,7 @@ Alternativene i et felt **Nedtrekksliste (enkeltvalg)** eller **Nedtrekksliste (
 
 Når skjemaet åpnes, teller det hvor mange hendelser som har hver verdi. **Ikke lenger alternativer** viser hvert alternativ du tar ut som en hendelse fortsatt har, og hver verdi hendelser har som aldri var et alternativ (en som ble skrevet via API-et, for eksempel), hver med hvor mange hendelser som har den. For hver kan du beholde den som den er, eller velge alternativet de hendelsene skal ha i stedet. **Angre** setter tilbake et alternativ du tok ut ved en feil.
 
-Når du lagrer, flyttes et alternativ med nytt navn og en verdi du velger et alternativ for: på hver hendelse og hendelsesmal i prosjektet, i de lagrede visningene av listen over hendelser som filtrerer på dem, og i svarene [skjemamaler](/docs/forms/building) gir for feltet. Som med et felt med nytt navn starter flyttingen ingen arbeidsflyt **Ved oppdatering: Hendelse** og endrer ikke tidspunktet for siste oppdatering på noen hendelse; feiler den, flyttes ingenting, og feltet beholder de gamle alternativene. Arbeidsflyter, API-klienter og Terraform-konfigurasjoner som skriver et alternativ etter den gamle teksten, trenger den nye teksten.
+Når du lagrer, flyttes et alternativ med nytt navn og en verdi du velger et alternativ for: på hver hendelse og hendelsesmal i prosjektet, i de lagrede visningene av listen over hendelser som filtrerer på dem, og i svarene [skjemamaler](/docs/forms/building) gir for feltet. Et spørsmål i et skjema som bare vises for det alternativet, vises fortsatt for det. Som med et felt med nytt navn starter flyttingen ingen arbeidsflyt **Ved oppdatering: Hendelse** og endrer ikke tidspunktet for siste oppdatering på noen hendelse; feiler den, flyttes ingenting, og feltet beholder de gamle alternativene. Arbeidsflyter, API-klienter og Terraform-konfigurasjoner som skriver et alternativ etter den gamle teksten, trenger den nye teksten.
 
 En hendelse der feltet ikke lenger tilbyr verdien, viser verdien, merket som _ikke lenger et alternativ_, på sin side **Egendefinerte felt** og i listen over hendelser. Å redigere de andre feltene beholder den; velg et annet alternativ for å endre den.
 
@@ -378,7 +380,7 @@ Utelat `sort_order`, så havner et nytt felt nederst i listen. Et tall du gir, b
 
 En måling er tiden mellom to øyeblikk i en hendelse. **Tid til bekreftelse** er tiden fra en hendelse erklæres til noen bekrefter den; **tid til løsning** går fra den erklæres til den er løst. Du setter opp en måling én gang, og OneUptime regner den ut for hver hendelse, også tidligere hendelser, og viser den i et diagram, slik at du kan se om teamet ditt blir raskere.
 
-Gå til **Hendelser → Innstillinger → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og velg **Opprett Incident Measurement**. Hver definisjon har et **navn**, et **startpunkt** og et **sluttpunkt**. Den permanente **nøkkelen** dannes fra navnet mens du skriver det — "Time to Detect" får `time-to-detect` — så det er ingenting å fylle ut. For å velge en egen nøkkel velger du **Rediger** ved siden av den før du oppretter målingen.
+Gå til **Hendelser → Innstillinger → Felt og arbeidsflyt → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og velg **Opprett Incident Measurement**. Hver definisjon har et **navn**, et **startpunkt** og et **sluttpunkt**. Den permanente **nøkkelen** dannes fra navnet mens du skriver det — "Time to Detect" får `time-to-detect` — så det er ingenting å fylle ut. For å velge en egen nøkkel velger du **Rediger** ved siden av den før du oppretter målingen.
 
 ```mermaid title="En måling er tiden mellom to øyeblikk"
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
     resolved -->|"Tid til etteranalyse"| postmortem["Etteranalysen blir publisert"]
 ```
 
-Varsler og vedlikeholdshendelser har den samme funksjonen, under **Varsler → Innstillinger → Målinger** og **Planlagt vedlikehold → Innstillinger → Målinger**. Alt nedenfor gjelder for alle tre, hver med sine egne øyeblikk.
+Varsler og vedlikeholdshendelser har den samme funksjonen, under **Varsler → Innstillinger → Maler og felt → Målinger** og **Planlagt vedlikehold → Innstillinger → Målinger**. Alt nedenfor gjelder for alle tre, hver med sine egne øyeblikk.
 
 ### Ferdige målinger
 
@@ -437,7 +439,7 @@ Noen få alternativer de fleste målinger aldri endrer, er brettet sammen under 
 - **Diagramsammendrag** er hvordan **Vis diagram** oppsummerer mange hendelser: **Gjennomsnitt** som standard, eller **Median**, 90., 95. eller 99. persentil, **Lengste** eller **Korteste**.
 - **Vis på hendelsessider** setter målingen på kortet **Målinger** på hver hendelses side (se nedenfor). Den er slått på som standard; slå den av for en måling du bare vil ha i et diagram. Varsler og planlagt vedlikehold kaller den **Vis på varselsider** og **Vis på sider for vedlikeholdshendelser**.
 
-Å redigere en måling legger til en bryter **Aktivert**: slå den av for å slutte å måle hendelser. Tallene som allerede er registrert, beholdes.
+Å redigere en måling legger til en bryter **Aktivert**: slå den av for å slutte å måle hendelser. Tallene forsvinner fra diagrammene og fra hendelsenes sider, også for tidligere hendelser, til du slår den på igjen.
 
 ### Hva en måling rapporterer
 
@@ -488,7 +490,7 @@ En hendelse der ingen ble tilkalt, har ingen verdi: **Ikke startet ennå** mens 
 
 Hver måling regnes ut på nytt fra bunnen av hver gang dataene under den endres — en oppføring i tilstandstidslinjen som opprettes, redigeres eller slettes, `Impact Started At`, `Declared At` eller `Postmortem Posted At` som rettes på hendelsen, eller at den første tilkallingen for den sendes. Ingenting lappes trinnvis, så det finnes ingen utdatert verdi å reparere.
 
-Feltet **Begynner den** på en oppføring i tilstandstidslinjen kan redigeres. Ble en hendelse bekreftet klokken 09:12, men oppføringen sier 09:29, retter du oppføringen, og hver måling som er avledet av den, flytter seg med.
+Feltet **Begynner den** på en oppføring i tilstandstidslinjen kan redigeres. Ble en hendelse bekreftet klokken 09:12, men oppføringen sier 09:29, retter du oppføringen, og hver måling som er avledet av den, flytter seg med. Oppføringen før slutter da på det nye tidspunktet, som må ligge mellom begynnelsen av oppføringen før og oppføringen etter.
 
 ### Diagrammer, API og Terraform
 
@@ -511,18 +513,18 @@ Kommer du fra et verktøy med deklarative definisjoner av målinger, kan de over
 | Time to Mitigate        | **Noe annet**: **Hendelsen blir erklært** → **Hendelsen går over i en tilstand du velger**, en tilstand **Mitigated** du legger til mellom Bekreftet og Løst |
 | Time to Resolve         | Den ferdige **Tid til løsning**                                                                     |
 
-Time to Mitigate trenger en tilstand som ikke finnes som standard. Legg den til under **Hendelser → Innstillinger → Hendelsesstatus** — en ny tilstand legges til rett over den løste tilstanden, og du kan dra den hvor som helst mellom de andre.
+Time to Mitigate trenger en tilstand som ikke finnes som standard. Legg den til under **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus** — en ny tilstand legges til rett over den løste tilstanden, og du kan dra den hvor som helst mellom de andre.
 
 > [!NOTE]
 > **Én ting å vite om historikken.** En måling du oppretter i dag, regnes også ut for tidligere hendelser, i bakgrunnen: verdien på hver hendelse og punktet i diagrammet. Å endre hvor en måling starter eller slutter, eller enheten, regner den ut på nytt for hver hendelse. Vil du beholde de gamle tallene, oppretter du en ny måling i stedet.
 
 ## Hendelsesroller
 
-Hendelsesroller er de navngitte oppgavene du tildeler folk under en respons. Definer dem under **Hendelser → Innstillinger → Hendelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser navnet og beskrivelsen til hver rolle.
+Hendelsesroller er de navngitte oppgavene du tildeler folk under en respons. Definer dem under **Hendelser → Innstillinger → Felt og arbeidsflyt → Hendelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser navnet og beskrivelsen til hver rolle.
 
 Et nytt prosjekt starter med én rolle, **Hendelsesleder**, personen som har ansvaret for responsen. OneUptime fyller den ut for deg: erklærer du en hendelse fra dashbordet uten å velge noen til rollen, blir du dens Hendelsesleder, og en hendelse som fortsatt ikke har en, får den første personen som endrer tilstanden, med mindre vedkommende allerede har en annen rolle på den. Hendelsesleder kan få nytt navn, men ikke slettes, og den har alltid én person. **Slett** for den er låst og sier hvorfor.
 
-Legg til de andre rollene teamet ditt bruker, som Responder, Communications Lead eller Scribe, med **Opprett Hendelsesrolle**. Skjemaet er én side: et navn og en beskrivelse, og deretter **Flere felt**, sammenbrettet, med **Tillat flere brukere**, rollens ikon og farge. En ny rolles farge er allerede valgt, en farge rollene i listen ikke bruker ennå, og ikonet er valgfritt, så du åpner bare **Flere felt** for å endre dem. En rolle har én person per hendelse, med mindre du slår på **Tillat flere brukere**. Prosjekter som ble opprettet av tidligere versjoner av OneUptime, startet også med Responder, Communications Lead og Observer. De beholder dem til du sletter dem.
+Legg til de andre rollene teamet ditt bruker, som Responder, Communications Lead eller Scribe, med **Opprett Hendelsesrolle**. Skjemaet er én side: et navn og en beskrivelse, og deretter **Flere felt**, sammenbrettet, med **Tillat flere brukere**, rollens ikon og farge. En ny rolles farge er allerede valgt, en farge rollene i listen ikke bruker ennå, og ikonet er valgfritt, så du åpner bare **Flere felt** for å endre dem. En rolle har én person per hendelse, med mindre du slår på **Tillat flere brukere**. Så lenge noen har den, avvises en person til, også via API-et og i en arbeidsflyt, med navnet på den som har den: Gi den heller videre med **Tildel på nytt**. Prosjekter som ble opprettet av tidligere versjoner av OneUptime, startet også med Responder, Communications Lead og Observer. De beholder dem til du sletter dem. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en rolle.
 
 Roller er bare definisjoner. Du tildeler folk til dem per hendelse — erklæringsveiviseren spør på trinnet **Vakt og roller**, med et felt **Tildel hendelsesroller**, og hver hendelse har en side **Roller** i sidemenyen. Kriteriene til en monitor og en grupperingsregel for hendelser kan velge folk til dem på forhånd. Hvert av disse skjemaene spør med de samme kortene, ett per rolle: en rolle med merket **Primær** er Hendelsesleder eller en annen primær rolle, og en rolle for én person fjerner velgeren når den har en. På kortet **Roller** for en hendelse tilbyr en rolle for flere personer **Add More**. **Tildel på nytt** gir en rolle fra personen som har den, til noen andre i ett trinn, og krever tillatelse til å endre hendelsens roller (**Edit Incident Member** i en egendefinert rolle); **Fjern** tar noen av en rolle, og krever **Delete Incident Member**. På en hendelse som tillatelsen din ikke når, fordi den er begrenset til noen etiketter eller til hendelsene du eier, er de låst og sier hvorfor.
 
@@ -584,7 +586,7 @@ Varsler og vedlikeholdshendelser har det samme kortet på sidene sine **Nummerer
 
 ## Brytere for tilknyttede varsler
 
-Å knytte varsler til en hendelse endrer aldri i seg selv tilstanden deres. Tre prosjektbrytere, på kortet **Tilknyttede varsler** under **Hendelser → Innstillinger → Tilknyttede varsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), holder hendelsen og de tilknyttede varslene i takt: de to første lar hendelsen ta de tilknyttede varslene med seg, og den tredje lar varslene løse hendelsen:
+Å knytte varsler til en hendelse endrer aldri i seg selv tilstanden deres. Tre prosjektbrytere, på kortet **Tilknyttede varsler** under **Hendelser → Innstillinger → Felt og arbeidsflyt → Tilknyttede varsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), holder hendelsen og de tilknyttede varslene i takt: de to første lar hendelsen ta de tilknyttede varslene med seg, og den tredje lar varslene løse hendelsen:
 
 - **Bekreft tilknyttede varsler når hendelsen bekreftes** — å bekrefte hendelsen bekrefter hvert tilknyttet varsel som ikke er bekreftet ennå, noe som stopper vaktens eskaleringer for de varslene.
 - **Løs tilknyttede varsler når hendelsen løses** — å løse hendelsen løser hvert tilknyttet varsel som ikke er løst ennå, unntatt et varsel som fortsatt er knyttet til en annen hendelse som ikke er løst.
@@ -594,7 +596,7 @@ De to første er slått på i nye prosjekter; et prosjekt som ble opprettet før
 
 ## Medlemskap i episoder
 
-En hendelse kan være i flere episoder samtidig. **Hendelser → Innstillinger → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én bryter, **En hendelse kan bare være i én episode**: så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før den er tatt ut av den episoden. Den er slått av til du slår den på, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever. Å slå den på tar ingen hendelse ut av en episode. [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse) beskriver hva hver måte å legge til på gjør så lenge den er slått på.
+En hendelse kan være i flere episoder samtidig. **Hendelser → Innstillinger → Felt og arbeidsflyt → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én bryter, **En hendelse kan bare være i én episode**: så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før den er tatt ut av den episoden. Den er slått av til du slår den på, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever. Å slå den på tar ingen hendelse ut av en episode. [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse) beskriver hva hver måte å legge til på gjør så lenge den er slått på.
 
 ## Vaktpolicy
 
@@ -699,7 +701,7 @@ En eierregel for hendelser kan også tilhøre team: **Ansvarlige team** under **
 
 Alt annet en regel kan gjøre, er brettet sammen under **Flere felt**, på slutten av trinnet **Gruppering**, i tre grupper: **Vakt og eierskap** (vaktpolicyene som kjøres når regelen åpner en episode, **Episodeeiere** og episodens rolletildelinger), **Episodens livssyklus** (vente på flere hendelser før en episode åpnes — en bryter med et antall — deretter gjenåpne nylig løste episoder, vente før en episode løses, og løse stille episoder — hver en bryter med sine minutter) og **Detaljer** (regelens beskrivelse, malene for episodens tittel og beskrivelse, visning av episoder på statussider og episodens etiketter). Sammenbrettet nevner overskriften hva det inneholder, og hver innstilling en regel bruker, sier hva den er satt til — "Vaktpolicyer: 2", "Gjenåpne nylig løste episoder: 30 minutter" — så å redigere en regel skjuler aldri hva den gjør. Å åpne det legger ikke til noe trinn: **Opprett grupperingsregel for hendelser** står på **Hvilke hendelser**, det siste trinnet. Skjemaet for varsler har ingen innstillinger for statussider eller episoderoller.
 
-Å gjenåpne nylig løste episoder er den eneste måten en episode kan flytte seg tilbake opp i sin liste over tilstander på. Når en samsvarende hendelse kommer innenfor antallet minutter innstillingen er satt til, flytter OneUptime den løste episoden tilbake til opprettelsestilstanden din og legger hendelsen til i den. Ingen andre kan det: En tilstandsendring for en episode er bundet av rekkefølgen på hendelsestilstandene dine, akkurat som en hendelses er, enten den kommer fra dashbordet, Slack, Microsoft Teams, API-et eller Terraform (se [Rekkefølgen er en reell begrensning](/docs/incidents/states-and-severities#rekkefølgen-er-en-reell-begrensning-ikke-en-visningspreferanse)). Gjenåpningen flytter heller ikke episodens hendelser tilbake: De som allerede er løst, forblir løst. Grupperingsregler for varsler gjenåpner varselepisoder på samme måte.
+Å gjenåpne nylig løste episoder er den eneste måten en episode kan flytte seg tilbake opp i sin liste over tilstander på. Når en samsvarende hendelse kommer innenfor antallet minutter innstillingen er satt til, flytter OneUptime den løste episoden tilbake til opprettelsestilstanden din og legger hendelsen til i den. Ingen andre kan det: En tilstandsendring for en episode er bundet av rekkefølgen på hendelsestilstandene dine, akkurat som en hendelses er, enten den kommer fra dashbordet, Slack, Microsoft Teams, API-et eller Terraform (se [Rekkefølgen er en reell begrensning](/docs/incidents/states-and-severities#rekkefølgen-er-en-reell-begrensning-ikke-en-visningspreferanse)). Gjenåpningen flytter heller ikke episodens hendelser tilbake: De som allerede er løst, forblir løst. Grupperingsregler for varsler gjenåpner varselepisoder på samme måte. En gjenåpnet episode kjører vaktpolicyene sine på nytt, slik en ny gjør.
 
 **Hendelser en regel legger til, meldes samlet.** Hendelsene en grupperingsregel legger til i en episode i de 10 sekundene etter at én kom til, nevnes i én oppføring i episodens feed, datert til da den første av dem kom til, og den oppføringen publiseres én gang i episodens Slack- eller Microsoft Teams-kanal. En storm av tusen hendelser er én melding, ikke tusen. Hendelser du legger til selv, eller via API-et eller en arbeidsflyt, publiseres etter hvert som du legger dem til. Grupperingsregler for varsler melder varslene de legger til, på samme måte.
 

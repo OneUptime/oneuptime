@@ -24,7 +24,7 @@ flowchart TB
 - Les remplacements sont pris en compte. Quand quelqu'un vous remplace, l'événement passe à cette personne (`(covering for <Name>)` est ajouté) et reste le même événement dans votre application de calendrier : il se met à jour sur place au lieu d'être dupliqué. Un remplacement partiel découpe la permanence en événements contigus.
 - Deux jours d'historique et 90 jours à venir par défaut. Vous pouvez étendre cela à 60 jours en arrière et 180 jours en avant ; un flux qui dépasserait 5 000 événements est raccourci et le signale dans la description de son calendrier.
 - Les événements sont marqués comme disponibles (`TRANSP:TRANSPARENT`), un flux abonné ne bloque donc jamais votre disponibilité, et rien n'est marqué comme privé : un calendrier d'équipe partagé montre les titres à tous ceux qui peuvent le voir.
-- Les heures sont envoyées en UTC et converties par votre application de calendrier ; la description précise l'heure locale dans le fuseau du planning et dans le vôtre. Définissez votre propre fuseau comme **Fuseau horaire** dans votre **Profil utilisateur** (votre photo en haut à droite du tableau de bord), et celui du planning dans la carte **Fuseau horaire du planning** de sa page **Couches**. Un planning sans fuseau horaire est calculé dans le fuseau du serveur, comme pour les alertes, et l'événement le signale.
+- Les heures sont envoyées en UTC et converties par votre application de calendrier ; la description précise l'heure locale dans le fuseau du planning et dans le vôtre. Définissez votre propre fuseau comme **Fuseau horaire** dans votre **Profil utilisateur** (votre photo en haut à droite du tableau de bord), et celui du planning dans la carte **Fuseau horaire du planning** de sa page **Couches**. Un planning sans fuseau horaire est calculé en UTC, comme pour les alertes, et l'événement le signale.
 
 Les affectations permanentes — un utilisateur ou une équipe nommé directement dans une règle de politique d'escalade — n'ont ni début ni fin et n'apparaissent dans aucun flux. Sur OneUptime Cloud, les flux suivent la même offre que les plannings d'astreinte (Growth) ; un projet en dessous de cette offre reçoit un calendrier vide plutôt qu'une erreur.
 
@@ -184,12 +184,12 @@ Les URL de flux ne redirigent jamais. Elles répondent `200` quel que soit le sc
 Les applications de calendrier ne délivrent pas les alarmes des flux abonnés — Google les supprime, Apple les retire par défaut, Outlook les aplatit — ; OneUptime envoie donc les siennes.
 
 :::steps
-1. Ouvrez **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier**.
-2. Sur la carte **Me rappeler avant les permanences**, choisissez des délais : **1 semaine**, **1 jour**, **1 heure**, **15 min** ou, avec **Personnalisé**, une valeur personnalisée entre 15 minutes et 14 jours. Vous pouvez en choisir plusieurs à la fois.
+1. Ouvrez **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte) sous **Avant le début de ma permanence d'astreinte**, ou **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier** sur la carte **Me rappeler avant les permanences**.
+2. Choisissez des délais : **1 semaine**, **1 jour** (activé par défaut), **1 heure**, **15 min** ou, avec **Personnalisé**, une valeur personnalisée entre 15 minutes et 14 jours. Vous pouvez en choisir plusieurs à la fois.
 3. Choisissez comment les rappels vous parviennent sous **Avant le début de ma permanence d'astreinte** dans **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte). L'e-mail et le push sont activés par défaut.
 :::
 
-Chaque rappel est envoyé une fois par permanence. Le message nomme le planning, les politiques via lesquelles il alerte et l'heure de début dans votre fuseau horaire.
+Chaque rappel est envoyé une fois par permanence. Le message nomme le planning, les politiques qui vous alertent pendant cette permanence et l'heure de début dans votre fuseau horaire. Quand quelqu'un ne vous remplace que sur une politique, le rappel de cette politique lui est envoyé, et vous recevez celui des autres.
 
 - Une permanence qui tombe dans l'un de vos délais à cause d'un remplacement tardif — quelqu'un vous confie une permanence 20 minutes avant son début — reçoit immédiatement un seul rappel de rattrapage.
 - Si une permanence pour laquelle vous avez été rappelé est confiée à quelqu'un d'autre, vous recevez **Ma prochaine permanence d'astreinte est réattribuée**, un type d'événement distinct pour pouvoir le désactiver séparément.
@@ -246,7 +246,7 @@ Le flux montre la rotation **telle qu'elle est configurée aujourd'hui**, y comp
 Le Nginx de OneUptime tient les requêtes de flux hors de ses journaux :
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -327,7 +327,7 @@ Ces applications valident TLS sur l'appareil. Importez votre autorité de certif
 :::
 
 :::details Les heures sont fausses
-Toutes les heures du fichier sont en UTC ; l'application de calendrier les convertit dans son propre fuseau. Si les permanences semblent décalées d'un écart fixe, vérifiez le fuseau du planning (**Fuseau horaire du planning** sur sa page **Couches**) et le vôtre (**Fuseau horaire** dans votre **Profil utilisateur**). Un planning sans fuseau horaire est calculé dans le fuseau du serveur, et l'événement le signale.
+Toutes les heures du fichier sont en UTC ; l'application de calendrier les convertit dans son propre fuseau. Si les permanences semblent décalées d'un écart fixe, vérifiez le fuseau du planning (**Fuseau horaire du planning** sur sa page **Couches**) et le vôtre (**Fuseau horaire** dans votre **Profil utilisateur**). Un planning sans fuseau horaire est calculé en UTC, et l'événement le signale.
 :::
 
 :::details Le flux indique qu'il a été raccourci

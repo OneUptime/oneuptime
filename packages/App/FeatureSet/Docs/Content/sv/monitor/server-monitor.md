@@ -16,7 +16,7 @@ En Server- / VM-monitor övervakar en maskin genom OneUptimes infrastrukturagent
 
 Agenten körs som en systemtjänst. Var 30:e sekund samlar den in en rapport och skickar den till din OneUptime-URL, signerad med monitorns hemliga nyckel. OneUptime sparar siffrorna som monitorns mätvärden och prövar rapporten mot monitorns kriterier.
 
-Tystnad kontrolleras separat. Varje minut utvärderar OneUptime på nytt **Är online**-kriterierna för varje Server- / VM-monitor som inte har rapporterat på 3 minuter eller mer, och en server som är tyst längre än kriterierna tillåter (3 minuter som standard) räknas som offline. En monitor utan **Är online**-kriterium markeras aldrig som offline bara för att agenten har tystnat. Bara tid då OneUptime tog emot data räknas in i den tystnaden: tid då OneUptime själv startade om, uppgraderades eller kom ikapp räknas inte, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+Tystnad kontrolleras separat. Varje minut utvärderar OneUptime på nytt **Är online**-kriterierna för varje Server- / VM-monitor som inte har rapporterat på 3 minuter eller mer, och en server som är tyst längre än kriterierna tillåter (3 minuter som standard) räknas som offline. En monitor utan **Är online**-kriterium markeras aldrig som offline bara för att agenten har tystnat. Det som de andra kriterierna har öppnat förblir öppet under tiden: en incident om en full disk löses av en senare rapport, inte av tystnaden. Bara tid då OneUptime tog emot data räknas in i den tystnaden: tid då OneUptime själv startade om, uppgraderades eller kom ikapp räknas inte, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ```mermaid title="Så får en Server- / VM-monitor sina data"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - En Server- / VM-monitor i ditt projekt.
 - Behörighet att redigera monitorer. Den hemliga nyckeln, och installationskommandona som innehåller den, visas bara för den som kan redigera monitorer.
 - Root-behörighet (Linux, macOS) eller administratörsbehörighet (Windows) på servern. Agenten installerar sig själv som en systemtjänst.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Utgående HTTPS från servern till din OneUptime-URL, direkt eller via en HTTP-proxy.
 
 ## Anslut agenten
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-När agenten startar kontrollerar den den hemliga nyckeln hos OneUptime och skickar sin första rapport direkt. Så länge den inte når OneUptime fortsätter den att försöka: igen efter 5 sekunder och sedan dubbelt så länge varje gång, upp till var 5:e minut.
+När agenten startar kontrollerar den den hemliga nyckeln hos OneUptime och skickar sin första rapport direkt. Så länge den inte når OneUptime fortsätter den att försöka: igen efter 5 sekunder och sedan dubbelt så länge varje gång, upp till ungefär en gång i minuten.
 
 ### Kontrollera att den rapporterar
 
@@ -151,6 +152,12 @@ Kör `sudo oneuptime-infrastructure-agent status` (utan `sudo` på Windows): den
 :::
 
 ## Agentreferens
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### Kommandon
 
@@ -209,6 +216,8 @@ Varje rapport innehåller serverns värdnamn och:
 
 Värden som operativsystemet inte tillhandahåller utelämnas, och ett kriterium för ett värde som rapporten saknar uppfylls inte: ett saknat värde är inte 0. Monitorns flik **Mätvärden** visar diagram över tillgänglighet, CPU, minne, diskanvändning och disk-I/O, belastningsmedelvärden, swap, nätverkstrafik och -fel, anslutningar, drifttid och antal processer.
 
+På macOS delar en disks volymer på det lediga utrymmet, så användningen för var och en, till exempel `/`, är hela diskens. `df` räknar där bara filerna på den ena volymen som använda.
+
 ## Övervakningskriterier
 
 Kriterier avgör när monitorn är online, försämrad eller offline, och när den öppnar ett larm eller en incident. Varje filter i ett kriterium har en **Filtertyp**, ett **Filtervillkor** och för de flesta typer ett värde.
@@ -264,7 +273,7 @@ Ett processfilter kontrollerar varje process på servern, inte bara de 100 som e
 
 :::details Agenten rapporterar inte
 - Kontrollera att tjänsten körs: `sudo oneuptime-infrastructure-agent status`.
-- Läs loggen: `sudo oneuptime-infrastructure-agent logs -n 50`. En rad `Metrics successfully pushed to OneUptime server` betyder att OneUptime har tagit emot en rapport, inte att det har godkänt den: OneUptime svarar innan det kontrollerar den hemliga nyckeln. Att monitorns flik **Mätvärden** visar diagram över servern visar att det har godkänt dem.
+- Läs loggen: `sudo oneuptime-infrastructure-agent logs -n 50`. En rad `Metrics successfully pushed to OneUptime server` betyder att OneUptime har kontrollerat den hemliga nyckeln och tagit emot en rapport. Monitorns flik **Mätvärden** visar diagram över servern så snart OneUptime har behandlat den.
 - Agenten kontrollerar den hemliga nyckeln när den startar och avslutas om OneUptime avvisar den, med loggraden `Secret key is invalid`. Jämför nyckeln med den på monitorns sida **Inställningar**, under **Återställ hemlig nyckel för serverövervakning**. Så länge OneUptime inte kan nås loggar agenten `The secret key could not be verified with OneUptime yet` och försöker igen.
 - Se till att servern kan nå din OneUptime-URL över HTTPS och att ingen brandvägg blockerar utgående anslutningar.
 :::

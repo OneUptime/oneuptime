@@ -109,7 +109,7 @@ Conecta **Éxito** a los bloques que usan la respuesta, y **Error** a una altern
 
 ## Slack
 
-Publica un mensaje en un canal de Slack a través de un webhook entrante.
+Publica un mensaje en un canal de Slack a través de la conexión de Slack de tu proyecto o de un webhook entrante.
 
 | Ajuste                         | Qué hace                                                                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Publica un mensaje en un canal de Slack a través de un webhook entrante.
 | **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
 | **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
-**Éxito** salta cuando Slack aceptó el mensaje y **Error** cuando lo rechazó, con el motivo de Slack en **Error**. Estos bloques publican a través del webhook de sus ajustes, no de la conexión de Slack de tu proyecto.
+**Éxito** salta cuando Slack aceptó el mensaje y **Error** cuando lo rechazó, con el motivo de Slack en **Error**. Con un **Canal de Slack conectado**, el bloque publica a través de la conexión de Slack de tu proyecto; sin él, a través del webhook de sus ajustes.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Publica un mensaje en un canal de Microsoft Teams. El bloque se llama **Enviar m
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Equipo de Teams conectado** | Opcional. Un equipo de tu espacio de trabajo conectado de Microsoft Teams, o un ID de equipo, usado con un canal de Teams conectado. |
 | **Canal de Teams conectado** | Opcional. Un canal de tu espacio de trabajo conectado de Microsoft Teams, o un nombre o ID de canal. Déjalo vacío para usar una URL de webhook entrante de Teams. |
-| **URL del webhook entrante de Teams** | El webhook del canal en el que publicar, una URL `https` en `office.com`, `office365.com`, `logic.azure.com` o `environment.api.powerplatform.com`. La guía de Microsoft muestra cómo [crear uno con Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **URL del webhook entrante de Teams** | El webhook del canal en el que publicar, una URL `https` en `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` o `environment.api.powerplatform.com`. La guía de Microsoft muestra cómo [crear uno con Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Texto del mensaje**               | El texto que enviar. Un mensaje más grande de lo que admite un webhook entrante (unos 12.000 caracteres, medidos tal como se envían) se corta y termina con "… (truncated — see OneUptime for the full text)".                                    |
 | **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
 | **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
@@ -295,7 +295,7 @@ return {
 
 Un bloque posterior lee el título corto como `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-El código se ejecuta en un sandbox con `args`, `console.log` (que escribe en el registro de la ejecución), `axios` para solicitudes HTTP, `crypto` y `sleep`. No tiene sistema de archivos ni proceso, y sus solicitudes se someten a las mismas reglas de direcciones que el bloque API. Tiene 5 segundos por defecto; una instalación autoalojada lo cambia con `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+El código se ejecuta en un sandbox con `args`, `console.log` (que escribe en el registro de la ejecución), `axios` para solicitudes HTTP, `crypto` y `sleep`. No tiene sistema de archivos ni proceso, y sus solicitudes se someten a las mismas reglas de direcciones que el bloque API. Tiene 5 segundos por defecto; una instalación autoalojada lo cambia con `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. El lenguaje en sí está completo, salvo [lo que falta a propósito](/docs/monitor/custom-code-monitor#módulos-disponibles-en-el-script).
 
 **Éxito** salta con el **Valor** devuelto, y **Error** cuando el código lanza una excepción o se queda sin tiempo, con el mensaje en **Error**. Para scripts más pesados, usa un [Runbook](/docs/runbooks/index) en su lugar.
 
@@ -725,7 +725,7 @@ Una consulta siempre se limita al proyecto en el que se ejecuta el flujo de trab
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Una clave que no es una columna se ignora en lugar de rechazarse — el registro de la ejecución nombra las que descartó, así que míralo cuando un campo no llegue. **Campos que pasar**, en los componentes Find y en los disparadores, se elige de una lista; su **Editar como JSON** muestra las mismas claves de columna con valores `true`: `{"_id": true, "name": true}`. Los campos de un registro relacionado van bajo su clave, como en `{"monitor": {"name": true}}`: `{"monitor": true}` solo transmite su ID.
+En los componentes Create, una clave que no es una columna se omite y el registro de la ejecución la nombra, así que míralo cuando un campo no llegue. Un Update con una clave así se rechaza, y el registro de la ejecución nombra la clave. **Campos que pasar**, en los componentes Find y en los disparadores, se elige de una lista; su **Editar como JSON** muestra las mismas claves de columna con valores `true`: `{"_id": true, "name": true}`. Los campos de un registro relacionado van bajo su clave, como en `{"monitor": {"name": true}}`: `{"monitor": true}` solo transmite su ID.
 
 Los **Campos personalizados** son una sola columna, `customFields`, que guarda el valor de cada campo personalizado con el nombre del campo. Los componentes Update solo cambian los campos personalizados que nombras, y todos los demás conservan su valor:
 

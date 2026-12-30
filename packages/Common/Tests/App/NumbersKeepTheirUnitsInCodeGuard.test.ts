@@ -68,7 +68,6 @@ const SCAN_SCOPES: ReadonlyArray<string> = [
   "packages/Common/UI",
   "packages/Common/Utils",
   "packages/Common/Types",
-  "packages/Common/Server",
   "packages/App/FeatureSet/Dashboard/src",
   "packages/App/FeatureSet/AdminDashboard/src",
   "packages/App/FeatureSet/StatusPage/src",
@@ -76,80 +75,8 @@ const SCAN_SCOPES: ReadonlyArray<string> = [
   "ee/AdminDashboard",
 ];
 
-/*
- * What the server writes that keeps its plain space (#8720): text it logs,
- * stores or sends to a machine, read back or matched as written. A form's
- * or a search's refusal, which a person reads where they typed it, is held.
- */
-const SERVER_LOG: string = "a line of the server's own log";
-const SQL: string = "a SQL statement the server runs";
-const FOR_THE_AI: string =
-  "text for OneUptime AI to read: a prompt, a tool's answer, an insight's evidence";
-const STORED_RESULT: string =
-  "a check's or a criteria's result, stored with it and shown as it was written";
-
 // Files whose text is no page's, each with what it writes.
 const AS_WRITTEN: Readonly<Record<string, string>> = {
-  "packages/Common/Server/Infrastructure/Postgres/CancelOnTimeoutClient.ts":
-    SERVER_LOG,
-  "packages/Common/Server/Infrastructure/Postgres/OnlineDdl.ts": SERVER_LOG,
-  // TypeORM's slow-query line, written to stdout (#10108).
-  "packages/Common/Server/Infrastructure/Postgres/PostgresQueryLogger.ts":
-    SERVER_LOG,
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunner.ts":
-    SERVER_LOG,
-  // That an upgrade's migrations wait for the backup taken before them, and how it goes (#12908).
-  "packages/Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts":
-    SERVER_LOG,
-  // That a process waits for its turn at the schema migrations (#12890).
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
-    SERVER_LOG,
-  // That a process waits for its turn at the data or startup migrations, or gave up waiting (#13032).
-  "packages/Common/Server/Utils/Database/PostgresAdvisoryLock.ts": SERVER_LOG,
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
-    SERVER_LOG,
-  // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).
-  "packages/Common/Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait.ts":
-    SERVER_LOG,
-  // That a process waits for PostgreSQL, Valkey or ClickHouse as it starts: npm run doctor and diagnose.sh read the line as written (#12920).
-  "packages/Common/Server/Infrastructure/DatastoreWait.ts": SERVER_LOG,
-  // That a pod which started without ClickHouse waits for it, and when it connected (#12925).
-  "packages/Common/Server/Infrastructure/ClickhouseReconnect.ts": SERVER_LOG,
-  // That a datastore did not tell its time in time, so OneUptime Health does not compare its clock (#12781).
-  "packages/Common/Server/Utils/InstanceHealth/ClockReadings.ts": SERVER_LOG,
-  // The queue jobs a shutdown waits for, or leaves to run again (#12921).
-  "packages/Common/Server/Infrastructure/QueueJobsRunning.ts": SERVER_LOG,
-  // How long each step of a shutdown took, and what it cut short (#12921).
-  "packages/Common/Server/Utils/GracefulShutdown.ts": SERVER_LOG,
-  "packages/Common/Server/Utils/HttpServerDrain.ts": SERVER_LOG,
-  // An uncaught exception, and the exit it starts (#12922).
-  "packages/Common/Server/Utils/ProcessFaults.ts": SERVER_LOG,
-  // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
-  "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
-    SERVER_LOG,
-  "packages/Common/Server/Utils/Alert/AlertOnCallRulesOnOwnerChange.ts":
-    SERVER_LOG,
-  // That a new record's owners were not all in before its notification rules were matched (#11176).
-  "packages/Common/Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate.ts":
-    SERVER_LOG,
-  "packages/Common/Server/Utils/Telemetry/SpanExportQueue.ts": SERVER_LOG,
-  // Why OneUptime could not send its own metrics to the project that watches it, said at most once every 10 minutes (#12833).
-  "packages/Common/Server/Utils/Telemetry/SelfMonitoringExport.ts": SERVER_LOG,
-  // The alarm an App replica logs while it refuses most probe work, grepped as written.
-  "packages/Common/Server/Utils/Probe/ProbeSchedulingRefusalAlarm.ts":
-    SERVER_LOG,
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsActivityDeduplicator.ts":
-    SERVER_LOG,
-  // That the emails of a sign-in settings clear were not all queued in time (#10750).
-  "packages/Common/Server/Utils/SignInSettingsClearedEmail.ts": SERVER_LOG,
-  "packages/Common/Server/Utils/Aws/AwsDefaultCredentialChain.ts":
-    "a credential chain's failure, logged and stored on the connection",
-  "packages/Common/Server/Utils/CloudConnection/Kafka/KafkaClient.ts":
-    "a Kafka connection's failure, stored as the connection's last error",
-  "packages/Common/Server/Utils/LLM/LLMService.ts":
-    "an LLM provider's failure, logged and stored on the provider",
-  "packages/Common/Server/Utils/AI/Mcp/McpHttpTransport.ts":
-    "an external MCP server's failure, stored on the server and read by the AI agent",
   /*
    * The same failure reached through a project's Runner (#13206): an answer
    * larger than OneUptime reads, worded as McpHttpTransport words it, and
@@ -157,40 +84,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
    */
   "packages/Common/Types/AI/ExternalMcpServer/McpRunnerProxy.ts":
     "an external MCP server's failure through a Runner, stored on the server and read by the AI agent",
-  "packages/Common/Server/Types/AnalyticsDatabase/AggregateBy.ts": SQL,
-  "packages/Common/Server/Types/Database/QueryHelper.ts": SQL,
-  "packages/Common/Server/Utils/Monitor/CountWindowBaseline.ts": SQL,
-  "packages/Common/Server/Utils/AI/SRE/ChangeImpact.ts": FOR_THE_AI,
-  "packages/Common/Server/Utils/AI/SRE/Insights/Detectors/TraceLatencyRegressionDetector.ts":
-    FOR_THE_AI,
-  "packages/Common/Server/Utils/AI/TelemetryAi/ExceptionExplanationPrompt.ts":
-    FOR_THE_AI,
-  "packages/Common/Server/Utils/AI/Toolbox/MetricTools.ts": FOR_THE_AI,
-  "packages/Common/Server/Utils/CloudConnection/CloudLiveRead.ts": FOR_THE_AI,
-  "packages/Common/Server/Utils/CloudConnection/LiveRead/AwsLiveRead.ts":
-    FOR_THE_AI,
-  "packages/Common/Server/Utils/DataObservability/AthenaApi.ts": STORED_RESULT,
-  "packages/Common/Server/Utils/Monitor/Criteria/SnmpTransceiverCriteria.ts":
-    STORED_RESULT,
-  "packages/Common/Server/Utils/Monitor/MonitorCriteriaMessageFormatter.ts":
-    STORED_RESULT,
-  "packages/Common/Server/Utils/Monitor/MonitorCriteriaObservationBuilder.ts":
-    STORED_RESULT,
-  "packages/Common/Server/Utils/Monitor/MonitorCriteriaEvaluator.ts":
-    "a root cause's response time, stored and read back exactly by RootCauseFacts",
-  "packages/Common/Server/Utils/SecurityEvent/Watchlists/SecurityWatchlistMatch.ts":
-    "a detection rule's last error, stored on the rule",
-  "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts":
-    "a production review posted as Markdown on the code host's pull request",
-  /*
-   * A regressed deploy's alert on the pull requests it shipped, its figures
-   * written as the production review's above (formatDuration, formatCount),
-   * and the evidence its Git revert task hands OneUptime AI (#13282).
-   */
-  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts":
-    "a deploy regression's alert posted as Markdown on the code host's pull request, and its Git revert task's evidence for OneUptime AI",
-  "packages/Common/Server/Services/TelemetrySourceMapService.ts":
-    "the source map upload API's answer to the tool that sent it",
   "packages/Common/Utils/AI/PromptText.ts": "a prompt for OneUptime AI",
   "packages/Common/UI/Utils/AIChatExport/ChatWidgetMarkdown.ts":
     "the AI chat's Markdown export",
@@ -200,12 +93,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a template's description, stored for an operator to edit",
   "packages/Common/Utils/Suggestions/TracePerformanceFixSuggestion.ts":
     "the API's refusal, in the words the docs quote",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/FlowSignals.ts":
-    "a security signal's message, stored by the server's scan",
-  "packages/Common/Utils/Slo/SloFeedMarkdown.ts":
-    "an SLO feed item the server writes and stores as Markdown",
-  "packages/Common/Utils/AuditLog/AuditLogValues.ts":
-    "what an audit entry records in place of JSON too large to keep, stored and sent to syslog as written",
   "packages/Common/UI/Utils/AIChatExport/ChatWidgetData.ts":
     "the AI chat's Markdown and PDF exports, in the unit the AI wrote",
   "packages/Common/Types/CloudConnection/CloudAiAgentCost.ts":
@@ -220,17 +107,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an alert template's incident title, criteria name and criteria description, stored on the monitor for an operator to edit (the summary and description the picker draws are held)",
   "packages/Common/UI/Utils/TableColumnsToCsv.ts":
     "a table's CSV export, a cell a spreadsheet reads as written",
-  "packages/Common/Utils/Host/HostLogSessionFile.ts":
-    "a log session's lines downloaded as the text `logcat -v threadtime` prints, OneUptime's own lines in it written as Logcat's dividers: a log file, read as written",
   // A no-break space in a config file is one a person copies into a line the YAML parser then refuses.
   "packages/Common/Utils/HostCollector/HostCollectorDefaultConfig.ts":
     "a host collector's YAML config and its comments, which the collector reads and an operator edits as written: a page draws it only in the code editor, whose lines do not wrap",
-  "packages/Common/Server/Services/AIBillingService.ts":
-    "a failed charge's line in the server's log (the owners' recharge email holds its amounts)",
-  "packages/Common/Server/Services/NotificationService.ts":
-    "a failed charge's line in the server's log (the owners' recharge email holds its amounts)",
-  "packages/Common/Server/Utils/Telemetry/LlmCostBudgetEvaluator.ts":
-    SERVER_LOG,
   "packages/App/FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaName.ts":
     "a criteria's name, stored on the monitor in English and matched against what its filters give (isNameFromFilters) to tell a generated name from a typed one",
 };
@@ -767,8 +646,7 @@ describe("a number code joins to its unit keeps it on its line", () => {
     expect(filesRead["packages/Common/UI"]).toBeGreaterThan(500);
     expect(filesRead["packages/Common/Utils"]).toBeGreaterThan(200);
     expect(filesRead["packages/Common/Types"]).toBeGreaterThan(1000);
-    // The Admin Dashboard, the Status Page and the server (#8720).
-    expect(filesRead["packages/Common/Server"]).toBeGreaterThan(1000);
+    // The Admin Dashboard and the Status Page (#8720).
     expect(
       filesRead["packages/App/FeatureSet/AdminDashboard/src"],
     ).toBeGreaterThan(50);
@@ -1450,8 +1328,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "an OpenStack alert template's names and descriptions, stored with the monitor made from it",
   "packages/Common/Types/Monitor/CloudAlertTemplates.ts":
     "a cloud alert template's names and descriptions, stored with the monitor made from it",
-  "packages/Common/Types/ToolImport/ToolImportMonitorBuilder.ts":
-    "a monitor built from another tool's import, its descriptions stored with it",
   "packages/Common/Types/Telemetry/InventoryLiveness.ts":
     "an interval in a SQL query",
   "packages/Common/Utils/SecurityCase/SecurityCaseMarkdown.ts":
@@ -1464,16 +1340,10 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "an on-call policy run's status message, stored in its column",
   "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/OpenStackCapacityView.ts":
     "a cell of the capacity page's CSV export, opened in a spreadsheet",
-  "packages/Common/Utils/NetworkDiscovery/UnclaimedScanDiagnosis.ts":
-    "a discovery scan's status message, written by the worker and stored with the scan",
-  "packages/Common/Utils/OpenStack/OpenStackCheckFindings.ts":
-    "an OpenStack check's finding, written by the server into the alert it opens",
   "packages/Common/Utils/OpenStack/OpenStackCollectionSettings.ts":
     "the API's refusal of an OpenStack collection interval",
   "packages/Common/Utils/VMware/VMwareCollectionSettings.ts":
     "the API's refusal of a vCenter collection interval",
-  "packages/Common/Utils/PromQL/PromQLEngine.ts":
-    "a PromQL error the Prometheus API returns to Grafana and other clients",
   "packages/Common/Utils/SecurityEvent/Sigma/SigmaRuleSetParser.ts":
     "a correlation's timespan, written by the server into the step title it stores",
   "packages/Common/Utils/SessionReplay/SessionReplayBudgetMetricType.ts":
@@ -1504,12 +1374,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a call's outcome, stored as its status message",
   "packages/Common/Types/OnCallDutyPolicy/OnCallTestPage.ts":
     "a test page's status message, stored with its run and read back by its English",
-  "packages/Common/Types/ServerSending/BackupAlerts.ts":
-    "an outage notification's title and body (#12788), sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
-  "packages/Common/Types/InstanceHealth/ValkeyCounters.ts":
-    "the reason a Master Admin Alert gives for Valkey's evicted keys (#12769), in the body sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
-  "packages/Common/Types/OpenStack/OpenStackCheck.ts":
-    "the API's refusal of an OpenStack check's interval",
   "packages/Common/Types/Retention/ResolvedRecordRetention.ts":
     "the API's refusal of how long a resolved record is kept",
   "packages/Common/Types/Telemetry/TelemetryUsage.ts":
@@ -1524,14 +1388,12 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a timeout as the probe writes it into a stored cause, read back by its English",
   "packages/Common/Types/DataSecurity/ScanWarningDuration.ts":
     "a duration as a scan writes it into a stored warning, read back by its English; a page draws it through formatScanDuration, held",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/AuditLogSignals.ts":
-    "a security signal's message, stored by the server's scan",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/RumSignals.ts":
-    "a security signal's message, stored by the server's scan",
   "packages/Common/Utils/VideoCall/TranscriptText.ts":
     "a transcript's length, written into its feed item and the AI's prompt",
   "packages/Common/Types/Monitor/MessageQueueAlertTemplates.ts":
     "a message queue alert template's descriptions, stored with the monitor made from it",
+  "packages/Common/Types/Monitor/NetworkDeviceStalePoll.ts":
+    "a stale poll's failure cause, stored on the monitor response and read back by its English",
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/SnmpWalkExport.ts":
     "an SNMP walk's export file, in snmpwalk's own terms",
 };
@@ -1939,10 +1801,6 @@ const PLURAL_CALLS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a run's limit, written for OneUptime AI to read and into the API's refusal of a call past it",
   "packages/Common/Utils/SecurityCase/SecurityCaseTargets.ts":
     "a case's response target in the server's messages: a feed item stored as Markdown, and the SMS, push and channel posts that quote it",
-  "packages/Common/Utils/Slo/SloFeedMarkdown.ts":
-    "an SLO feed item the server writes and stores as Markdown",
-  "packages/Common/Utils/Slo/SloReleaseCheck.ts":
-    "the release check's reason: the API's answer, which a pipeline or a rollout tool writes into its log",
 };
 
 // A source that may write a figure, a plain space and a word: read through the AST only then.

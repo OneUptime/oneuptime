@@ -1,8 +1,9 @@
-import ObjectID from "Common/Types/ObjectID";
 import {
-  SERVER_TWILIO_CALL_VOICE_VARIABLE,
-  ServerTwilioEnvironmentAnswer,
-} from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
+  CALL_VOICE,
+  saySetByEnvironment,
+} from "../../../Utils/SetByEnvironment";
+import ObjectID from "Common/Types/ObjectID";
+import { ServerTwilioEnvironmentAnswer } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import Detail from "Common/UI/Components/Detail/Detail";
@@ -87,7 +88,7 @@ const EnvironmentCallVoice: FunctionComponent<{
   return (
     <Card
       title={CALL_VOICE_CARD_COPY.title}
-      description={CALL_VOICE_CARD_COPY.environmentDescription}
+      description={saySetByEnvironment(translator, CALL_VOICE)}
     >
       <div className={CARD_MODEL_DETAIL_BODY_CLASS_NAME}>
         {answer.callVoiceProblem ? (
@@ -112,7 +113,7 @@ const EnvironmentCallVoice: FunctionComponent<{
             {
               key: "voice",
               title: CALL_VOICE_CARD_COPY.fieldTitle,
-              description: SERVER_TWILIO_CALL_VOICE_VARIABLE,
+              description: CALL_VOICE.variable,
               fieldType: FieldType.Element,
               getElement: (item: EnvironmentVoiceItem): ReactElement => {
                 return (

@@ -1,13 +1,10 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +17,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import VideoCallAuthMethod from "../../Types/VideoCall/VideoCallAuthMethod";
 import VideoCallProvider from "../../Types/VideoCall/VideoCallProvider";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Connecting a provider means holding a credential that creates meetings in
@@ -91,14 +87,6 @@ const settingsReadPermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_VIDEOCALLCONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "VideoCallConnection",
-})
 @TableMetadata({
   tableName: "VideoCallConnection",
   singularName: "Video Call Connection",
@@ -126,18 +114,6 @@ export default class VideoCallConnection extends BaseModel {
     title: "Project",
     description: "Relation to the project this connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -145,7 +121,6 @@ export default class VideoCallConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -153,11 +128,6 @@ export default class VideoCallConnection extends BaseModel {
     title: "Project ID",
     description: "ID of the project this connection belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -176,11 +146,6 @@ export default class VideoCallConnection extends BaseModel {
       "Friendly name for this connection, shown wherever a call is started, e.g. 'Incident Zoom'.",
     example: "Incident Zoom",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -195,11 +160,6 @@ export default class VideoCallConnection extends BaseModel {
     description: "What this connection is for.",
     example: "Zoom meetings for Sev1 and Sev2 incidents.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -207,7 +167,6 @@ export default class VideoCallConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -217,11 +176,6 @@ export default class VideoCallConnection extends BaseModel {
     description:
       "Which provider this connection starts calls with: Zoom, GoogleMeet, MicrosoftTeams or CustomLink. Fixed once created.",
     example: "Zoom",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: VideoCallProvider = undefined;
 
@@ -239,11 +193,6 @@ export default class VideoCallConnection extends BaseModel {
       "How this connection signs in to its provider: OAuth when someone connected it by signing in to Zoom, Google or Microsoft (Connect in Project Settings > Workspace > Video Calls), AppCredentials when it uses the project's own app - a Zoom Server-to-Server OAuth app, a Google service account or a Microsoft Entra app registration. Empty for a meeting link. Fixed once created. A connection made by signing in is created by signing in, never through the API.",
     example: "OAuth",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public authMethod?: VideoCallAuthMethod = undefined;
 
   @ColumnAccessControl({
@@ -259,11 +208,6 @@ export default class VideoCallConnection extends BaseModel {
       "For a connection made by signing in: the Zoom, Google or Microsoft account that signed in, which every meeting is created as. Set by OneUptime when someone connects or reconnects, and cleared when the account removes OneUptime.",
     example: "incidents@example.com",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public connectedAccount?: string = undefined;
 
   @ColumnAccessControl({
@@ -271,7 +215,6 @@ export default class VideoCallConnection extends BaseModel {
     read: settingsReadPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -279,11 +222,6 @@ export default class VideoCallConnection extends BaseModel {
     description:
       "For a connection made by signing in: the provider's id of the account that signed in (a Zoom user ID, a Google account ID, a Microsoft Entra object ID). Connections signed in as the same account share one sign-in, because Zoom keeps only one per account.",
     example: "KdYKjnimT4KPd8FFgQt9FQ",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public connectedAccountId?: string = undefined;
 
@@ -304,10 +242,6 @@ export default class VideoCallConnection extends BaseModel {
       hostEmail: "incidents@example.com",
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public config?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -323,10 +257,6 @@ export default class VideoCallConnection extends BaseModel {
     description:
       "Provider-specific secrets (a client secret or a service account key) as a JSON object. Encrypted at rest and never returned by the API. A connection made by signing in keeps its sign-in's tokens here, which only OneUptime writes.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -340,10 +270,6 @@ export default class VideoCallConnection extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     description: "When this connection last started a call.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastCallStartedAt?: Date = undefined;
 
@@ -360,10 +286,6 @@ export default class VideoCallConnection extends BaseModel {
     description:
       "Why the most recent call could not be started, with credentials redacted. Cleared when a call starts.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastError?: string = undefined;
 
   @ColumnAccessControl({
@@ -377,10 +299,6 @@ export default class VideoCallConnection extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     description: "When the most recent call could not be started.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastErrorAt?: Date = undefined;
 
@@ -396,17 +314,6 @@ export default class VideoCallConnection extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this connection.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -418,11 +325,6 @@ export default class VideoCallConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -25,6 +25,7 @@ const {
   OVERLAYS,
   composeFilesOf,
   composeEnvOf,
+  isEnvLinkTo,
   isFileIn,
   overrideFindings,
   overlayFindings,
@@ -61,13 +62,14 @@ const SHELLS = [
 
 /*
  * Runs the loader in a throwaway folder holding `config` as config.env (none
- * when null), the files `files` (a name ending in "/" is a folder), with the
- * environment `env` adds, the shell `shell`, and a `docker` on PATH that
- * prints the COMPOSE_FILE it is given. `command` is what the loader runs
- * ("docker compose config" by default). Returns { compose, stderr, status }:
- * compose is the COMPOSE_FILE the command got, or null when none.
+ * when null), the files `files` (a name ending in "/" is a folder) and the
+ * shell scripts `scripts` ({ <name>: <text> }), with the environment `env`
+ * adds, the shell `shell`, and a `docker` on PATH that prints the COMPOSE_FILE
+ * it is given. `command` is what the loader runs ("docker compose config" by
+ * default). Returns { compose, stderr, status }: compose is the COMPOSE_FILE
+ * the command got, or null when none.
  */
-function throughLoader({ config, files, env, shell, command }) {
+function throughLoader({ config, files, scripts, env, shell, command }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-files-"));
   const bin = path.join(directory, ".bin");
 
@@ -87,6 +89,9 @@ function throughLoader({ config, files, env, shell, command }) {
       } else {
         fs.writeFileSync(path.join(directory, file), "services: {}\n");
       }
+    }
+    for (const [file, text] of Object.entries(scripts || {})) {
+      fs.writeFileSync(path.join(directory, file), text);
     }
 
     const runner = shell || ["sh"];
@@ -410,6 +415,21 @@ describe("what the loader does", () => {
     );
   });
 
+  test("a script that is given a docker compose command, as npm start's is, gets the same files and says the same", () => {
+    const script = "with-a-script.sh";
+    const run = throughLoader({
+      config: `ONEUPTIME_COMPOSE_OVERLAY=lowram\nCOMPOSE_FILE=${LOW_RAM}\n`,
+      files: ["docker-compose.override.yml"],
+      scripts: { [script]: 'exec "$@"\n' },
+      command: ["sh", `./${script}`, "docker", "compose", "up", "-d"],
+    });
+
+    expect(run.compose).toBe(`${LOW_RAM}:docker-compose.override.yml`);
+    expect(run.stderr).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=lowram names no overlay, so Compose runs without one: set it to low-ram, or to none.\ndocker-compose.override.yml is read too, after the files COMPOSE_FILE names.\n",
+    );
+  });
+
   test("a command that names its files with -f, where Compose does not read COMPOSE_FILE, or that is not Compose, is not told", () => {
     for (const command of [
       ["docker", "compose", "-f", "docker-compose.yml", "exec", "app", "true"],
@@ -473,6 +493,49 @@ describe("what ComposeFiles.js gives the scripts that run Compose themselves", (
       expect(isFileIn(directory)("docker-compose.override.yml")).toBe(true);
       expect(isFileIn(directory)("compose.override.yml")).toBe(false);
       expect(isFileIn(path.join(directory, "missing"))("x")).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  /*
+   * While .env is the link to config.env `oneuptime init` makes, Compose
+   * is told not to read it, as WithConfig.sh tells it (#14015): every
+   * setting is in the environment already, and Compose stopped on lines
+   * of config.env it reads otherwise.
+   */
+  test("composeEnvOf: no .env for Compose while .env is the link to config.env", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-files-"),
+    );
+
+    try {
+      fs.writeFileSync(path.join(directory, "config.env"), "X=1\n");
+      expect(
+        composeEnvOf({ PATH: "/usr/bin" }, directory).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
+
+      fs.symlinkSync("config.env", path.join(directory, ".env"));
+      expect(isEnvLinkTo(directory, "./config.env")).toBe(true);
+      expect(composeEnvOf({ PATH: "/usr/bin" }, directory)).toEqual({
+        PATH: "/usr/bin",
+        COMPOSE_DISABLE_ENV_FILE: "true",
+      });
+      // ONEUPTIME_CONFIG_FILE names the file the link must lead to.
+      fs.writeFileSync(path.join(directory, "other.env"), "X=2\n");
+      expect(
+        composeEnvOf(
+          { PATH: "/usr/bin", ONEUPTIME_CONFIG_FILE: "./other.env" },
+          directory,
+        ).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
+
+      fs.rmSync(path.join(directory, ".env"));
+      fs.writeFileSync(path.join(directory, ".env"), "OWN=1\n");
+      expect(isEnvLinkTo(directory, "./config.env")).toBe(false);
+      expect(
+        composeEnvOf({ PATH: "/usr/bin" }, directory).COMPOSE_DISABLE_ENV_FILE,
+      ).toBeUndefined();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

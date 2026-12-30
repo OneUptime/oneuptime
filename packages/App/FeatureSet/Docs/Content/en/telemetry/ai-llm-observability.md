@@ -347,7 +347,7 @@ OneUptime reads the OpenTelemetry GenAI conventions, and the spellings OpenLLMet
 | Finish reason | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Error | `error.type` |
 
-A span counts as an AI call when it carries any of these values, or any attribute that starts with `gen_ai.`, `llm.` or `traceloop.`. Total tokens are input plus output when no total is reported. The `gen_ai.usage.total_tokens` and `gen_ai.usage.cost` keys are not part of the conventions, which define neither; OneUptime reads them because common instrumentations send them.
+A span counts as an AI call when it names a provider, a model, an operation, an agent or a tool with one of these keys, or carries any attribute that starts with `gen_ai.`, `llm.`, `openinference.` or `traceloop.`. A `session.id` or an `error.type` alone does not make it one, because ordinary spans carry them too. Total tokens are input plus output when no total is reported. The `gen_ai.usage.total_tokens` and `gen_ai.usage.cost` keys are not part of the conventions, which define neither; OneUptime reads them because common instrumentations send them.
 
 The provider is stored under the conventions' name, whatever spelling arrives: `az.ai.openai` and `azure_openai` as `azure.ai.openai`, `az.ai.inference` as `azure.ai.inference`, `OpenAI` as `openai`. A call an OpenAI SDK names `openai` but sends to an Azure OpenAI or Microsoft Foundry endpoint, by its `server.address` or OpenLLMetry's `gen_ai.openai.api_base`, is stored as `azure.ai.openai`. **Calls** shows the provider by name, and an Azure deployment's call shows the deployment it asked for with, under it, the model that served it and prices it.
 
@@ -366,6 +366,8 @@ The conversation view reads a call's messages from, in this order:
 - the message arrays in `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` and `output.value`.
 
 When a call's span holds no prompt or no answer, it is read from the log records that carry the call's trace and span id: the same events, sent on the logs signal, named in the record's `event.name` attribute or its event name field. A record with the trace's id and no span id goes to the trace's one model call, or to the call it was sent during, and is left out when that is not one call. What the span records wins, so a call recorded both ways shows each message once.
+
+Messages of the model in `gen_ai.output.messages` that do not say why they ended are the pieces of one answer, and show as one. When a client cut a prompt or an answer off, as Gemini CLI does after 10,000 characters, the conversation shows the messages before the cut and says that the rest is missing.
 
 ## Troubleshooting
 

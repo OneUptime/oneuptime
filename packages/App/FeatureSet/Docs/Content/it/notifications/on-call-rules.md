@@ -25,7 +25,7 @@ flowchart TB
     ack["Riconoscete"] -.->|"ferma il resto"| third
 ```
 
-La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
+La maggior parte dei messaggi può riconoscere la chiamata: e-mail, SMS e messaggi WhatsApp, Telegram, Slack, Microsoft Teams e Mattermost contengono un link per riconoscerla, e una telefonata vi chiede di premere 1. Se non potete gestire una chiamata, gli stessi messaggi vi permettono di escalarla, e una telefonata vi chiede di premere 2: la policy avvisa subito il livello successivo, e non venite più avvisati al riguardo. Vedi [Escalare un avviso](/docs/on-call/escalation-rules#escalare-un-avviso). Ogni chiamata ricevuta compare in **Impostazioni utente → Reperibilità e chiamate → Log di reperibilità**, dove **Visualizza cronologia** mostra ogni messaggio inviato e che cosa ne è stato, come lo dice il suo log di notifica: **Consegnati** per un SMS che il suo operatore ha consegnato, **Letto** per un messaggio WhatsApp che avete aperto, e **In chiamata** finché una telefonata squilla ancora.
 
 ### Cosa dice una telefonata
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre.
+Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre. Una telefonata tramite il vostro [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propone anche il 3, che risolve ciò di cui parla la chiamata.
 
 La telefonata nomina il vostro progetto. Una telefonata che non riguarda un progetto, come un codice di verifica, nomina OneUptime, o il nome con cui è nota la vostra installazione self-hosted. Un titolo più lungo di circa 100 caratteri viene tagliato dopo una parola intera, e OneUptime conserva il titolo completo. Le lettere di un numero come `INC-42` vengono pronunciate una alla volta, così la voce non le legge mai come una parola.
 
@@ -72,7 +72,7 @@ Fai clic sul momento di un passaggio, ad esempio **Subito**, e scegline un altro
 Fai clic su **Salva modifiche**, che compare appena qualcosa cambia. Scrive le stesse regole in ogni scheda di ogni tab: le regole che aggiungeresti a mano a ogni scheda.
 :::
 
-**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse.
+**Testa le tue chiamate**, in fondo alla pagina, ti invia una chiamata di prova attraverso di esse. In **Gravità**, scegli quali testare: quelle per gli incidenti, gli episodi di incidente, gli avvisi o gli episodi di avviso di una gravità.
 
 Quando il vostro server al momento non può inviare e-mail, SMS o chiamate telefoniche, un passaggio di quel tipo è segnato con **Non inviato al momento**, e la pagina dice una sola volta chi può configurarlo.
 
@@ -97,7 +97,7 @@ Una gravità che il tuo progetto ha archiviato compare dopo le altre, contrasseg
 
 ## Le regole con cui partite
 
-Ogni metodo che verificate riceve una regola su ogni riquadro di ogni scheda, inviata appena venite chiamati. La vostra e-mail di accesso le ha dal giorno in cui siete entrati, perché una chiamata vi raggiunga sempre. Verificate un numero di telefono per gli SMS, e ogni chiamata vi manda anche un SMS. Quando il vostro progetto ha una sequenza predefinita, un metodo che verificate la segue invece: vedete [La sequenza predefinita](#la-sequenza-predefinita).
+Ogni metodo che verificate riceve una regola su ogni riquadro di ogni scheda, inviata appena venite chiamati. La vostra e-mail di accesso le ha dal giorno in cui siete entrati, perché una chiamata vi raggiunga sempre. Verificate un numero di telefono per gli SMS, e ogni chiamata vi manda anche un SMS. Una gravità che avete disattivato di proposito resta disattivata. Quando il vostro progetto ha una sequenza predefinita, un metodo che verificate la segue invece: vedete [La sequenza predefinita](#la-sequenza-predefinita).
 
 È un inizio sicuro, e di solito troppo. Riducetelo a ciò che ogni gravità merita:
 
@@ -167,7 +167,7 @@ Una gravità che il vostro progetto aggiunge in seguito riceve regole entro poch
 Una chiamata che non trova comunque una regola viene inviata lo stesso ai vostri metodi verificati, e ricevete un'e-mail al riguardo; vedete [Quando nessuna regola corrisponde](/docs/notifications/index#quando-nessuna-regola-corrisponde).
 
 :::details Disattivare una gravità di proposito
-L'API può salvare una regola di esclusione, con `isOptOut` impostato e senza metodo: allora non venite chiamati per quel tipo di chiamata e quella gravità, e niente subentra. La riga mostra **Silenziato: notifiche disattivate per questa regola**, ed eliminarla riattiva le chiamate. Anche una gravità aggiunta in seguito resta muta, se ogni regola che avete in quella scheda è un'esclusione.
+L'API può salvare una regola di esclusione, con `isOptOut` impostato e senza metodo: allora non venite chiamati per quel tipo di chiamata e quella gravità, e niente subentra. La riga mostra **Silenziato: notifiche disattivate per questa regola**, ed eliminarla riattiva le chiamate. Finché non la eliminate, un metodo che verificate in seguito non riceve lì alcuna regola. Anche una gravità aggiunta in seguito resta muta, se ogni regola che avete in quella scheda è un'esclusione.
 :::
 
 :::details Disattivare il ripiego per un intero progetto

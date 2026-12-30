@@ -45,7 +45,7 @@
 
 ### 关闭表单
 
-要在不删除表单的情况下停止接受提交，请关闭 **接受提交**。此时链接会显示 "此表单不可用。它可能已被关闭，或者链接已过期。"，并且 **分享链接** 卡片会提醒您表单已关闭。重新开启后，同一个链接会再次生效。 表单关闭期间，它的自定义域名也显示同样的消息。
+要在不删除表单的情况下停止接受提交，请关闭 **接受提交**。此时链接会显示 "此表单不可用。它可能已被关闭，或者链接已过期。"，并且 **分享链接** 卡片会提醒您表单已关闭。重新开启后，同一个链接会再次生效。 表单关闭期间，它的自定义域名也显示同样的消息。表单已接受的请求仍然对[关注它们的人](/docs/forms/follow-ups)开放。
 
 ### 感谢消息
 
@@ -162,7 +162,7 @@ sequenceDiagram
 | --- | --- | --- |
 | IPv4 地址 | `203.0.113.7` | |
 | IPv6 地址 | `2001:db8::7` | 无论如何书写都能匹配，大写或完整写出零均可。 |
-| CIDR 表示法的 IPv4 范围 | `10.0.0.0/8` | 不支持 IPv6 范围——请将每个 IPv6 地址单独写在一行。 |
+| CIDR 表示法的 IPv4 或 IPv6 范围 | `10.0.0.0/8`, `2001:db8::/32` | `/0` 范围会被拒绝——请将列表留空以允许所有网络。 |
 
 IPv4 地址必须按 IPv4 的方式书写：如果按 IPv6 的方式书写，例如 `::ffff:203.0.113.7`，会被拒绝。每次保存列表时（无论来自仪表板、API、Terraform 还是工作流）都会检查它，永远无法匹配的行会被拒绝，并显示指明该行的消息。将列表留空即可允许所有网络。一旦列表中有条目，无法确定地址的请求就会被拒绝。
 
@@ -210,7 +210,7 @@ IPv4 地址必须按 IPv4 的方式书写：如果按 IPv6 的方式书写，例
 
 自托管安装可以在保存每个文件之前用 ClamAV 扫描恶意软件：表单的文件，以及登录后或用 API 密钥上传的文件。将 `CLAMAV_HOST`（和 `CLAMAV_PORT`，默认 `3310`）设为一个 ClamAV 守护进程。使用 Docker Compose 时，`config.env` 中的 `COMPOSE_PROFILES=clamav` 和 `CLAMAV_HOST=clamav` 会启动 OneUptime 自带的 ClamAV；使用 Helm 时，开启 `clamav.enabled`。ClamAV 标记的文件会被拒绝，并指明是哪个文件，提交的内容一概不会保存。在 ClamAV 没有响应期间，每个文件都会被拒绝，提示 "目前无法检查文件是否含有病毒，因此文件未被接受。请几分钟后重试。" (503)，因此不会保存任何未经检查的文件。没有 `CLAMAV_HOST` 时，文件和以前一样不会被扫描。
 
-OneUptime 自带的 ClamAV 在启动时从 `database.clamav.net` 下载特征库并保持更新：这是一个连出你网络的连接。在无法访问互联网的网络中，请将 `CLAMAV_HOST`（Helm Chart 中为 `clamav.host`）设为你自己的 ClamAV 守护进程，并用该网络内的镜像保持其更新：参见 [离线（气隙）安装](/docs/installation/air-gapped#仍会向外连接的内容)。 You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+OneUptime 自带的 ClamAV 在启动时从 `database.clamav.net` 下载特征库并保持更新：这是一个连出你网络的连接。在无法访问互联网的网络中，请设置 `clamav.privateMirror`（Docker Compose 中为 `CLAMAV_PRIVATE_MIRROR`），从内部的 CVD 特征库镜像获取（使用内部 CA 的 HTTPS 镜像还需设置 `ssl.trustedCaBundle` 或 `TRUSTED_CA_CERTIFICATES_FILE`）；或设置 `clamav.disableFreshclam: true`（`CLAMAV_DISABLE_FRESHCLAM=true`），并在 `clamav.existingSignaturesPvc` 中放入预先加载的特征库；或将 `CLAMAV_HOST`（Helm Chart 中为 `clamav.host`）设为你自己的 ClamAV 守护进程：参见 [离线（气隙）安装](/docs/installation/air-gapped#仍会向外连接的内容)。
 
 ## 故障排除
 
@@ -265,7 +265,7 @@ OneUptime 自带的 ClamAV 在启动时从 `database.clamav.net` 下载特征库
 :::
 
 :::details 没有呼叫任何人
-表单的事件会像其他事件一样，执行其设置和模板指定的值班策略，以及您的值班规则添加的内容；表单的警报则执行其设置指定的策略，以及您的警报值班规则添加的内容。如果这些都没有，就不会呼叫任何人。以较后的状态（例如 **已确认**）开始的警报按设计不会呼叫任何人。请在表单的 **提交时** 页面上添加值班策略，或编写一条匹配其事件或警报的值班规则——例如按表单始终添加的标签匹配。
+表单的事件会像其他事件一样，执行其设置指定的值班策略（设置没有指定时执行其模板的），以及您的值班规则添加的内容；表单的警报则执行其设置指定的策略，以及您的警报值班规则添加的内容。如果这些都没有，就不会呼叫任何人。以较后的状态（例如 **已确认**）开始的警报按设计不会呼叫任何人。请在表单的 **提交时** 页面上添加值班策略，或编写一条匹配其事件或警报的值班规则——例如按表单始终添加的标签匹配。
 :::
 
 ## 后续步骤

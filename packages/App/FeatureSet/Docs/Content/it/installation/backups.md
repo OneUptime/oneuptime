@@ -25,7 +25,8 @@ flowchart TB
 - **Verificato.** Prima che un backup conti, il dump nella destinazione deve avere la dimensione scritta, `pg_restore` deve rileggere dalla destinazione l'indice del dump, e la registrazione del backup di ClickHouse deve essere presente. Questo dimostra che il dump è un archivio `pg_dump` completo, non che i suoi dati si ripristinano: lo dimostra una [prova di ripristino](#prove-di-ripristino). Lo SHA-256 del dump viene conservato con il backup, e un ripristino lo verifica prima di sostituire qualsiasi cosa. Un backup che fallisce o viene annullato elimina ciò che ha scritto, quindi la destinazione contiene solo backup completi.
 - **Cifrato.** I backup arrivano allo storage tramite HTTPS, a meno che tu non inserisca un endpoint `http://`. Amazon S3, Google Cloud Storage, Azure Blob Storage e Cloudflare R2 cifrano tutto ciò che memorizzano; su un altro storage, attiva la cifratura a riposo del bucket. Le credenziali della destinazione sono memorizzate cifrate e non vengono più mostrate.
 - **Uno alla volta.** Sull'intera installazione viene eseguito un solo backup, ripristino o prova di ripristino alla volta. Gli altri attendono il loro turno: un backup pianificato che scade mentre ne è in corso un altro parte appena quello finisce.
-- **Rieseguito dopo un riavvio.** Quando OneUptime si riavvia durante un backup pianificato, come fa un aggiornamento, ciò che il backup aveva scritto viene eliminato e il backup viene rieseguito 10 minuti dopo. Viene rieseguito una sola volta: se anche quell'esecuzione viene interrotta, il backup successivo parte secondo la pianificazione.
+- **Rieseguito dopo un riavvio.** Quando OneUptime si riavvia durante un backup pianificato, come fa un aggiornamento, il backup viene rieseguito 10 minuti dopo. Viene rieseguito una sola volta: se anche quell'esecuzione viene interrotta, il backup successivo parte secondo la pianificazione. Ciò che il backup interrotto ha scritto viene eliminato quando per 6 ore non vi è stato aggiunto nulla, perché ClickHouse potrebbe ancora scriverlo.
+- **Una destinazione per ogni installazione.** Un server che funziona su una copia del database di questa installazione, per esempio per provare un aggiornamento, ha le stesse impostazioni di backup: esegue i backup nella stessa destinazione e vi elimina quelli vecchi. Disattiva i suoi backup pianificati oppure assegnagli una destinazione propria.
 
 Ogni backup è una cartella a sé all'interno della cartella della destinazione (`oneuptime/backups/` a meno che tu non ne scelga un'altra), con il nome dell'ora in cui è iniziato, in UTC:
 
@@ -124,6 +125,8 @@ Una chiave per Amazon S3 o per un altro storage compatibile con S3 richiede `s3:
 | **Cartella** | In **Altri campi**. Se lasciata vuota, i backup vanno in `oneuptime/backups/`. |
 
 Amazon S3 cripta ogni file che memorizza, e OneUptime glielo chiede (SSE-S3) per ogni file che scrive.
+
+Va bene anche un bucket con Object Lock e una conservazione predefinita: con i permessi indicati sopra, la chiave di OneUptime non può modificare né rimuovere un file prima che quella conservazione finisca, quindi i tuoi backup sono al sicuro anche da chi prendesse il controllo di questo server. **Conserva i backup per (giorni)** toglie ancora i vecchi backup dall'elenco, ma in un bucket così ne nasconde soltanto i file. Amazon S3 li tiene, e li fa pagare, finché la conservazione del bucket finisce e una regola del ciclo di vita del bucket elimina le versioni non correnti. Per riavere un backup, rimuovi in Amazon S3 i contrassegni di eliminazione dei suoi file, poi scegli **Trova backup**.
 
 ### Cloudflare R2
 

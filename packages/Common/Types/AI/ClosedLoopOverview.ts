@@ -1,6 +1,5 @@
 import {
   AutonomyTrustLevel,
-  AutonomyTrustLevelHelper,
   DEFAULT_AUTO_MERGE_ALLOWLISTED_TASK_TYPES,
   DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS,
 } from "./AutonomyTrustLevel";
@@ -87,25 +86,41 @@ export interface ClosedLoopFunnelData {
   verificationRatePercent: number | null;
 }
 
+/*
+ * The levels a kind of fix can be at. The server also scores a Level 3, at
+ * which OneUptime would merge the pull requests itself. No part of OneUptime
+ * merges one, so a kind of fix that earned or was set to Level 3 is at Level
+ * 2, the highest there is.
+ */
+export type ClosedLoopAutonomyLevel = Exclude<
+  AutonomyTrustLevel,
+  AutonomyTrustLevel.AutoMergeCanary
+>;
+
+export const CLOSED_LOOP_TOP_AUTONOMY_LEVEL: ClosedLoopAutonomyLevel =
+  AutonomyTrustLevel.AutoPullRequestWithCiRepair;
+
 export interface ClosedLoopAutonomyLaneSummary {
   taskType: CodeFixTaskType;
   label: string;
-  earnedLevel: AutonomyTrustLevel;
-  earnedLevelLabel: string;
-  activeLevel: AutonomyTrustLevel;
-  activeLevelLabel: string;
+  earnedLevel: ClosedLoopAutonomyLevel;
+  activeLevel: ClosedLoopAutonomyLevel;
+  /*
+   * The level people hold this kind of fix at: OneUptime AI does no more
+   * than that on its own. Null while nobody holds it, when the project's
+   * settings and AI rules decide.
+   */
+  heldLevel: ClosedLoopAutonomyLevel | null;
   verifiedStreak: number;
   sampleCount: number;
   verifiedCount: number;
   regressedCount: number;
   verifiedRatePercent: number | null;
   acceptanceRatePercent: number | null;
-  isAllowlisted: boolean;
-  isOptedIn: boolean;
   isDemoted: boolean;
   demotionReason: string | null;
-  nextLevel: AutonomyTrustLevel | null;
-  nextLevelLabel: string | null;
+  // Null at the highest level.
+  nextLevel: ClosedLoopAutonomyLevel | null;
   nextLevelSummary: string | null;
   requirementsMet: number;
   requirementsTotal: number;
@@ -140,8 +155,6 @@ export interface ClosedLoopAdvancedSettingsSummary {
    * be read: shown as unknown, never as Enabled (#13481).
    */
   projectAiEnabled: boolean | null;
-  projectAutoMergeOptIn: boolean;
-  optedInTaskTypes: Array<CodeFixTaskType>;
   sloDeploymentsAllowed: boolean;
   frozenSloCount: number;
   evaluatedSloCount: number;
@@ -178,14 +191,12 @@ export interface ClosedLoopOverviewData {
 
 export interface ClosedLoopAutonomyAdjustmentRequest {
   taskType: CodeFixTaskType;
-  targetLevel: AutonomyTrustLevel;
+  targetLevel: ClosedLoopAutonomyLevel;
   codeRepositoryId?: string | undefined;
 }
 
 export interface ClosedLoopAutonomyAdjustmentResponse {
   lane: ClosedLoopAutonomyLaneSummary;
-  projectAutoMergeOptIn: boolean;
-  optedInTaskTypes: Array<CodeFixTaskType>;
 }
 
 export function isValidAutonomyTrustLevel(
@@ -197,6 +208,17 @@ export function isValidAutonomyTrustLevel(
     value >= AutonomyTrustLevel.Manual &&
     value <= AutonomyTrustLevel.AutoMergeCanary
   );
+}
+
+// The level a value of the server's stands for, or null when it is none.
+function readAutonomyLevel(value: unknown): ClosedLoopAutonomyLevel | null {
+  if (!isValidAutonomyTrustLevel(value)) {
+    return null;
+  }
+
+  return value === AutonomyTrustLevel.AutoMergeCanary
+    ? CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+    : value;
 }
 
 export function clampClosedLoopWindowDays(value: unknown): number {
@@ -348,6 +370,24 @@ function parsePendingApprovalItem(
   };
 }
 
+// The approvals in a list of the server's. One that cannot be read is left out.
+export function parsePendingApprovalItems(
+  value: unknown,
+): Array<ClosedLoopPendingApprovalItem> {
+  const items: Array<ClosedLoopPendingApprovalItem> = [];
+
+  for (const entry of Array.isArray(value) ? value : []) {
+    const parsed: ClosedLoopPendingApprovalItem | null =
+      parsePendingApprovalItem(entry);
+
+    if (parsed) {
+      items.push(parsed);
+    }
+  }
+
+  return items;
+}
+
 export function parseClosedLoopAutonomyLane(
   value: unknown,
 ): ClosedLoopAutonomyLaneSummary | null {
@@ -366,22 +406,36 @@ export function parseClosedLoopAutonomyLane(
     return null;
   }
 
-  const earnedLevelRaw: unknown = obj["earnedLevel"];
-  const activeLevelRaw: unknown = obj["activeLevel"];
+  const earnedLevel: ClosedLoopAutonomyLevel | null = readAutonomyLevel(
+    obj["earnedLevel"],
+  );
+  const activeLevel: ClosedLoopAutonomyLevel | null = readAutonomyLevel(
+    obj["activeLevel"],
+  );
 
-  if (
-    !isValidAutonomyTrustLevel(earnedLevelRaw) ||
-    !isValidAutonomyTrustLevel(activeLevelRaw)
-  ) {
+  if (earnedLevel === null || activeLevel === null) {
     return null;
   }
 
-  const nextLevelRaw: unknown = obj["nextLevel"];
-  const nextLevel: AutonomyTrustLevel | null = isValidAutonomyTrustLevel(
-    nextLevelRaw,
-  )
-    ? nextLevelRaw
-    : null;
+  /*
+   * A hold at the top level holds nothing back. A server from before it said
+   * what is held holds a kind of fix wherever that is below the level it
+   * earned.
+   */
+  const saidHeldLevel: ClosedLoopAutonomyLevel | null = readAutonomyLevel(
+    obj["heldLevel"],
+  );
+  const heldBelowEarned: ClosedLoopAutonomyLevel | null =
+    activeLevel < earnedLevel ? activeLevel : null;
+  const heldLevel: ClosedLoopAutonomyLevel | null =
+    saidHeldLevel !== null && saidHeldLevel < CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+      ? saidHeldLevel
+      : heldBelowEarned;
+
+  const nextLevel: ClosedLoopAutonomyLevel | null =
+    earnedLevel === CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+      ? null
+      : readAutonomyLevel(obj["nextLevel"]);
 
   return {
     taskType: taskTypeRaw,
@@ -389,47 +443,30 @@ export function parseClosedLoopAutonomyLane(
       typeof obj["label"] === "string" && obj["label"].trim()
         ? obj["label"].trim()
         : getClosedLoopLaneLabel(taskTypeRaw),
-    earnedLevel: earnedLevelRaw,
-    earnedLevelLabel:
-      typeof obj["earnedLevelLabel"] === "string" &&
-      obj["earnedLevelLabel"].trim()
-        ? obj["earnedLevelLabel"].trim()
-        : AutonomyTrustLevelHelper.getLabel(earnedLevelRaw),
-    activeLevel: activeLevelRaw,
-    activeLevelLabel:
-      typeof obj["activeLevelLabel"] === "string" &&
-      obj["activeLevelLabel"].trim()
-        ? obj["activeLevelLabel"].trim()
-        : AutonomyTrustLevelHelper.getLabel(activeLevelRaw),
+    earnedLevel,
+    activeLevel,
+    heldLevel,
     verifiedStreak: asNonNegativeInt(obj["verifiedStreak"], 0),
     sampleCount: asNonNegativeInt(obj["sampleCount"], 0),
     verifiedCount: asNonNegativeInt(obj["verifiedCount"], 0),
     regressedCount: asNonNegativeInt(obj["regressedCount"], 0),
     verifiedRatePercent: asNullablePercent(obj["verifiedRatePercent"]),
     acceptanceRatePercent: asNullablePercent(obj["acceptanceRatePercent"]),
-    isAllowlisted: obj["isAllowlisted"] === true,
-    isOptedIn: obj["isOptedIn"] === true,
     isDemoted: obj["isDemoted"] === true,
     demotionReason:
       typeof obj["demotionReason"] === "string" && obj["demotionReason"].trim()
         ? obj["demotionReason"].trim()
         : null,
     nextLevel,
-    nextLevelLabel:
-      nextLevel !== null
-        ? typeof obj["nextLevelLabel"] === "string" &&
-          obj["nextLevelLabel"].trim()
-          ? obj["nextLevelLabel"].trim()
-          : AutonomyTrustLevelHelper.getLabel(nextLevel)
-        : null,
     nextLevelSummary:
+      nextLevel !== null &&
       typeof obj["nextLevelSummary"] === "string" &&
       obj["nextLevelSummary"].trim()
         ? obj["nextLevelSummary"].trim()
         : null,
     requirementsMet: asNonNegativeInt(obj["requirementsMet"], 0),
     requirementsTotal: asNonNegativeInt(obj["requirementsTotal"], 0),
-    canLoosen: obj["canLoosen"] === true,
+    canLoosen: obj["canLoosen"] === true && heldLevel !== null,
     canTighten: obj["canTighten"] === true,
   };
 }
@@ -461,19 +498,8 @@ export function parseClosedLoopOverviewData(
 
   const windowDays: number = clampClosedLoopWindowDays(obj["windowDays"]);
 
-  const rawApprovals: Array<unknown> = Array.isArray(obj["pendingApprovals"])
-    ? obj["pendingApprovals"]
-    : [];
-  const pendingApprovals: Array<ClosedLoopPendingApprovalItem> = [];
-
-  for (const item of rawApprovals) {
-    const parsed: ClosedLoopPendingApprovalItem | null =
-      parsePendingApprovalItem(item);
-
-    if (parsed) {
-      pendingApprovals.push(parsed);
-    }
-  }
+  const pendingApprovals: Array<ClosedLoopPendingApprovalItem> =
+    parsePendingApprovalItems(obj["pendingApprovals"]);
 
   const rawLanes: Array<unknown> = Array.isArray(obj["autonomyLanes"])
     ? obj["autonomyLanes"]
@@ -486,21 +512,6 @@ export function parseClosedLoopOverviewData(
 
     if (parsed) {
       autonomyLanes.push(parsed);
-    }
-  }
-
-  const rawOptedIn: Array<unknown> = Array.isArray(advObj["optedInTaskTypes"])
-    ? advObj["optedInTaskTypes"]
-    : [];
-  const optedInTaskTypes: Array<CodeFixTaskType> = [];
-
-  for (const entry of rawOptedIn) {
-    if (
-      typeof entry === "string" &&
-      CodeFixTaskTypeHelper.isValidTaskType(entry) &&
-      !optedInTaskTypes.includes(entry)
-    ) {
-      optedInTaskTypes.push(entry);
     }
   }
 
@@ -549,8 +560,6 @@ export function parseClosedLoopOverviewData(
         typeof advObj["projectAiEnabled"] === "boolean"
           ? advObj["projectAiEnabled"]
           : null,
-      projectAutoMergeOptIn: advObj["projectAutoMergeOptIn"] === true,
-      optedInTaskTypes,
       sloDeploymentsAllowed: advObj["sloDeploymentsAllowed"] !== false,
       frozenSloCount: asNonNegativeInt(advObj["frozenSloCount"], 0),
       evaluatedSloCount: asNonNegativeInt(advObj["evaluatedSloCount"], 0),
@@ -591,28 +600,5 @@ export function parseClosedLoopAutonomyAdjustmentResponse(
   const lane: ClosedLoopAutonomyLaneSummary | null =
     parseClosedLoopAutonomyLane(obj["lane"]);
 
-  if (!lane) {
-    return null;
-  }
-
-  const rawOptedIn: Array<unknown> = Array.isArray(obj["optedInTaskTypes"])
-    ? obj["optedInTaskTypes"]
-    : [];
-  const optedInTaskTypes: Array<CodeFixTaskType> = [];
-
-  for (const entry of rawOptedIn) {
-    if (
-      typeof entry === "string" &&
-      CodeFixTaskTypeHelper.isValidTaskType(entry) &&
-      !optedInTaskTypes.includes(entry)
-    ) {
-      optedInTaskTypes.push(entry);
-    }
-  }
-
-  return {
-    lane,
-    projectAutoMergeOptIn: obj["projectAutoMergeOptIn"] === true,
-    optedInTaskTypes,
-  };
+  return lane ? { lane } : null;
 }

@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import SecurityCasePriority from "./SecurityCasePriority";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +22,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityDetectionSource from "../../Types/SecurityCase/SecurityDetectionSource";
 import SecurityPlaybookTrigger from "../../Types/SecurityPlaybook/SecurityPlaybookTrigger";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A playbook is a security team's standard response, written down once and
@@ -103,14 +99,6 @@ const editableColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYPLAYBOOK_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityPlaybook",
-})
 @TableMetadata({
   tableName: "SecurityPlaybook",
   singularName: "Security Playbook",
@@ -119,7 +107,6 @@ const editableColumnAccess: {
   tableDescription:
     "Automated responses to security cases: steps that assign, investigate, notify, escalate and contain, run when a matching case opens or by hand.",
 })
-@Index(["projectId", "isEnabled", "trigger"])
 export default class SecurityPlaybook extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -133,18 +120,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Project",
     description: "Relation to the project this playbook belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -159,11 +134,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Project ID",
     description: "ID of the project this playbook belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -175,11 +145,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Name",
     description: "What the playbook does, in a few words.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -190,11 +155,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Description",
     description: "When to use the playbook and what it is for.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -204,14 +164,9 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Enabled",
     description:
-      "Whether the playbook runs on its own. A disabled playbook can still be run by hand from a case.",
+      "Whether the playbook can run. A disabled playbook runs neither by itself nor by hand. A run that has started goes on.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -232,15 +187,9 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Trigger",
     description:
-      "When the playbook runs on its own: Case Opened, Detection Added (a new detection joins an open case), or Manual (only when somebody runs it).",
+      "When the playbook runs on its own: Case Opened, Detection Added (a new detection joins an open case), Triaged as Likely Malicious (OneUptime AI's triage reads the case so), or Manual (only when somebody runs it).",
     defaultValue: SecurityPlaybookTrigger.CaseOpened,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityPlaybookTrigger.CaseOpened,
   })
   public trigger?: SecurityPlaybookTrigger = undefined;
 
@@ -260,17 +209,6 @@ export default class SecurityPlaybook extends BaseModel {
     description:
       "Run only on cases at this priority or above. Empty runs on every priority.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCasePriority;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "minimumSecurityCasePriorityId" })
   public minimumSecurityCasePriority?: SecurityCasePriority = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -282,11 +220,6 @@ export default class SecurityPlaybook extends BaseModel {
     description:
       "ID of the lowest case priority the playbook runs on by itself. Empty runs on every priority.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public minimumSecurityCasePriorityId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -297,12 +230,7 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Detection Source",
     description:
-      "Run only on cases raised by this source: a Detection Rule, Threat Intel, a Connected Product or Entity Risk. Empty runs on every source.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+      "Run only on cases raised by this source: Detection Rule, Threat Intel, Connected Product, Manual (somebody opened the case), Entity Risk or Data Security. Empty runs on every source.",
   })
   public detectionSource?: SecurityDetectionSource = undefined;
 
@@ -319,10 +247,6 @@ export default class SecurityPlaybook extends BaseModel {
     description:
       "Run only on cases with a detection from one of these detection rules. Empty runs on cases from any rule.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public detectionRuleIds?: Array<string> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -332,10 +256,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Steps",
     description:
       "The steps the playbook takes, in order. Each has an action, its settings, and whether it needs approval, may fail without stopping the run, or runs only when threat intel matched.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public steps?: JSONArray = undefined;
 
@@ -353,11 +273,6 @@ export default class SecurityPlaybook extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public runCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -373,10 +288,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Last Run At",
     description: "When the playbook last started a run.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRunAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -391,17 +302,6 @@ export default class SecurityPlaybook extends BaseModel {
     title: "Created By User",
     description: "The person who created the playbook.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -413,11 +313,6 @@ export default class SecurityPlaybook extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who created the playbook.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

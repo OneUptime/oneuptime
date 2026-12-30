@@ -594,7 +594,11 @@ describe("run again on an earlier install", () => {
     const result = run({ existing: "clone", answers: "203.0.113.5\n" });
 
     expect(result.status).toBe(0);
-    expect(callsOf(result, "git")).toEqual(["git -C oneuptime pull --ff-only"]);
+    // How it moves a clone of one commit: UpdateFetch.test.js.
+    expect(callsOf(result, "git")).toEqual([
+      "git -C oneuptime rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "git -C oneuptime pull --ff-only",
+    ]);
     expect(result.output).not.toContain("Which address");
     expect(hostIn(result.config)).toBe("HOST=oneuptime.example.com");
     expect(callsOf(result, "npm")).toEqual([
@@ -693,18 +697,23 @@ describe("config.env is written whole or not at all (#13235)", () => {
         existing: "clone",
         answers: null,
         before: (box) => {
-          // sed writes config.env's new text: half of it fits, then the disk is full.
+          /*
+           * cp copies config.env into the draft the change is written to:
+           * half of it fits, then the disk is full.
+           */
           writeStub(
             box.bin,
-            "sed",
+            "cp",
             [
-              'for argument in "$@"; do last="$argument"; done',
-              'if [ "$last" = "config.env" ]; then',
-              `  "${box.tools}/sed" "$@" | "${box.tools}/head" -c 2000`,
-              '  echo "sed: couldn\'t flush stdout: No space left on device" >&2',
-              "  exit 4",
-              "fi",
-              `exec "${box.tools}/sed" "$@"`,
+              'for argument in "$@"; do source="$last"; last="$argument"; done',
+              'case "$last" in',
+              "  *config.env.tmp-*)",
+              `    "${box.tools}/head" -c 2000 "$source" > "$last"`,
+              "    echo \"cp: error writing '$last': No space left on device\" >&2",
+              "    exit 1",
+              "    ;;",
+              "esac",
+              `exec "${box.tools}/cp" "$@"`,
             ].join("\n"),
           );
         },
@@ -1270,12 +1279,23 @@ describe("the script", () => {
   test("is the file the website serves at /install.sh", () => {
     expect(
       fs.readFileSync(
-        path.join(REPO_ROOT, "packages", "Home", "Utils", "Config.ts"),
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "bins",
+          "oneuptime-home",
+          "src",
+          "main.rs",
+        ),
         "utf8",
       ),
-    ).toContain(
-      'export const InstallScriptPath: string = "/usr/src/app/Scripts/Install.sh";',
-    );
+    ).toContain("HomeServerConfig::from_env(");
+    expect(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "rust", "crates", "ou-home", "src", "server.rs"),
+        "utf8",
+      ),
+    ).toContain('"/usr/src/app/Scripts/Install.sh"');
   });
 });
 
@@ -1302,6 +1322,42 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
       "SERVER_PRODUCTS=monitoring-and-status-pages\n",
     );
   });
+
+  /*
+   * #14014: the email was written with sed's s#KEY=.*#KEY=VALUE#, which read
+   * it as sed's: an & became the whole line, and a # or a \1 stopped sed.
+   */
+  test.each([
+    ["an &", "ops&team@mycompany.io"],
+    ["a #", "ops#1@mycompany.io"],
+    ["a backslash before a digit", "ops\\1@mycompany.io"],
+    ["a /", "ops/team@mycompany.io"],
+  ])(
+    "a notification email with %s is written as typed (#14014)",
+    (_what, email) => {
+      const answered = run({
+        answers: ["oneuptime.mycompany.io", "2", email, "2", ""].join("\n"),
+      });
+      const fromEnvironment = run(
+        { answers: null },
+        {
+          ONEUPTIME_HOST: "oneuptime.mycompany.io",
+          ONEUPTIME_HTTPS_MODE: "letsencrypt",
+          ONEUPTIME_LETS_ENCRYPT_EMAIL: email,
+        },
+      );
+
+      for (const result of [answered, fromEnvironment]) {
+        expect(result.status).toBe(0);
+        const lines = result.config
+          .split("\n")
+          .filter((line) =>
+            line.startsWith("LETS_ENCRYPT_NOTIFICATION_EMAIL="),
+          );
+        expect(lines).toEqual([`LETS_ENCRYPT_NOTIFICATION_EMAIL=${email}`]);
+      }
+    },
+  );
 
   test("environment overrides ONEUPTIME_HTTPS_MODE and ONEUPTIME_PROFILE work non-interactively", () => {
     const result = run(
@@ -1682,7 +1738,7 @@ describe("the low-RAM profile (#12848)", () => {
  * the sign-up link that creates it.
  */
 describe("the admin account (#12837)", () => {
-  const PASSWORD = "violet river lantern $&#\\ 'quoted' word";
+  const PASSWORD = "violet river lantern &#\\ 'quoted' word";
 
   function settingOf(config, key) {
     return config
@@ -1722,6 +1778,51 @@ describe("the admin account (#12837)", () => {
       "npm start",
       "npm run finish-setup",
     ]);
+  });
+
+  test("passwords with $ or ' #' are single-quoted and newlines or unrepresentable quotes are refused", () => {
+    const quoted = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "Strong$Pass #12345",
+      },
+    );
+
+    expect(quoted.status).toBe(0);
+    expect(settingOf(quoted.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD='Strong$Pass #12345'",
+    );
+
+    const injected = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "ValidPassword123\nINJECTED_KEY=evil",
+      },
+    );
+
+    expect(injected.status).toBe(0);
+    expect(injected.config).not.toContain("INJECTED_KEY=evil");
+    expect(settingOf(injected.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+    );
+
+    const unrepresentable = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "it's$1234567890123",
+      },
+    );
+
+    expect(unrepresentable.status).toBe(0);
+    expect(
+      settingOf(unrepresentable.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD"),
+    ).toBe("ONEUPTIME_FIRST_ADMIN_PASSWORD=");
   });
 
   test("pressing Enter leaves it to the sign-up link npm start prints", () => {
@@ -1826,16 +1927,11 @@ describe("the admin account (#12837)", () => {
 
   test("the settings it writes are the ones the server reads", () => {
     const server = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
-      ),
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/setup.rs"),
       "utf8",
     );
 
-    expect(server).toContain(
-      'export const FIRST_ADMIN_EMAIL_SETTING: string = "ONEUPTIME_FIRST_ADMIN_EMAIL";',
-    );
+    expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_EMAIL"');
     expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_PASSWORD"');
   });
 });
@@ -1904,7 +2000,7 @@ describe("the summary the install ends with (#12847)", () => {
  * the admin a test email through it.
  */
 describe("the server's email (#12847)", () => {
-  const SMTP_PASSWORD = "mail $&#\\ 'quoted' word";
+  const SMTP_PASSWORD = "mail &#\\ 'quoted' word";
 
   // The GLOBAL_EMAIL_ settings with a value, in config.env's order.
   function emailSettingsOf(config) {
@@ -2042,6 +2138,48 @@ describe("the server's email (#12847)", () => {
     expect(result.output).not.toContain(SMTP_PASSWORD);
   });
 
+  test("SMTP values with $ or ' #' are single-quoted and newlines are refused", () => {
+    const quoted = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_SMTP_HOST: "smtp.example.com",
+        ONEUPTIME_SMTP_PORT: "587",
+        ONEUPTIME_SMTP_USERNAME: "smtp$user",
+        ONEUPTIME_SMTP_PASSWORD: "smtp$pass #99",
+        ONEUPTIME_SMTP_FROM: "alerts@example.com",
+        ONEUPTIME_SMTP_FROM_NAME: "Alerts #1 $Ops",
+      },
+    );
+
+    expect(quoted.status).toBe(0);
+    expect(emailSettingsOf(quoted.config)).toEqual([
+      "GLOBAL_EMAIL_SERVER_TYPE=custom-smtp",
+      "GLOBAL_EMAIL_FROM_EMAIL=alerts@example.com",
+      "GLOBAL_EMAIL_FROM_NAME='Alerts #1 $Ops'",
+      "GLOBAL_EMAIL_SMTP_HOST=smtp.example.com",
+      "GLOBAL_EMAIL_SMTP_PORT=587",
+      "GLOBAL_EMAIL_SMTP_USERNAME='smtp$user'",
+      "GLOBAL_EMAIL_SMTP_PASSWORD='smtp$pass #99'",
+    ]);
+
+    const injected = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_SMTP_HOST: "smtp.example.com",
+        ONEUPTIME_SMTP_PORT: "587",
+        ONEUPTIME_SMTP_USERNAME: "user\nEVIL=1",
+        ONEUPTIME_SMTP_PASSWORD: "smtp-password",
+        ONEUPTIME_SMTP_FROM: "alerts@example.com",
+      },
+    );
+
+    expect(injected.status).toBe(0);
+    expect(injected.config).not.toContain("EVIL=1");
+    expect(emailSettingsOf(injected.config)).toEqual([]);
+  });
+
   test.each([
     [
       "a mail server's address with a slash",
@@ -2108,15 +2246,17 @@ describe("the server's email (#12847)", () => {
   );
 
   test("the settings it writes are the ones the server reads", () => {
-    const server = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "packages/Common/Types/Email/ServerEmailEnvironment.ts",
-      ),
-      "utf8",
-    );
+    const readServerFile = (name) => {
+      return fs.readFileSync(
+        path.join(REPO_ROOT, "rust/crates/ou-auth/src/server_email", name),
+        "utf8",
+      );
+    };
+    const variables = readServerFile("environment.rs");
 
-    expect(server).toContain('[EmailServerType.CustomSMTP]: "custom-smtp",');
+    expect(readServerFile("mod.rs")).toContain(
+      'Self::CustomSmtp => "custom-smtp",',
+    );
     for (const key of [
       "GLOBAL_EMAIL_SERVER_TYPE",
       "GLOBAL_EMAIL_FROM_EMAIL",
@@ -2126,7 +2266,7 @@ describe("the server's email (#12847)", () => {
       "GLOBAL_EMAIL_SMTP_USERNAME",
       "GLOBAL_EMAIL_SMTP_PASSWORD",
     ]) {
-      expect({ key, isRead: server.includes(`= "${key}",`) }).toEqual({
+      expect({ key, isRead: variables.includes(`"${key}",`) }).toEqual({
         key,
         isRead: true,
       });

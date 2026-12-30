@@ -1,12 +1,12 @@
 # Statusside – merkevare og domener
 
-Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den bør ligne din egen og ligge på ditt eget domene, som `status.yourcompany.com`. Denne siden går gjennom siden **Merkevare** kort for kort og legger deretter statussiden på domenet ditt: legg til domenet, legg til DNS-postene dets, så følger det gratis SSL-sertifikatet av seg selv.
+Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den bør ligne din egen og ligge på ditt eget domene, som `status.yourcompany.com`. Denne siden går gjennom siden **Utseende** kort for kort og legger deretter statussiden på domenet ditt: legg til domenet, legg til DNS-postene dets, så følger det gratis SSL-sertifikatet av seg selv.
 
 > [!TIP]
 > Ny her? Følg guiden først: [Publiser en statusside](/docs/guides/status-page).
 
 :::cards
-- [Siden Merkevare](#siden-merkevare): Logo, tema, tittel, favicon, lenker, bunntekst, farger og språk.
+- [Siden Utseende](#siden-utseende): Logo, tema, tittel, favicon, lenker, bunntekst, farger og språk.
 - [Egendefinert HTML, CSS og JavaScript](#egendefinert-html-css-og-javascript): Alt de innebygde innstillingene ikke dekker.
 - [Egendefinerte domener](#egendefinerte-domener): Ditt eget vertsnavn, med et gratis sertifikat.
 - [Kolonnen Status](#slik-leser-du-domenets-kolonne-status): Hvor langt hvert domene har kommet på vei mot HTTPS.
@@ -14,21 +14,21 @@ Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den b�
 
 ## Hvor hver merkevareinnstilling ligger
 
-Åpne en statusside: seksjonen **Merkevare** i sidemenyen har tre elementer:
+Åpne en statusside: seksjonen **Merkevare** i sidemenyen har to sider, den første med to faner:
 
 | Side | Hva du angir der |
 | ---- | ------------------ |
-| **Merkevare** | Logo og forsidebilde, temaet (lyst, mørkt eller slik hver besøkendes enhet er innstilt), topptekstlenker, introteksten, opphavsrettslinjen og bunntekstlenker. Sammenslått under **Flere innstillinger**: sidetittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språk og indeksering i søkemotorer. |
+| **Utseende** (på fanen **Visuell merkevare**) | Logo og forsidebilde, temaet (lyst, mørkt eller slik hver besøkendes enhet er innstilt), topptekstlenker, introteksten, opphavsrettslinjen og bunntekstlenker. Sammenslått under **Flere innstillinger**: sidetittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språk og indeksering i søkemotorer. |
+| **Utseende** (på fanen **HTML, CSS og JavaScript**) | Topptekst-HTML, bunntekst-HTML, egendefinert CSS, egendefinert JavaScript. |
 | **Egendefinerte domener** | Ditt eget domene, DNS-posten og det gratis SSL-sertifikatet. |
-| **HTML, CSS og JavaScript** | Topptekst-HTML, bunntekst-HTML, egendefinert CSS, egendefinert JavaScript. |
 
 Tre ting som ligner merkevare, ligger i stedet under **Statussider → siden din → Avansert → Innstillinger** (`{id}/settings`), fordi de avgjør hva siden viser, og ikke hvordan den ser ut: den samlede oppetidsprosenten, hvilke monitorstatuser som teller mot oppetiden, og linjen «Powered by OneUptime». De to første er rader på kortet **Hva statussiden din viser** der, og linjen har sitt eget kort rett under, sammenfoldet under **Flere innstillinger**.
 
-Merkevaren var tidligere delt på separate skjermer for **Grunnleggende merkevare**, **Topptekst**, **Bunntekst**, **Oversiktsside** og **Språk**. De gamle adressene deres (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` og `{id}/languages`) åpner nå siden **Merkevare**, så gamle bokmerker og lenker virker fortsatt.
+Merkevaren var tidligere delt på separate skjermer for **Grunnleggende merkevare**, **Topptekst**, **Bunntekst**, **Oversiktsside** og **Språk**. De gamle adressene deres (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` og `{id}/languages`) åpner nå siden **Utseende**, så gamle bokmerker og lenker virker fortsatt.
 
-## Siden Merkevare
+## Siden Utseende
 
-**Statussider → siden din → Merkevare → Merkevare** (`{id}/branding`). Hvert kort lagres for seg. Etter logoen og temaet følger kortene statussiden din fra topp til bunn: lenkene i toppteksten, introteksten øverst i oversikten og deretter bunnteksten. Det få endrer, ligger sammenslått under **Flere innstillinger** nederst: tittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språkene og indeksering i søkemotorer.
+**Statussider → siden din → Merkevare → Utseende** (på fanen **Visuell merkevare**, `{id}/branding`). Hvert kort lagres for seg. Etter logoen og temaet følger kortene statussiden din fra topp til bunn: lenkene i toppteksten, introteksten øverst i oversikten og deretter bunnteksten. Det få endrer, ligger sammenslått under **Flere innstillinger** nederst: tittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språkene og indeksering i søkemotorer.
 
 ### Logo og forsidebilde
 
@@ -145,7 +145,7 @@ De var tidligere to egne kort, **Samlet oppetidsprosent** og **Monitorstatuser f
 
 ## Egendefinert HTML, CSS og JavaScript
 
-**Statussider → siden din → Merkevare → HTML, CSS og JavaScript** (`{id}/custom-code`) har fire kort, som hvert redigeres for seg og lagres i en kolonne på statussiden:
+**Statussider → siden din → Merkevare → Utseende** (på fanen **HTML, CSS og JavaScript**, `{id}/custom-code`) har fire kort, som hvert redigeres for seg og lagres i en kolonne på statussiden:
 
 | Kort | Kolonne | Hva det inneholder |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ De var tidligere to egne kort, **Samlet oppetidsprosent** og **Monitorstatuser f
 
 På OneUptime Cloud krever det planen **Growth** å legge til eller endre noen av dem. Å tømme ett av dem fungerer på alle planer, så egendefinert kode som ble lagt til i en prøveperiode, alltid kan fjernes.
 
-**Det finnes ingen velger for merkevarefarge.** Utenom **Tema**, som gjør siden lys eller mørk, er de eneste innebygde fargeinnstillingene noe sted **Standard stolpefarge** og reglene for historikkdiagrammets stolpefarger, under **Flere innstillinger** på siden **Merkevare**. Skrifttyper, bakgrunnsfarger, aksentfarger og justeringer av oppsettet går alle gjennom **Egendefinert CSS**. Hvis du har lett etter et felt for en «merkevarefarge», er dette svaret: det finnes ikke, og denne boksen er måten å gjøre det på.
+**Det finnes ingen velger for merkevarefarge.** Utenom **Tema**, som gjør siden lys eller mørk, er de eneste innebygde fargeinnstillingene noe sted **Standard stolpefarge** og reglene for historikkdiagrammets stolpefarger, under **Flere innstillinger** på siden **Utseende**. Skrifttyper, bakgrunnsfarger, aksentfarger og justeringer av oppsettet går alle gjennom **Egendefinert CSS**. Hvis du har lett etter et felt for en «merkevarefarge», er dette svaret: det finnes ikke, og denne boksen er måten å gjøre det på.
 
 **Egendefinert kode i det mørke temaet.** Den egendefinerte CSS-en og HTML-en din gjelder i begge temaene. Mens siden er mørk, har `<html>`-elementet klassen `dark`, så en CSS-regel som starter med `html.dark`, styler bare det mørke temaet: `html.dark .my-banner { background: #1e293b; }`. En regel uten den gjelder i begge, så en bakgrunns- eller tekstfarge du setter for den lyse siden, blir også stående på den mørke: sjekk den egendefinerte CSS-en din i begge temaene. Har siden egendefinert CSS eller HTML i topptekst eller bunntekst, sier kortet **Tema** det under valgene sine.
 

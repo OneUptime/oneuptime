@@ -79,7 +79,7 @@ Innerhalb von ein, zwei Minuten zeigt die Zeile des Feeds **Zuletzt abgefragt**,
 | **Vorfallsschweregrad** | Wie **Warnungsschweregrad**, für Vorfälle. |
 | **Bei Treffer Erkennungsbefund schreiben** | Standardmäßig an: Jeder Treffer schreibt einen Befund in den Ereignisstrom. |
 
-Die Tokens, Schlüssel und Passwörter eines Feeds werden verschlüsselt und nach dem Speichern nie wieder angezeigt. Um sie zu ändern, wählen Sie **Anmeldedaten aktualisieren** in der Zeile des Feeds und dann **Bearer-Token**, **Benutzername und Passwort** oder **Keine Anmeldung**, was das Gespeicherte löscht: Ihre Wahl ersetzt die Anmeldung des Feeds, also löscht das Speichern eines Tokens ein gespeichertes Passwort, und umgekehrt. Eine Liste bietet kein Token an. Bei einem CrowdSec-Feed fragt **Anmeldedaten aktualisieren** nur nach einem neuen **Bouncer-API-Schlüssel**, und seine nächste Abfrage liest jede Entscheidung erneut.
+Die Tokens, Schlüssel und Passwörter eines Feeds werden verschlüsselt und nach dem Speichern nie wieder angezeigt. Um sie zu ändern, wählen Sie **Anmeldedaten aktualisieren** in der Zeile des Feeds und dann **Bearer-Token**, **Benutzername und Passwort** oder **Keine Anmeldung**, was das Gespeicherte löscht: Ihre Wahl ersetzt die Anmeldung des Feeds, also löscht das Speichern eines Tokens ein gespeichertes Passwort, und umgekehrt. Eine Liste bietet kein Token an. Bei einem CrowdSec-Feed fragt **Anmeldedaten aktualisieren** nur nach einem neuen **Bouncer-API-Schlüssel**, und seine nächste Abfrage liest jede Entscheidung erneut. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Wie ein Feed abgefragt wird
 
@@ -87,7 +87,7 @@ Jede Abfrage verlangt die seit der vorigen hinzugefügten Objekte, über den TAX
 
 Abfragen geben sich mit dem User-Agent `OneUptime/<version> (+https://oneuptime.com)` zu erkennen. Antwortet die Firewall des Anbieters mit `403`, bitten Sie ihn, ihn zuzulassen: Viele Firewalls blockieren Anfragen, die wie ein namenloses Skript aussehen.
 
-Ein deaktivierter Feed wird weder abgefragt noch abgeglichen. Die Indikatoren, die er schon hat, markieren weiter neue Ereignisse, bis sie ablaufen.
+Ein deaktivierter Feed wird weder abgefragt noch abgeglichen. Die Indikatoren, die er schon hat, markieren weiter neue Ereignisse, bis sie ablaufen. Wenn Sie einen Feed löschen, treffen auch seine Indikatoren nicht mehr.
 
 ### Wie eine Liste gelesen wird
 
@@ -154,6 +154,7 @@ Ein Indikator kann einen Bereich von IPv4- oder IPv6-Adressen nennen: das `198.5
 
 - Ein Indikator trifft von seinem `valid_from` bis zu seinem `valid_until`. Ohne `valid_until` bleibt er 365 Tage ab `valid_from` aktiv, und erneutes Abfragen verlängert das nicht.
 - Ein widerrufener Indikator oder einer, der mit einem `valid_until` in der Vergangenheit aktualisiert wurde, trifft nicht mehr, sobald die Aktualisierung abgefragt ist. Ebenso ein Wert, den der Anbieter aus einem aktualisierten Muster entfernt.
+- Wenn Sie **Mindestkonfidenz** oder **Konfidenz** eines Feeds ändern, liest er seine Quelle von Anfang an neu, und der neue Wert gilt für alle seine Indikatoren. Die unter dem neuen Minimum treffen nicht mehr.
 - Werte werden in Kleinbuchstaben gespeichert und unabhängig von ihrer Schreibweise abgeglichen.
 
 Die Tabelle **Indikatoren** listet Indikatoren so, wie sie gespeichert sind, mit einem **Status** von **Aktiv**, **Abgelaufen** oder **Widerrufen**. Ein erneut abgefragter Indikator kann eine Zeit lang doppelt erscheinen, und eine abgelaufene oder widerrufene Zeile bleibt gelistet, bis die Speicherbereinigung sie entfernt, bis zu etwa einem Monat nach ihrem Ablauf. Der Abgleich prüft immer Gültigkeit und Widerruf, also trifft eine solche Zeile nie.
@@ -192,11 +193,13 @@ Die Markierung kennt nur die Indikatoren, die beim Eintreffen eines Ereignisses 
 
 ### Jede Minute abgeglichen
 
-Jede Minute werden die aktiven Indikatoren jedes aktivierten Feeds mit den Ereignissen abgeglichen, deren Ereigniszeit seit der vorigen Prüfung des Feeds liegt. Das erwischt Intel, die ankam, nachdem ein Ereignis markiert wurde.
+Jede Minute werden die aktiven Indikatoren jedes aktivierten Feeds mit den Ereignissen abgeglichen, die seit der vorigen Prüfung des Feeds eingetroffen sind, bis vor einer halben Minute, auch wenn sie bis zu einem Tag früher geschehen sind. Das erwischt Intel, die ankam, nachdem ein Ereignis markiert wurde.
 
-- Die erste Prüfung deckt die letzten 15 Minuten ab. Nach einem Ausfall holt die nächste Prüfung höchstens die letzten 24 Stunden nach.
-- Jedes Fenster wird einmal geprüft. Intel, die ankommt, nachdem ihr Fenster geprüft wurde, gilt nur für spätere Ereignisse.
-- Ein Ereignis, das spät ankommt, mit einer Zeit vor der vorigen Prüfung, wird beim Eintreffen noch markiert, aber nicht abgeglichen.
+- Die erste Prüfung deckt die letzten 15 Minuten ab. Nach einem Ausfall holen die Prüfungen höchstens die letzten 24 Stunden nach.
+- Jedes Ereignis wird einmal geprüft. Intel, die danach ankommt, gilt nur für spätere Ereignisse.
+- Eine Prüfung, die fehlschlägt, weil ihre Ereignisse nicht gelesen oder ein Fall, eine Warnung oder ein Vorfall nicht geschrieben werden können, wird jede Minute wiederholt und öffnet nichts doppelt. Was dreimal abgelehnt wird oder nach einer Stunde noch fehlschlägt, wird aufgegeben, und **Letzter Treffer-Fehler** des Feeds sagt einen Tag lang, was fehlt.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen ankommt, wird beim Eintreffen markiert, aber nicht abgeglichen.
+- Solange eingetroffene Ereignisse noch nicht gespeichert sind, warten die Prüfungen mit ihnen, wie es die Läufe der Erkennungsregeln tun: siehe [Sicherheitsereignisse](/docs/telemetry/security-events).
 - Jede Prüfung erfasst jeden passenden Indikatorwert als Detection Finding, bis zu 10.000 pro Feed. Warnungen, Vorfälle und Fälle öffnen sich für die 100 Werte, die in den meisten Ereignissen gesehen wurden; die übrigen teilen sich einen Fall zum Feed, und **Letzter Treffer-Fehler** des Feeds nennt, wie viele passten.
 
 ### Was ein Treffer bewirkt

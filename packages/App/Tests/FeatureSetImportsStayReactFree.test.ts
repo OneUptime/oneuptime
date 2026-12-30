@@ -286,9 +286,7 @@ describe("App tests never reach a React module", () => {
     ).concat(
       testsIn(path.join(APP_DIR, "FeatureSet", "MobileRecorder", "Tests")),
     );
-    const appTests: Array<string> = testsIn(TESTS_DIR).concat(
-      testsIn(path.join(APP_DIR, "FeatureSet", "MCP", "Tests")),
-    );
+    const appTests: Array<string> = testsIn(TESTS_DIR);
 
     expect(recorderTests.length).toBeGreaterThan(0);
     expect(

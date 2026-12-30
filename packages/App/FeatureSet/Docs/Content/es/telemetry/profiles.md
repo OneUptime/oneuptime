@@ -241,11 +241,12 @@ El agente Java de Pyroscope sube perfiles en formato JFR, que OneUptime todavía
 
 ## Tipos de perfil admitidos
 
-Un pprof puede declarar varios tipos de muestra; cada perfil subido se guarda bajo uno de ellos: el tiempo de CPU (`cpu` en nanosegundos) si lo tiene; si no, el tiempo real; si no, los bytes en uso y luego los asignados; y si no, el primer tipo que declara. Cualquier tipo se guarda y se puede ver; los tipos siguientes tienen agrupación, unidades y etiquetas propias en OneUptime:
+Un pprof puede declarar varios tipos de muestra; cada perfil subido se guarda bajo uno de ellos: el tiempo de CPU (`cpu` en nanosegundos) si lo tiene; si no, el tiempo real; si no, los bytes en uso y luego los asignados; si no, el tipo que indica como predeterminado; y si no, el último tipo que declara. Cualquier tipo se guarda y se puede ver; los tipos siguientes tienen agrupación, unidades y etiquetas propias en OneUptime:
 
 | Tipo de perfil | Se muestra como | Unidad |
 | --- | --- | --- |
-| `cpu`, `samples` | Tiempo de CPU | nanosegundos |
+| `cpu` | Tiempo de CPU | nanosegundos |
+| `samples` | Tiempo de CPU | recuento |
 | `wall` | Tiempo real transcurrido | nanosegundos |
 | `inuse_space`, `alloc_space`, `heap` | Memoria (bytes) | bytes |
 | `inuse_objects`, `alloc_objects` | Memoria (número de objetos) | recuento |
@@ -312,7 +313,7 @@ El código nativo compilado sin símbolos llega al perfilador solo como direccio
 
 Haga clic en una función para abrir su panel: su proporción como **Propio**, **Total** y **Tu código**, **Quién la llama** y **Qué llama**, un enlace a su archivo y su línea en su repositorio cuando hay uno conectado, y **Resaltar en el gráfico de llamas**. Para una función de una biblioteca o del tiempo de ejecución, el panel nombra la función de su propio código que la llama, donde un cambio puede abaratarla. Un enlace bajo las proporciones crea una alerta sobre la proporción de la función, por encima de lo que ocupa hoy: consulte [Monitor de perfiles](/docs/monitor/profiles-monitor).
 
-Cuando una función de su propio código ocupa al menos el 5 % del tiempo o la memoria del perfil, o su proporción creció 3 puntos o más desde el intervalo con el que se compara, el panel ofrece **Corregir con IA**: OneUptime AI inicia una tarea en el repositorio que contiene la función, con el perfil como evidencia, y abre una pull request para que la revise (consulte [Code](/docs/ai/ai-agent)). OneUptime AI también lee los perfiles en sus respuestas e investigaciones, así que puede preguntarle qué funciones usan más tiempo de CPU.
+Cuando una función de su propio código ocupa al menos el 5 % del tiempo o la memoria del perfil, o su proporción creció 3 puntos o más desde el intervalo con el que se compara, el panel ofrece **Corregir con IA**: OneUptime AI inicia una tarea en el repositorio que contiene la función, con el perfil como evidencia, y abre una pull request para que la revise (consulte [Code](/docs/ai/ai-agent)). Hacen falta al menos 100 muestras en el intervalo, 20 de ellas de la función. OneUptime AI también lee los perfiles en sus respuestas e investigaciones, así que puede preguntarle qué funciones usan más tiempo de CPU.
 
 ### Un solo perfil
 
@@ -336,22 +337,24 @@ La página de una traza también enlaza al Profiler en el servicio de la traza, 
 
 ## Encontrar y corregir código lento con IA
 
-Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request que aligera el código cuando la corrección está activada. Nunca se fusiona nada: tu equipo revisa cada pull request.
+Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno que persiste y abre una pull request que aligera el código cuando la corrección está activada. Nunca se fusiona nada: tu equipo revisa cada pull request.
 
 Una función de tu propio código se registra cuando su servicio envió al menos 500 muestras en la última hora, la función al menos 50 de ellas, y:
 
 - ocupa al menos el 10 % del tiempo de CPU o del tiempo real del servicio en la última hora, o
 - su parte creció 5 puntos o más desde la misma hora del día anterior, hasta al menos el 5 %.
 
+Cada hora, OneUptime lee a fondo hasta diez servicios y registra como máximo dos funciones de cada uno. Si más servicios enviaron suficientes muestras, las horas siguientes continúan con los que llevan más tiempo sin leerse, y un servicio que aún no se ha leído va primero.
+
 ### Activarlo
 
 **Productos → Perfiles → IA → Ajustes** contiene dos interruptores: **Encontrar código lento**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir código lento con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, el código lento se sigue encontrando, pero la IA de OneUptime no hace nada con él. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
+La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato todo código lento que encuentra y abre una pull request para cada uno mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza todo código lento que encuentra y abre una pull request para cada uno mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -359,7 +362,7 @@ Sin reglas, la IA de OneUptime analiza de inmediato todo código lento que encue
 | **Investigar** | **De inmediato**, o **Solo si sigue encontrándose tras una espera**: el código lento que desaparece durante la espera no se analiza. |
 | **Corrección** | **No corregir**, **Preguntar antes de corregir** o **Corregir sin preguntar**. Preguntar primero deja la pull request en manos de una persona: el hallazgo ofrece **Corregir con IA**. |
 
-En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto.
+En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto. Su **Contexto de IA** contiene [notas sobre lo que coincide con ella](/docs/ai/ai-context#las-notas-propias-de-una-regla-de-ia), que OneUptime AI lee después de las del proyecto.
 
 ### Ver lo que hizo
 

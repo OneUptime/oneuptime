@@ -22,7 +22,7 @@ connection dropped - or `unavailable` - 503), `missing` (a page's chunk gone for
 `slow-documents`, `hold-documents` (the page answered 204, which leaves the browser on the
 page it has, so what a page shows as it starts a reload stays on screen) and `stats` (the
 page's, the entry's, every bundle script's and build.json's requests). The page carries what every frontend's
-`index.ejs` carries right after its root: `Common/Server/Views/Partials/EntryLoadFailure.ejs`,
+`index.ejs` carries right after its root: `Common/Views/Partials/EntryLoadFailure.ejs`,
 rendered as it is; its head sets Tailwind's config with the Dashboard's own script and its
 root's height with the Dashboard's own rule (as tall as the window, the body's margin left to
 Tailwind's preflight), both taken from the Dashboard's `index.ejs`. The app keeps what the

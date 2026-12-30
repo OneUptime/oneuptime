@@ -419,11 +419,18 @@ describe("the Send to your SIEM table", () => {
     failing.lastSentAt = new Date(Date.now() - 3 * 60 * 60 * 1000);
     failing.lastError = "Google SecOps did not accept the events (HTTP 500).";
 
+    const partial: SecurityEventDestination = savedDestination();
+    partial.lastAttemptAt = new Date(Date.now() - 60 * 1000);
+    partial.lastSentAt = new Date(Date.now() - 60 * 1000);
+    partial.lastError = "Google SecOps refused 1 event";
+    partial.lastSendResult = { failure: "", notSent: 1 };
+
     const starting: SecurityEventDestination = savedDestination();
 
     for (const [item, health, lastSent] of [
       [sending, "Sending", "Last sent 2 minutes ago"],
       [failing, "Failing", "Last sent 3 hours ago"],
+      [partial, "Some events not sent", "Last sent 1 minute ago"],
       [starting, "Starting", null],
     ] as Array<[SecurityEventDestination, string, string | null]>) {
       const { unmount } = render(

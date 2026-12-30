@@ -321,6 +321,76 @@ const LIBRARY_STEP_TEXTS: Readonly<Record<LibraryStepId, LibraryStepText>> = {
     text: "Turn on a sign-in risk policy that requires MFA for risky sign-ins, or blocks them.",
   },
 
+  // ----- Windows domains -----
+  "check-directory-copy": {
+    phase: Confirm,
+    text: "Check whether the account copies the directory for something you run, such as a sync to the cloud, a migration or a backup.",
+  },
+  "take-copy-right": {
+    phase: Contain,
+    text: "Take the right to replicate the directory with its secrets (Replicating Directory Changes All) from the account, and from every other that does not need it.",
+  },
+  "reset-domain-passwords": {
+    phase: Fix,
+    text: "Unless every request was refused, take every password of the domain for known: reset the one of krbtgt twice, letting it replicate in between, then those of admins and services, then everyone else's.",
+  },
+  "check-ticket-requests": {
+    phase: Confirm,
+    text: "Check whether the account uses each of these services, or whether one program asked for all their tickets.",
+  },
+  "change-service-passwords": {
+    phase: Contain,
+    text: "Change the password of every service account whose ticket was requested, to a long random one.",
+  },
+  "managed-service-accounts": {
+    phase: Fix,
+    text: "Run services with group managed service accounts, whose passwords Windows makes up, and turn off RC4 for Kerberos.",
+  },
+  "check-group-policy": {
+    phase: Confirm,
+    text: "Ask who changed the policy and why, and compare its settings with its last backup.",
+  },
+  "undo-group-policy": {
+    phase: Contain,
+    text: "Undo the change or unlink the policy before more machines apply it.",
+  },
+  "limit-group-policy": {
+    phase: Fix,
+    text: "Let few accounts edit and link group policies, and back the policies up.",
+  },
+  "check-account-policy": {
+    phase: Confirm,
+    text: "Check which setting was changed, and whether it was planned: net accounts /domain shows the ones in force.",
+  },
+  "restore-account-policy": {
+    phase: Contain,
+    text: "Put the settings back as they were.",
+  },
+  "check-trust": {
+    phase: Confirm,
+    text: "Ask whoever runs the two domains whether the trust was planned, and check whose accounts it lets in.",
+  },
+  "remove-trust": {
+    phase: Contain,
+    text: "Remove a trust that nobody planned.",
+  },
+  "review-trusts": {
+    phase: Fix,
+    text: "Review every trust of the domain, and keep SID filtering on for those with domains you do not run.",
+  },
+  "check-auditing": {
+    phase: Confirm,
+    text: "Check what is no longer recorded, and what the same account did before and after.",
+  },
+  "restore-auditing": {
+    phase: Contain,
+    text: "Turn the auditing back on, so that the log shows what happens next.",
+  },
+  "auditing-by-policy": {
+    phase: Fix,
+    text: "Set what is audited with a group policy, which puts it back when somebody changes it on one machine.",
+  },
+
   // ----- Remote access -----
   "check-rdp-signin": {
     phase: Confirm,
@@ -1062,6 +1132,42 @@ const LIBRARY_RULE_STEPS: Readonly<Record<string, Array<LibraryStepId>>> = {
     "check-rdp-signin",
     "close-rdp",
     "rdp-behind-vpn",
+  ],
+  // Password hashes of a Windows domain requested
+  "97facb6a-5281-478e-bbfc-2888c3c3a80d": [
+    "check-directory-copy",
+    "take-copy-right",
+    "reset-domain-passwords",
+  ],
+  // Crackable Kerberos tickets requested for many services
+  "2a65699c-0048-4ce0-b4ee-17d031da125b": [
+    "check-ticket-requests",
+    "change-service-passwords",
+    "managed-service-accounts",
+  ],
+  // Group policy of a Windows domain changed
+  "93c72130-6790-4ebe-a5f3-09529006ad3b": [
+    "check-group-policy",
+    "undo-group-policy",
+    "limit-group-policy",
+  ],
+  // Windows account policy changed
+  "6fe2a30c-3dad-4eac-bb37-528209241f0a": [
+    "check-account-policy",
+    "restore-account-policy",
+    "review-admin-groups",
+  ],
+  // Trust of a Windows domain changed
+  "cd91b4ae-65af-4937-a775-77990a108c4b": [
+    "check-trust",
+    "remove-trust",
+    "review-trusts",
+  ],
+  // Windows auditing turned off
+  "c22ed24c-6b07-42c4-b6d4-99a497c3d963": [
+    "check-auditing",
+    "restore-auditing",
+    "auditing-by-policy",
   ],
   // Encoded PowerShell command
   "50e60fa4-eddb-4138-b68b-1f928a8f1f10": [

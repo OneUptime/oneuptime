@@ -444,9 +444,48 @@ describe("the list fetchers", () => {
     });
   });
 
-  test("fetchMonitors on an old server: an older select first, then the owner tables", async () => {
+  test("fetchMonitors with owners on a server without noProbeCanCheckReason retries without it and skips the owner tables", async () => {
     postSpy()
-      // New select with owners: refused.
+      // Select with noProbeCanCheckReason + owners: refused.
+      .mockRejectedValueOnce(badRequest())
+      // Select without noProbeCanCheckReason + owners: accepted.
+      .mockResolvedValueOnce(ok({ data: [{ _id: "m1" }], count: 1 }));
+    const result: { data: Array<unknown> } = await fetchMonitors("project-1", {
+      limit: 100,
+      filter: {
+        filters: filters({ ownerUserIds: ["u1"] }),
+        owners: { userIds: ["u1"], teamIds: [] },
+      },
+    });
+    expect(result.data).toEqual([{ _id: "m1" }]);
+    expect(postSpy()).toHaveBeenCalledTimes(2);
+    const firstSelect: Record<string, unknown> = bodyOf(0)["select"] as Record<
+      string,
+      unknown
+    >;
+    const secondSelect: Record<string, unknown> = bodyOf(1)["select"] as Record<
+      string,
+      unknown
+    >;
+    expect(firstSelect["noProbeCanCheckReason"]).toBe(true);
+    expect(secondSelect["noProbeCanCheckReason"]).toBeUndefined();
+    expect(secondSelect["firstMeasuredAt"]).toBe(true);
+    expect(queryOf(1)).toEqual({
+      isArchived: false,
+      owners: {
+        _type: "OwnedBy",
+        match: "AnyOf",
+        userIds: ["u1"],
+        teamIds: [],
+      },
+    });
+  });
+
+  test("fetchMonitors on an old server: older selects first, then the owner tables", async () => {
+    postSpy()
+      // Select with noProbeCanCheckReason and owners: refused.
+      .mockRejectedValueOnce(badRequest())
+      // Row-rule select without noProbeCanCheckReason, with owners: refused.
       .mockRejectedValueOnce(badRequest())
       // Legacy select with owners: refused too.
       .mockRejectedValueOnce(badRequest())
@@ -462,10 +501,22 @@ describe("the list fetchers", () => {
       },
     });
     expect(result.data).toEqual([{ _id: "m1" }]);
-    expect(postSpy().mock.calls[2]?.[0]).toBe(
+    expect(
+      (bodyOf(0)["select"] as Record<string, unknown>)["noProbeCanCheckReason"],
+    ).toBe(true);
+    expect(
+      (bodyOf(1)["select"] as Record<string, unknown>)["noProbeCanCheckReason"],
+    ).toBeUndefined();
+    expect(
+      (bodyOf(1)["select"] as Record<string, unknown>)["firstMeasuredAt"],
+    ).toBe(true);
+    expect(
+      (bodyOf(2)["select"] as Record<string, unknown>)["firstMeasuredAt"],
+    ).toBeUndefined();
+    expect(postSpy().mock.calls[3]?.[0]).toBe(
       "/api/monitor-owner-user/get-list?skip=0&limit=1000",
     );
-    expect(queryOf(3)).toEqual({
+    expect(queryOf(4)).toEqual({
       isArchived: false,
       _id: { _type: "Includes", value: ["m1"] },
     });

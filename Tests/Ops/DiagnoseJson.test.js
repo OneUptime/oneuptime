@@ -108,7 +108,7 @@ const VALKEY_EVICTIONS = {
   source: "host",
   component: "valkey",
   title: "Valkey has evicted 42 keys",
-  fix: "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up.",
+  fix: "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory), and set maxmemory-policy to 'noeviction': OneUptime keeps its locks and counts in Valkey, and an evicted one is lost.",
   details: [],
 };
 

@@ -108,7 +108,7 @@ Flaget **Should be visible on status page?** (`isVisibleOnStatusPage`) er ikke m
 
 ### Detaljer — dine brugerdefinerede hændelsesfelter
 
-Dette trin vises kun, når mindst ét brugerdefineret hændelsesfelt har **Vis ved oprettelse** slået til under **Hændelser → Indstillinger → Brugerdefinerede felter** — eller, når du erklærer fra en skabelon, når skabelonens **Brugerdefinerede felter ved oprettelse** spørger om et. Det spørger om de felter, i deres **Rækkefølge** — den rækkefølge, de er trukket i på den indstillingsside — med den indtastning, deres type kræver: en rullemenu, et tal, en dato, en ja/nej-kontakt, lang tekst eller formateret tekst i Markdown-editoren. Det udelades også for en, der ikke kan læse projektets brugerdefinerede hændelsesfelter: på OneUptime Cloud kræver det abonnementet **Growth** eller derover og en rolle, der kan se brugerdefinerede hændelsesfelter.
+Dette trin vises kun, når mindst ét brugerdefineret hændelsesfelt har **Vis ved oprettelse** slået til under **Hændelser → Indstillinger → Felter og arbejdsgang → Brugerdefinerede felter** — eller, når du erklærer fra en skabelon, når skabelonens **Brugerdefinerede felter ved oprettelse** spørger om et. Det spørger om de felter, i deres **Rækkefølge** — den rækkefølge, de er trukket i på den indstillingsside — med den indtastning, deres type kræver: en rullemenu, et tal, en dato, en ja/nej-kontakt, lang tekst eller formateret tekst i Markdown-editoren. Det udelades også for en, der ikke kan læse projektets brugerdefinerede hændelsesfelter: på OneUptime Cloud kræver det abonnementet **Growth** eller derover og en rolle, der kan se brugerdefinerede hændelsesfelter.
 
 - Et felt, der er markeret som **Påkrævet ved oprettelse**, skal udfyldes, før du kan erklære. Et påkrævet ja/nej-felt — en bekræftelse for eksempel — skal være slået til.
 - Et 0 eller en kontakt, der er slået fra, er et svar og gemmes som et.
@@ -125,7 +125,7 @@ Dette trin vises kun, når mindst ét brugerdefineret hændelsesfelt har **Vis v
 
 Dette er det eneste sted, hvor en vagtpolitik knyttes direkte til en hændelse. Alvorsgrader bærer ingen vagtpolitik — alvorsgraden er en etiket, og den påvirker kun tilkaldelse som *matchkriterium* i en vagtregel. Regler, der er sat op under **Hændelser → Regler → Vagtregler**, lægger deres politikker oven i det, du vælger her; det endelige sæt, der kører, er foreningen af begge uden dubletter. En hændelse, der erklæres i en senere tilstand, kører ingen af dem — se [Erklæret allerede bekræftet eller løst](#erklæret-allerede-bekræftet-eller-løst). I et projekt, der lader hændelser erklæret i hånden starte som bekræftede, starter din som bekræftet, netop fordi du ikke vælger nogen politik her, og en linje under feltet siger det, så længe ingen er valgt: vælg en for at få dens personer tilkaldt.
 
-Selve rollerne sættes op under **Hændelser → Indstillinger → Hændelsesroller**. Et nyt projekt har én, Hændelsesleder; tilføj dér Responder, Communications Lead eller hvad din proces ellers har brug for. Vælger du ingen som Hændelsesleder, bliver du det, når hændelsen erklæres.
+Selve rollerne sættes op under **Hændelser → Indstillinger → Felter og arbejdsgang → Hændelsesroller**. Et nyt projekt har én, Hændelsesleder; tilføj dér Responder, Communications Lead eller hvad din proces ellers har brug for. Vælger du ingen som Hændelsesleder, bliver du det, når hændelsen erklæres.
 
 ### Hvem der ejer den
 
@@ -143,7 +143,7 @@ Bliver du ved med at erklære den samme slags hændelse — det samme titelmøns
 3. Ændr det, der er anderledes denne gang, gå derefter trinene igennem, og erklær som sædvanlig.
 :::
 
-Har dit projekt endnu ingen skabeloner, får du i stedet en dialog **Ingen hændelsesskabeloner** med en knap **Create Template**, der fører dig til **Hændelser → Indstillinger → Hændelsesskabeloner**.
+Har dit projekt endnu ingen skabeloner, får du i stedet en dialog **Ingen hændelsesskabeloner** med en knap **Create Template**, der fører dig til **Hændelser → Indstillinger → Skabeloner og noter → Hændelsesskabeloner**.
 
 Skabeloner bygges med deres egen guide i fire trin — **Skabeloninformation**, **Hændelsesdetaljer**, **Berørte ressourcer**, **Vagt** — plus trinene **Brugerdefinerede felter** og **Brugerdefinerede felter ved oprettelse** efter **Berørte ressourcer**, når dit projekt har brugerdefinerede hændelsesfelter. Skabelonens **Indledende hændelsestilstand**, **Ejere** og **Etiketter** ligger under **Flere felter** i slutningen af **Hændelsesdetaljer**. **Berørte ressourcer** spørger, som erklæringsformularen gør — **Monitorer**, derefter **Skift monitorstatus til**, derefter **Andre berørte ressourcer**, med **Begræns til disse statussider** under **Flere felter** — bortset fra at en skabelon altid spørger om monitorstatussen: den gælder også de monitorer, der vælges, når en hændelse erklæres fra skabelonen. Det er felterne:
 
@@ -287,7 +287,7 @@ Derfra er hændelsen live: den tæller med i mærket **Aktive hændelser** i Hæ
 
 Reglerne, tilkaldene og grupperingen kører med det samme på den server, der modtog oprettelsen. Det, der kommer efter dem, kører i et baggrundsjob: hændelsens Slack- og Microsoft Teams-kanaler og dens besked **Hændelse oprettet**, videoopkald, dens SLA, påmindelser og OneUptime AI. Hver worker kører et fast antal af disse jobs ad gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm af advarsler venter resten på deres tur i køen. Et projekt med færre nye hændelser kommer først, så ét projekts storm ikke holder et andet projekts kanaler tilbage. Tilkald venter aldrig i denne kø. En hændelse, der er løst, før dens job kører, får ingen egen kanal; dens besked **Hændelse oprettet** går stadig til de kanaler, dine regler nævner.
 
-Stopper den server, der modtog oprettelsen, før reglerne og tilkaldene er færdige (en udrulning eller et nedbrud), overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og intet kører to gange. Ejere og etiketter, der allerede er tilføjet, tilføjes ikke igen. En politik, der allerede har tilkaldt, tilkalder ikke igen, og en politik, der aldrig kørte, tilkalder stadig. Én undtagelse: når en person eller en API-nøgle erklærede hændelsen, ændrer jobbet ikke dens monitorers status og sætter ikke deres tjek på pause, fordi det ikke handler med deres tilladelser. Selvhostet kan du sætte `RECORD_CREATED_FOLLOW_UP_IN_QUEUE=false` for at køre hvert trin på den server, der modtog oprettelsen, som før.
+Stopper den server, der modtog oprettelsen, før reglerne og tilkaldene er færdige (en udrulning eller et nedbrud), overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og intet kører to gange. Ejere og etiketter, der allerede er tilføjet, tilføjes ikke igen. En politik, der allerede har tilkaldt, tilkalder ikke igen, og en politik, der aldrig kørte, tilkalder stadig. Det ændrer også status for hændelsens monitorer og sætter deres tjek på pause med tilladelserne hos den, der erklærede hændelsen. Mislykkes et enkelt trin, mens serveren kører videre, for eksempel fordi databasen et øjeblik ikke svarede, kører jobbet trinnet et par sekunder senere. En hændelse, hvis privatlivsregler ikke kunne læses, er privat, og ingen kanal hører om den, før de er læst.
 
 ### Erklæret allerede bekræftet eller løst
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["Ingen gruppering,<br/>runbooks, AI,<br/>kanal eller SLA"]
 ```
 
-- **Ved eller efter din bekræftede tilstand** — **Bekræftet**, eller enhver tilstand, der står under den i **Hændelser → Indstillinger → Hændelsesstatus** — kører ingen vagtpolitik, så ingen tilkaldes. Hændelsen nævner stadig sine politikker, dem du valgte, og dem vagtregler tilføjer, og dens feed siger hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Dens SLA, hvis en regel giver den en, starter allerede som besvaret. Alt andet nedenfor kører som for enhver ny hændelse.
+- **Ved eller efter din bekræftede tilstand** — **Bekræftet**, eller enhver tilstand, der står under den i **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesstatus** — kører ingen vagtpolitik, så ingen tilkaldes. Hændelsen nævner stadig sine politikker, dem du valgte, og dem vagtregler tilføjer, og dens feed siger hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Dens SLA, hvis en regel giver den en, starter allerede som besvaret. Alt andet nedenfor kører som for enhver ny hændelse.
 - **Ved eller efter din løste tilstand** — **Løst**, eller enhver tilstand, der står under den — er hændelsen overstået, så oven i det kører intet, der reagerer på en live hændelse:
   - den grupperes ikke i en episode, som kunne tilkalde igen;
   - ingen runbook-regel og ingen AI-regel handler på den;
@@ -309,7 +309,7 @@ flowchart TB
   - der oprettes ingen Slack- eller Microsoft Teams-kanal til den;
   - dens monitorer beholder deres status og bliver ved med at blive overvåget, uanset hvad **Skift monitorstatus til** siger;
   - der startes ingen SLA for den.
-- **Hvad der stadig sker:** privatlivs-, ejer-, etiket- og vagtregler kører, dens ejere tilføjes og får besked om, at den er oprettet, posten **Hændelse oprettet** skrives i dens feed og slås op i de Slack- og Microsoft Teams-kanaler, dine regler nævner, og statussidens abonnenter får besked, når **Underret statussideabonnenter** er slået til, og hændelsen vises på deres statusside. En hændelse, der allerede er overstået, er stadig nyt for dem.
+- **Hvad der stadig sker:** privatlivs-, ejer-, etiket- og vagtregler kører, dens ejere tilføjes og får besked om, at den er oprettet, posten **Hændelse oprettet** skrives i dens feed og slås op i de Slack- og Microsoft Teams-kanaler, dine regler nævner, og statussidens abonnenter får besked, når **Underret statussideabonnenter** er slået til, og hændelsen vises på deres statusside. En hændelse, der allerede er overstået, er stadig nyt for dem, og deres besked siger, at den er overstået.
 
 Advarsler, advarselsepisoder og hændelsesepisoder følger samme regel: en, der oprettes allerede bekræftet, tilkalder ingen, og en, der oprettes løst, bliver heller ikke grupperet, afhjulpet eller undersøgt af AI og får ingen egen kanal. En hændelse eller advarsel i oprettelsestilstanden — standarden, og hver en, en monitor åbner — sætter alt i gang som før.
 

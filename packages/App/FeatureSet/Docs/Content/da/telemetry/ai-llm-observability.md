@@ -347,7 +347,7 @@ OneUptime læser OpenTelemetrys GenAI-konventioner og de stavemåder, som OpenLL
 | Afslutningsårsag | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Fejl | `error.type` |
 
-Et span tæller som et AI-kald, når det bærer en af disse værdier eller en attribut, der begynder med `gen_ai.`, `llm.` eller `traceloop.`. Tokens i alt er input plus output, når der ikke rapporteres en total. Nøglerne `gen_ai.usage.total_tokens` og `gen_ai.usage.cost` er ikke en del af konventionerne, som ikke definerer nogen af dem; OneUptime læser dem, fordi almindelige instrumenteringer sender dem.
+Et span tæller som et AI-kald, når det nævner en udbyder, en model, en operation, en agent eller et værktøj med en af disse nøgler, eller når det bærer en attribut, der begynder med `gen_ai.`, `llm.`, `openinference.` eller `traceloop.`. Et `session.id` eller en `error.type` alene gør det ikke til et, for dem har almindelige spans også. Tokens i alt er input plus output, når der ikke rapporteres en total. Nøglerne `gen_ai.usage.total_tokens` og `gen_ai.usage.cost` er ikke en del af konventionerne, som ikke definerer nogen af dem; OneUptime læser dem, fordi almindelige instrumenteringer sender dem.
 
 Udbyderen gemmes under konventionernes navn, uanset hvilken stavemåde der kommer: `az.ai.openai` og `azure_openai` som `azure.ai.openai`, `az.ai.inference` som `azure.ai.inference`, `OpenAI` som `openai`. Et kald, som et OpenAI-SDK kalder `openai`, men sender til et endpoint hos Azure OpenAI eller Microsoft Foundry, kendt på sin `server.address` eller OpenLLMetrys `gen_ai.openai.api_base`, gemmes som `azure.ai.openai`. **Kald** viser udbyderen ved navn, og et kald til en Azure-deployment viser den deployment, det bad om, med den model, der betjente det og prissætter det, nedenunder.
 
@@ -366,6 +366,8 @@ Samtalevisningen læser et kalds beskeder fra, i denne rækkefølge:
 - beskedarrays i `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` og `output.value`.
 
 Når et kalds span ikke rummer nogen prompt eller noget svar, læses det fra de logposter, der bærer kaldets trace- og span-id: de samme hændelser, sendt via logsignalet, navngivet i postens attribut `event.name` eller i dens felt til hændelsesnavnet. En post med tracens id, men uden span-id går til tracens eneste modelkald eller til det kald, den blev sendt under, og udelades, når det ikke er ét kald. Det, spannet registrerer, vinder, så et kald, der er registreret på begge måder, viser hver besked én gang.
+
+Beskeder fra modellen i `gen_ai.output.messages`, som ikke siger, hvorfor de sluttede, er dele af ét svar og vises som ét. Når en klient har skåret en prompt eller et svar af, som Gemini CLI gør efter 10.000 tegn, viser samtalen beskederne før afskæringen og siger, at resten mangler.
 
 ## Fejlfinding
 

@@ -6,8 +6,6 @@ import TelemetrySavedViewState from "../../Types/Telemetry/TelemetrySavedViewSta
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/trace-saved-view"))
-@Entity({
-  name: "TraceSavedView",
-})
 @TableMetadata({
   tableName: "TraceSavedView",
   singularName: "Trace Saved View",
@@ -99,18 +93,6 @@ export default class TraceSavedView extends BaseModel {
     title: "Project",
     description: "Relation to the project this saved trace view belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,18 +114,12 @@ export default class TraceSavedView extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this saved trace view belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -179,11 +155,6 @@ export default class TraceSavedView extends BaseModel {
     title: "Name",
     description: "Friendly name for this saved trace view.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -206,17 +177,6 @@ export default class TraceSavedView extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this saved trace view.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -236,11 +196,6 @@ export default class TraceSavedView extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this saved trace view.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -277,10 +232,6 @@ export default class TraceSavedView extends BaseModel {
     description:
       "Serialized traces explorer view state (search, filters, time range, page size) for this saved view.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public query?: TelemetrySavedViewState = undefined;
 
   @ColumnAccessControl({
@@ -308,7 +259,6 @@ export default class TraceSavedView extends BaseModel {
       Permission.TelemetryMember,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -317,11 +267,6 @@ export default class TraceSavedView extends BaseModel {
     description: "Whether this saved trace view should be applied by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isDefault?: boolean = undefined;
 }

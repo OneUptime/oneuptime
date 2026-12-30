@@ -25,7 +25,7 @@ O uso de uma conta é o que foi cobrado dela, um dia de cada vez. Ele não tem c
 
 ## Antes de começar
 
-- O papel Proprietário do projeto ou Administrador do projeto. Só eles podem conectar, alterar ou remover uma conta; todos que leem a telemetria do projeto veem as conexões e o uso.
+- O papel Proprietário do projeto, Administrador do projeto ou Administrador de IA / LLM. Só eles podem conectar, alterar ou remover uma conta; todos que leem a telemetria do projeto veem as conexões e o uso.
 - Uma credencial da conta, de alguém que a administra. A seção de cada provedor, abaixo, diz qual e onde ela é criada.
 - Nada para instalar: o OneUptime chama a API do provedor a partir dos próprios servidores.
 
@@ -38,7 +38,7 @@ Abra **Produtos → IA / LLM → Conectar**. Em **Suas contas de provedores de I
 
 ### Cole a credencial
 
-Em **Credenciais**, preencha o que o provedor pede. Os segredos são guardados criptografados e nunca mais são mostrados, nem no Dashboard nem pela API. **Nome** e as configurações que quase ninguém muda ficam em **Mais campos**.
+Em **Credenciais**, preencha o que o provedor pede. Os segredos são guardados criptografados e nunca mais são mostrados, nem no Dashboard nem pela API. **Nome** e as configurações que quase ninguém muda ficam em **Mais campos**. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a nuvem dele faz com que ela seja pedida novamente.
 
 ### Teste
 

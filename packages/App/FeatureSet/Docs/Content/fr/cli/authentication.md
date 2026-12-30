@@ -208,7 +208,7 @@ La clé n'est pas une clé API de OneUptime, a expiré ou a été réinitialisé
 Sur OneUptime Cloud, le projet est en dessous de l'offre **Growth**, ses clés API ont donc cessé de fonctionner. Passez le projet à une offre supérieure, et la même clé fonctionne de nouveau : rien à changer dans la CLI.
 :::
 
-:::details Le message « API error (422): You do not have permissions »
+:::details Le message « API error (422): You do not have permission to read incidents »
 Les autorisations de la clé ne couvrent pas ce que la commande demande. Donnez à la clé un rôle ou une autorisation sur sa page dans **Paramètres du projet → Avancé → Clés API** : le message nomme les autorisations qui laisseraient passer la requête.
 :::
 
@@ -222,6 +222,14 @@ Une variable d'environnement ou une option remplace la valeur du contexte. `env 
 
 :::details La requête vers l'adresse échoue
 `Error: Request failed to https://...` signifie que la CLI n'a pas pu joindre OneUptime à cette adresse. Vérifiez l'URL avec `oneuptime whoami` : c'est l'adresse à laquelle vous ouvrez OneUptime, avec `https://`, comme `https://oneuptime.com`.
+:::
+
+:::details L'adresse a répondu, mais pas comme le fait OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` signifie qu'autre chose a répondu à la commande : un autre site web, ou un proxy devant OneUptime qui demande d'abord de se connecter. OneUptime n'a jamais vu la commande, donc rien n'a été enregistré, modifié ou supprimé, et le code de sortie est `1`. Vérifiez l'URL avec `oneuptime whoami`. Si un proxy demande de se connecter, laissez passer sans connexion les requêtes de la CLI : la clé qu'elles portent dit qui les a envoyées. Avec `API error (502)`, `(503)` ou `(504)` avant l'adresse, un proxy devant OneUptime n'a pas reçu de réponse de sa part : OneUptime démarre peut-être, ou est arrêté. Réessayez dans une minute.
+:::
+
+:::details Le certificat du serveur n'a pas été accepté
+`Error: Request failed to https://... The server's certificate was not accepted` signifie que la CLI ne fait pas confiance au certificat que le serveur a présenté : souvent un certificat signé par l'autorité de certification propre à votre entreprise, ou présenté par un proxy qui inspecte le TLS. Placez le certificat de l'autorité dans un fichier PEM et définissez `NODE_EXTRA_CA_CERTS` sur son chemin : la CLI lui fait confiance en plus des certificats du système. `NODE_TLS_REJECT_UNAUTHORIZED=0` désactive la vérification, ce que vous ne devriez faire que pour un essai. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Étapes suivantes

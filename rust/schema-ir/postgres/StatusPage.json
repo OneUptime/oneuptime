@@ -1,0 +1,5866 @@
+{
+  "className": "StatusPage",
+  "sourceFile": "packages/Common/Models/DatabaseModels/StatusPage.ts",
+  "tableName": "StatusPage",
+  "singularName": "Status Page",
+  "pluralName": "Status Pages",
+  "crudApiPath": "/status-page",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": true,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "EnableMCP",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "OperationalResource",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "StatusPageAdmin",
+      "StatusPageMember",
+      "CreateProjectStatusPage"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "StatusPageAdmin",
+      "StatusPageMember",
+      "StatusPageViewer",
+      "ReadProjectStatusPage"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "StatusPageAdmin",
+      "StatusPageMember",
+      "EditProjectStatusPage"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "StatusPageAdmin",
+      "StatusPageMember",
+      "DeleteProjectStatusPage"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "allowedSubscriberEmailDomains",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "The domains an email subscriber's address may be at, one a line, such as acme.com. An address at a subdomain of one matches too. Sign-ups and additions at any other domain are refused, and an email subscriber at another domain is sent nothing. Empty: any domain.",
+      "title": "Allowed Email Domains",
+      "example": "acme.com\nacme.de"
+    },
+    {
+      "name": "allowSubscribersToChooseEventTypes",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Can subscribers choose which event type like Announcements, Incidents, Maintenance Events to subscribe to?",
+      "title": "Allow Subscribers to subscribe to event types",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "allowSubscribersToChooseResources",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Can subscribers choose which resources to subscribe to?",
+      "title": "Allow Subscribers to Choose Resources",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "archivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this status page was archived. Empty while it is not archived.",
+      "title": "Archived At"
+    },
+    {
+      "name": "archivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who archived this object (if this object was archived by a User)",
+      "title": "Archived by User ID"
+    },
+    {
+      "name": "callSmsConfigId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of your Call/SMS Config Resource which is used to send SMS to subscribers.",
+      "title": "Call/SMS Config ID"
+    },
+    {
+      "name": "copyrightText",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Copyright Text",
+      "title": "Copyright Text"
+    },
+    {
+      "name": "coverImageAltText",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Alternative text for the cover image, read by screen readers for accessibility. Leave blank if the cover image is purely decorative.",
+      "title": "Cover Image Alt Text"
+    },
+    {
+      "name": "coverImageFileId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status Page Cover Image ID",
+      "title": "Cover Image"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "customCSS",
+      "sqlType": "text",
+      "columnType": "CSS",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Status Page Custom CSS. Served only from a verified custom domain.",
+      "title": "CSS"
+    },
+    {
+      "name": "customFields",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Custom Fields on this resource.",
+      "title": "Custom Fields"
+    },
+    {
+      "name": "customJavaScript",
+      "sqlType": "text",
+      "columnType": "JavaSCript",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Status Page Custom JavaScript. This runs when the status page is loaded from a verified custom domain.",
+      "title": "JavaScript"
+    },
+    {
+      "name": "darkThemeLogoFileId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status Page Dark Theme Logo File ID",
+      "title": "Dark Theme Logo"
+    },
+    {
+      "name": "defaultBarColor",
+      "sqlType": "varchar",
+      "columnType": "Color",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "10",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Default color of the bar on the overview page",
+      "title": "Default Bar Color"
+    },
+    {
+      "name": "defaultLanguage",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "en",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Default language that the status page is shown in when a visitor arrives for the first time.",
+      "title": "Default Language",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"en\""
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description that will help you remember",
+      "title": "Description",
+      "example": "Public status page for Acme Corp customer-facing services"
+    },
+    {
+      "name": "embeddedOverallStatusToken",
+      "sqlType": "text",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": true,
+      "hashed": false,
+      "secret": true,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Security token required to access the embedded overall status badge. This token must be provided in the URL.",
+      "title": "Embedded Overall Status Token"
+    },
+    {
+      "name": "enableCustomSubscriberEmailNotificationFooterText",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Enable custom footer text in subscriber email notifications.",
+      "title": "Enable Custom Subscriber Email Notification Footer Text",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enabledLanguages",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Languages offered in the footer language switcher. Leave empty to offer all supported languages.",
+      "title": "Enabled Languages"
+    },
+    {
+      "name": "enableEmailSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Can email subscribers subscribe to this Status Page?",
+      "title": "Enable Email Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "enableEmbeddedOverallStatus",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Enable embedded overall status badge that can be displayed on external websites?",
+      "title": "Enable Embedded Overall Status Badge",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableMagicLinkLogin",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Can private users sign in to this private status page with a one-time link emailed to them (a magic link), instead of typing a password? They can still sign in with their password. Not offered while SSO is required.",
+      "title": "Enable Sign-In Links",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "enableMasterPassword",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Require visitors to enter a master password before viewing a private status page.",
+      "title": "Enable Master Password",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableMcpServer",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Can AI agents read this status page over the public OneUptime MCP server? This does not affect the status page website, its RSS feed, or its public JSON API.",
+      "title": "Enable MCP Server",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "enableMicrosoftTeamsSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Can Microsoft Teams subscribers subscribe to this Status Page?",
+      "title": "Enable Microsoft Teams Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableSearchEngineIndexing",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should search engines like Google and Bing be allowed to index this status page? Turn this off to keep the page reachable by link but out of search results.",
+      "title": "Enable Search Engine Indexing",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "enableSlackSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Can Slack subscribers subscribe to this Status Page?",
+      "title": "Enable Slack Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableSmsSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Can SMS subscribers subscribe to this Status Page?",
+      "title": "Enable SMS Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableWebhookSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Can Webhook subscribers subscribe to this Status Page?",
+      "title": "Enable Webhook Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "faviconFileId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status Page Favicon File ID",
+      "title": "Favicon"
+    },
+    {
+      "name": "footerHTML",
+      "sqlType": "text",
+      "columnType": "HTML",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Status Page Custom HTML Footer. Served only from a verified custom domain.",
+      "title": "Footer HTML"
+    },
+    {
+      "name": "groupIncidentsByEpisode",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When on, an episode shows on the status page as one card that lists its incidents and the resources they affect, instead of a card for each of its incidents.",
+      "title": "Show Incidents Grouped by Episode",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "headerHTML",
+      "sqlType": "text",
+      "columnType": "HTML",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Status Page Custom HTML Header. Served only from a verified custom domain.",
+      "title": "Header HTML"
+    },
+    {
+      "name": "hidePoweredByOneUptimeBranding",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Hide Powered By OneUptime Branding?",
+      "title": "Hide Powered By OneUptime Branding",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "ipWhitelist",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "The networks this status page can be opened from, whoever it is open to: one IPv4 or IPv6 address, or one IPv4 or IPv6 range in CIDR notation (such as 10.0.0.0/8 or 2001:db8::/32), per line. Leave it empty to allow any network.",
+      "title": "IP Whitelist"
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Archived status pages are hidden from the Status Pages list, are not served to visitors, and send nothing to their subscribers. Unarchiving puts them back online.",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isOwnerNotifiedOfResourceCreation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Are owners notified of when this resource is created?",
+      "title": "Are Owners Notified Of Resource Creation?",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isPublicStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Is this status page public?",
+      "title": "Public Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isReportEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Whether this status page's email subscribers get reports. Turned on without a schedule, reports go out on the 1st of every month at 09:00 in the report timezone, each covering the calendar month before it.",
+      "title": "Is Report Enabled",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "limitSubscribersToPrivateUsers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage",
+          "Public"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Only people who can sign in to this status page can be its subscribers, each with the email address they sign in with: no other address, and no phone, Slack, Microsoft Teams or webhook. A subscriber whose address is not a private user of this page - one removed since, by SCIM or by hand - is sent nothing.",
+      "title": "Only Private Users Can Subscribe",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "logoAltText",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Alternative text for the logo image, read by screen readers for accessibility.",
+      "title": "Logo Alt Text"
+    },
+    {
+      "name": "logoFileId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status Page Logo File ID",
+      "title": "Logo"
+    },
+    {
+      "name": "masterPassword",
+      "sqlType": "varchar",
+      "columnType": "Hashed String",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "255",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": true,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Password required to unlock a private status page. This value is stored as a secure hash.",
+      "title": "Master Password"
+    },
+    {
+      "name": "masterPasswordSalt",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Per-status-page random salt mixed into this status page's master password hash.",
+      "title": "Master Password Salt",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Any friendly name of this object",
+      "title": "Name",
+      "example": "Acme Corp Status Page"
+    },
+    {
+      "name": "onlyShowScopedIncidents",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When on, this status page shows and notifies its subscribers about only the incidents limited to it. Incidents that are not limited to any status page never reach it.",
+      "title": "Only Show Incidents Scoped to This Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "overallUptimePercentPrecision",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "99.99% (Two Decimal)",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Overall Precision of uptime percent for this status page.",
+      "title": "Overall Uptime Percent Precision",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"99.99% (Two Decimal)\"",
+      "allowedValues": [
+        "99% (No Decimal)",
+        "99.9% (One Decimal)",
+        "99.99% (Two Decimal)",
+        "99.999% (Three Decimal)"
+      ]
+    },
+    {
+      "name": "overviewPageDescription",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Overview Page description for your status page. This is a markdown field.",
+      "title": "Overview Page Description"
+    },
+    {
+      "name": "pageDescription",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of your Status Page. This is used for SEO.",
+      "title": "Page Description",
+      "example": "Current status and uptime information for all Acme Corp services and infrastructure."
+    },
+    {
+      "name": "pageTitle",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Title of your Status Page. This is used for SEO.",
+      "title": "Page Title",
+      "example": "Acme Corp System Status"
+    },
+    {
+      "name": "privateUserSessionLengthInHours",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "How long, in hours, a private user stays signed in to this private status page after signing in, however active they are - with a password, SSO or OIDC. When the time is up they sign in again. Applies to readers signed in now too. A whole number from 1 to 8760; empty for no limit, where a reader stays signed in while they open the page at least once every 30 days.",
+      "title": "Sign Readers Out After (Hours)"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "reportDataInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "30",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "How many days of data should be included in the report?",
+      "title": "Report data for the last N days",
+      "defaultOnCreate": true,
+      "documentedDefault": "30"
+    },
+    {
+      "name": "reportPeriodType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "Rolling",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Should the report cover a rolling number of days, or the previous whole calendar period?",
+      "title": "Report Period Type",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Rolling\"",
+      "allowedValues": [
+        "Rolling",
+        "Previous Calendar Period"
+      ]
+    },
+    {
+      "name": "reportRecurringInterval",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "How often a report goes out. Left out when reports are turned on, it is every month.",
+      "title": "Report Recurring Interval"
+    },
+    {
+      "name": "reportStartDateTime",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "When the first report goes out. Every later one follows it by the recurring interval, at the same time of day. Left out when reports are turned on, it is 09:00 in the report timezone at the start of the next period of the interval: the next 1st of the month for a monthly schedule (the default), the next Monday for a weekly one, the next day for a daily one and the next 1 January for a yearly one. An hourly schedule starts at the next full hour.",
+      "title": "Report Start Date Time"
+    },
+    {
+      "name": "reportTimezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "UTC",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "The timezone report periods and send times are resolved in. A monthly report in this timezone runs from the 1st at 00:00 to the last day at 23:59.",
+      "title": "Report Timezone",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"UTC\""
+    },
+    {
+      "name": "requireSsoForLogin",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage",
+          "Public"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Should SSO be required to login to Private Status Page",
+      "title": "Require SSO",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "sendNextReportBy",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "When the next report goes out. The server works it out from the schedule.",
+      "title": "Send Next Report By",
+      "volatile": true
+    },
+    {
+      "name": "sendSubscriberNotifications",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Does this status page tell its subscribers anything? Off, it sends them nothing - no message about an incident, an episode, scheduled maintenance or an announcement, and no report - however the event was created. Its subscribers are kept, and the channel switches still decide how visitors can sign up.",
+      "title": "Send Notifications to Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showAnnouncementHistoryInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "14",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many days of announcement history should be shown on the status page (in days)?",
+      "title": "Show announcement history in days",
+      "defaultOnCreate": true,
+      "documentedDefault": "14"
+    },
+    {
+      "name": "showAnnouncementsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Announcements on Status Page?",
+      "title": "Show Announcements on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showEpisodeHistoryInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "14",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "How many days of episode history to show on the status page",
+      "title": "Show Episode History In Days",
+      "defaultOnCreate": true,
+      "documentedDefault": "14"
+    },
+    {
+      "name": "showEpisodeLabelsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Episode Labels on Status Page?",
+      "title": "Show Episode Labels on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "showEpisodesOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Incident Episodes on Status Page?",
+      "title": "Show Incident Episodes on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showIncidentHistoryInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "14",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many days of incident history should be shown on the status page (in days)?",
+      "title": "Show incident history in days",
+      "defaultOnCreate": true,
+      "documentedDefault": "14"
+    },
+    {
+      "name": "showIncidentLabelsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Incident Labels on Status Page?",
+      "title": "Show Incident Labels",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "showIncidentsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Incidents on Status Page?",
+      "title": "Show Incidents on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showOverallUptimePercentOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Show Overall Uptime Percent on Status Page?",
+      "title": "Show Overall Uptime Percent on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "showRelatedIncidentsOnEpisodes",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When on, an episode lists its individual incidents under Related incidents on its card, detail page, and RSS feed. Turn off to show only affected resources.",
+      "title": "Show Related Incidents on Episodes",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showScheduledEventHistoryInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "14",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many days of scheduled event history should be shown on the status page (in days)?",
+      "title": "Show scheduled event history in days",
+      "defaultOnCreate": true,
+      "documentedDefault": "14"
+    },
+    {
+      "name": "showScheduledEventLabelsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Maintenance Event Labels on Status Page?",
+      "title": "Show Maintenance Event Labels",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "showScheduledMaintenanceEventsOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Maintenance Events on Status Page?",
+      "title": "Show Maintenance Events on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showSubscriberPageOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Show Subscriber Page on Status Page?",
+      "title": "Show Subscriber Page on Status Page",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showUptimeHistoryInDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "90",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many days of uptime history should be shown on the status page? Maximum is 90 days.",
+      "title": "Show Uptime History In Days",
+      "defaultOnCreate": true,
+      "documentedDefault": "90"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "smtpConfigId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of your SMTP Config Resource which is used to send email to subscribers.",
+      "title": "SMTP Config ID"
+    },
+    {
+      "name": "subscriberEmailNotificationFooterText",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Text to send to subscribers in the footer of the email.",
+      "title": "Subscriber Email Notification Footer Text"
+    },
+    {
+      "name": "subscriberTimezones",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Timezones of subscribers to this status page.",
+      "title": "Subscriber Timezones"
+    },
+    {
+      "name": "theme",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Light",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How the status page looks to visitors: Light, Dark, or System (light or dark, as each visitor's device is set). A status page created without a theme starts with System.",
+      "title": "Theme",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Light\"",
+      "allowedValues": [
+        "Light",
+        "Dark",
+        "System"
+      ]
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "visualTheme",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Modern",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The visual design theme of the public status page: Modern, Bold, Minimal, or Compact.",
+      "title": "Page Style",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Modern\"",
+      "allowedValues": [
+        "Modern",
+        "Bold",
+        "Minimal",
+        "Compact"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "archivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "archivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who archived this object (if this object was archived by a User)",
+      "title": "Archived by User",
+      "manyToOneRelationColumn": "archivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "callSmsConfig",
+      "relationType": "many-to-one",
+      "targetTable": "ProjectCallSMSConfig",
+      "joinColumn": "callSmsConfigId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to Call/SMS Config Resource which is used to send SMS to subscribers.",
+      "title": "Call/SMS Config",
+      "manyToOneRelationColumn": "callSmsConfigId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "coverImageFile",
+      "relationType": "many-to-one",
+      "targetTable": "File",
+      "joinColumn": "coverImageFileId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Status Page Cover Image",
+      "title": "Cover Image",
+      "manyToOneRelationColumn": "coverImageFileId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "darkThemeLogoFile",
+      "relationType": "many-to-one",
+      "targetTable": "File",
+      "joinColumn": "darkThemeLogoFileId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The logo shown where the status page is dark. Without one, the logo is shown on a light backdrop there.",
+      "title": "Dark Theme Logo",
+      "manyToOneRelationColumn": "darkThemeLogoFileId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "downtimeMonitorStatuses",
+      "relationType": "many-to-many",
+      "targetTable": "MonitorStatus",
+      "joinColumn": null,
+      "joinTable": "StatusPageDownMonitorStatus",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of monitors statuses that are considered as \"down\" for this status page.",
+      "title": "Downtime Monitor Statuses",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "faviconFile",
+      "relationType": "many-to-one",
+      "targetTable": "File",
+      "joinColumn": "faviconFileId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Status Page Favicon",
+      "title": "Favicon",
+      "manyToOneRelationColumn": "faviconFileId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "forms",
+      "relationType": "many-to-many",
+      "targetTable": "Form",
+      "joinColumn": null,
+      "joinTable": "StatusPageForm",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Forms shown on this status page so visitors can submit requests and follow up on them.",
+      "title": "Forms",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "StatusPageLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "logoFile",
+      "relationType": "many-to-one",
+      "targetTable": "File",
+      "joinColumn": "logoFileId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Status Page Logo",
+      "title": "Logo",
+      "manyToOneRelationColumn": "logoFileId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "smtpConfig",
+      "relationType": "many-to-one",
+      "targetTable": "ProjectSMTPConfig",
+      "joinColumn": "smtpConfigId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to SMTP Config Resource which is used to send email to subscribers.",
+      "title": "SMTP Config",
+      "manyToOneRelationColumn": "smtpConfigId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "callSmsConfigId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdAt",
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": "\"isOwnerNotifiedOfResourceCreation\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isArchived"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "sendNextReportBy"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "showAnnouncementHistoryInDays"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "showIncidentHistoryInDays"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "showScheduledEventHistoryInDays"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "smtpConfigId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Manage status pages for your project.",
+  "recordsInSentence": "status pages",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "pageTitle",
+    "pageDescription",
+    "enableSearchEngineIndexing",
+    "description",
+    "slug",
+    "createdByUser",
+    "labels",
+    "createdByUserId",
+    "isArchived",
+    "archivedAt",
+    "archivedByUser",
+    "archivedByUserId",
+    "faviconFile",
+    "faviconFileId",
+    "logoFile",
+    "logoFileId",
+    "darkThemeLogoFile",
+    "darkThemeLogoFileId",
+    "coverImageFile",
+    "coverImageFileId",
+    "headerHTML",
+    "footerHTML",
+    "customCSS",
+    "customJavaScript",
+    "isPublicStatusPage",
+    "enableMcpServer",
+    "enableMasterPassword",
+    "masterPassword",
+    "masterPasswordSalt",
+    "showIncidentLabelsOnStatusPage",
+    "showScheduledEventLabelsOnStatusPage",
+    "enableEmailSubscribers",
+    "allowSubscribersToChooseResources",
+    "allowSubscribersToChooseEventTypes",
+    "enableSmsSubscribers",
+    "enableSlackSubscribers",
+    "enableMicrosoftTeamsSubscribers",
+    "enableWebhookSubscribers",
+    "sendSubscriberNotifications",
+    "limitSubscribersToPrivateUsers",
+    "allowedSubscriberEmailDomains",
+    "copyrightText",
+    "logoAltText",
+    "coverImageAltText",
+    "customFields",
+    "requireSsoForLogin",
+    "enableMagicLinkLogin",
+    "privateUserSessionLengthInHours",
+    "smtpConfig",
+    "smtpConfigId",
+    "callSmsConfig",
+    "callSmsConfigId",
+    "isOwnerNotifiedOfResourceCreation",
+    "showIncidentHistoryInDays",
+    "showAnnouncementHistoryInDays",
+    "showScheduledEventHistoryInDays",
+    "overviewPageDescription",
+    "hidePoweredByOneUptimeBranding",
+    "defaultBarColor",
+    "theme",
+    "visualTheme",
+    "downtimeMonitorStatuses",
+    "forms",
+    "subscriberTimezones",
+    "isReportEnabled",
+    "reportStartDateTime",
+    "reportRecurringInterval",
+    "sendNextReportBy",
+    "reportDataInDays",
+    "reportPeriodType",
+    "reportTimezone",
+    "showOverallUptimePercentOnStatusPage",
+    "overallUptimePercentPrecision",
+    "subscriberEmailNotificationFooterText",
+    "enableCustomSubscriberEmailNotificationFooterText",
+    "showIncidentsOnStatusPage",
+    "onlyShowScopedIncidents",
+    "showAnnouncementsOnStatusPage",
+    "showEpisodesOnStatusPage",
+    "showEpisodeHistoryInDays",
+    "showEpisodeLabelsOnStatusPage",
+    "groupIncidentsByEpisode",
+    "showRelatedIncidentsOnEpisodes",
+    "showScheduledMaintenanceEventsOnStatusPage",
+    "showSubscriberPageOnStatusPage",
+    "ipWhitelist",
+    "enableEmbeddedOverallStatus",
+    "showUptimeHistoryInDays",
+    "embeddedOverallStatusToken",
+    "defaultLanguage",
+    "enabledLanguages"
+  ]
+}

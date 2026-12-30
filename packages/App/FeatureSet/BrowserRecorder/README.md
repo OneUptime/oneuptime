@@ -177,8 +177,9 @@ live in `Common/Types/Rum/ProductAnalyticsEvents.ts`.
 - **Batches, not beacons.** A batch goes every 5 seconds and when the tab is
   hidden (a keepalive `fetch`, under the 64 KB those share), at most 100
   events and 100 metric points each. A failed batch is retried with backoff
-  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400
-  or 403 stops the channel for the page, with `analytics-stopped` saying why.
+  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400,
+  401, 403 or 404 stops the channel for the page, with `analytics-stopped`
+  saying why.
 - **The app's version.** `data-oneuptime-app-version` on the tag, or
   `appVersion` on the global (issue #6625), names the web app's version.
   It is trimmed, held to 64 characters and dropped if it holds a control
@@ -333,6 +334,7 @@ inert, or falls back to the mutable URL.
 | `.oneuptime-ignore`                          | element's input events dropped                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `.oneuptime-unmask`                          | under `MaskAllText` only, text inside it is recorded as written - for a page's own interface words. A closer `.oneuptime-mask` or mask selector masks again, form controls stay masked, attributes keep their masking (`Masking.UNMASK_CLASS_NAME`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | init global `maskAllText` / `blockSelectors` | a page can ask for more masking than its policy gives, never less: `MaskAllText` whatever the policy says, and block selectors added to the policy's (`src/PageMasking.ts`, artifact-only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| a selector the browser cannot read           | the rest of its list still works, and all it could have meant is hidden: every text for a mask selector, every page for a block selector, the page's own `blockSelectors` included. The diagnostics name it (`mask-selector-unreadable`, `block-selector-unreadable`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 **Anonymous visitor id.** A session id lives for one visit (it rotates after
 30 minutes idle or four hours), so two visits from the same browser would
@@ -856,10 +858,13 @@ not the transport - and a chunk still over the 2 MB request cap after gzip is
 posted as its SIZE with an empty body, which the parser answers 422 so the
 session survives with a `snapshot-too-large` notice, instead of spending
 megabytes of the visitor's uplink on a request nginx will refuse with a 413). What stops the recorder outright, without retries: 401 /
-403 / 404, a 400 whose body names something about the recorder itself
+403 / 404 (a key that is switched off, does not list the page's origin or is
+pinned to another application is a 403 here, though the other ingest routes
+answer it 422), every 400 with `directive: "stop"`, which is each one this server
+sends, a 400 without it that names something about the recorder itself
 (`unsupported-wire-version`, `app-identifier-mismatch`, `missing-app-identifier`,
-`malformed-body`...), three unexplained 400s in a row, and any body carrying
-`directive: "stop"`. No `Content-Encoding` header is ever sent: the body is
+`malformed-envelope`...), three unexplained 400s in a row, and a `stop` in an
+answer that took the chunk. No `Content-Encoding` header is ever sent: the body is
 `<envelope JSON>\n<payload>` and only the payload is gzipped, which the
 envelope's `payloadEncoding` declares.
 
@@ -996,7 +1001,7 @@ defend in an incident review.
 | `src/PerformanceRecorder.ts`  | web vitals, timed as `web-vitals` times them, and the performance trigger (LCP, long tasks, slow requests)                                      |
 | `src/EarlyErrors.ts`          | the stub's pre-load error buffer, replayed through masking at start                                                                             |
 | `src/ExtendedConfig.ts`       | artifact-side normalisation of fields the stub passes through unvalidated                                                                       |
-| `src/PageMasking.ts`          | the init global's `maskAllText` and `blockSelectors`: more masking than the policy gives, never less; artifact-only                             |
+| `src/PageMasking.ts`          | what the page's init global asks of masking on top of the policy, and what a selector the browser cannot read hides; artifact-only              |
 | `src/Debug.ts`                | the diagnostics switch, the record ring, and the redaction that keeps page content out of it                                                    |
 | `Manifest.ts`                 | **server-side**, not bundled: reads `public/dist/manifest.json` and is the one place the published version, SRI hash and route policy come from |
 

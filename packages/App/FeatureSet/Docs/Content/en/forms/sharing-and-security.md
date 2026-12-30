@@ -45,7 +45,7 @@ A template's link is the form's link: it works while the form is **Accepting Sub
 
 ### Turning a form off
 
-To stop taking submissions without deleting the form, turn **Accepting Submissions** off. The link then shows "This form is not available. It may have been turned off, or the link may be out of date.", and the **Share Link** card reminds you that the form is turned off. Turn it back on and the same link works again. The form's custom domains show the same message while it is off.
+To stop taking submissions without deleting the form, turn **Accepting Submissions** off. The link then shows "This form is not available. It may have been turned off, or the link may be out of date.", and the **Share Link** card reminds you that the form is turned off. Turn it back on and the same link works again. The form's custom domains show the same message while it is off. The requests it already took stay open to [the people following them](/docs/forms/follow-ups).
 
 ### The thank-you message
 
@@ -162,7 +162,7 @@ Each line is one of these:
 | --- | --- | --- |
 | An IPv4 address | `203.0.113.7` | |
 | An IPv6 address | `2001:db8::7` | Matches however it is written, in capitals or with its zeros spelled out. |
-| An IPv4 range, in CIDR notation | `10.0.0.0/8` | IPv6 ranges are not supported — list each IPv6 address on a line of its own. |
+| An IPv4 or IPv6 range, in CIDR notation | `10.0.0.0/8`, `2001:db8::/32` | `/0` ranges are refused — leave the list empty to allow every network. |
 
 An IPv4 address must be written as one: written the IPv6 way, such as `::ffff:203.0.113.7`, it is refused. The list is checked whenever it is saved — from the dashboard, the API, Terraform or a workflow — and a line that could never match is refused with a message that names it. Leave the list empty to allow every network. Once it has an entry, a request whose address cannot be established is refused.
 
@@ -265,7 +265,7 @@ That is by design: incidents from a form are declared hidden, and maintenance ev
 :::
 
 :::details Nobody was paged
-A form's incident executes the on-call policies its settings and its template name, and whatever your on-call rules add, like any other incident; a form's alert, the policies its settings name and whatever your alert on-call rules add. With none of them, nobody is paged. An alert that starts in a later state, such as **Acknowledged**, pages nobody by design. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents or alerts — by a label the form always adds, for example.
+A form's incident executes the on-call policies its settings name, or its template's when they name none, and whatever your on-call rules add, like any other incident; a form's alert, the policies its settings name and whatever your alert on-call rules add. With none of them, nobody is paged. An alert that starts in a later state, such as **Acknowledged**, pages nobody by design. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents or alerts — by a label the form always adds, for example.
 :::
 
 ## Next steps

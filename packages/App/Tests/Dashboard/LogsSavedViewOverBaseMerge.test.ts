@@ -1,8 +1,13 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import NotWildcard from "Common/Types/BaseDatabase/NotWildcard";
+import Search from "Common/Types/BaseDatabase/Search";
+import Wildcard from "Common/Types/BaseDatabase/Wildcard";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Query from "Common/Types/BaseDatabase/Query";
 import { JSONObject } from "Common/Types/JSON";
+import JSONFunctions from "Common/Types/JSONFunctions";
 
 /*
  * A SAVED VIEW APPLIED ON THE PAGE IT WAS SAVED ON COMES BACK WHOLE.
@@ -384,5 +389,137 @@ describe("buildSavedViewQueryOverBase", () => {
         baseQuery: undefined as unknown as JSONObject,
       }),
     ).toEqual({});
+  });
+});
+
+/*
+ * A filter on the page's own attribute applies beside the page's value: on the
+ * Logs tab of the cluster prod-eks-01, "starts with prod-" narrows nothing
+ * today, and "is not in the second region" may. A view keeps both, the page's
+ * value first, and gives the reader's filter back - in the list and as a chip.
+ */
+describe("a view's further filter on the attribute its page pins", () => {
+  function attributesOf(query: JSONObject): Record<string, unknown> {
+    return (query["attributes"] || {}) as Record<string, unknown>;
+  }
+
+  // As the viewer reads a view: its column's JSON, revived.
+  function read(saved: JSONObject): JSONObject {
+    return JSONFunctions.deserialize(
+      JSON.parse(JSON.stringify(JSONFunctions.serialize(saved))),
+    ) as JSONObject;
+  }
+
+  test.each([
+    [
+      "kept by a pattern",
+      chips([[`attributes.${CLUSTER_ATTRIBUTE}`, ["prod-*"]]]),
+      [new EqualTo("prod-eks-01"), new Wildcard(["prod-*"])],
+      [[`attributes.${CLUSTER_ATTRIBUTE}`, ["prod-*"]]],
+    ],
+    [
+      "left out by a pattern",
+      chips([[`!attributes.${CLUSTER_ATTRIBUTE}`, ["*-02"]]]),
+      [new EqualTo("prod-eks-01"), new NotWildcard(["*-02"])],
+      [[`!attributes.${CLUSTER_ATTRIBUTE}`, ["*-02"]]],
+    ],
+    [
+      "two of them",
+      chips([[`attributes.${CLUSTER_ATTRIBUTE}`, ["~eks", "prod-*"]]]),
+      [new EqualTo("prod-eks-01"), new Wildcard(["prod-*"]), new Search("eks")],
+      [[`attributes.${CLUSTER_ATTRIBUTE}`, ["prod-*", "~eks"]]],
+    ],
+  ])(
+    "%s",
+    (
+      _label: string,
+      savedChips: Map<string, Set<string>>,
+      conditions: Array<unknown>,
+      shownChips: unknown,
+    ) => {
+      const page: JSONObject = clusterPage("prod-eks-01");
+      const saved: JSONObject = savedOnPage(page, savedChips);
+      expect(attributesOf(saved)[CLUSTER_ATTRIBUTE]).toEqual(conditions);
+
+      const merged: JSONObject = Merge.buildSavedViewQueryOverBase({
+        savedQuery: read(saved),
+        baseQuery: page,
+      });
+
+      expect(attributesOf(merged)[CLUSTER_ATTRIBUTE]).toEqual(conditions);
+      expect(chipEntries(readBack(merged, page))).toEqual(shownChips);
+      // And the next change of a chip, which compiles them again, keeps it.
+      expect(
+        attributesOf(savedOnPage(page, readBack(merged, page)))[
+          CLUSTER_ATTRIBUTE
+        ],
+      ).toEqual(conditions);
+    },
+  );
+
+  test("after the page's value has changed, it is the new one the filter stands beside", () => {
+    const saved: JSONObject = savedOnPage(
+      clusterPage("prod-eks-01"),
+      chips([[`attributes.${CLUSTER_ATTRIBUTE}`, ["prod-*"]]]),
+    );
+    const renamed: JSONObject = clusterPage("prod-eu-west");
+
+    const merged: JSONObject = Merge.buildSavedViewQueryOverBase({
+      savedQuery: read(saved),
+      baseQuery: renamed,
+    });
+
+    expect(attributesOf(merged)[CLUSTER_ATTRIBUTE]).toEqual([
+      new EqualTo("prod-eu-west"),
+      new Wildcard(["prod-*"]),
+    ]);
+    expect(chipEntries(readBack(merged, renamed))).toEqual([
+      [`attributes.${CLUSTER_ATTRIBUTE}`, ["prod-*"]],
+    ]);
+  });
+
+  test("a view that kept the filter alone gets the page's value beside it", () => {
+    const page: JSONObject = clusterPage("prod-eks-01");
+
+    const merged: JSONObject = Merge.buildSavedViewQueryOverBase({
+      savedQuery: {
+        attributes: { [CLUSTER_ATTRIBUTE]: new Search("eks") },
+      } as unknown as JSONObject,
+      baseQuery: page,
+    });
+
+    expect(attributesOf(merged)[CLUSTER_ATTRIBUTE]).toEqual([
+      new EqualTo("prod-eks-01"),
+      new Search("eks"),
+    ]);
+  });
+
+  test("an attribute named constructor is the view's own, on a page that pins another", () => {
+    const page: JSONObject = clusterPage("prod-eks-01");
+    const savedChips: Map<string, Set<string>> = chips([
+      ["attributes.constructor", ["Checkout"]],
+    ]);
+
+    const merged: JSONObject = Merge.buildSavedViewQueryOverBase({
+      savedQuery: savedOnPage(page, savedChips),
+      baseQuery: page,
+    });
+
+    expect(attributesOf(merged)).toEqual({
+      [CLUSTER_ATTRIBUTE]: "prod-eks-01",
+      constructor: "Checkout",
+    });
+    expect(chipEntries(readBack(merged, page))).toEqual(
+      chipEntries(savedChips),
+    );
+    // Taken off, it is off: the page keeps its own attributes only.
+    expect(
+      attributesOf(
+        Merge.buildSavedViewQueryForOverrides({
+          savedQuery: merged,
+          baseQuery: page,
+        }),
+      ),
+    ).toEqual({ [CLUSTER_ATTRIBUTE]: "prod-eks-01" });
   });
 });

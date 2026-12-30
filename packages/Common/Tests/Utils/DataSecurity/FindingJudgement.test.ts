@@ -1,7 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { LOCATION_SEPARATOR } from "../../../Server/Utils/DataSecurity/Content/ObjectStoreSampler";
 import DataConfidence from "../../../Types/DataSecurity/DataConfidence";
 import { FindingWrongMatchSign } from "../../../Types/DataSecurity/DataStoreFindingVerdict";
 import { DATA_TYPE_CATALOG } from "../../../Types/DataSecurity/DataTypeCatalog";
@@ -77,8 +76,8 @@ describe("a field's name, as two findings are alike by it", () => {
     );
   });
 
-  test("the separator is the object store scanner's own", () => {
-    expect(OBJECT_FIELD_SEPARATOR).toBe(LOCATION_SEPARATOR);
+  test("the separator matches the object store scanner format", () => {
+    expect(OBJECT_FIELD_SEPARATOR).toBe(" › ");
   });
 
   test.each([

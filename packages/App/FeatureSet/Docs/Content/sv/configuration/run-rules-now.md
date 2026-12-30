@@ -71,7 +71,7 @@ Markera regler i tabellen, öppna menyn för massåtgärder och välj **Kör nu*
 - **Regeln tillämpas på samma sätt som när resursen skapas**, inklusive etiketter och ägare som ärvs från en incidents monitorer, värdar och tjänster. Där resursen har ett aktivitetsflöde registrerar flödet vilken regel som ändrade den.
 - **Inaktiverade regler körs inte.** Aktivera regeln först.
 - **Monitorregler för statussidor** lägger till de monitorer som de matchar och tar bort de monitorer som de tidigare lagt till men inte längre matchar. Monitorer som lagts till på sidan för hand rörs aldrig.
-- **En enskild körning omfattar upp till 100 000 resurser.** I ett större projekt stoppar körningen och säger det; kör regeln igen för att fortsätta.
+- **En enskild körning omfattar upp till 100 000 resurser.** I ett större projekt stoppar körningen där och säger det: välj **Fortsätt** i dialogrutan för att fortsätta med resten. Regler som du kör från menyn för massåtgärder går igenom hela projektet.
 
 ## Nästa steg
 

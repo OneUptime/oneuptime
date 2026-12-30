@@ -95,7 +95,7 @@ Et nivå der ingen av varslingene ble levert, hoppes også over med en gang. Nå
 - et anrop som ringte, men ikke ble besvart: Det nådde telefonen;
 - en person der reglene fortsatt har noe å sende, for eksempel et anrop etter 5 minutter, eller en varsling som gjentas til den bekreftes.
 
-En varsling som sendes på nytt etter en feil, regnes ikke som mislykket før det siste forsøket mislykkes. Det siste nivået i policyen venter alltid ut ventetiden sin før policyen starter på nytt eller stopper, så en telefon som er av, varsles ikke igjen innen ett minutt. Varslingen stopper som vanlig når hendelsen eller varselet er bekreftet eller løst.
+En melding som ikke går ut fordi leverandøren ikke svarer, regnes også som mislykket: policyen går videre, og OneUptime fortsetter å prøve å sende den til varslingen er besvart, i høyst ett døgn. Det siste nivået i policyen venter alltid ut ventetiden sin før policyen starter på nytt eller stopper, så en telefon som er av, varsles ikke igjen innen ett minutt. Varslingen stopper som vanlig når hendelsen eller varselet er bekreftet eller løst.
 
 For å gjenta en policy klikker du på **Rediger** på kortet **Gjentakelsespolicy**, velger **Start på nytt fra Level 1** og angir **Hvor mange ganger til?**.
 
@@ -180,7 +180,7 @@ Et varsel som ikke sendes, sier hvorfor i personens **Vaktlogger** (Brukerinnsti
 
 Prosjekteierne får én e-post om det, til saldoen er fylt på eller kanalen er slått på igjen.
 
-En varsling som ikke nådde OneUptimes varslingstjeneste, sier `Could not reach the Notification service to send this (ECONNREFUSED).`, med koden for nettverksfeilen i parentesen. En varsling der sendingen aldri ble ferdig, for eksempel fordi en server startet på nytt under sendingen, sier `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sendingen likevel ferdig, erstatter resultatet den meldingen.
+En varsling der sendingen aldri ble ferdig, for eksempel fordi en server startet på nytt under sendingen, sier `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sendingen likevel ferdig, erstatter resultatet den meldingen.
 
 På OneUptime Cloud betales hver SMS, hvert anrop og hver WhatsApp- og Telegram-melding fra prosjektets saldo på **Prosjektinnstillinger > Varslinger > Varslingskanaler**: den nøyaktige kostnaden trekkes fra saldoen når leverandøren tar imot meldingen, uansett hvor mange meldinger som går ut samtidig.
 
@@ -272,7 +272,7 @@ Kortet til hver regel har **Rediger regel**, og en **⋯**-meny med de andre han
 
 Eskaleringsregler er ressursen `/api/on-call-duty-policy-escalation-rule`; personene, teamene og vaktplanene en regel varsler, er ressursene `/api/on-call-duty-policy-escalation-rule-user`, `-team` og `-schedule`.
 
-- En regel som opprettes uten `name`, får navn etter nivået sitt, som i dashbordet: **Level 3** for en regel som blir det tredje nivået i policyen. Terraforms ressurs for eskaleringsregler krever fortsatt et navn.
+- En regel som opprettes uten `name`, får navn etter nivået sitt, som i dashbordet: **Level 3** for en regel som blir det tredje nivået i policyen.
 - `escalateAfterInMinutes` har ingen standardverdi utenfor dashbordet. En regel som opprettes uten den, venter ikke: neste nivå varsles så snart dette har kjørt. Angi den eksplisitt — 30 er det dashbordet foreslår.
 - En regel som opprettes med `onCallSchedules`, `teams` eller `users` (lister med ID-er) i `miscDataProps`, får de mottakerne; det er slik dashbordets velger **Varsle** sender dem. En regel som opprettes uten dem, varsler ingen før du legger til mottakere gjennom ressursene ovenfor.
 - En regel som opprettes med `nextInRotationSchedules` (en liste med vaktplan-ID-er) i `miscDataProps`, varsler neste person i rotasjonen til hver av disse vaktplanene. På ressursen `-schedule` gjør en rad med `pageNextInRotation` satt til `true` det samme; verdien settes når raden opprettes.

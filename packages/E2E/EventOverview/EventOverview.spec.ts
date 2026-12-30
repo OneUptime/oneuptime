@@ -57,7 +57,7 @@ const DASHBOARD: string = `/dashboard/${PROJECT_ID}`;
 
 // The Retry confirmation of the incident-created notification (SubscriberNotificationResendCopy).
 const INCIDENT_CREATED_RETRY_DESCRIPTION: string =
-  "Retry resumes after the status pages that were already reached: only the pages of this incident's current scope that were not sent the notification in full are sent it now, including pages added since. Unlike notes and state changes, which are sent to every page again, the pages already reached are not sent it twice.";
+  "Retry sends it only to the subscribers who were not sent it yet, including those of the status pages added to this incident since. Nobody who already got it is sent it twice.";
 const INCIDENT_PATH: string = `${DASHBOARD}/incidents/${INCIDENT_ID}`;
 const ALERT_PATH: string = `${DASHBOARD}/alerts/${ALERT_ID}`;
 const SCHEDULED_MAINTENANCE_PATH: string = `${DASHBOARD}/scheduled-maintenance-events/${SCHEDULED_MAINTENANCE_ID}`;
@@ -8854,8 +8854,8 @@ test.describe("incident and alert overview", () => {
     await dialog.getByRole("button", { name: "Retry" }).click();
 
     /*
-     * Retry asks first: it resumes after the pages already reached, and
-     * says who it reaches now - without them.
+     * Retry asks first: it goes on with those who were not sent it, and
+     * says who it reaches now - without the pages already reached.
      */
     const confirm: Locator = page.getByRole("dialog", {
       name: "Retry this notification?",
@@ -14167,13 +14167,13 @@ test.describe("the feed, as a timeline", () => {
     const feed: Locator = card(page, "Incident Feed");
     const head: Locator = feedEntry(feed, "Sam Rivera acknowledged the page");
     const showMore: Locator = feed.getByRole("button", {
-      name: "Show 3 more on-call updates",
+      name: "Show 4 more on-call updates",
     });
 
     // Folded: one entry, its button under it, the rest out of the feed.
     await expect(head).toHaveCount(1);
     await expect(head.getByTestId("feed-burst-toggle")).toHaveText(
-      "Show 3 more on-call updates",
+      "Show 4 more on-call updates",
     );
     await expect(feedEntry(feed, "paged nobody")).toHaveCount(0);
     await expect(feedEntry(feed, "Started Executing")).toHaveCount(0);
@@ -14188,15 +14188,28 @@ test.describe("the feed, as a timeline", () => {
       .all()) {
       run.push(await plainText(entry));
     }
-    expect(run.length).toBe(4);
-    expect(run[0]).toContain("Sam Rivera acknowledged the page");
+    expect(run.length).toBe(5);
+    expect(run[0]).toContain(
+      "Sam Rivera acknowledged the page from on-call policy Checkout primary on-call at First responders (Level 1 of 3, schedule EU days) via SMS.",
+    );
     expect(run[1]).toContain(
       "paged nobody at Platform leads (Level 2 of 3): nobody was on call",
     );
+    /*
+     * #13776: the page's entry says it is under way, and the email that
+     * could not be sent follows it - not "paged Sam Rivera via ... email"
+     * and then "could not page Sam Rivera via email".
+     */
     expect(run[2]).toContain(
-      "paged Sam Rivera at First responders (Level 1 of 3, schedule EU days).",
+      "could not page Sam Rivera via email at First responders (Level 1 of 3, schedule EU days).",
     );
-    expect(run[3]).toContain("Started Executing");
+    expect(run[3]).toContain(
+      "is paging Sam Rivera via SMS, push notification and email at First responders (Level 1 of 3, schedule EU days).",
+    );
+    for (const entry of run) {
+      expect(entry).not.toContain("paged Sam Rivera");
+    }
+    expect(run[4]).toContain("Started Executing");
 
     // Show fewer ends the group, under its last entry, not after its first.
     const showFewer: Locator = feed.getByRole("button", { name: "Show fewer" });
@@ -14221,6 +14234,50 @@ test.describe("the feed, as a timeline", () => {
     await expect(showMore).toBeFocused();
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
+  });
+
+  test("a page whose email could not be sent: the feed says the page is under way, then that the email could not be sent, as Who Was Told does (#13776)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await openReady(page, INCIDENT_PAGE, "feed=oncall-run");
+
+    const feed: Locator = card(page, "Incident Feed");
+    await feed
+      .getByRole("button", { name: "Show 4 more on-call updates" })
+      .click();
+
+    const underWay: Locator = feedEntry(feed, "is paging Sam Rivera");
+    const failed: Locator = feedEntry(feed, "could not page Sam Rivera");
+    await expect(underWay).toHaveCount(1);
+    await expect(failed).toHaveCount(1);
+    await expect(feedEntry(feed, "paged Sam Rivera")).toHaveCount(0);
+
+    await screenshotBetween(
+      page,
+      feedEntry(feed, "Sam Rivera acknowledged the page"),
+      feedEntry(feed, "Started Executing"),
+      "incident-feed-page-under-way",
+    );
+
+    // Who Was Told: the SMS and the push went out, the email failed.
+    const person: Locator = whoWasToldCard(page).getByTestId(
+      "who-was-told-person",
+    );
+    await expect(person).toHaveAttribute("data-status", "Acknowledged");
+    await expect(whoWasToldLines(person)).toHaveText([
+      "Paged by Checkout primary on-call · Level 1 · Schedule EU days",
+      "SMS, Push notification, Email · 1 failed · Sep 14, 6:04 PM",
+    ]);
+    await person.getByTestId("who-was-told-details-toggle").click();
+    expect(await whoWasToldDetails(person)).toEqual([
+      "who-was-told-page: Acknowledged",
+      "who-was-told-notification: Delivered",
+      "who-was-told-notification: Sent",
+      "who-was-told-notification: Failed",
+    ]);
   });
 });
 
@@ -14875,7 +14932,7 @@ const NEXT_LEVEL: string =
   "This will immediately page Platform leads (Level 2 of 3), without waiting.";
 
 const NOT_PAGED_AGAIN: string =
-  "You will not be paged again for this incident.";
+  "This policy will not page you again for this incident.";
 
 test.describe("Escalate", () => {
   test("somebody the policy is not paging sees no button, and the page asked", async ({
@@ -15252,19 +15309,19 @@ test.describe("Escalate", () => {
       eventPage: ALERT_PAGE,
       recordType: "alert",
       question: "Escalate Alert?",
-      notPagedAgain: "You will not be paged again for this alert.",
+      notPagedAgain: "This policy will not page you again for this alert.",
     },
     {
       eventPage: INCIDENT_EPISODE_PAGE,
       recordType: "incident-episode",
       question: "Escalate Episode?",
-      notPagedAgain: "You will not be paged again for this episode.",
+      notPagedAgain: "This policy will not page you again for this episode.",
     },
     {
       eventPage: ALERT_EPISODE_PAGE,
       recordType: "alert-episode",
       question: "Escalate Episode?",
-      notPagedAgain: "You will not be paged again for this episode.",
+      notPagedAgain: "This policy will not page you again for this episode.",
     },
   ]) {
     test(`the ${escalatePage.recordType} page has it too, asking about itself`, async ({

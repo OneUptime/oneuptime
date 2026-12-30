@@ -3,7 +3,7 @@
 OneUptime uses three databases:
 
 - **PostgreSQL** — application data, users, and configuration.
-- **Valkey** — caching, queues and session management. The BSD-licensed fork of Redis 7.2; any Redis-protocol server can stand in for it.
+- **Valkey** — caches, locks, rate limit counters and live updates. The BSD-licensed fork of Redis 7.2; any Redis-protocol server can stand in for it.
 - **ClickHouse** — analytics, logs, and time-series data.
 
 Each one ships **built-in** (a single, standalone instance — great for getting
@@ -29,14 +29,12 @@ highAvailability: true
 
 It installs both bundled operators and runs:
 
-- **PostgreSQL** on CloudNativePG: a primary and two hot standbys, with
-  automatic failover
+- **PostgreSQL**, which holds OneUptime's job queues too, on CloudNativePG: a
+  primary and two hot standbys, with automatic failover
   ([Operator-managed PostgreSQL](#operator-managed-high-availability));
 - **ClickHouse** on the Altinity operator: two replicas per shard and a
   three-node ClickHouse Keeper
-  ([Operator-managed ClickHouse](#operator-managed-high-availability-1));
-- **the queue Valkey**, so a restart of the cache Valkey drops no queued job
-  ([A separate queue Valkey](#a-separate-queue-valkey)).
+  ([Operator-managed ClickHouse](#operator-managed-high-availability-1)).
 
 PostgreSQL, ClickHouse and the Keeper each get a PodDisruptionBudget, so a
 node drain takes down one copy at a time. Instances and replicas you set
@@ -56,10 +54,9 @@ point OneUptime at a replicated Valkey of your own with Sentinel
 **It moves no data.** On an install whose data is in the built-in PostgreSQL
 and ClickHouse, `highAvailability: true` switches nothing: the databases stay
 where they are, and the install notes print the upgrade that starts moving
-each one (`migrateFrom: standalone`, linked above). Its queues stay in the
-cache Valkey until you set `valkey.queue.enabled: true`, which is safe on a
-running install. A new install whose name finds the volume of an earlier one
-keeps that database on its built-in StatefulSet too.
+each one (`migrateFrom: standalone`, linked above). A new install whose name
+finds the volume of an earlier one keeps that database on its built-in
+StatefulSet too.
 
 **Under `helm template`** (Argo CD, a pipe into kubectl), the chart cannot look
 at the cluster to tell a new install from one with data, so it asks for the
@@ -76,15 +73,12 @@ clickhouseOperator:
 ```
 
 Either value, once set, decides for its database, and `highAvailability` then
-only sizes it. The queue Valkey comes on there as for a new install, which is
-safe on a running one; `valkey.queue.enabled: false` keeps the queues in the
-cache Valkey. Flux installs through Helm, which looks at the cluster, so with
+only sizes it. Flux installs through Helm, which looks at the cluster, so with
 Flux the chart decides as it does for `helm upgrade`.
 
 Turning `highAvailability` off later moves nothing back: while the data is on
 the operators, the chart refuses the upgrade unless those two values are set
-`true`, and the queue Valkey stays only with `valkey.queue.enabled: true`
-(turned off, it strands what is queued in it).
+`true`.
 
 ---
 
@@ -251,7 +245,14 @@ writes while standbys are missing, on fewer copies; the default (CloudNativePG's
 When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
 `DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
 runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
-or configure `externalPostgres.readReplica` for external PostgreSQL).
+or configure `externalPostgres.readReplica` for external PostgreSQL). OneUptime
+reads the API's counts, and the pages of timelines, feeds and logs, from it while
+the replica is at most a second behind and no write of the last 5 seconds could
+be missed; everything else goes to the primary.
+
+When `externalPostgres.host` is a connection pooler in transaction mode, set
+`externalPostgres.direct.host` and `.port` to PostgreSQL's own address too: see
+[Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
@@ -305,9 +306,9 @@ operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md))
 
 ---
 
-## Valkey (cache and queues)
+## Valkey (cache and locks)
 
-The bundled cache/queue container is [Valkey](https://valkey.io), the
+The bundled cache container is [Valkey](https://valkey.io), the
 BSD-licensed fork of Redis 7.2 that most of the original Redis contributors
 moved to after Redis 7.4 left the BSD licence. It speaks the Redis wire
 protocol, so any Redis-protocol server can stand in for it — see **External**
@@ -364,12 +365,13 @@ valkey:
 The generated password lives in the `<release>-valkey` Secret under the key
 `valkey-password`.
 
-**Memory.** Valkey holds OneUptime's caches and every background queue,
-including each batch of telemetry waiting to be written to ClickHouse. It runs
-with a memory cap, `maxmemory`, of 75% of its container's memory limit (3 GiB
-of the 4Gi default) and `maxmemory-policy noeviction`: at the cap it refuses
-writes with an OOM error, which OneUptime answers with a retryable error, and
-keeps serving reads and the workers that drain the queues. The remaining
+**Memory.** Valkey holds OneUptime's caches, locks and rate limit counters. The
+background jobs, and all else that must not be lost, are in PostgreSQL, and
+telemetry waits for ClickHouse on the disk of the pod that took it. Valkey runs
+with a memory cap, `maxmemory`, of 75% of its container's memory limit (3 GiB of
+the 4Gi default) and `maxmemory-policy noeviction`: at the cap it refuses writes
+with an OOM error, so nobody can sign in until there is room, and keeps serving
+reads. The remaining
 quarter of the limit is headroom for what `maxmemory` does not count, so the
 kernel never kills the server first. Raise `resources.limits.memory` to give it
 more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
@@ -377,11 +379,12 @@ more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
 Valkey without a cap, growing until its node runs out of memory.
 
 **Persistence.** Off by default: nothing is written to disk (`appendonly no`,
-`save ""`), so a restarted Valkey starts empty and the jobs it was holding are
-lost. Every queued telemetry batch passes through Valkey, so an append-only file
-is written as fast as telemetry arrives, and on a slow disk the fsync stalls
-Valkey's single thread. Turn `persistence.enabled` on, on a fast disk, for queued
-work that must survive a restart: Valkey then writes an append-only file
+`save ""`), so a restarted Valkey starts empty. That loses no job, and nothing
+else that has to be kept: see
+[What a restart of Valkey loses](#what-a-restart-of-valkey-loses). An append-only
+file is written as fast as what Valkey holds changes, and on a slow disk the
+fsync stalls Valkey's single thread. Turn `persistence.enabled` on, on a fast
+disk, for counters to survive a restart: Valkey then writes an append-only file
 (`appendfsync everysec`, at most a second of writes lost) to a
 PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
@@ -394,7 +397,7 @@ Growing an existing volume needs no such step: see
 [Growing a data volume](#growing-a-data-volume).
 
 **Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
-server that is busy (draining a deep queue, loading its append-only file) is
+server that is busy (running a long command, loading its append-only file) is
 never restarted; only one that stopped listening is. Readiness runs
 `valkey-cli ping`.
 
@@ -436,40 +439,20 @@ externalValkey:
 The chart refuses to install with `valkey.enabled: false` and neither
 `externalValkey.host` nor `externalValkey.sentinel`, rather than leave OneUptime
 looking for a host named `redis`. Set `password` or `existingSecret`, not
-both, here and in `externalValkey.queue`; `existingSecret.passwordKey` is
-`password` when empty. For TLS, see
+both; `existingSecret.passwordKey` is `password` when empty. For TLS, see
 [TLS to a database of yours](#tls-to-a-database-of-yours).
 
 
-### A separate queue Valkey
+### What a restart of Valkey loses
 
-The queues (BullMQ) and the payloads queued jobs read - telemetry batches
-already acknowledged to their sender, session replay chunks, incoming requests
-waiting to be evaluated - live in the cache Valkey by default. That Valkey
-holds caches, sessions and rate limits that can be rebuilt, and runs without
-persistence unless you turn it on, so a restart of it also drops every queued
-job. Give the queues a Valkey of their own:
-
-```yaml
-valkey:
-  queue:
-    enabled: true   # <release>-valkey-queue, on an 8Gi volume
-```
-
-It is rendered by the same templates as the cache Valkey, takes its settings
-(image, probes, security contexts, resources) unless `valkey.queue` sets them,
-writes an append-only file (`appendfsync everysec`, at most a second of writes
-lost), never evicts, and caps its memory at 60% of its limit to leave room for
-the fork that rewrites the file. Its password is kept in the Secret
-`<release>-valkey-queue`. To use a Valkey or Redis of your own instead, with
-persistence and `maxmemory-policy noeviction`, set `externalValkey.queue`
-(`host`, `port`, `password` or `existingSecret`, `database`, or `sentinel`).
-
-Turning either on for a running install is safe: the worker pods move the jobs
-still waiting in the cache Valkey, and their payloads, over to the queue
-Valkey, and keep doing so until every pod runs with the new settings. Turning
-it off again strands what is queued in it, so let the queues drain first
-(Admin Dashboard > Health > Queues).
+No job and no telemetry: the jobs waiting to run are in PostgreSQL, and telemetry
+waits on the disk of the pod that took it. What else must not be lost is in
+PostgreSQL too, such as the pages under way, the workflow approvals nobody has
+answered yet and the webhooks that AI agents registered. Valkey holds caches,
+locks, live updates and counters, such as those of the rate limits, which
+OneUptime makes again as it goes: a restart starts them anew. `valkey.queue` and
+`externalValkey.queue`, which gave the queues a Valkey of their own up to 18.7.0,
+do nothing now.
 
 ---
 
@@ -640,8 +623,8 @@ rather than leave OneUptime looking for a host named `clickhouse`. Set
 With `externalPostgres.ssl.enabled`, `externalClickhouse.tls.enabled` or
 `externalValkey.tls.enabled` set to `true`, OneUptime connects to that
 database over TLS, and never in plaintext. Given a CA (`ca`), it checks the
-server's certificate against it; given none, against the public CAs Node.js
-trusts, which sign the certificates of many managed databases. TLS to
+server's certificate against it; given none, against the public CAs, which
+sign the certificates of many managed databases. TLS to
 ClickHouse is HTTPS, whatever `externalClickhouse.isHostHttps` says, so set
 `externalClickhouse.port` to its HTTPS port (8443 by default).
 
@@ -657,9 +640,16 @@ The CA each managed database needs:
 | Google Memorystore for Redis, with in-transit encryption | Valkey | The instance's server CA certificate (`serverCaCerts` in `gcloud redis instances describe`) |
 | ClickHouse Cloud | ClickHouse | None: a public CA signs its certificate (port 8443) |
 
+`ca` can also hold the server's own certificate, which is then trusted for
+itself: a self-signed one, or one whose CA you cannot name.
+
 OneUptime also checks that the certificate names the host it connects to
 (`host`): connect by a name the certificate holds, not by an address it does
-not.
+not. The certificate has to be for a server, neither it nor its CA may have
+expired, and the CA has to be marked as one (`CA:TRUE`). The migrate Job asks
+all three datastores before it migrates anything. When OneUptime refuses a
+certificate, the Job stops, its log says what is wrong with the certificate
+and which value to change, and the old pods serve.
 
 ClickHouse's and Valkey's certificates are always checked: no setting accepts
 one that does not pass. When one does not, give the CA that signed it, unless a
@@ -699,10 +689,10 @@ Health** say so until you set `verify: true`.
 `externalPostgres.ssl.rejectUnauthorized` is its other name, after
 `DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
 
-When the certificate does not pass, OneUptime does not connect, and the app,
-the workers and the migrate Job log `TLS verification of PostgreSQL's
-certificate failed`, with what Node.js found, such as `self-signed certificate
-in certificate chain` or `Hostname/IP does not match certificate's altnames`.
+When the certificate does not pass, OneUptime does not connect. The app and
+the workers log `TLS failed`, and the migrate Job `TLS verification of
+PostgreSQL's certificate failed`, each with what the check found and the value
+to change.
 
 ### The CA and client certificate from a Secret
 

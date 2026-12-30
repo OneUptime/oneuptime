@@ -16,7 +16,7 @@
 
 代理程式以系統服務的形式執行。它每 30 秒收集一份報告，以監測器的密鑰簽署後傳送到你的 OneUptime URL。OneUptime 會把這些數值存為監測器的指標，並用監測器的條件檢查報告。
 
-靜默會另外檢查。OneUptime 每分鐘會重新評估所有 3 分鐘以上沒有回報的 伺服器 / 虛擬機器 監測器的 **是否在線** 條件；靜默時間超過條件允許範圍（預設 3 分鐘）的伺服器會被視為離線。沒有 **是否在線** 條件的監測器，不會只因為代理程式靜默就被標記為離線。只有 OneUptime 正在接收資料的時間才會計入這段靜默：OneUptime 本身重新啟動、升級或追趕積壓的時間不會計入，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
+靜默會另外檢查。OneUptime 每分鐘會重新評估所有 3 分鐘以上沒有回報的 伺服器 / 虛擬機器 監測器的 **是否在線** 條件；靜默時間超過條件允許範圍（預設 3 分鐘）的伺服器會被視為離線。沒有 **是否在線** 條件的監測器，不會只因為代理程式靜默就被標記為離線。在此期間，其他條件開啟的內容保持開啟：關於磁碟已滿的事件由之後的回報解決，而不是由靜默解決。只有 OneUptime 正在接收資料的時間才會計入這段靜默：OneUptime 本身重新啟動、升級或追趕積壓的時間不會計入，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ```mermaid title="Server / VM 監測器如何取得資料"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - 專案中有一個 伺服器 / 虛擬機器 監測器。
 - 編輯監測器的權限。密鑰以及包含密鑰的設定指令，只會顯示給可以編輯監測器的人。
 - 伺服器上的 root 權限（Linux、macOS）或系統管理員權限（Windows）。代理程式會把自己安裝成系統服務。
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 伺服器能透過 HTTPS 對外連線到你的 OneUptime URL，可以直接連線，也可以透過 HTTP Proxy。
 
 ## 連接代理程式
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-啟動時，代理程式會向 OneUptime 驗證密鑰，並立即傳送第一份報告。無法連線到 OneUptime 時，它會持續重試：5 秒後再試，之後每次間隔加倍，最長每 5 分鐘一次。
+啟動時，代理程式會向 OneUptime 驗證密鑰，並立即傳送第一份報告。無法連線到 OneUptime 時，它會持續重試：5 秒後再試，之後每次間隔加倍，最長約每分鐘一次。
 
 ### 確認它有在回報
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 代理程式參考
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### 指令
 
@@ -209,6 +216,8 @@ oneuptime-infrastructure-agent start
 
 作業系統不提供的值會被省略，針對報告中沒有的值的條件不會成立：缺少的值不等於 0。監測器的 **指標** 分頁會繪製可用性、CPU、記憶體、磁碟使用量和磁碟 I/O、平均負載、置換空間、網路流量和錯誤、連線、運行時間以及處理程序數的圖表。
 
+在 macOS 上，同一磁碟的各個磁碟區共用可用空間，因此每個磁碟區（例如 `/`）的使用量就是整個磁碟的使用量。那裡的 `df` 只把該磁碟區自己的檔案算作已使用。
+
 ## 監控條件
 
 條件決定監測器何時上線、降級或離線，以及何時建立警示或事件。條件中的每個篩選器都有 **篩選器類型**、**篩選條件**，大多數類型還有一個值。
@@ -264,7 +273,7 @@ oneuptime-infrastructure-agent start
 
 :::details 代理程式沒有回報
 - 檢查服務是否正在執行：`sudo oneuptime-infrastructure-agent status`。
-- 查看它的日誌：`sudo oneuptime-infrastructure-agent logs -n 50`。出現 `Metrics successfully pushed to OneUptime server` 這一行，只表示 OneUptime 收到了報告，不表示它接受了報告：OneUptime 會在檢查密鑰之前就回應。監測器的 **指標** 分頁開始繪製伺服器的圖表，才表示報告已被接受。
+- 查看它的日誌：`sudo oneuptime-infrastructure-agent logs -n 50`。出現 `Metrics successfully pushed to OneUptime server` 這一行，表示 OneUptime 已檢查密鑰並接受了報告。OneUptime 處理完該報告後，監測器的 **指標** 分頁就會繪製伺服器的圖表。
 - 代理程式在啟動時會驗證密鑰，如果 OneUptime 拒絕，就會記錄 `Secret key is invalid` 並結束。請把密鑰與監測器 **設定** 頁面中 **重設伺服器監測器密鑰** 下的密鑰比對。無法連線到 OneUptime 時，代理程式會記錄 `The secret key could not be verified with OneUptime yet` 並重試。
 - 確認伺服器能透過 HTTPS 連到你的 OneUptime URL，而且沒有防火牆阻擋對外連線。
 :::

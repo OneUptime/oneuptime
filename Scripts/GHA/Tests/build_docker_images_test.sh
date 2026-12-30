@@ -5,7 +5,7 @@
 # pushes anything.
 #
 # The script decides how the community and enterprise images of every release
-# differ. For the App (packages/App/Dockerfile.tpl has an `AS enterprise`
+# differ. For the App (rust/Dockerfile.app has an `AS enterprise`
 # stage) they are two build targets: the enterprise image is the community build
 # plus ee/. For every other image the two passes differ only in the
 # IS_ENTERPRISE_EDITION build arg. Both halves are pinned below, against the
@@ -164,6 +164,42 @@ assert_eq 1 "$(flag_values 1 --build-context | wc -l | tr -d ' ')" "ecr substitu
 # The enterprise pass needs it just as much as the community one.
 assert_eq 1 "$(has_arg 2 "public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim")" "ecr substitution: applies to the enterprise pass too"
 
+# --- Global ARG defaults referenced in FROM (e.g. rust/Dockerfile.runner). ---
+ARG_ECR_DOCKERFILE="${WORK_DIR}/Dockerfile.arg-ecr"
+cat > "$ARG_ECR_DOCKERFILE" <<'EOF'
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:26-bookworm-slim
+ARG ALPINE_TAG="26-alpine3.24"
+ARG BARE_REF=public.ecr.aws/docker/library/busybox:1.38.0-uclibc
+ARG UNSET_IMG
+FROM ${NODE_IMAGE} AS runtime
+ARG STAGE_ONLY=public.ecr.aws/docker/library/node:18-alpine
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/node:${ALPINE_TAG} AS assets
+FROM $BARE_REF AS tiny
+FROM ${UNSET_IMG:-public.ecr.aws/docker/library/debian:bookworm-slim} AS fallback
+FROM ${STAGE_ONLY} AS ignored
+EOF
+
+reset_state
+status=0
+output="$(run_build --image runner --version 19.0.0 --dockerfile "$ARG_ECR_DOCKERFILE" --git-sha 0123456789abcdef)" || status=$?
+assert_eq 0 "$status" "arg-referenced ecr substitution: succeeds"
+assert_eq "$(sorted_lines \
+	"public.ecr.aws/docker/library/busybox:1.38.0-uclibc=docker-image://docker.io/library/busybox:1.38.0-uclibc" \
+	"public.ecr.aws/docker/library/debian:bookworm-slim=docker-image://docker.io/library/debian:bookworm-slim" \
+	"public.ecr.aws/docker/library/node:26-alpine3.24=docker-image://docker.io/library/node:26-alpine3.24" \
+	"public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim")" \
+	"$(flag_values 1 --build-context | sort)" \
+	"arg-referenced ecr substitution: expands braced, bare, quoted, partial, and default-value global ARGs, and ignores stage-scoped ARGs"
+assert_eq 1 "$(has_arg 2 "public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim")" "arg-referenced ecr substitution: applies to the enterprise pass too"
+
+# Pin the real rust/Dockerfile.runner so its ARG NODE_IMAGE never silently falls back to ECR.
+reset_state
+status=0
+run_build --image runner --version 19.0.0 --dockerfile "${REPO_ROOT}/rust/Dockerfile.runner" --git-sha 0123456789abcdef > /dev/null || status=$?
+assert_eq 0 "$status" "real rust/Dockerfile.runner: succeeds"
+assert_eq "public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim" "$(flag_values 1 --build-context)" "real rust/Dockerfile.runner: substitutes ARG NODE_IMAGE with Docker Hub on community pass"
+assert_eq "public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim" "$(flag_values 2 --build-context)" "real rust/Dockerfile.runner: substitutes ARG NODE_IMAGE with Docker Hub on enterprise pass"
+
 # --- Images from elsewhere are left alone. ---
 reset_state
 status=0
@@ -232,28 +268,19 @@ assert_eq "$(sorted_lines oneuptime/probe:13.1.0 ghcr.io/oneuptime/probe:13.1.0)
 assert_eq "$(sorted_lines oneuptime/probe:enterprise-13.1.0 ghcr.io/oneuptime/probe:enterprise-13.1.0)" "$(flag_values 2 --tag | sort)" "build-arg mode: enterprise tags unchanged"
 assert_eq "com.oneuptime.edition=enterprise" "$(flag_values 2 --label)" "build-arg mode: enterprise image is labelled enterprise too"
 
-# --- The real templates: the App uses targets, the other images do not. ---
+# --- The real Dockerfiles: the App uses targets, the other images do not. ---
 reset_state
-RENDERED_APP="${WORK_DIR}/Dockerfile.app"
-if render_production "${REPO_ROOT}/packages/App/Dockerfile.tpl" "$RENDERED_APP"; then
-	pass "renders the App's production Dockerfile"
-else
-	fail "renders the App's production Dockerfile"
-fi
 status=0
-run_build --image app --version 13.1.0 --dockerfile "$RENDERED_APP" --git-sha abc > /dev/null || status=$?
+run_build --image app --version 13.1.0 --dockerfile "${REPO_ROOT}/rust/Dockerfile.app" --git-sha abc > /dev/null || status=$?
 assert_eq 0 "$status" "real App Dockerfile: succeeds"
 assert_eq "community" "$(flag_values 1 --target)" "real App Dockerfile: builds --target community first"
 assert_eq "enterprise" "$(flag_values 2 --target)" "real App Dockerfile: builds --target enterprise second"
 
-# Every other image template, as-is: the detection only reads FROM lines, and
-# the templates' own gomplate markers never produce one. Some of them use
-# gomplate functions (file.Exists) that the sed rendering above cannot handle,
-# so they are not rendered.
+# Every other image template and Rust Dockerfile, as-is: the detection only
+# reads FROM lines, and the templates' own gomplate markers never produce one.
 OTHER_TEMPLATES=()
-for template in "${REPO_ROOT}"/packages/*/Dockerfile.tpl "${REPO_ROOT}"/agents/*/Dockerfile.tpl "${REPO_ROOT}"/Tests/Dockerfile.tpl; do
+for template in "${REPO_ROOT}"/packages/*/Dockerfile.tpl "${REPO_ROOT}"/agents/*/Dockerfile.tpl "${REPO_ROOT}"/Tests/Dockerfile.tpl "${REPO_ROOT}"/rust/Dockerfile.probe "${REPO_ROOT}"/rust/Dockerfile.runner "${REPO_ROOT}"/rust/Dockerfile.oneuptime-agent "${REPO_ROOT}"/rust/Dockerfile.resource-ai-agent; do
 	[[ -f "$template" ]] || continue
-	[[ "$template" == "${REPO_ROOT}/packages/App/Dockerfile.tpl" ]] && continue
 	OTHER_TEMPLATES+=("$template")
 done
 if (( ${#OTHER_TEMPLATES[@]} >= 5 )); then

@@ -29,7 +29,7 @@ Klicken Sie auf **Runbook erstellen**, geben Sie einen **Name** und optional ein
 
 ### Schritte hinzufügen
 
-Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts; unter dem letzten Schritt bietet **Weiteren Schritt hinzufügen** dieselben sieben Typen an. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt. Sobald das Runbook einen Schritt hat, fügt **Schritt hinzufügen** oben auf der Karte einen Manual-Schritt hinzu.
+Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts. Sobald das Runbook einen Schritt hat, öffnet **Schritt hinzufügen** unter dem letzten Schritt dieselben sieben Typen, jeden mit dem, was er tut: Wählen Sie einen, um ihn am Ende hinzuzufügen. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt.
 
 ### Die Schritte ordnen
 
@@ -74,7 +74,7 @@ Nutzen Sie ihn für das, was nur ein Mensch prüfen oder tun kann: „Bestätige
 
 ### JavaScript
 
-Ein JavaScript-Snippet, das in einer `isolated-vm`-Sandbox auf einem [Runbook-Agent](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
+Ein JavaScript-Snippet, das in der JavaScript-Sandbox auf einem [Runbook-Agent](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
 
 | Feld | Was es tut | Standard |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runbook-Agent](/d
 | **Ausführungs-Timeout** | Wie lange der Runner das Skript laufen lässt, bevor er es mit `SIGKILL` beendet. Erhöhen Sie ihn für Schritte, die zu Recht Minuten dauern. | 30 Sekunden |
 | **Übernahme-Timeout** | Wie lange der Worker darauf wartet, dass der Runner den Job übernimmt. | 2 Minuten |
 
-Das Skript läuft im Container des Runners, mit den Werkzeugen, die sein Image mitbringt, etwa `curl`, `wget` und dem `ssh`-Client, und mit dem Netzzugang des Hosts, auf dem es läuft. Zum Beispiel, um einen Dienst zu prüfen, den nur Ihr Netz erreicht:
+Das Skript läuft im Container des Runners, mit dem Netzzugang des Hosts, auf dem es läuft. Zum Beispiel, um einen Dienst zu prüfen, den nur Ihr Netz erreicht:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Ein Schritt läuft als Benutzer `node` (UID 1000) des Images, dessen Home-Verzeichnis `/home/node` ist: Binden Sie die Schlüssel und die Kubeconfig, die Ihre Schritte verwenden, unter `/home/node/.ssh` und `/home/node/.kube` ein, für diesen Benutzer lesbar. Das Image hat die grundlegenden Befehle von Debian sowie `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` und `xz`.
 
 Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runbook-Agents** einen Agenten hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
 

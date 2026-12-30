@@ -205,12 +205,14 @@ export function makeStep(
       errorMessage: "",
     },
     text: data.text ?? "",
+    context: data.context,
     reasoning: data.reasoning ?? "",
     media: data.media ?? [],
     toolCallId: data.toolCallId ?? "",
     toolName: data.toolName ?? "",
     toolArguments: data.toolArguments ?? "",
     fromHistory: data.fromHistory ?? false,
+    cutOff: data.cutOff ?? false,
   };
 }
 

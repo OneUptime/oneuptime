@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   DEFAULT_VMWARE_INSTALL_METHOD,
   VMWARE_AGENT_COLLECTOR_CONFIG,
@@ -510,7 +510,7 @@ describe.each(METHOD_KEYS)("the %s guide", (method: VMwareInstallMethod) => {
       "docker compose pull",
       "docker compose down",
       "max_query_metrics",
-      "send_batch_size",
+      "min_size",
     ]) {
       expect(steps).not.toContain(advanced);
     }
@@ -1735,10 +1735,13 @@ describe("drift guards against agents/VMwareAgent", () => {
     const config: Record<string, any> = yaml.load(
       VMWARE_AGENT_COLLECTOR_CONFIG,
     ) as Record<string, any>;
-    expect(config["processors"]["batch"]["send_batch_size"]).toBe(8192);
-    expect(
-      config["processors"]["batch"]["send_batch_max_size"],
-    ).toBeUndefined();
+    expect(config["processors"]["batch"]).toBeUndefined();
+    expect(config["exporters"]["otlphttp"]["sending_queue"]["batch"]).toEqual({
+      sizer: "items",
+      flush_timeout: "10s",
+      min_size: 8192,
+      max_size: 0,
+    });
     expect(config["receivers"]["vcenter"]["max_query_metrics"]).toBe(256);
     expect(config["processors"]["memory_limiter"]["limit_mib"]).toBe(512);
     expect(config["processors"]["resource"]["attributes"][0]).toEqual({

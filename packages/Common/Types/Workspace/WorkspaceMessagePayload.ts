@@ -338,4 +338,21 @@ export default interface WorkspaceMessagePayload {
    * written on them (WorkspaceBrokenState, #12939). Left out, no rule's.
    */
   notificationRules?: Array<WorkspacePayloadRule> | undefined;
+  /*
+   * Optional thread root message ID to post this message as a reply under
+   * (Slack thread_ts, Mattermost root_id, Microsoft Teams channel messageid,
+   * Matrix m.thread event_id). Left out, posts top-level.
+   */
+  replyToMessageId?: string | undefined;
+  /*
+   * Per-channel thread root message IDs keyed by resolved workspace channel
+   * ID. Used when a payload addresses channels by name and each channel has
+   * its own record announcement message ID.
+   */
+  replyToMessageIdByChannelId?: Record<string, string> | undefined;
+  /*
+   * Slack only: when posting a thread reply, also echo it to the channel
+   * feed (chat.postMessage reply_broadcast: true).
+   */
+  replyBroadcast?: boolean | undefined;
 }

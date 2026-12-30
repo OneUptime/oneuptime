@@ -451,7 +451,7 @@ As variáveis próprias dele, no mesmo `.env` (o arquivo compose as passa só pa
 | `ONEUPTIME_AI_DATABASE_USERNAME` | o login de monitoramento | Um login próprio do agente de IA, usado no lugar de `DATABASE_USERNAME` / `DATABASE_PASSWORD` quando uma dessas duas variáveis está definida. Escrito como é: ao contrário do login do coletor, os `$` dele não são duplicados |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | A senha desse login; coloque-a entre aspas simples |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: o banco de dados ao qual o agente se conecta. MongoDB: o banco de dados de autenticação do login |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Um pacote de CA em PEM, montado no contêiner (veja os `volumes` comentados de `oneuptime-database-ai-agent`), para verificar o certificado do servidor quando `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Um pacote de CA em PEM, montado no contêiner (veja os `volumes` comentados de `oneuptime-database-ai-agent`), para verificar o certificado do servidor quando `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | a identidade do coletor | Registra o agente de IA como um banco de dados diferente do do coletor: o id dele no OneUptime ou `<engine>\|<address>:<port>`. Deixe vazio |
 | `LOG_LEVEL` | `info` | O nível de log do agente de IA: `debug`, `info`, `warn` ou `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` permite que o agente leia os bancos de dados deste servidor para a Observabilidade de dados; qualquer outro valor deixa isso desativado |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Adicione-o ao pipeline `logs`, antes de `batch`.
+Adicione-o ao pipeline `logs`.
 
 ## Endpoints e a regra do proprietário único
 
@@ -651,7 +651,7 @@ A **Visão geral** de um banco de dados diz o mesmo: a integridade dele no cabe�
 
 ## Alertas sobre um banco de dados
 
-As guias **Alertas** e **Incidentes** de um banco de dados mostram o que os monitores que o nomeiam abriram. Enquanto o banco de dados está em uma janela de manutenção programada em andamento, esses monitores não abrem novos incidentes nem alertas, a menos que também nomeiem um recurso que está fora da janela. O status deles continua sendo atualizado, e o que abriram antes da janela continua sendo resolvido. Bancos de dados também podem ser ligados à mão a incidentes, alertas e manutenções programadas, como qualquer outro recurso: criar um a partir da própria guia **Incidentes**, **Alertas** ou **Manutenção programada** do banco de dados começa com o banco de dados já selecionado.
+As guias **Alertas** e **Incidentes** de um banco de dados mostram o que os monitores que o nomeiam abriram. Enquanto o banco de dados está em uma janela de manutenção programada em andamento, esses monitores não abrem novos incidentes nem alertas, a menos que também monitorem algo que está fora da janela. O status deles continua sendo atualizado, e o que abriram antes da janela continua sendo resolvido. Bancos de dados também podem ser ligados à mão a incidentes, alertas e manutenções programadas, como qualquer outro recurso: criar um a partir da própria guia **Incidentes**, **Alertas** ou **Manutenção programada** do banco de dados começa com o banco de dados já selecionado.
 
 ### Monitores recomendados
 
@@ -672,7 +672,7 @@ Agrupar por `server.address` não liga nada: agrupe por `oneuptime.database.serv
 
 ### Sobre o que alertar
 
-Gauges com limite (conexões em relação ao limite delas, memória, atraso de replicação, taxa de acertos do cache, sessões bloqueadas) ou uma razão entre dois gauges da mesma coleta. Um contador cumulativo (consultas lentas, deadlocks, conexões recusadas, remoções) só cresce e os monitores não têm função de taxa, então um limite sobre o valor bruto dele dispara uma vez e nunca se recupera; a guia **Métricas** ainda o mostra como taxa. Para alertar sobre um deles, transforme-o em deltas no coletor com um processador `cumulativetodelta`: cada ponto passa a ser o aumento desde o anterior, e uma soma na janela do monitor aplica o limite. No `otel-collector-config.yaml` do agente, adicione o processador e coloque-o no pipeline `metrics` antes de `batch`:
+Gauges com limite (conexões em relação ao limite delas, memória, atraso de replicação, taxa de acertos do cache, sessões bloqueadas) ou uma razão entre dois gauges da mesma coleta. Um contador cumulativo (consultas lentas, deadlocks, conexões recusadas, remoções) só cresce e os monitores não têm função de taxa, então um limite sobre o valor bruto dele dispara uma vez e nunca se recupera; a guia **Métricas** ainda o mostra como taxa. Para alertar sobre um deles, transforme-o em deltas no coletor com um processador `cumulativetodelta`: cada ponto passa a ser o aumento desde o anterior, e uma soma na janela do monitor aplica o limite. No `otel-collector-config.yaml` do agente, adicione o processador e coloque-o no pipeline `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Liste só os contadores sobre os quais você alerta: a partir daí, os gráficos do banco de dados mostram essas métricas por intervalo. Uma atualização substitui a configuração e mantém a sua cópia editada ao lado dela (veja [Atualizar e desinstalar](#atualizar-e-desinstalar)), então reaplique a edição depois.
@@ -711,7 +711,6 @@ Instalações auto-hospedadas podem ajustar a descoberta com estas variáveis de
 
 | Variável | Padrão | O que controla |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | As consultas de que um endpoint precisa dentro da janela de 15 minutos que cada execução de 10 minutos examina antes que os traces criem um banco de dados para ele (spans de conexão como `pg.connect` não contam) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Os bancos de dados descobertos ativos e não arquivados que um projeto pode ter antes que traces, Kubernetes, Docker, Podman e coletores parem de criar novos. Só os bancos de dados criados à mão ficam isentos; `0` desativa a criação automática |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dias sem ser visto antes que um banco de dados descoberto intacto seja arquivado (mínimo 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutos de silêncio do coletor antes que Engine metrics mostre Desconectado (mínimo 10): pelo menos esse tempo depois dos últimos dados, e até cerca de 12 minutos a mais (veja [Ciclo de vida](#ciclo-de-vida-arquivamento-e-retenção)) |

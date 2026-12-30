@@ -45,7 +45,7 @@ En malls länk är formulärets länk: den fungerar så länge formuläret står
 
 ### Stäng av ett formulär
 
-För att sluta ta emot inlämningar utan att ta bort formuläret stänger du av **Tar emot inlämningar**. Länken visar då "Det här formuläret är inte tillgängligt. Det kan ha stängts av, eller så kan länken vara inaktuell.", och kortet **Delningslänk** påminner dig om att formuläret är avstängt. Slå på det igen så fungerar samma länk igen. Formulärets anpassade domäner visar samma meddelande medan det är avstängt.
+För att sluta ta emot inlämningar utan att ta bort formuläret stänger du av **Tar emot inlämningar**. Länken visar då "Det här formuläret är inte tillgängligt. Det kan ha stängts av, eller så kan länken vara inaktuell.", och kortet **Delningslänk** påminner dig om att formuläret är avstängt. Slå på det igen så fungerar samma länk igen. Formulärets anpassade domäner visar samma meddelande medan det är avstängt. De förfrågningar det redan har tagit emot är fortsatt öppna för [dem som följer dem](/docs/forms/follow-ups).
 
 ### Tackmeddelandet
 
@@ -162,7 +162,7 @@ Varje rad är något av följande:
 | --- | --- | --- |
 | En IPv4-adress | `203.0.113.7` | |
 | En IPv6-adress | `2001:db8::7` | Matchar oavsett hur den skrivs, med versaler eller med nollorna utskrivna. |
-| Ett IPv4-intervall, i CIDR-notation | `10.0.0.0/8` | IPv6-intervall stöds inte — ange varje IPv6-adress på en egen rad. |
+| Ett IPv4- eller IPv6-intervall, i CIDR-notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-intervall nekas — lämna listan tom för att tillåta alla nätverk. |
 
 En IPv4-adress måste skrivas som en sådan: skriven på IPv6-sättet, som `::ffff:203.0.113.7`, avvisas den. Listan kontrolleras varje gång den sparas — från instrumentpanelen, API:et, Terraform eller ett arbetsflöde —, och en rad som aldrig kan matcha avvisas med ett meddelande som anger den. Lämna listan tom för att tillåta alla nätverk. Så snart den har en post avvisas en begäran vars adress inte kan fastställas.
 
@@ -210,7 +210,7 @@ När din OneUptime-instans har hCaptcha påslaget visar formuläret en captcha, 
 
 En egenhostad installation kan låta ClamAV skanna varje fil som skickas efter skadlig kod innan den sparas: ett formulärs filer, och filer som personer laddar upp inloggade eller med en API-nyckel. Ange en ClamAV-daemon i `CLAMAV_HOST` (och `CLAMAV_PORT`, `3310` som standard). Med Docker Compose startar `COMPOSE_PROFILES=clamav` och `CLAMAV_HOST=clamav` i `config.env` den ClamAV som följer med OneUptime; med Helm slår du på `clamav.enabled`. En fil som ClamAV flaggar avvisas med filens namn, och inget av inskicket sparas. Så länge ClamAV inte svarar avvisas varje fil med "Filer kan inte kontrolleras för virus just nu, så de togs inte emot. Försök igen om några minuter." (503), så att ingen fil sparas okontrollerad. Utan `CLAMAV_HOST` skannas inte filer, som tidigare.
 
-Den ClamAV som följer med OneUptime hämtar sina signaturer från `database.clamav.net` när den startar och håller dem uppdaterade: en anslutning ut ur ditt nätverk. På ett nätverk utan internetåtkomst anger du i `CLAMAV_HOST` (`clamav.host` i Helm-chartet) en egen ClamAV-daemon som du håller uppdaterad från en spegel inne i nätverket: se [Air-gapped installation](/docs/installation/air-gapped#vad-som-fortfarande-ansluter-utåt). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+Den ClamAV som följer med OneUptime hämtar sina signaturer från `database.clamav.net` när den startar och håller dem uppdaterade: en anslutning ut ur ditt nätverk. På ett nätverk utan internetåtkomst anger du `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` på Docker Compose) för att hämta dem från en intern CVD-spegel (med `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE` för HTTPS-speglar med en intern CA), anger `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) med förladdade signaturer i `clamav.existingSignaturesPvc`, eller anger i `CLAMAV_HOST` (`clamav.host` i Helm-chartet) en egen ClamAV-daemon: se [Air-gapped installation](/docs/installation/air-gapped#vad-som-fortfarande-ansluter-utåt).
 
 ## Felsökning
 
@@ -265,7 +265,7 @@ Det är avsiktligt: incidenter från ett formulär deklareras dolda, och underh�
 :::
 
 :::details Ingen larmades
-Ett formulärs incident kör de jourpolicyer som dess inställningar och dess mall anger, och det som dina jourregler lägger till, precis som vilken annan incident som helst; ett formulärs larm de policyer som dess inställningar anger och det som dina jourregler för larm lägger till. Utan någon av dem larmas ingen. Ett larm som börjar i ett senare tillstånd, som **Bekräftad**, larmar avsiktligt ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter eller larm — på en etikett som formuläret alltid lägger till, till exempel.
+Ett formulärs incident kör de jourpolicyer som dess inställningar anger, eller mallens när de inte anger några, och det som dina jourregler lägger till, precis som vilken annan incident som helst; ett formulärs larm de policyer som dess inställningar anger och det som dina jourregler för larm lägger till. Utan någon av dem larmas ingen. Ett larm som börjar i ett senare tillstånd, som **Bekräftad**, larmar avsiktligt ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter eller larm — på en etikett som formuläret alltid lägger till, till exempel.
 :::
 
 ## Nästa steg

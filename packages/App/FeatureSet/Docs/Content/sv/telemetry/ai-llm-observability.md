@@ -347,7 +347,7 @@ OneUptime läser OpenTelemetrys GenAI-konventioner och de stavningar som OpenLLM
 | Avslutningsorsak | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Fel | `error.type` |
 
-Ett span räknas som ett AI-anrop när det bär något av dessa värden, eller ett attribut som börjar med `gen_ai.`, `llm.` eller `traceloop.`. Totalt antal tokens är indata plus utdata när ingen total rapporteras. Nycklarna `gen_ai.usage.total_tokens` och `gen_ai.usage.cost` ingår inte i konventionerna, som inte definierar någon av dem; OneUptime läser dem eftersom vanliga instrumenteringar skickar dem.
+Ett span räknas som ett AI-anrop när det nämner en leverantör, en modell, en operation, en agent eller ett verktyg med en av dessa nycklar, eller bär ett attribut som börjar med `gen_ai.`, `llm.`, `openinference.` eller `traceloop.`. Enbart ett `session.id` eller en `error.type` räcker inte, för sådana har vanliga span också. Totalt antal tokens är indata plus utdata när ingen total rapporteras. Nycklarna `gen_ai.usage.total_tokens` och `gen_ai.usage.cost` ingår inte i konventionerna, som inte definierar någon av dem; OneUptime läser dem eftersom vanliga instrumenteringar skickar dem.
 
 Leverantören sparas under konventionernas namn, vilken stavning som än kommer: `az.ai.openai` och `azure_openai` som `azure.ai.openai`, `az.ai.inference` som `azure.ai.inference`, `OpenAI` som `openai`. Ett anrop som ett OpenAI-SDK kallar `openai` men skickar till en slutpunkt hos Azure OpenAI eller Microsoft Foundry, igenkänt på sin `server.address` eller OpenLLMetrys `gen_ai.openai.api_base`, sparas som `azure.ai.openai`. **Anrop** visar leverantören med namn, och ett anrop till en Azure-deployment visar den deployment det bad om, med modellen som betjänade det och prissätter det under.
 
@@ -366,6 +366,8 @@ Konversationsvyn läser ett anrops meddelanden från, i denna ordning:
 - meddelandearrayerna i `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` och `output.value`.
 
 När ett anrops span inte har någon prompt eller inget svar läses det från de loggposter som bär anropets trace- och span-id: samma händelser, skickade via loggsignalen, namngivna i postens attribut `event.name` eller i dess fält för händelsenamnet. En post med tracens id men utan span-id hör till tracens enda modellanrop, eller till anropet den skickades under, och lämnas utanför när det inte är ett anrop. Det spannet registrerar vinner, så ett anrop som registrerats på båda sätten visar varje meddelande en gång.
+
+Meddelanden från modellen i `gen_ai.output.messages` som inte säger varför de slutade är delar av ett och samma svar och visas som ett. När en klient har klippt av en prompt eller ett svar, som Gemini CLI gör efter 10 000 tecken, visar konversationen meddelandena före avklippningen och säger att resten saknas.
 
 ## Felsökning
 

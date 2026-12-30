@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 自行託管安裝使用自己的主機來代替 `oneuptime.com`。
 :::
 
-通知中的每個警示都會開啟自己的事件，數量最多為 **每個請求的最大事件數**（不修改則為 `100`），每個警示自己的 `status` 決定它的事件何時被解決。Grafana 的 `fingerprint` 透過標籤來識別警示，所以它正是用來分組的值。每項設定的作用請參閱 [接收其他系統的警示](/docs/monitor/incoming-request-monitor#接收其他系統的警示)。
+通知中的每個警示都會開啟自己的事件，每個警示自己的 `status` 決定它的事件何時被解決。一則通知最多讀取 **每個請求的最大事件數** 個警示（不修改則為 `100`）。當其中超過 50 個警示同時需要新事件時，前 50 個各自開啟自己的事件，其餘的共用另外開啟的一個事件：它的描述中列出這些警示，並在其中最後一個解決時一起解決。Grafana 的 `fingerprint` 透過標籤來識別警示，所以它正是用來分組的值。每項設定的作用請參閱 [接收其他系統的警示](/docs/monitor/incoming-request-monitor#接收其他系統的警示)。
 
 > [!WARNING]
 > 不要按通知中所有警示共有的標籤分組。Grafana 的預設通知策略按 `grafana_folder` 和 `alertname` 對警示分組，所以同一個通知中的每個警示都有相同的 `alertname`：按 `requestBody.alerts[*].labels.alertname` 分組會把整個通知合併成一個事件。

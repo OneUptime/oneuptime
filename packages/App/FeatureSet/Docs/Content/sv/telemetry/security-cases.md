@@ -56,6 +56,8 @@ Var och en av dessa behörigheter kan också ges för sig, från att skapa ett �
 
 Alla källor öppnar ärenden som standard, utom entitetsrisk i projekt som skapades innan den fanns: slå först på **Riskärenden** där ([Entitetsrisk](/docs/telemetry/security-entity-risk)). En anslutning öppnar ärenden för **Hög och högre** om du inte väljer en annan nivå; larmen under den nivån importeras ändå som händelser. **Dina loggar** gör detsamma för hoten i dina loggar.
 
+När fler hot kommer på en gång än som kan öppna ärenden direkt öppnar de allvarligaste sina först, och de andra väntar. OneUptime går igenom dem minut för minut, och **Anslutningar** visar hur många som fortfarande väntar och sedan när, under en produkts **Hälsa** eller på **Dina loggar**. Högst 10 000 väntar för en anslutning eller för **Dina loggar**: de minst allvarliga därutöver öppnar inget ärende och sparas bara som händelser. Av de larm som en produkt redan hade när du anslöt den öppnar bara de 200 allvarligaste ärenden. För en aktiverad anslutning öppnar **Importera det här tidsintervallet** ärenden för de larm som ingen avsökning har läst ännu; äldre sparas bara som händelser.
+
 ### Så grupperas detektioner
 
 En detektion handlar om en entitet: värdet som dess regel grupperar efter, till exempel IP-adressen för en brute force-regel, eller indikatorn som en träff i hotunderrättelserna nämner. En detektion utan entitet står för sig själv.
@@ -287,10 +289,10 @@ OneUptime berättar för personer om sju saker som händer i ett ärende. Ingen 
 | Nytt säkerhetsärende | Alla som kan se projektets ärenden, när ett ärende öppnas med, eller stiger till, den prioritet de har valt eller högre | E-post och push, för ärenden med High och Critical |
 | Säkerhetsärende tilldelat mig | Personen som ärendet är tilldelat, och medlemmarna i teamet som det är tilldelat | E-post och push |
 | Playbook-steg väntar på mitt godkännande | De personer i ärendet som kan godkänna steget: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen av dem kan godkänna, alla i projektet som kan | E-post och push |
-| Svarsmål för säkerhetsärende | De som är på ärendet: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, de som får veta om nya ärenden med dess prioritet | E-post och push |
+| Svarsmål för säkerhetsärende | De som är på ärendet: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, eller ingen på det kan se det, de som får veta om nya ärenden med dess prioritet | E-post och push |
 | Uppgift i säkerhetsärende tilldelad mig | Personen som får en uppgift i ärendet, om inte personen tog den själv | E-post och push |
-| Steg i säkerhetsärende håller inte längre | De som är på ärendet, när ett steg som OneUptime såg utfört inte längre håller: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, de som får veta om nya ärenden med dess prioritet | E-post och push |
-| OneUptime AI lämnade över ett säkerhetsärende till personer | De som är på ärendet, när OneUptime AI slutar arbeta med det och säger varför: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, de som får veta om nya ärenden med dess prioritet | E-post och push |
+| Steg i säkerhetsärende håller inte längre | De som är på ärendet, när ett steg som OneUptime såg utfört inte längre håller: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, eller ingen på det kan se det, de som får veta om nya ärenden med dess prioritet | E-post och push |
+| OneUptime AI lämnade över ett säkerhetsärende till personer | De som är på ärendet, när OneUptime AI slutar arbeta med det och säger varför: personen som ärendet är tilldelat och medlemmarna i dess team. När ingen är på det, eller ingen på det kan se det, de som får veta om nya ärenden med dess prioritet | E-post och push |
 
 - Bara personer som kan se ärendet får veta om det: Projektägare, Projektadministratör och rollerna Säkerhetsadministratör, Säkerhetsmedlem och Säkerhetstittare. Den som har en roll som är begränsad till vissa etiketter får bara veta om ärenden med de etiketterna.
 - Ingen får veta om det den själv har gjort: den som öppnar ett ärende manuellt, tilldelar det eller startar en körning aviseras inte om det.
@@ -355,6 +357,8 @@ Alla aktiverade playbooks kan också köras manuellt, med **Kör playbook** på 
 - **Bara för de här detektionsreglerna**: bara när den kom från någon av de här reglerna.
 
 En inaktiverad playbook körs varken av sig själv eller manuellt.
+
+OneUptime sparar det som ett ärende ska starta tillsammans med ärendet. Om databasen inte svarar eller servern startar om just då försöker den igen i omkring 40 minuter, och varje playbook startar ändå bara en gång. En playbook som inte kunde startas står på ärendets **Tidslinje**: starta den med **Kör playbook**.
 
 ### Steg
 
@@ -428,6 +432,8 @@ Ett steg kan vänta på upp till fem resultat: välj vart och ett i **Kör det h
 ### Skicka en webhook
 
 **Skicka en webhook** skickar ärendet som JSON till stegets **Webhook-URL**, signerat så att mottagaren kan kontrollera att den kom från OneUptime. En mottagare vars certifikat den själv har signerat, eller som din egen CA har signerat, avvisas tills steget litar på den: inget skickas, och steget misslyckas och säger vad du ska ändra. Under **Fler fält** klistrar du in certifikatet som signerade det i **CA-certifikat**: CA:ns, eller mottagarens eget när det är självsignerat. Steget kontrollerar då mottagarens certifikat mot det, värdnamn och giltighetsdatum inräknade, så en server som bara utger sig för att vara mottagaren avvisas fortfarande. Slå på **Tillåt självsignerade certifikat** bara när du inte kan klistra in ett: steget kontrollerar då inget certifikat alls, så vem som helst på nätverksvägen kan läsa ärendet och ändra svaret. Båda är av som standard, och båda gäller bara det här stegets begäran, aldrig ett annat steg, en annan begäran från OneUptime eller anslutningen till en utgående proxy. En mottagare med ett sådant certifikat finns oftast i ditt eget nätverk, som en playbook bara når om en administratör för en självhostad installation tillåter privata nätverksadresser för webhooks: se [Webhooks och arbetsflöden](/docs/self-hosted/private-network-access#webhooks-och-arbetsflöden).
+
+Varje begäran innehåller `X-OneUptime-Signature`: `sha256=` följt av HMAC-SHA256 för den råa bodyn, i hex, beräknad med stegets egen hemlighet. Du ser hemligheten en gång: när du sparar ett nytt steg, eller första gången du öppnar **Signeringshemlighet** i stegets meny. Ge den till mottagaren och låt mottagaren kontrollera huvudet innan den litar på en begäran: [Webhooks](/docs/notifications/notification-methods#webhooks) visar kontrollen i kod. Därefter säger **Signeringshemlighet** vad hemligheten slutar på, och **Rotera hemlighet** skapar en ny, som signerar varje begäran från och med då. Bara de som kan redigera playbooken kan öppna eller rotera den.
 
 ### Agera genom OneUptime
 
@@ -574,7 +580,7 @@ Steget säger varför, alldeles intill. Oftast skickar din app inga spår eller 
 :::
 
 :::details En playbook kördes inte
-Kontrollera att den är aktiverad, att dess inställning **Utlösare** passar (Case Opened körs en gång, när ett ärende öppnas), och att ärendet uppfyller dess inställningar **För ärenden med minst**, **Bara för detektioner från** och **Bara för de här detektionsreglerna**. Ett ärende som öppnats manuellt har ingen detektion, så en playbook som är begränsad till en källa eller till regler körs inte på det.
+Titta först på ärendets **Tidslinje**: en playbook som OneUptime inte kunde starta står där, och du startar den med **Kör playbook**. Kontrollera att den är aktiverad, att dess inställning **Utlösare** passar (Case Opened körs en gång, när ett ärende öppnas), och att ärendet uppfyller dess inställningar **För ärenden med minst**, **Bara för detektioner från** och **Bara för de här detektionsreglerna**. Ett ärende som öppnats manuellt har ingen detektion, så en playbook som är begränsad till en källa eller till regler körs inte på det.
 :::
 
 :::details Ett begränsningssteg misslyckades

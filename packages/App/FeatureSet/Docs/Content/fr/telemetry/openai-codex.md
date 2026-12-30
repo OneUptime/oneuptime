@@ -139,7 +139,7 @@ Le coût le plus précis par tour, avec la personne, se trouve dans l'enregistre
 
 `log_user_prompt` et `log_agent_responses` valent `false` par défaut : laissez-les désactivés. L'événement `codex.user_prompt` arrive quand même, avec le prompt remplacé par `[REDACTED]`, si bien que vous gardez le tour, ses jetons et son coût sans le texte du prompt. La personne (`user.email`, `user.account_id`) figure sur les enregistrements de log quoi que disent ces interrupteurs.
 
-Si vous activez le contenu pour une investigation, les **Règles de masquage** et les **Filtres de suppression** des traces, sous **Traces → Paramètres**, le masquent ou l'écartent avant son stockage.
+Si vous activez le contenu pour une investigation, Codex l'envoie dans des entrées de journal, donc ce sont les **Règles de masquage** et les **Filtres de suppression** des journaux, sous **Journaux → Paramètres**, qui le masquent ou l'écartent avant son stockage. Les règles des traces ne touchent pas les journaux : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles).
 
 ## Utiliser l'API OpenAI plutôt que Codex
 

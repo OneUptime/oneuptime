@@ -608,6 +608,7 @@
     "filterClosed": "Lukkede ({{count}})",
     "noRequests": "Ingen anmodninger endnu.",
     "noMatchingRequests": "Ingen anmodninger matcher dette filter.",
+    "onlyNewest": "Kun de nyeste anmodninger vises og tælles her. En ældre åbnes med linket i dens e-mails.",
     "noFormsTitle": "Ingen tilgængelige formularer",
     "noFormsDescription": "Denne statusside har ingen aktive formularer tilknyttet lige nu.",
     "lastActivity": "Seneste aktivitet: {{when}}",

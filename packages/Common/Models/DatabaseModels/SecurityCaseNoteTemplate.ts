@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -7,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * READY-MADE TEXT FOR A SECURITY CASE'S NOTES.
@@ -88,14 +84,6 @@ const deletePermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYCASENOTETEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityCaseNoteTemplate",
-})
 @TableMetadata({
   tableName: "SecurityCaseNoteTemplate",
   singularName: "Security Case Note Template",
@@ -117,18 +105,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     title: "Project",
     description: "Relation to the project this note template belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,7 +112,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -144,11 +119,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     title: "Project ID",
     description: "ID of the project this note template belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -166,11 +136,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     description: "What people pick the template by in a case's note composer.",
     example: "Containment checklist",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -185,11 +150,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     title: "Description",
     description: "What the template is for, and when to use it.",
     example: "What was contained, how, and what is still open.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public templateDescription?: string = undefined;
 
@@ -207,11 +167,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     example:
       "## Containment\n\n- [ ] Host isolated\n- [ ] Credentials reset\n- [ ] Indicators blocked\n\n**Still open**: ",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -226,17 +181,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     title: "Created By User",
     description: "The person who added the template.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -248,11 +192,6 @@ export default class SecurityCaseNoteTemplate extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the template.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

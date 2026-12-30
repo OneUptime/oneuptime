@@ -28,6 +28,9 @@ import DeviceProbeSnmpEngineId from "../../../../App/FeatureSet/Dashboard/src/Co
 import DeviceSnmpTrapRefusals from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceSnmpTrapRefusals";
 import ProbeSnmpTraps from "../../../../App/FeatureSet/Dashboard/src/Components/Probe/ProbeSnmpTraps";
 import {
+  CLOSED_PORT_REASON_OTHER,
+  CLOSED_PORT_REASONS,
+  CLOSED_PORTS_CARD_TITLE,
   DEVICE_PROBE_ENGINE_ID_LABEL,
   DEVICE_PROBE_ENGINE_ID_NOT_REPORTED,
   DEVICE_SNMP_TRAP_REFUSALS_DESCRIPTION,
@@ -65,9 +68,6 @@ import {
   SnmpTrapRefusal,
   SnmpTrapRefusalReason,
 } from "../../../Types/Probe/SnmpTrapReceiver";
-import SnmpTrapRefusalShares, {
-  SnmpTrapRefusalShareDevice,
-} from "../../../Types/Probe/SnmpTrapRefusalShares";
 import type { Mock } from "jest-mock";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -522,6 +522,62 @@ describe("a probe's SNMP Traps card", () => {
     expect(
       screen.queryByTestId("probe-snmp-traps-listen-error"),
     ).not.toBeInTheDocument();
+  });
+
+  test.each([true, false])(
+    "the closed ports of the other receivers are named with their reasons, the trap receiver on: %s",
+    async (isEnabled: boolean) => {
+      report = {
+        ...listening(),
+        isEnabled,
+        closedPorts: [
+          {
+            receiver: "syslog",
+            protocol: "udp",
+            port: 514,
+            listenError: "EACCES",
+          },
+          {
+            receiver: "syslog",
+            protocol: "tcp",
+            port: 514,
+            listenError: "EADDRINUSE",
+          },
+          {
+            receiver: "flows",
+            protocol: "udp",
+            port: 2055,
+            listenError: "ENODEV",
+          },
+        ],
+      };
+      await renderProbeCard();
+
+      const ports: HTMLElement = await findCardBody("probe-closed-ports");
+      const said: Array<string | null> = within(ports)
+        .getAllByRole("alert")
+        .map((alert: HTMLElement) => {
+          return alert.textContent;
+        });
+      expect(said).toEqual([
+        expect.stringMatching(/^Syslog, UDP port 514/),
+        expect.stringMatching(/^Syslog, TCP port 514/),
+        expect.stringMatching(/^Network flows, UDP port 2055/),
+      ]);
+      expect(said[0]).toContain(CLOSED_PORT_REASONS["EACCES"]);
+      expect(said[1]).toContain(CLOSED_PORT_REASONS["EADDRINUSE"]);
+      expect(said[2]).toContain(
+        fill(CLOSED_PORT_REASON_OTHER, { code: "ENODEV" }),
+      );
+      expect(screen.getByText(SNMP_TRAPS_CARD_TITLE)).toBeInTheDocument();
+    },
+  );
+
+  test("a probe whose ports are all open shows no card for them", async () => {
+    await renderProbeCard();
+    await findCardBody("probe-snmp-traps");
+
+    expect(screen.queryByText(CLOSED_PORTS_CARD_TITLE)).not.toBeInTheDocument();
   });
 
   test("a report that cannot be read says why, in the card", async () => {
@@ -1292,25 +1348,44 @@ describe("a probe's SNMP Traps card names the devices each refusal came from", (
 
   // What the server kept: the probe's refusals, named by Acme's devices.
   function keptReport(): SnmpTrapReceiverReport {
+    const devicesByAddress: Map<string, Array<DnsNamedDevice>> = new Map();
+
+    for (const key of ACME_DEVICE_KEYS) {
+      const known: DnsNamedDevice = DNS_NAMED_DEVICES[key];
+      const addresses: Array<string> =
+        known.resolvesTo.length > 0 ? known.resolvesTo : [known.hostname];
+
+      for (const address of addresses) {
+        const list: Array<DnsNamedDevice> = devicesByAddress.get(address) || [];
+        list.push(known);
+        devicesByAddress.set(address, list);
+      }
+    }
+
     return {
       ...dnsNamedProbeReport(),
-      refusals: SnmpTrapRefusalShares.attributeToDevices({
-        refusals: refusedDnsNamedTraps(),
-        devices: ACME_DEVICE_KEYS.map(
-          (key: DnsNamedDeviceKey): SnmpTrapRefusalShareDevice => {
-            const known: DnsNamedDevice = DNS_NAMED_DEVICES[key];
+      refusals: refusedDnsNamedTraps().map(
+        (refusal: SnmpTrapRefusal): SnmpTrapRefusal => {
+          const matches: Array<DnsNamedDevice> =
+            devicesByAddress.get(refusal.sourceAddress) || [];
+          const projectIds: Set<string> = new Set(
+            matches.map((device: DnsNamedDevice): string => {
+              return device.projectId;
+            }),
+          );
 
-            return {
-              id: known.id,
-              projectId: known.projectId,
-              addresses:
-                known.resolvesTo.length > 0
-                  ? known.resolvesTo
-                  : [known.hostname],
-            };
-          },
-        ),
-      }),
+          if (matches.length === 0 || projectIds.size !== 1) {
+            return refusal;
+          }
+
+          return {
+            ...refusal,
+            deviceIds: matches.map((device: DnsNamedDevice): string => {
+              return device.id;
+            }),
+          };
+        },
+      ),
     };
   }
 

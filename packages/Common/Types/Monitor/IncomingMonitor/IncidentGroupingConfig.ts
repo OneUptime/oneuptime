@@ -57,9 +57,10 @@ export default interface IncidentGroupingConfig {
   resolvedWhenValue?: string | undefined;
 
   /**
-   * Safety cap on the number of distinct keys processed from a single
-   * payload. Protects against a high-cardinality field (or a key that
-   * changes every fire) spawning unbounded incidents. Defaults to 100.
+   * Safety cap on the number of distinct keys of a single payload that
+   * open an incident. Protects against a high-cardinality field (or a key
+   * that changes every fire) spawning unbounded incidents. A key that has
+   * recovered does not count. Defaults to 100.
    */
   maxKeysPerPayload?: number | undefined;
 }

@@ -14,8 +14,6 @@ import AutoRemediationSuggestionType from "../../Types/AutoRemediation/AutoRemed
 import AutoRemediationVerificationStatus from "../../Types/AutoRemediation/AutoRemediationVerificationStatus";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -27,7 +25,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import AiResourceType from "../../Types/ResourceAiAgent/AiResourceType";
 import { JSONObject } from "../../Types/JSON";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * The approvable action object auto-remediation attaches to an incident or
@@ -48,9 +45,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/auto-remediation-suggestion"))
-@Entity({
-  name: "AutoRemediationSuggestion",
-})
 @TableMetadata({
   tableName: "AutoRemediationSuggestion",
   singularName: "Auto Remediation Suggestion",
@@ -76,18 +70,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -99,18 +81,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,18 +106,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "AI Rule",
     description: "The AI rule that produced this suggestion.",
   })
-  @ManyToOne(
-    () => {
-      return AutoRemediationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "autoRemediationRuleId" })
   public autoRemediationRule?: AutoRemediationRule = undefined;
 
   @ColumnAccessControl({
@@ -153,18 +117,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "AI Rule ID",
     description: "ID of the AI rule that produced this suggestion.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public autoRemediationRuleId?: ObjectID = undefined;
 
@@ -183,11 +141,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Rule Name Snapshot",
     description:
       "Name of the rule when this suggestion was created — survives rule deletion.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public ruleNameSnapshot?: string = undefined;
 
@@ -214,18 +167,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "The cluster whose AI remediation mode produced this suggestion (cluster-level remediation, no rule).",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -237,7 +178,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -245,11 +185,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Kubernetes Cluster ID",
     description:
       "ID of the cluster whose AI remediation mode produced this suggestion.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -271,7 +206,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(AiResourceType),
@@ -280,11 +214,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Resource Type",
     description:
       "The kind of resource whose AI remediation mode produced this suggestion (DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer or Host; resource-level remediation, no rule).",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public resourceType?: AiResourceType = undefined;
 
@@ -297,7 +226,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -305,11 +233,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Resource ID",
     description:
       "ID of the resource whose AI remediation mode produced this suggestion, in the table its resource type names.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resourceId?: ObjectID = undefined;
 
@@ -330,18 +253,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "The incident this suggestion remediates. Deleting the incident deletes the suggestion.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -353,18 +264,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of the incident this suggestion remediates.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -385,18 +290,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "The alert this suggestion remediates. Deleting the alert deletes the suggestion.",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -408,18 +301,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of the alert this suggestion remediates.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -439,18 +326,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Runbook",
     description: "The proposed runbook.",
   })
-  @ManyToOne(
-    () => {
-      return Runbook;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runbookId" })
   public runbook?: Runbook = undefined;
 
   @ColumnAccessControl({
@@ -462,18 +337,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Runbook ID",
     description: "ID of the proposed runbook.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runbookId?: ObjectID = undefined;
 
@@ -492,11 +361,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Runbook Name Snapshot",
     description:
       "Name of the proposed runbook when this suggestion was created — survives runbook deletion.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runbookNameSnapshot?: string = undefined;
 
@@ -524,18 +388,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "The runbook this fix was saved as once it was verified: written from the commands that ran, and off until someone reviews it.",
   })
-  @ManyToOne(
-    () => {
-      return Runbook;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "savedAsRunbookId" })
   public savedAsRunbook?: Runbook = undefined;
 
   @ColumnAccessControl({
@@ -547,7 +399,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -555,11 +406,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Saved As Runbook ID",
     description:
       "ID of the runbook this fix was saved as. Empty until someone saves the verified fix as a runbook.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public savedAsRunbookId?: ObjectID = undefined;
 
@@ -586,10 +432,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "How the proposed runbook went the last times OneUptime AI ran it for other incidents and alerts, when it was proposed.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public runbookTrackRecord?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -601,7 +443,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -609,11 +450,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Status",
     description:
       "Lifecycle status: Planning, Suggested, Approved, AutoExecuted, Dismissed or NoneApplicable.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: AutoRemediationSuggestionStatus = undefined;
 
@@ -633,11 +469,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Execution Mode",
     description:
       "The rule's execution mode when this suggestion was created (Suggest or FullAuto).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public executionMode?: AutoRemediationExecutionMode = undefined;
 
@@ -659,12 +490,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "Runbook suggestions propose starting a pre-authored runbook; CommandPlan suggestions carry an AI-composed command plan; McpToolCalls suggestions carry the tool calls OneUptime AI makes, or proposes, through the project's external MCP servers.",
     defaultValue: AutoRemediationSuggestionType.Runbook,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AutoRemediationSuggestionType.Runbook,
   })
   public suggestionType?: AutoRemediationSuggestionType = undefined;
 
@@ -689,10 +514,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Command Plan",
     description:
       "The AI-composed command plan for CommandPlan suggestions, including per-command execution results once run.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public commandPlan?: JSONObject = undefined;
 
@@ -719,10 +540,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "For McpToolCalls suggestions: the tool calls OneUptime AI made, or proposes, through the project's external MCP servers, with what each server answered once called.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public mcpToolCallPlan?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -741,10 +558,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "Why this runbook was proposed — the AI planning run's reasoning for AI rules, or a short note for deterministic rules.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public rationaleMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -756,18 +569,12 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "AI Run ID",
     description: "The AI planning run that picked the runbook (AI rules only).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -780,7 +587,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -788,11 +594,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Runbook Execution ID",
     description:
       "The runbook execution started when this suggestion was approved or auto-executed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runbookExecutionId?: ObjectID = undefined;
 
@@ -812,17 +613,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Approved by User",
     description: "The user who approved this suggestion.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "approvedByUserId" })
   public approvedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -840,11 +630,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Approved by User ID",
     description: "ID of the user who approved this suggestion.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public approvedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -861,10 +646,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     required: false,
     title: "Approved At",
     description: "When this suggestion was approved.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public approvedAt?: Date = undefined;
 
@@ -889,11 +670,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Approved From",
     description:
       "Where this suggestion was approved: Dashboard (the AI card), Slack or MicrosoftTeams. Empty until approved.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public approvedFrom?: AutoRemediationApprovalSource = undefined;
 
@@ -922,17 +698,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "Who gave the first of the two approvals a riskier fix needs, where the project asks two people to approve one.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "firstApprovedByUserId" })
   public firstApprovedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -950,11 +715,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "First Approved by User ID",
     description:
       "ID of the user who gave the first of the two approvals a riskier fix needs.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public firstApprovedByUserId?: ObjectID = undefined;
 
@@ -974,10 +734,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "When the first of the two approvals a riskier fix needs was given.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstApprovedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -996,11 +752,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "First Approved From",
     description:
       "Where the first of two approvals was given: Dashboard (the AI card), Slack or MicrosoftTeams.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public firstApprovedFrom?: AutoRemediationApprovalSource = undefined;
 
@@ -1029,11 +780,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "The fingerprint of what the first of two approvals approved: a second approval runs the fix only while it still runs exactly that.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public firstApprovedPlanFingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -1052,17 +798,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Dismissed by User",
     description: "The user who dismissed this suggestion.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "dismissedByUserId" })
   public dismissedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1079,11 +814,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     required: false,
     title: "Dismissed by User ID",
     description: "ID of the user who dismissed this suggestion.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dismissedByUserId?: ObjectID = undefined;
 
@@ -1102,10 +832,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Dismissed At",
     description: "When this suggestion was dismissed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public dismissedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1117,7 +843,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -1125,11 +850,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Verification Status",
     description:
       "Outcome verification after execution: Pending, Verified, Failed or Skipped. Empty until a runbook is started.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public verificationStatus?: AutoRemediationVerificationStatus = undefined;
 
@@ -1149,10 +869,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     description:
       "When the verification window closes — the monitors must be operational by this time.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public verificationDeadlineAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1169,10 +885,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     required: false,
     title: "Verification Completed At",
     description: "When verification reached a terminal outcome.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verificationCompletedAt?: Date = undefined;
 
@@ -1191,11 +903,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Verification Note",
     description: "Why verification ended the way it did.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public verificationNote?: string = undefined;
 
   @ColumnAccessControl({
@@ -1213,10 +920,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
     title: "Verification Window (Minutes)",
     description:
       "Snapshot of the rule's verification window when this suggestion was created.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public verificationWindowMinutes?: number = undefined;
 
@@ -1237,11 +940,6 @@ export default class AutoRemediationSuggestion extends BaseModel {
       "Snapshot of the rule's auto-resolve-on-verified-recovery setting when this suggestion was created.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public autoResolveOnRecovery?: boolean = undefined;
 }

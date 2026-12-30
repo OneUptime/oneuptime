@@ -11,7 +11,7 @@ OneUptime erkennt, was in Ihrer Umgebung steckt. Benutzerdefinierte Felder halte
 
 ## Wie benutzerdefinierte Felder funktionieren
 
-Ein Feld wird einmal für das Projekt definiert, und jedes Element kann einen Wert dafür tragen: die Elemente, die OneUptime erkannt hat, die, die es spiegelt, und die, die Sie von Hand hinzugefügt haben. Ein Feld wird zu einem Filter-Chip über der Liste, zu einer optionalen Spalte und zu einer Spalte des CSV-Exports. Die API liest und schreibt dieselben Werte, unter `customFields` jedes Elements.
+Ein Feld wird einmal für das Projekt definiert, und jedes Element kann einen Wert dafür tragen: die Elemente, die OneUptime erkannt hat, die, die es spiegelt, und die, die Sie von Hand hinzugefügt haben. Ein Feld wird zu einem Filter-Chip über der Liste, zu einer optionalen Spalte und zu einer Spalte des CSV-Exports. Die API liest und schreibt dieselben Werte, unter `customFields` jedes Elements. Eine Anfrage, die sie schreibt, ersetzt sie alle, sodass ein Feld, das sie auslässt, seinen Wert verliert: siehe [Zurückschreiben](/docs/inventory/cmdb-sync#zurückschreiben).
 
 ```mermaid title="Von einer Definition zu jedem Element"
 flowchart TB
@@ -91,7 +91,7 @@ Spalten benutzerdefinierter Felder sind zunächst ausgeblendet: Schalten Sie sie
 
 ## Hinweise und Grenzen
 
-- Werte werden an jedem Element unter dem Namen des Feldes gespeichert. Ein Feld umzubenennen verschiebt die unter dem alten Namen gespeicherten Werte nicht. Benutzerdefinierte Felder von Vorfällen sind die Ausnahme: Wer eines umbenennt, verschiebt seine Werte mit (siehe [Ein Feld umbenennen](/docs/incidents/settings#ein-feld-umbenennen)).
+- Werte werden an jedem Element unter dem Namen des Feldes gespeichert. Wird ein Feld umbenannt, ziehen seine Werte an jedem Element auf den neuen Namen um (siehe [Ein Feld umbenennen](/docs/incidents/settings#ein-feld-umbenennen)).
 - Die Optionen eines Dropdowns lassen sich hinzufügen, umbenennen, in eine neue Reihenfolge ziehen und entfernen, nachdem Elemente Werte haben. Eine umbenannte Option ändert sich an jedem Element, das sie hat; eine entfernte Option bleibt an den Elementen, die sie haben, als nicht mehr verfügbare Option angezeigt, es sei denn, Sie wählen für sie eine andere (siehe [Die Optionen eines Dropdowns ändern](/docs/incidents/settings#die-optionen-eines-dropdowns-ändern)).
 - Nichts macht einen Wert eindeutig. Zwei Elemente können dieselbe Seriennummer tragen, und nichts hält Sie davon ab.
 - Datumswerte werden als ISO-8601-Zeitstempel in UTC gespeichert und in Ihrer eigenen Zeitzone angezeigt.

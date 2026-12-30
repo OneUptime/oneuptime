@@ -1,32 +1,39 @@
 import { translationKey } from "../Translator";
 import {
-  TelemetryIngestRefusalSignal,
   TelemetryIngestRefusals,
-  TelemetryIngestRefusedProject,
   TelemetryIngestRefusingAll,
+  TelemetryIngestRefusingAllForWal,
+  TelemetryIngestWalRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
 
 /*
  * WHAT ONEUPTIME HEALTH SAYS OF THE TELEMETRY ONEUPTIME REFUSES (#12764).
  *
- * The processes that take telemetry refuse it for the telemetry queue's
- * sake (TelemetryIngestShedding): one project's signal once too many of its
- * batches wait, and every project's while the Valkey that holds the queue
- * is past TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory. The
- * senders retry, so the data arrives late, or never once their own retries
- * run out - and a project owner whose logs stopped found Health saying all
- * was well. Now each refusal is a finding (InstallationHealth's
- * telemetryRefusedFindings), from what the processes say they refuse
- * (TelemetryIngestRefusals) and from Health's own reading of that Valkey's
- * memory:
+ * The processes that take telemetry refuse every project's while Valkey is
+ * past TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory
+ * (TelemetryIngestShedding). The senders retry, so the data arrives late, or
+ * never once their own retries run out - and a project owner whose logs
+ * stopped found Health saying all was well. Now each refusal is a finding
+ * (InstallationHealth's telemetryRefusedFindings), from what the processes
+ * say they refuse (TelemetryIngestRefusals) and from Health's own reading of
+ * Valkey's memory:
  *
  *   - telemetry-refused-all, something to fix: every project's telemetry
- *     is refused;
- *   - telemetry-refused-project-<project>-<signal>, worth a look: one
- *     project's signal is refused while every other project is taken. One
- *     a refused signal, however many processes refuse it, for the
- *     TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most waiting; one
- *     more finding counts the rest.
+ *     is refused.
+ *
+ * Telemetry waits in no queue any more, so no project is refused for what it
+ * has waiting in one, and no finding says so (#17625). This release refuses
+ * for a reason of its own (#15526), its telemetry buffer on disk, with
+ * findings of their own:
+ *
+ *   - telemetry-refused-buffer, something to fix: every project's telemetry
+ *     is refused on the hosts whose processes' telemetry buffer on disk is
+ *     nearly full, naming them, how full the fullest is, and the shares it
+ *     refuses from and takes telemetry again under;
+ *   - telemetry-refused-buffer-project-<project>, worth a look: a project
+ *     holding most of a half-full buffer is refused, for the
+ *     TELEMETRY_REFUSED_LISTED_PROJECTS with the largest share; one more
+ *     finding counts the rest.
  *
  * Each clears within a minute of the refusal ending: a process takes back
  * what it said once it refuses nothing, and what it said lasts a minute.
@@ -50,59 +57,6 @@ export const getTelemetryRefusedProjectPath: (projectId: string) => string = (
   return `${TELEMETRY_REFUSED_PROJECTS_PATH}/${projectId}/ingestion-budgets`;
 };
 
-/*
- * How many of a project's batches of a signal wait, the signal named in the
- * reader's language: "12000 batches of logs".
- */
-export const TELEMETRY_REFUSED_BATCHES: Readonly<
-  Record<TelemetryIngestRefusalSignal, Readonly<{ one: string; other: string }>>
-> = {
-  [TelemetryIngestRefusalSignal.Logs]: {
-    one: translationKey("{{count}} batch of logs"),
-    other: translationKey("{{count}} batches of logs"),
-  },
-  [TelemetryIngestRefusalSignal.Traces]: {
-    one: translationKey("{{count}} batch of traces"),
-    other: translationKey("{{count}} batches of traces"),
-  },
-  [TelemetryIngestRefusalSignal.Metrics]: {
-    one: translationKey("{{count}} batch of metrics"),
-    other: translationKey("{{count}} batches of metrics"),
-  },
-  [TelemetryIngestRefusalSignal.Profiles]: {
-    one: translationKey("{{count}} batch of profiles"),
-    other: translationKey("{{count}} batches of profiles"),
-  },
-  [TelemetryIngestRefusalSignal.SecurityEvents]: {
-    one: translationKey("{{count}} batch of security events"),
-    other: translationKey("{{count}} batches of security events"),
-  },
-  [TelemetryIngestRefusalSignal.SessionReplay]: {
-    one: translationKey("{{count}} batch of session replays"),
-    other: translationKey("{{count}} batches of session replays"),
-  },
-  [TelemetryIngestRefusalSignal.ProductAnalyticsEvents]: {
-    one: translationKey("{{count}} batch of product analytics events"),
-    other: translationKey("{{count}} batches of product analytics events"),
-  },
-  [TelemetryIngestRefusalSignal.KubernetesCost]: {
-    one: translationKey("{{count}} batch of Kubernetes cost reports"),
-    other: translationKey("{{count}} batches of Kubernetes cost reports"),
-  },
-};
-
-/*
- * How many batches of one kind a project may have waiting
- * (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT), in the reader's digits.
- */
-export const TELEMETRY_REFUSED_LIMIT: Readonly<{
-  one: string;
-  other: string;
-}> = {
-  one: translationKey("{{count}} batch"),
-  other: translationKey("{{count}} batches"),
-};
-
 // How many more projects are refused than are named.
 export const TELEMETRY_REFUSED_MORE_PROJECTS: Readonly<{
   one: string;
@@ -118,7 +72,7 @@ export const TELEMETRY_REFUSED_MORE_PROJECTS: Readonly<{
  * there, not only from VALKEY_MEMORY_FIX_PERCENT.
  */
 export const VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS: string = translationKey(
-  "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
+  "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and nobody can sign in.",
 );
 
 // The Valkey that holds the telemetry queue, as a finding names it.
@@ -139,6 +93,36 @@ export interface TelemetryRefusedAllVerdict {
   // The line it is past (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT).
   limitPercent: number;
 }
+
+// The most hosts a finding names; the rest are counted, "+3", as the processes' findings count theirs.
+export const TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST: number = 5;
+
+// Every project's telemetry refused for a buffer on disk that is nearly full (#15526).
+export interface TelemetryRefusedBufferVerdict {
+  // The hosts whose processes refuse it: "app-0, app-1", at most five and how many more.
+  hosts: string;
+  // How full the fullest buffer is, in whole percent of what it may hold.
+  percent: number;
+  // The share a process refuses from, and the share under which it takes telemetry again.
+  limitPercent: number;
+  releasePercent: number;
+}
+
+// Hosts as a finding names them: in order, at most five, and how many more.
+export const describeRefusingHosts: (hosts: Array<string>) => string = (
+  hosts: Array<string>,
+): string => {
+  const named: Array<string> = hosts.slice(
+    0,
+    TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST,
+  );
+
+  if (hosts.length > TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST) {
+    named.push(`+${hosts.length - TELEMETRY_REFUSED_HOSTS_NAMED_AT_MOST}`);
+  }
+
+  return named.join(", ");
+};
 
 // The Valkey memory Health read itself: the shape of its Valkey snapshot.
 export interface TelemetryQueueValkeyMemory {
@@ -267,35 +251,61 @@ export default class TelemetryRefusalsUtil {
   }
 
   /*
-   * The refused projects' signals to name one finding each: every refused
-   * signal of the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most
-   * waiting, the most first, and how many more projects are refused.
+   * Whether every project's bulk telemetry is refused for a buffer on disk
+   * that is nearly full, as the processes say (#15526). A process takes
+   * telemetry again only once its buffer is under the release share, so it
+   * can refuse while its buffer is under the line: both are said. A process
+   * that wrote no release share takes telemetry again under the line, and
+   * one that wrote no reading of its buffer is at least as full as the share
+   * it takes telemetry again under. What the buffer holds in memory too may
+   * take it past what it may hold on disk: never more than 100% is said.
    */
-  public static getListedProjects(refusals: TelemetryIngestRefusals): {
-    listed: Array<TelemetryIngestRefusedProject>;
-    moreProjects: number;
-  } {
-    const projectIds: Array<string> = [];
+  public static getRefusingAllForBuffer(
+    refusals: TelemetryIngestRefusals,
+  ): TelemetryRefusedBufferVerdict | null {
+    const wal: TelemetryIngestRefusingAllForWal | null | undefined =
+      refusals.refusingAllForWal;
 
-    // `projects` is the most waiting first, so each project's first is its most.
-    for (const project of refusals.projects) {
-      if (!projectIds.includes(project.projectId)) {
-        projectIds.push(project.projectId);
-      }
+    if (!refusals.isRead || !wal) {
+      return null;
     }
 
-    const listedIds: Array<string> = projectIds.slice(
-      0,
-      TELEMETRY_REFUSED_LISTED_PROJECTS,
+    const limitPercent: number = wal.highWaterPercent;
+    const releasePercent: number =
+      wal.releasePercent > 0 && wal.releasePercent <= limitPercent
+        ? wal.releasePercent
+        : limitPercent;
+    const percent: number | null = getMemoryPercent(
+      wal.usedBytes,
+      wal.maxBytes,
     );
 
     return {
-      listed: refusals.projects.filter(
-        (project: TelemetryIngestRefusedProject): boolean => {
-          return listedIds.includes(project.projectId);
-        },
+      hosts: describeRefusingHosts(wal.hosts),
+      percent:
+        percent === null ? releasePercent : Math.min(Math.floor(percent), 100),
+      limitPercent: limitPercent,
+      releasePercent: releasePercent,
+    };
+  }
+
+  /*
+   * The projects refused for holding most of a buffer to name one finding
+   * each, the largest share first, and how many more are refused.
+   */
+  public static getListedBufferProjects(refusals: TelemetryIngestRefusals): {
+    listed: Array<TelemetryIngestWalRefusedProject>;
+    moreProjects: number;
+  } {
+    const projects: Array<TelemetryIngestWalRefusedProject> =
+      refusals.walProjects || [];
+
+    return {
+      listed: projects.slice(0, TELEMETRY_REFUSED_LISTED_PROJECTS),
+      moreProjects: Math.max(
+        projects.length - TELEMETRY_REFUSED_LISTED_PROJECTS,
+        0,
       ),
-      moreProjects: projectIds.length - listedIds.length,
     };
   }
 }

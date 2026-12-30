@@ -20,6 +20,8 @@ import Field, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -150,6 +152,26 @@ export function readLlmConnectionForm(
 }
 
 /*
+ * Whether the form signs in elsewhere than the saved connection does: its
+ * credentials are asked for again there.
+ */
+export function isLlmConnectionMoved(data: {
+  definition: LlmConnectionDefinition;
+  values: JSONObject;
+  connection?: LlmObservabilityConnection | undefined;
+}): boolean {
+  if (!data.connection?.id) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "LlmObservabilityConnection",
+    saved: data.connection.config || {},
+    changed: readLlmConnectionForm(data.definition, data.values).config,
+  });
+}
+
+/*
  * The body for POST /llm-observability-connection/test: the unsaved
  * settings on create, or the connection and the form's edits on edit.
  */
@@ -180,11 +202,13 @@ export function llmConnectionTestBody(data: {
 
 /*
  * Why the test cannot run yet: a new connection has no stored credential
- * to fall back on, so it needs every required setting typed in first.
+ * to fall back on, and neither has one that signs in elsewhere, so it needs
+ * every required setting typed in first.
  */
 export function llmConnectionTestDisabledReason(data: {
   definition: LlmConnectionDefinition;
   values: JSONObject;
+  // Whether the stored credentials serve what the form holds.
   isEditing: boolean;
   translator: Translator;
 }): string | undefined {
@@ -425,31 +449,54 @@ const LlmConnectionFormModal: FunctionComponent<ComponentProps> = (
     fields.push(configField(field, false));
   });
 
+  // Whether the form signs in elsewhere: the stored secret is not used there.
+  const isMoved: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return isLlmConnectionMoved({
+      definition,
+      values: values as JSONObject,
+      connection: props.connection,
+    });
+  };
+
   definition.secretFields.forEach((field: LlmConnectionField): void => {
-    fields.push({
+    const asked: Field<JSONObject> = {
       field: { [secretFieldName(field.key)]: true },
       title: field.title,
-      description: isEditing
-        ? translator.translateTemplate(
+      description: field.description,
+      stepId: CREDENTIALS_STEP_ID,
+      fieldType: fieldTypeFor(field),
+      required: field.required,
+      disableSpellCheck: true,
+      ...(field.placeholder ? { placeholder: field.placeholder } : {}),
+    };
+
+    if (!isEditing) {
+      fields.push(asked);
+      return;
+    }
+
+    fields.push(
+      ...credentialOnEdit<JSONObject>({
+        // Stored secrets can never be read back: blank keeps one.
+        kept: {
+          ...asked,
+          description: translator.translateTemplate(
             "{{description}} Leave blank to keep the stored value.",
             {
               description:
                 translator.translateText(field.description) ||
                 field.description,
             },
-          )
-        : field.description,
-      stepId: CREDENTIALS_STEP_ID,
-      fieldType: fieldTypeFor(field),
-      // Stored secrets can never be read back, so an edit never needs them.
-      required: isEditing ? false : field.required,
-      disableSpellCheck: true,
-      ...(isEditing
-        ? { placeholder: "Unchanged" }
-        : field.placeholder
-          ? { placeholder: field.placeholder }
-          : {}),
-    });
+          ),
+          required: false,
+          placeholder: "Unchanged",
+        },
+        asked,
+        isMoved,
+      }),
+    );
   });
 
   // The name and the settings most people leave alone, folded.
@@ -535,7 +582,7 @@ const LlmConnectionFormModal: FunctionComponent<ComponentProps> = (
           disabledReason={llmConnectionTestDisabledReason({
             definition,
             values: values as JSONObject,
-            isEditing,
+            isEditing: isEditing && !isMoved(values),
             translator,
           })}
           runTest={(): Promise<LlmConnectionTestResult> => {

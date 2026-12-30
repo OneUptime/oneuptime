@@ -18,6 +18,14 @@ import {
 } from "Common/Utils/DeveloperDocs/PeopleByEmail";
 import { isSetAtCreate } from "Common/Utils/DeveloperDocs/SetAtCreate";
 import {
+  AddressField,
+  CredentialBinding,
+  SavedCredentialSetting,
+  SavedCredentialSettings,
+  SignInSetting,
+  SignInSettings,
+} from "Common/Utils/SavedCredentials";
+import {
   MONITOR_STEPS_VALUES_CASES_FILE,
   monitorStepsValuesCasesFile,
 } from "./MonitorStepsValuesCases";
@@ -38,6 +46,7 @@ import {
   monitorStepsSyncFieldsGoFile,
 } from "./MonitorStepsApiKeys";
 import { PHONE_CASES_FILE, phoneCasesFile } from "./PhoneCases";
+import { KEPT_SPELLINGS_FILE, getSpellingKind } from "./KeptSpellings";
 import {
   HANDWRITTEN_RESOURCES,
   HandwrittenResource,
@@ -61,6 +70,12 @@ import fs from "fs";
  * and avoids backtick-escaping the JSON fixtures inside the test file.
  */
 const STATIC_FILES_DIR: string = path.join(__dirname, "..", "StaticFiles");
+
+// An attribute that an update writes, by its Go field name.
+interface UpdateAttribute {
+  fieldName: string;
+  attr: TerraformAttribute;
+}
 
 // A person attribute and its email companion, as the generated Go names them.
 export interface PersonAttributeFields {
@@ -222,6 +237,73 @@ export class ResourceGenerator {
   }
 
   /*
+   * Whether generateSchemaAttribute emits a Terraform Plugin Framework scalar
+   * Default (booldefault / numberdefault / stringdefault) for this attribute.
+   * Terraform Plugin Framework strictly forbids Required: true alongside
+   * Default, requires Computed: true alongside Default, and computed-only
+   * attributes (not writable in create or update, or project_id) carry none.
+   */
+  private static hasEmittedScalarDefault(
+    name: string,
+    attr: TerraformAttribute,
+    resource?: TerraformResource,
+  ): boolean {
+    if (attr.default === undefined || attr.default === null) {
+      return false;
+    }
+    const flags: SchemaFlags = ResourceGenerator.getSchemaFlags(
+      name,
+      attr,
+      resource,
+    );
+    if (flags.required || !flags.optional || !flags.computed) {
+      return false;
+    }
+    const isInCreateSchema: boolean = Boolean(
+      resource?.operationSchemas?.create &&
+        Object.prototype.hasOwnProperty.call(
+          resource.operationSchemas.create,
+          name,
+        ),
+    );
+    const isInUpdateSchema: boolean = Boolean(
+      resource?.operationSchemas?.update &&
+        Object.prototype.hasOwnProperty.call(
+          resource.operationSchemas.update,
+          name,
+        ),
+    );
+    return isInCreateSchema || isInUpdateSchema;
+  }
+
+  /*
+   * Whether generateSchemaAttribute emits an empty-collection Default
+   * (listdefault / setdefault) for an optional list or set attribute.
+   * Never emitted on Required or Computed-only attributes.
+   */
+  private static hasEmittedCollectionDefault(
+    name: string,
+    attr: TerraformAttribute,
+    resource: TerraformResource | undefined,
+    collectionType: "list" | "set",
+  ): boolean {
+    if (
+      attr.type !== collectionType ||
+      attr.required ||
+      attr.default !== undefined ||
+      attr.computed
+    ) {
+      return false;
+    }
+    const flags: SchemaFlags = ResourceGenerator.getSchemaFlags(
+      name,
+      attr,
+      resource,
+    );
+    return !flags.required && flags.optional && flags.computed;
+  }
+
+  /*
    * The plan modifier that keeps the state's value where the
    * configuration's means the same thing (StaticFiles/importsettle.go), for
    * an attribute a configuration writes: a timestamp the same instant, a
@@ -265,21 +347,78 @@ export class ResourceGenerator {
   }
 
   /*
+   * The plan modifier that keeps the state's text where OneUptime keeps the
+   * configuration's as the same value (StaticFiles/spelling.go), for each
+   * text a configuration writes. The steps after a create, an update and a
+   * read find the texts they keep by it. Null for every other attribute.
+   */
+  public static getKeepSpellingModifier(
+    name: string,
+    attr: TerraformAttribute,
+  ): string | null {
+    const kind: string | null = getSpellingKind(name, attr);
+
+    return kind ? `KeepSpelling("${kind}")` : null;
+  }
+
+  // Whether a resource has a text whose spelling the state keeps.
+  private static keepsSpellings(resource: TerraformResource): boolean {
+    return Object.entries(resource.schema).some(
+      ([name, attr]: [string, TerraformAttribute]): boolean => {
+        return ResourceGenerator.getKeepSpellingModifier(name, attr) !== null;
+      },
+    );
+  }
+
+  /*
+   * After the state of a create, an update or a read is set: each text
+   * OneUptime answers in another spelling is put back as it was written
+   * (StaticFiles/spelling.go).
+   */
+  private static generateKeepSpellingCall(
+    resource: TerraformResource,
+    after: "create" | "update" | "read",
+  ): string {
+    if (!ResourceGenerator.keepsSpellings(resource)) {
+      return "";
+    }
+
+    const callByStep: Record<string, string> = {
+      create:
+        "KeepSpellingAfterWrite(ctx, req.Plan, nil, &resp.State, nil, resp.Private)",
+      update:
+        "KeepSpellingAfterWrite(ctx, req.Plan, &req.State, &resp.State, req.Private, resp.Private)",
+      read: "KeepSpellingAfterRead(ctx, req.State, &resp.State, req.Private, resp.Private)",
+    };
+
+    return `
+    if resp.Diagnostics.HasError() {
+        return
+    }
+
+    // A text OneUptime keeps in another spelling stays as the configuration writes it (see spelling.go).
+    resp.Diagnostics.Append(${callByStep[after]}...)`;
+  }
+
+  /*
    * The plan modifier that keeps the state's value once the record exists
    * (StaticFiles/serverowned.go), for an attribute a create gives and
    * OneUptime keeps from then on (serverOwned "after-create"): a monitor's
-   * current status. Null for every other attribute, and for one no
-   * configuration writes.
+   * current status. A yes that is asked for ("once-true": a domain is
+   * verified) has one that keeps it once it is true. Null for every other
+   * attribute, and for one no configuration writes.
    */
   public static getKeepAfterCreateModifier(
     name: string,
     attr: TerraformAttribute,
   ): string | null {
-    if (
-      name === "id" ||
-      attr.serverOwned !== "after-create" ||
-      !(attr.optional || attr.required)
-    ) {
+    if (name === "id" || !(attr.optional || attr.required)) {
+      return null;
+    }
+    if (ResourceGenerator.isKeptOnceTrue(attr)) {
+      return "BoolKeepOnceTrue()";
+    }
+    if (attr.serverOwned !== "after-create") {
       return null;
     }
 
@@ -294,10 +433,16 @@ export class ResourceGenerator {
     return modifierByType[attr.type] || null;
   }
 
+  // Whether an attribute is a yes that is asked for (serverOwned "once-true").
+  private static isKeptOnceTrue(attr: TerraformAttribute): boolean {
+    return attr.serverOwned === "once-true" && attr.type === "bool";
+  }
+
   /*
-   * The attributes a create gives and OneUptime keeps from then on, by
-   * their Go field names: after a create or an update each keeps its
-   * planned value, whatever the configuration says (keepPlannedValues).
+   * The attributes a create gives and OneUptime keeps from then on, or once
+   * they are true, by their Go field names: after a create or an update each
+   * keeps its planned value, whatever the configuration says
+   * (keepPlannedValues).
    */
   public static getKeptAfterCreateAttributes(
     resource: TerraformResource,
@@ -757,6 +902,28 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("import_plan_test.go", "internal/provider");
 
     /*
+     * Texts OneUptime keeps in another spelling (#18815): the state holds
+     * each as the configuration writes it. Their tests take every text of
+     * every resource through an apply and a second plan, and check what the
+     * provider knows OneUptime to keep against the file the server's own
+     * tests read too (Core/KeptSpellings.ts).
+     */
+    await this.copyStaticFile("spelling.go", "internal/provider");
+    await this.copyStaticFile("spelling_test.go", "internal/provider");
+    /*
+     * Every attribute of every resource: a change of it is sent by an update,
+     * or replaces the record (#18883).
+     */
+    await this.copyStaticFile("everychange_plan_test.go", "internal/provider");
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      KEPT_SPELLINGS_FILE,
+      this.fileGenerator.readTemplateFile(
+        path.join(STATIC_FILES_DIR, "testdata", KEPT_SPELLINGS_FILE),
+      ),
+    );
+
+    /*
      * What changes only together with a new value of another attribute (a
      * monitor secret's secret_type, with secret_value): the plan's refusal
      * of a change of the one alone, and its tests - the refusal on its own,
@@ -771,14 +938,25 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     );
 
     /*
+     * A saved credential goes along with a changed address, which it is not
+     * sent to otherwise (#18850): what the generated Update asks of the two,
+     * and changes of a data source and of an audit log export through the
+     * real protocol server against a fake API.
+     */
+    await this.copyStaticFile("savedcredentials.go", "internal/provider");
+    await this.copyStaticFile("savedcredentials_test.go", "internal/provider");
+
+    /*
      * What OneUptime keeps once a record exists (#9985): the plan modifiers
      * that keep the state's value of an attribute a create gives - a
-     * monitor's status - and their tests, on their own and through the
-     * real protocol server against a fake API.
+     * monitor's status - and of a yes that is asked for (#18787), and their
+     * tests, on their own and through the real protocol server against a
+     * fake API.
      */
     await this.copyStaticFile("serverowned.go", "internal/provider");
     await this.copyStaticFile("serverowned_test.go", "internal/provider");
     await this.copyStaticFile("serverowned_plan_test.go", "internal/provider");
+    await this.copyStaticFile("oncetrue_plan_test.go", "internal/provider");
 
     /*
      * What people and OneUptime both change (#10052): the plan that keeps
@@ -1027,87 +1205,36 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     if (hasDefaultValues) {
       const hasDefaultBools: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "bool" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
       );
       const hasDefaultNumbers: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "number" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
       );
       const hasDefaultStrings: boolean = Object.entries(resource.schema).some(
         ([name, attr]: [string, any]) => {
-          const isInCreateSchema: boolean = Boolean(
-            resource?.operationSchemas?.create &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.create,
-                name,
-              ),
-          );
-          const isInUpdateSchema: boolean = Boolean(
-            resource?.operationSchemas?.update &&
-              Object.prototype.hasOwnProperty.call(
-                resource.operationSchemas.update,
-                name,
-              ),
-          );
           return (
-            attr.default !== undefined &&
-            attr.default !== null &&
             attr.type === "string" &&
-            !(
-              attr.default !== undefined &&
-              attr.default !== null &&
-              !isInCreateSchema &&
-              !isInUpdateSchema
+            ResourceGenerator.hasEmittedScalarDefault(
+              this.sanitizeAttributeName(name),
+              attr,
+              resource,
             )
           );
         },
@@ -1142,25 +1269,25 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       },
     );
 
-    // Check for list types that need default empty lists (excluding computed fields)
-    const hasListDefaults: boolean = Object.values(resource.schema).some(
-      (attr: any) => {
-        return (
-          attr.type === "list" &&
-          !attr.required &&
-          attr.default === undefined &&
-          !attr.computed
+    // Check for list/set types that need default empty collections (never required or computed-only)
+    const hasListDefaults: boolean = Object.entries(resource.schema).some(
+      ([name, attr]: [string, any]) => {
+        return ResourceGenerator.hasEmittedCollectionDefault(
+          this.sanitizeAttributeName(name),
+          attr,
+          resource,
+          "list",
         );
       },
     );
 
-    const hasSetDefaults: boolean = Object.values(resource.schema).some(
-      (attr: any) => {
-        return (
-          attr.type === "set" &&
-          !attr.required &&
-          attr.default === undefined &&
-          !attr.computed
+    const hasSetDefaults: boolean = Object.entries(resource.schema).some(
+      ([name, attr]: [string, any]) => {
+        return ResourceGenerator.hasEmittedCollectionDefault(
+          this.sanitizeAttributeName(name),
+          attr,
+          resource,
+          "set",
         );
       },
     );
@@ -1468,7 +1595,7 @@ ${
 }
 }
 
-${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}${ResourceGenerator.generateHeldEntryMethods(resource, resourceTypeName)}
+${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}${this.generateUpdateOnlyValuesMethod(resource, resourceTypeName)}${ResourceGenerator.generateHeldEntryMethods(resource, resourceTypeName)}
 // Helper method to convert Terraform map to Go interface{}
 func (r *${resourceTypeName}Resource) convertTerraformMapToInterface(terraformMap types.Map) interface{} {
     if terraformMap.IsNull() || terraformMap.IsUnknown() {
@@ -1721,22 +1848,6 @@ ${this.generateValidObjectTypesMap()}
       options.push("CustomType: JSONSubsetType{}");
     }
 
-    // Check if this field is in the create or update schema (for fields with defaults)
-    const isInCreateSchema: boolean = Boolean(
-      resource?.operationSchemas?.create &&
-        Object.prototype.hasOwnProperty.call(
-          resource.operationSchemas.create,
-          name,
-        ),
-    );
-    const isInUpdateSchema: boolean = Boolean(
-      resource?.operationSchemas?.update &&
-        Object.prototype.hasOwnProperty.call(
-          resource.operationSchemas.update,
-          name,
-        ),
-    );
-
     // project_id is inferred from API key authentication, so make it computed-only
     const isProjectIdField: boolean =
       name === "project_id" || name === "projectId";
@@ -1761,17 +1872,11 @@ ${this.generateValidObjectTypesMap()}
       options.push("Sensitive: true");
     }
 
-    // Add default value if available and field is not computed-only
-    if (
-      attr.default !== undefined &&
-      attr.default !== null &&
-      !(
-        attr.default !== undefined &&
-        attr.default !== null &&
-        !isInCreateSchema &&
-        !isInUpdateSchema
-      )
-    ) {
+    /*
+     * Add scalar Default only for Optional+Computed attributes: Terraform Plugin
+     * Framework forbids Default on Required or Computed-only attributes.
+     */
+    if (ResourceGenerator.hasEmittedScalarDefault(name, attr, resource)) {
       if (attr.type === "bool") {
         // Convert various values to boolean
         let boolValue: boolean;
@@ -1795,24 +1900,23 @@ ${this.generateValidObjectTypesMap()}
     }
 
     /*
-     * Add default empty list/set for collection types to avoid null vs empty list/set inconsistencies
-     * Exception: Don't add defaults for computed fields as they should be server-managed
+     * Add default empty list/set for optional collection types to avoid null vs empty list/set
+     * inconsistencies (never on Required or Computed-only attributes).
      */
     if (
-      attr.type === "list" &&
-      !attr.required &&
-      attr.default === undefined &&
-      !attr.computed
+      ResourceGenerator.hasEmittedCollectionDefault(
+        name,
+        attr,
+        resource,
+        "list",
+      )
     ) {
       options.push(
         "Default: listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{}))",
       );
     }
     if (
-      attr.type === "set" &&
-      !attr.required &&
-      attr.default === undefined &&
-      !attr.computed
+      ResourceGenerator.hasEmittedCollectionDefault(name, attr, resource, "set")
     ) {
       options.push(
         "Default: setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{}))",
@@ -1865,6 +1969,13 @@ ${this.generateValidObjectTypesMap()}
         : ResourceGenerator.getImportSettleModifier(attr);
     if (settleModifier) {
       modifiers.push(settleModifier);
+    }
+
+    // Before a replacement too: the same text in another spelling is no change.
+    const spellingModifier: string | null =
+      ResourceGenerator.getKeepSpellingModifier(name, attr);
+    if (spellingModifier) {
+      modifiers.push(spellingModifier);
     }
 
     if (
@@ -2529,10 +2640,10 @@ ${lines.join("\n")}`;
     const afterCreateNote: string =
       keptAfterCreate.length > 0
         ? `
-// An attribute a create gives and OneUptime keeps from then on (${keptAfterCreate.join(", ")};
-// see serverowned.go) keeps its planned value whatever the configuration says:
-// the create's value, or the state's after it, which OneUptime may move on
-// before the write is read back.`
+// An attribute OneUptime keeps once the record exists, or once it is true
+// (${keptAfterCreate.join(", ")}; see serverowned.go), keeps its planned value
+// whatever the configuration says: what the write sent, or the state's value,
+// which OneUptime may move on before the write is read back.`
         : "";
 
     return `
@@ -2656,7 +2767,7 @@ ${this.generatePersonIDsFromCreateResponse(resource, resourceVarName + "Response
         return
     }
 
-    // Re-read the resource so state reflects server-normalized values.
+${this.generateUpdateOnlyValuesCall(resource)}    // Re-read the resource so state reflects server-normalized values.
     selectParam := map[string]interface{}{
 ${this.generateSelectParameter(resource)}
     }
@@ -2750,7 +2861,110 @@ ${
     : ""
 }
     // Save data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${ResourceGenerator.generateKeepSpellingCall(resource, "create")}
+}
+`;
+  }
+
+  /*
+   * The attributes a configuration sets and no create takes: only an update
+   * writes them, such as what OneUptime AI may do on a cluster.
+   */
+  private getUpdateOnlyAttributes(
+    resource: TerraformResource,
+  ): Array<[string, TerraformAttribute]> {
+    if (!resource.operations.read || !resource.operations.update) {
+      return [];
+    }
+    const createSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.create || {};
+
+    return Object.keys(resource.operationSchemas?.update || {})
+      .filter((name: string): boolean => {
+        const attr: TerraformAttribute | undefined = resource.schema[name];
+
+        return (
+          name !== "id" &&
+          !["projectId", "project_id"].includes(name) &&
+          !Object.prototype.hasOwnProperty.call(createSchema, name) &&
+          Boolean(attr && attr.optional && !attr.isMonitorSteps)
+        );
+      })
+      .map((name: string): [string, TerraformAttribute] => {
+        return [name, resource.schema[name]!];
+      });
+  }
+
+  /*
+   * A new record gets what no create takes with an update of its own. Read
+   * back without it, the record would not be what was planned: the apply
+   * failed with "Provider produced inconsistent result after apply", and the
+   * next one made the record anew.
+   */
+  private generateUpdateOnlyValuesCall(resource: TerraformResource): string {
+    if (this.getUpdateOnlyAttributes(resource).length === 0) {
+      return "";
+    }
+
+    return `    if err := r.writeWhatNoCreateTakes(ctx, &data, &config); err != nil {
+        resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Created the ${resource.name.replace(/_/g, " ")}, and could not write what only an update of it takes: %s", err))
+        return
+    }
+
+`;
+  }
+
+  private generateUpdateOnlyValuesMethod(
+    resource: TerraformResource,
+    resourceTypeName: string,
+  ): string {
+    const attributes: Array<[string, TerraformAttribute]> =
+      this.getUpdateOnlyAttributes(resource);
+
+    if (attributes.length === 0) {
+      return "";
+    }
+
+    const names: Array<string> = attributes.map(
+      ([name]: [string, TerraformAttribute]): string => {
+        return this.sanitizeAttributeName(name);
+      },
+    );
+    const assignments: string = attributes
+      .map(([name, attr]: [string, TerraformAttribute]): string => {
+        const fieldName: string = StringUtils.toPascalCase(
+          this.sanitizeAttributeName(name),
+        );
+
+        return `    if !config.${fieldName}.IsNull() && !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
+        ${this.generateValueAssignment(fieldName, attr.apiFieldName || name, attr)}
+    }`;
+      })
+      .join("\n");
+    const updateOperation: any = resource.operations.update!;
+    const updatePath: string = this.buildPathExpression(
+      this.extractPathFromOperation(updateOperation),
+    );
+    const httpMethod: string =
+      updateOperation.method?.toUpperCase() === "PATCH" ? "Patch" : "Put";
+
+    return `
+// writeWhatNoCreateTakes gives a record that was just created what its
+// configuration sets and only an update writes: ${names.join(", ")}.
+// The Crossplane provider sends it with the reconcile after the create.
+func (r *${resourceTypeName}Resource) writeWhatNoCreateTakes(ctx context.Context, data *${resourceTypeName}ResourceModel, config *${resourceTypeName}ResourceModel) error {
+    requestDataMap := map[string]interface{}{}
+${assignments}
+    if len(requestDataMap) == 0 || IsUnderCrossplane() {
+        return nil
+    }
+
+    httpResp, err := r.client.${httpMethod}(ctx, ${updatePath}, map[string]interface{}{"data": requestDataMap})
+    if err != nil {
+        return err
+    }
+    var answer map[string]interface{}
+    return r.client.ParseResponse(httpResp, &answer)
 }
 `;
   }
@@ -2866,7 +3080,7 @@ ${this.generateResponseMapping(resource, resourceVarName + "Response", false)}${
     }
 
     // Save updated data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${ResourceGenerator.generateKeepSpellingCall(resource, "read")}
 }
 `;
   }
@@ -2981,7 +3195,7 @@ ${readBackCode}${
     }
 
     // Save updated data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${hasRead ? ResourceGenerator.generateKeepSpellingCall(resource, "update") : ""}
 }
 `;
   }
@@ -3154,6 +3368,13 @@ ${deleteChoicesCode}
     }
     if httpResp.Body != nil {
         httpResp.Body.Close()
+    }${
+      ResourceGenerator.keepsSpellings(resource)
+        ? `
+
+    // Nothing is remembered of a record that is gone (see spelling.go).
+    ForgetSpellings(data.Id.ValueString())`
+        : ""
     }
 }
 `;
@@ -3250,8 +3471,8 @@ func (r *${resourceTypeName}Resource) Update(ctx context.Context, req resource.U
         return
     }
 
-    // This resource does not have an update API endpoint.
-    // Preserve the planned state.
+    // OneUptime has no update for this resource, so a change of any attribute
+    // replaces it (RequiresReplace), and there is nothing to send here.
     tflog.Trace(ctx, "updated a resource (no-op: preserving planned state)")
 
     // Save planned data into Terraform state
@@ -3425,10 +3646,12 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       const apiFieldName: string = terraformAttr.apiFieldName || name;
 
       // Generate code to only include field if it has changed between state and plan
-      const changeCheckCondition: string = this.generateChangeCheckCondition(
-        fieldName,
-        terraformAttr.type,
-      );
+      const changeCheckCondition: string = ResourceGenerator.isKeptOnceTrue(
+        terraformAttr,
+      )
+        ? // Only a yes is ever asked for (see serverowned.go).
+          `if data.${fieldName}.ValueBool() && !state.${fieldName}.ValueBool()`
+        : this.generateChangeCheckCondition(fieldName, terraformAttr.type);
 
       const valueAssignment: string = this.generateValueAssignment(
         fieldName,
@@ -3490,6 +3713,11 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       );
     }
 
+    conditionalAssignments.push(
+      ...this.generateCredentialsForAnotherAddress(resource),
+      ...this.generateCredentialsForAnotherSignIn(resource),
+    );
+
     if (heldInUpdate.size > 0) {
       conditionalAssignments.push(
         `    listChanges.AddTo(${resourceVarName}Request)`,
@@ -3497,6 +3725,129 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }
 
     return conditionalAssignments.join("\n");
+  }
+
+  /*
+   * A saved credential is sent only to the address it was entered for, so
+   * OneUptime refuses an update that moves a setting to another address
+   * without its credentials (#18850). An update sends only what changed: the
+   * configured credentials, which did not, go along with the address. Where
+   * none is configured, OneUptime says which one it needs.
+   */
+  private generateCredentialsForAnotherAddress(
+    resource: TerraformResource,
+  ): Array<string> {
+    const setting: SavedCredentialSetting | undefined =
+      SavedCredentialSettings[resource.tableName || ""];
+
+    if (!setting) {
+      return [];
+    }
+
+    const documents: SavedCredentialSetting["documents"] = setting.documents;
+
+    return setting.bindings.flatMap(
+      (binding: CredentialBinding): Array<string> => {
+        const address: Array<string> = binding.address.map(
+          (part: AddressField): string => {
+            return part.field;
+          },
+        );
+
+        const changes: Array<string> = this.updateAttributesOf(
+          resource,
+          documents ? [documents.settings] : address,
+        ).map(({ fieldName }: UpdateAttribute): string => {
+          return documents
+            ? `SettingsChanged(data.${fieldName}, state.${fieldName}, ${address
+                .map((name: string): string => {
+                  return JSON.stringify(name);
+                })
+                .join(", ")})`
+            : `ValueChanged(data.${fieldName}, state.${fieldName})`;
+        });
+
+        return this.generateCredentialsAlong(
+          resource,
+          "A saved credential is only sent to the address it was entered for: another one takes what is configured along (see savedcredentials.go).",
+          changes,
+          documents ? [documents.credentials] : binding.credentials || [],
+        );
+      },
+    );
+  }
+
+  /*
+   * A setting that is signed in to in another way keeps only the credential
+   * it then uses (#18925). The configured credentials go along with the
+   * change, so that the one of a way it goes back to is there.
+   */
+  private generateCredentialsForAnotherSignIn(
+    resource: TerraformResource,
+  ): Array<string> {
+    const setting: SignInSetting | undefined =
+      SignInSettings[resource.tableName || ""];
+
+    if (!setting) {
+      return [];
+    }
+
+    return this.generateCredentialsAlong(
+      resource,
+      "Signed in to in another way, a setting keeps only the credential it then uses: what is configured goes along (see savedcredentials.go).",
+      this.updateAttributesOf(resource, setting.ways).map(
+        ({ fieldName }: UpdateAttribute): string => {
+          return `ValueChanged(data.${fieldName}, state.${fieldName})`;
+        },
+      ),
+      setting.credentials,
+    );
+  }
+
+  // The attributes an update writes these columns with.
+  private updateAttributesOf(
+    resource: TerraformResource,
+    columns: Array<string>,
+  ): Array<UpdateAttribute> {
+    return Object.entries(resource.operationSchemas?.update || {})
+      .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+        return !attr.computed && columns.includes(attr.apiFieldName || name);
+      })
+      .map(([name, attr]: [string, TerraformAttribute]): UpdateAttribute => {
+        return {
+          fieldName: StringUtils.toPascalCase(this.sanitizeAttributeName(name)),
+          attr: { ...attr, apiFieldName: attr.apiFieldName || name },
+        };
+      });
+  }
+
+  // Sends the configured ones of these credentials when one of the changes is planned.
+  private generateCredentialsAlong(
+    resource: TerraformResource,
+    comment: string,
+    changes: Array<string>,
+    columns: Array<string>,
+  ): Array<string> {
+    const credentials: Array<string> = this.updateAttributesOf(
+      resource,
+      columns,
+    ).map(({ fieldName, attr }: UpdateAttribute): string => {
+      return `        if !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
+            ${this.generateValueAssignment(fieldName, attr.apiFieldName!, attr)}
+        }`;
+    });
+
+    if (changes.length === 0 || credentials.length === 0) {
+      return [];
+    }
+
+    return [
+      `
+    // ${comment}
+    if ${changes.join(" || ")} {
+${credentials.join("\n")}
+    }`,
+    ];
   }
 
   private generateChangeCheckCondition(

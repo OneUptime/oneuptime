@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.166.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ OneUptime गलत क्रेडेंशियल को CONNECT पर र�
 
 ### Last Will के साथ ऑफ़लाइन पहचान
 
-`oneuptime/<fleet>/<device>/status` पर `offline` पेलोड के साथ एक MQTT Last Will रजिस्टर करें। अगर डिवाइस बंद हो जाए या नेटवर्क से गिर जाए, तो उसका सत्र खत्म होते ही OneUptime उसके लिए `iot_device_up = 0` प्रकाशित करता है, जो तैयार Device Offline अलर्ट टेम्पलेट चलाता है और इन्वेंटरी में डिवाइस को डाउन चिह्नित करता है, बिना किसी पोलिंग के। कनेक्ट होने के बाद उसी टॉपिक पर `online` प्रकाशित करें, ताकि डिवाइस फिर से अप दिखे। डिवाइस जो भी रीडिंग प्रकाशित करता है, वह भी अप मानी जाती है, इसलिए रीडिंग भेजते रहने वाला डिवाइस अपनी स्थिति दोबारा प्रकाशित किए बिना अप रहता है।
+`oneuptime/<fleet>/<device>/status` पर `offline` पेलोड के साथ एक MQTT Last Will रजिस्टर करें। अगर डिवाइस बंद हो जाए या नेटवर्क से गिर जाए, तो उसका सत्र खत्म होते ही OneUptime उसके लिए `iot_device_up = 0` प्रकाशित करता है, जो तैयार Device Offline अलर्ट टेम्पलेट चलाता है और इन्वेंटरी में डिवाइस को डाउन चिह्नित करता है, बिना किसी पोलिंग के। अगर तब तक डिवाइस इसी Last Will के साथ दोबारा कनेक्ट हो चुका हो, तो उसे ऑफ़लाइन नहीं बताया जाता। कनेक्ट होने के बाद उसी टॉपिक पर `online` प्रकाशित करें, ताकि डिवाइस फिर से अप दिखे। डिवाइस जो भी रीडिंग प्रकाशित करता है, वह भी अप मानी जाती है, इसलिए रीडिंग भेजते रहने वाला डिवाइस अपनी स्थिति दोबारा प्रकाशित किए बिना अप रहता है।
 
 ### उदाहरण
 
@@ -245,28 +248,41 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### सीमाएँ और डिलीवरी
 
 - एंडपॉइंट सिर्फ़ रीडिंग लेता है: सब्सक्रिप्शन अस्वीकार होते हैं (एक SUBACK विफलता), और retained संदेश नहीं रखे जाते।
+- एंडपॉइंट MQTT 3.1 और 3.1.1 पर काम करता है। MQTT 5 पर सेट क्लाइंट को CONNECT पर रिटर्न कोड 1 के साथ अस्वीकार किया जाता है (unacceptable protocol version)।
+- हर क्लाइंट को उसकी अपनी क्लाइंट ID दें: जब कोई क्लाइंट कनेक्ट होता है, तो उसी ID वाला पुराना कनेक्शन बंद हो जाता है।
 - इंजेशन कम से कम एक बार होता है। OneUptime से हर प्रकाशन की पावती पाने के लिए QoS 1 उपयोग करें; खोई हुई पावती के बाद QoS 1 या 2 पर दोबारा भेजने से दोहरे डेटापॉइंट बन सकते हैं।
 - 128 KB से बड़ा, या 100 से ज़्यादा मेट्रिक्स वाला प्रकाशन हटा दिया जाता है, और उससे ज़्यादा घोषित करने वाला पैकेट कनेक्शन बंद कर देता है।
+- किसी पेलोड के `attributes` में से अधिकतम 20 रखे जाते हैं। जिसका नाम 256 अक्षरों से लंबा है वह छोड़ दिया जाता है, और उससे लंबा मान 256 पर काट दिया जाता है। OneUptime इसे लॉग नहीं करता।
 - इन टॉपिक के बाहर, या गलत बने पेलोड वाला प्रकाशन स्वीकार करके हटा दिया जाता है, क्योंकि MQTT 3.1.1 में हर संदेश की कोई त्रुटि नहीं होती। OneUptime कारण के साथ एक चेतावनी लॉग करता है (`MQTT: dropped publish to …`)।
 - WebSocket एंडपॉइंट पर MQTT keepalive 5 मिनट से कम रखें। इंग्रेस 300 सेकंड तक निष्क्रिय रहने वाला WebSocket बंद कर देता है, जिससे Last Will और एक गलत Device Offline अलर्ट चलता है। क्लाइंट लाइब्रेरी के डिफ़ॉल्ट (`mqtt` और `paho-mqtt` के लिए 60 सेकंड) ठीक हैं, और TCP एंडपॉइंट पर ऐसी कोई सीमा नहीं है।
 
@@ -332,11 +348,11 @@ MQTT के लिए `wss://your-oneuptime-host.example.com/mqtt` से कन
 :::
 
 :::details MQTT कनेक्शन "bad username or password" के साथ अस्वीकार होता है
-OneUptime गलत क्रेडेंशियल को CONNECT पर रिटर्न कोड 4 के साथ अस्वीकार करता है। जाँचें कि पासवर्ड एक मान्य इंजेशन कुंजी है जो अक्षम या समाप्त नहीं हुई, या, किसी रजिस्टर्ड डिवाइस के लिए, क्रेडेंशियल का सीक्रेट है और उसका **MQTT Username** उपयोगकर्ता नाम है। MQTT पर ब्राउज़र कुंजियाँ अस्वीकार होती हैं।
+OneUptime गलत क्रेडेंशियल को CONNECT पर रिटर्न कोड 4 के साथ अस्वीकार करता है। जाँचें कि पासवर्ड एक मान्य इंजेशन कुंजी है जो अक्षम या समाप्त नहीं हुई, या, किसी रजिस्टर्ड डिवाइस के लिए, क्रेडेंशियल का सीक्रेट है और उसका **MQTT Username** उपयोगकर्ता नाम है। MQTT पर ब्राउज़र कुंजियाँ अस्वीकार होती हैं। सेल्फ़-होस्टेड इंस्टेंस पर OneUptime का लॉग क्लाइंट और कारण बताता है (`MQTT: CONNECT rejected for client …`)।
 :::
 
 :::details डिवाइस चलते हुए भी ऑफ़लाइन दिखने लगते हैं
-WebSocket एंडपॉइंट पर इंग्रेस 300 सेकंड तक निष्क्रिय रहने वाला कनेक्शन बंद कर देता है, जिससे Last Will और एक गलत Device Offline अलर्ट चलता है। MQTT keepalive 5 मिनट से कम रखें: क्लाइंट लाइब्रेरी के 60 सेकंड वाले डिफ़ॉल्ट ठीक हैं।
+WebSocket एंडपॉइंट पर इंग्रेस 300 सेकंड तक निष्क्रिय रहने वाला कनेक्शन बंद कर देता है, जिससे Last Will और एक गलत Device Offline अलर्ट चलता है। MQTT keepalive 5 मिनट से कम रखें: क्लाइंट लाइब्रेरी के 60 सेकंड वाले डिफ़ॉल्ट ठीक हैं। `paho-mqtt` के साथ उसका नेटवर्क लूप भी `loop_start()` से शुरू करें: उसके बिना keepalive नहीं भेजा जाता, और OneUptime उस कनेक्शन को बंद कर देता है जो अपने keepalive के डेढ़ गुना समय तक चुप रहता है।
 :::
 
 :::details रीडिंग फ़्लीट के चार्ट पर नहीं दिखतीं

@@ -71,7 +71,7 @@ Selecteer regels in de tabel, open het menu met bulkacties en kies **Nu uitvoere
 - **De regel wordt op dezelfde manier toegepast als bij het aanmaken**, inclusief labels en eigenaren die worden overgenomen van de monitoren, hosts en services van een incident. Als de resource een activiteitenfeed heeft, legt de feed vast welke regel hem heeft gewijzigd.
 - **Uitgeschakelde regels worden niet uitgevoerd.** Schakel de regel eerst in.
 - **Monitorregels van statuspagina's** voegen de monitoren toe waarop ze van toepassing zijn en verwijderen de monitoren die ze eerder hebben toegevoegd en waarop ze niet meer van toepassing zijn. Monitoren die met de hand aan de pagina zijn toegevoegd, worden nooit aangeraakt.
-- **Eén uitvoering bestrijkt maximaal 100.000 resources.** Bij een groter project stopt de uitvoering en meldt ze dat; voer de regel opnieuw uit om door te gaan.
+- **Eén uitvoering bestrijkt maximaal 100.000 resources.** Bij een groter project stopt de uitvoering daar en meldt ze dat: kies **Doorgaan** in het dialoogvenster om met de rest door te gaan. Regels die vanuit het menu met bulkacties worden uitgevoerd, gaan door het hele project.
 
 ## Volgende stappen
 

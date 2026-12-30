@@ -42,6 +42,7 @@ const SCANNED_ROOTS: Array<string> = [
   "packages/App/Tests",
   "packages/E2E",
   "Tests/Ops",
+  "rust/crates",
 ];
 
 // The folders whose *Guard* tests are about what a person sees, unless listed below.
@@ -103,6 +104,12 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "Permissions: a private record's gates ask with its owning teams' scope.",
   "packages/Common/Tests/App/FrontendsImportNoServiceGuard.test.ts":
     "The build: no frontend's browser code imports a service, not even a type, which would bring Common/Server into its type check.",
+  "packages/App/Tests/Dashboard/RustNetworkPagesGuard.test.ts":
+    "The API: the parsers of the network pages read what the Rust server answers them (#17105).",
+  "packages/App/Tests/Dashboard/RustOpenStackPagesGuard.test.ts":
+    "The API: the pages of an OpenStack cloud read what the Rust server answers them (#18330).",
+  "packages/App/Tests/Dashboard/ServerOwnedColumnsGuard.test.ts":
+    "The API: no page sends a column that only the server writes, for which the whole update is refused (#20483).",
 };
 
 // Sections of the guide that hold no rules: the principles and the guide's own upkeep.
@@ -124,7 +131,8 @@ export const MARKER_PATTERN: RegExp =
 // Something that reads like a UX rule line, written any way.
 const MARKER_LIKE_PATTERN: RegExp = /UX rule\s*:/i;
 
-const TEST_FILE_PATTERN: RegExp = /\.(test|spec)\.(ts|tsx|js)$/;
+const TEST_FILE_PATTERN: RegExp =
+  /(?:\.(test|spec)\.(ts|tsx|js)|\/tests\/.+\.rs)$/;
 
 // A Markdown link: [words](target). The words may run over a line break.
 const LINK_PATTERN: RegExp = /\[[^\]]*\]\(([^)\s]+)\)/g;
@@ -485,6 +493,7 @@ function walkTests(root: string, found: Array<string>): void {
       entry.name === "node_modules" ||
       entry.name === "dist" ||
       entry.name === "build" ||
+      entry.name === "target" ||
       entry.name.startsWith(".")
     ) {
       continue;

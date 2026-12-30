@@ -1,0 +1,237 @@
+{
+  "className": "SloHistory",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/SloHistory.ts",
+  "tableName": "SloHistory",
+  "singularName": "SLO History",
+  "pluralName": "SLO History",
+  "tableEngine": "ReplacingMergeTree",
+  "crudApiPath": "/slo-history",
+  "partitionKey": "toYYYYMM(bucketStart)",
+  "primaryKeys": [
+    "projectId",
+    "sloId",
+    "metricName",
+    "bucketStart"
+  ],
+  "sortKeys": [
+    "projectId",
+    "sloId",
+    "metricName",
+    "bucketStart"
+  ],
+  "shardingKey": "cityHash64(projectId, sloId)",
+  "defaultSortColumn": "bucketStart",
+  "ttlExpression": "bucketStart + INTERVAL 400 DAY",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "ReadServiceLevelObjective",
+      "SloAdmin",
+      "SloMember",
+      "SloViewer"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "sloId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "SLO ID",
+      "description": "ID of the Service Level Objective this row belongs to."
+    },
+    {
+      "key": "metricName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "Metric Name",
+      "description": "Which SLO series this row belongs to: sli.percent, error.budget.remaining.percent, or burn.rate."
+    },
+    {
+      "key": "bucketStart",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "Bucket Start",
+      "description": "Start of the time bucket this value was computed for. Also drives the monthly partition key and the 400-day TTL."
+    },
+    {
+      "key": "value",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"Gorilla\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "Value",
+      "description": "Computed value for this SLO series at this bucket."
+    },
+    {
+      "key": "version",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadServiceLevelObjective",
+          "SloAdmin",
+          "SloMember",
+          "SloViewer"
+        ],
+        "update": []
+      },
+      "title": "Version",
+      "description": "Monotonic write version (unix millis at write time) for ReplacingMergeTree dedupe and version-aware reads."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

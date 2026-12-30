@@ -37,7 +37,7 @@ A probe that has lost its own network connection reports no result, so it cannot
 ## Before you begin
 
 - **A role that can create monitors**: Project Owner, Project Admin, Project Member, Monitor Admin or Monitor Member, or a custom role with the Create Monitor permission.
-- **A probe that can reach the site.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the site, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A site on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
+- **A probe that can reach the site.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the site, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). The checks carry the `User-Agent` `OneUptime-Probe/<version>`, so a bot filter can let them in by `OneUptime-Probe`. Any client can send that name, so go by the addresses where you know them. A site on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
 
 ## Create a website monitor
 
@@ -219,7 +219,7 @@ To ride out a restart, turn on **Evaluate this criteria over a period of time** 
 :::details The monitor is offline, but the site loads in my browser
 The probe got a different answer than your browser. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Common causes:
 
-- A firewall or a bot filter blocks the probes. Allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses).
+- A firewall or a bot filter blocks the probes. Allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A bot filter can also let the checks in by the `User-Agent` they carry, `OneUptime-Probe/<version>`.
 - The site is only reachable on your network. Use a [custom probe](/docs/probe/custom-probe) inside it.
 - The certificate is self-signed or from a private authority. Turn on **Allow self-signed certificates**, or monitor the certificate on its own with an [SSL Certificate monitor](/docs/monitor/ssl-certificate-monitor).
 :::

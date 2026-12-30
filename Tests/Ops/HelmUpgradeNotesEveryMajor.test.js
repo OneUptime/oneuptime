@@ -151,6 +151,8 @@ describe("the Helm chart's upgrade notes name every major version", () => {
       }),
     );
 
+    // 19: the backup check-in command after leaving Node.js.
+    expect(entries.get("18 → 19")).toContain("`oneuptime backup-check-in`");
     // 18: a probe that checks apps inside your network, in the chart's words.
     expect(entries.get("17 → 18")).toContain(
       "`probes.<key>.allowPrivateNetworkMonitors: true`",

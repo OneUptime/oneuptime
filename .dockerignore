@@ -72,9 +72,6 @@ HelmChart
 Scripts
 # Every Node image runs this while it is built (see the script's header).
 !Scripts/Docker/UpdateNpmCli.js
-# The Nginx, Runner and App images' build stages prune their programs'
-# packages with this.
-!Scripts/Docker/PruneUnreachablePackages.js
 # The App and Probe images fetch Data Security's names-and-addresses model
 # with this, checking each file against its pinned SHA-256.
 !Scripts/Docker/FetchDataSecurityModel.js
@@ -127,5 +124,12 @@ tests/coverage
 settings.json
 
 GoSDK/tester/
+
+# Rust workspace build artifacts (keep out of Docker build contexts): the
+# Community Edition's workspace and the Enterprise Edition's, which the
+# Enterprise image's COPY ./ee would otherwise carry.
+rust/target
+ee/Rust/target
+
 
 

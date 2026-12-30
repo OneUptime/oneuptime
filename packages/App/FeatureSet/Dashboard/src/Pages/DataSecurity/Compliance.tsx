@@ -66,8 +66,9 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
  * Every framework Data Security reports on, scored from the open issues
  * on the stores in its scope (ComplianceRequirementCatalog): a requirement
  * passes while no open issue of its checks sits on a store in scope, fails
- * while one does, and is not evaluated until a store in scope was read.
- * The score is the share of evaluated requirements that pass.
+ * while one does, and is not evaluated until one of its checks could judge
+ * a store in scope. The score is the share of evaluated requirements that
+ * pass.
  *
  * Picking a framework lists every requirement with where it stands and
  * the open issues behind it - a link to Issues, narrowed to its checks -

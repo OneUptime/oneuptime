@@ -25,11 +25,7 @@ import { ENTITY_DROPDOWN_PAGE_SIZE } from "../EntityDropdown/EntityDropdownPage"
 import DropdownUtil from "../../Utils/Dropdown";
 import Loader, { LoaderType } from "../Loader/Loader";
 import Pill, { PillSize } from "../Pill/Pill";
-import {
-  addRuleCriteriaToSelect,
-  applyRuleCriteriaLegacySafetyShadow,
-  shouldUseRuleCriteriaBuilder,
-} from "../RuleCriteria/RuleCriteriaLegacyFields";
+import { shouldUseRuleCriteriaBuilder } from "../RuleCriteria/RuleCriteriaLegacyFields";
 import ruleCriteriaModelForm, {
   loadRuleCriteriaModelForm,
   RuleCriteriaModelFormLibrary,
@@ -53,6 +49,13 @@ import {
   getCreateFormColumnDefault,
 } from "./Utils/CreateFormDefaults";
 import {
+  getFormRelationSelect,
+  getFormSelect,
+  getPeoplePickerColumns,
+  holdRelationsById,
+  isPeoplePickerField,
+} from "./Utils/FormRecordColumns";
+import {
   getPeoplePickerValueKeys,
   PeoplePickerFormValue,
   toPeoplePickerFormValue,
@@ -60,7 +63,6 @@ import {
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import AccessControlModel from "../../../Models/DatabaseModels/DatabaseBaseModel/AccessControlModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import FileModel from "../../../Models/DatabaseModels/DatabaseBaseModel/FileModel";
 import URL from "../../../Types/API/URL";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
@@ -500,126 +502,34 @@ const ModelForm: <TBaseModel extends BaseModel>(
    * ownerUsers and ownerTeams - and names itself with a key of its own that
    * is no column ("owners"). The values that are columns of this model (an
    * owner rule's) are selected and saved as columns; any other (a template's
-   * owners) goes in the misc data, as the dropdowns it replaces did.
-   */
-  type PeoplePickerFieldFunction<TResult> = (
-    field: Field<TBaseModel>,
-  ) => TResult;
-
-  const isPeoplePickerField: PeoplePickerFieldFunction<boolean> = (
-    field: Field<TBaseModel>,
-  ): boolean => {
-    return (
-      field.fieldType === FormFieldSchemaType.PeoplePicker &&
-      Boolean(field.peoplePicker)
-    );
-  };
-
-  const getPeoplePickerColumnKeys: PeoplePickerFieldFunction<Array<string>> = (
-    field: Field<TBaseModel>,
-  ): Array<string> => {
-    if (!field.peoplePicker) {
-      return [];
-    }
-
-    return getPeoplePickerValueKeys(field.peoplePicker).filter(
-      (key: string): boolean => {
-        return model.hasColumn(key);
-      },
-    );
-  };
-
-  const getPermittedPeoplePickerColumnKeys: PeoplePickerFieldFunction<
-    Array<string>
-  > = (field: Field<TBaseModel>): Array<string> => {
-    return getPeoplePickerColumnKeys(field).filter((key: string): boolean => {
-      return (
-        Boolean(field.showEvenIfPermissionDoesNotExist) ||
-        hasPermissionOnField(key)
-      );
-    });
-  };
-
-  /*
-   * Shown when its picks can be saved: one of its columns may be written,
+   * owners) goes in the misc data, as the dropdowns it replaces did. It is
+   * shown when its picks can be saved: one of its columns may be written,
    * or it has no columns at all - its picks are misc data, which the server
    * checks for itself.
    */
-  const isPeoplePickerFieldPermitted: PeoplePickerFieldFunction<boolean> = (
+  const isPeoplePickerFieldPermitted: (field: Field<TBaseModel>) => boolean = (
     field: Field<TBaseModel>,
   ): boolean => {
-    if (getPeoplePickerColumnKeys(field).length === 0) {
-      return true;
-    }
+    const columns: Array<string> = getPeoplePickerColumns(model, field);
 
-    return getPermittedPeoplePickerColumnKeys(field).length > 0;
+    return (
+      columns.length === 0 ||
+      columns.some((column: string): boolean => {
+        return isColumnPermitted(column, field);
+      })
+    );
   };
 
   type GetSelectFieldsFunction = () => Select<TBaseModel>;
 
+  // What the form sends: the columns of its fields the user may write.
   const getSelectFields: GetSelectFieldsFunction = (): Select<TBaseModel> => {
-    const select: Select<TBaseModel> = {};
-    for (const field of props.fields) {
-      if (isPeoplePickerField(field)) {
-        for (const key of getPermittedPeoplePickerColumnKeys(field)) {
-          (select as Dictionary<boolean>)[key] = true;
-        }
-
-        continue;
-      }
-
-      const key: string | null = field.field
-        ? (Object.keys(field.field)[0] as string)
-        : null;
-
-      if (
-        key &&
-        (hasPermissionOnField(key) || field.showEvenIfPermissionDoesNotExist)
-      ) {
-        (select as Dictionary<boolean>)[key] = true;
-      }
-    }
-
-    return addRuleCriteriaToSelect({
+    return getFormSelect<TBaseModel>({
       model: model,
       fields: props.fields,
-      select: select as Record<string, unknown>,
-    }) as Select<TBaseModel>;
+      isPermitted: isColumnPermitted,
+    });
   };
-
-  const getRelationSelect: () => Select<TBaseModel> =
-    (): Select<TBaseModel> => {
-      const relationSelect: Select<TBaseModel> = {};
-
-      for (const field of props.fields) {
-        if (isPeoplePickerField(field)) {
-          for (const key of getPeoplePickerColumnKeys(field)) {
-            if (model.isEntityColumn(key)) {
-              (relationSelect as JSONObject)[key] = true;
-            }
-          }
-
-          continue;
-        }
-
-        const key: string | null = field.field
-          ? (Object.keys(field.field)[0] as string)
-          : null;
-
-        if (key && model.isFileColumn(key)) {
-          (relationSelect as JSONObject)[key] = {
-            file: true,
-            _id: true,
-            fileType: true,
-            name: true,
-          };
-        } else if (key && model.isEntityColumn(key)) {
-          (relationSelect as JSONObject)[key] = (field.field as any)[key];
-        }
-      }
-
-      return relationSelect;
-    };
 
   // What the user holds, read once per draw: every field is weighed against it.
   const heldPermissions: HeldPermissions = PermissionGate.getHeldPermissions();
@@ -642,6 +552,16 @@ const ModelForm: <TBaseModel extends BaseModel>(
       fieldName,
       FormType.Create === props.formType ? "create" : "update",
       { held: heldPermissions },
+    );
+  };
+
+  const isColumnPermitted: (
+    column: string,
+    field: Field<TBaseModel>,
+  ) => boolean = (column: string, field: Field<TBaseModel>): boolean => {
+    return (
+      Boolean(field.showEvenIfPermissionDoesNotExist) ||
+      hasPermissionOnField(column)
     );
   };
 
@@ -741,7 +661,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const getFetchSelect: () => Select<TBaseModel> = (): Select<TBaseModel> => {
     const select: Dictionary<unknown> = {
       ...getSelectFields(),
-      ...getRelationSelect(),
+      ...getFormRelationSelect(model, props.fields),
     } as Dictionary<unknown>;
 
     /*
@@ -798,6 +718,32 @@ const ModelForm: <TBaseModel extends BaseModel>(
     return Array.isArray(value) && value.length === 0;
   };
 
+  // Field.doesBlankRemoveStoredValue, asked of the fields drawn for a column.
+  const doesBlankRemoveStoredValue: (
+    fieldName: string,
+    values: FormValues<JSONObject>,
+  ) => boolean = (
+    fieldName: string,
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    const rules: Array<(values: FormValues<TBaseModel>) => boolean> =
+      fields.flatMap((field: Field<TBaseModel>) => {
+        return field.doesBlankRemoveStoredValue &&
+          Object.keys(field.field || {})[0] === fieldName
+          ? [field.doesBlankRemoveStoredValue]
+          : [];
+      });
+
+    return (
+      rules.length > 0 &&
+      rules.every(
+        (removes: (values: FormValues<TBaseModel>) => boolean): boolean => {
+          return removes(values as unknown as FormValues<TBaseModel>);
+        },
+      )
+    );
+  };
+
   /*
    * How a write-only field is drawn on an edit: never required and never
    * filled with a default, since blank keeps the stored value, and saying
@@ -843,6 +789,16 @@ const ModelForm: <TBaseModel extends BaseModel>(
     };
   };
 
+  // What the record holds, as the edit read it, else what the form was handed.
+  const getStoredValues: () => FormValues<TBaseModel> =
+    (): FormValues<TBaseModel> => {
+      return (
+        storedValues.current ||
+        props.initialValues ||
+        ({} as FormValues<TBaseModel>)
+      );
+    };
+
   /*
    * Whether a write-only field has nothing stored to keep on this edit, so
    * it is asked for as on a new record (Field.hasNothingStoredWhenEditing):
@@ -856,11 +812,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
       field.hasNothingStoredWhenEditing;
 
     if (typeof rule === "function") {
-      return rule(
-        storedValues.current ||
-          props.initialValues ||
-          ({} as FormValues<TBaseModel>),
-      );
+      return rule(getStoredValues());
     }
 
     return Boolean(rule);
@@ -1084,7 +1036,11 @@ const ModelForm: <TBaseModel extends BaseModel>(
               ? columnDefault ?? pickedColorDefaults.current[effectiveFieldKey]
               : undefined;
 
-          fieldsToSet.push({
+          // A write-only field whose stored value blank keeps.
+          const keepsStoredValue: boolean =
+            isWriteOnlyField(key) && !hasNothingStoredWhenEditing(field);
+
+          const drawn: ModelField<TBaseModel> = {
             ...field,
             ...(createDefault !== undefined
               ? { defaultValue: createDefault }
@@ -1100,13 +1056,23 @@ const ModelForm: <TBaseModel extends BaseModel>(
             props.formType !== FormType.Create
               ? { required: false }
               : {}),
-            ...(isWriteOnlyField(key) && !hasNothingStoredWhenEditing(field)
-              ? getWriteOnlyFieldProps(field)
-              : {}),
+            ...(keepsStoredValue ? getWriteOnlyFieldProps(field) : {}),
             field: {
               [key]: true,
             } as SelectFormFields<TBaseModel>,
-          });
+          };
+
+          fieldsToSet.push(
+            ...(field.drawWriteOnlyOnEdit && isWriteOnlyField(key)
+              ? field.drawWriteOnlyOnEdit({
+                  asked: field,
+                  field: drawn,
+                  keepsStoredValue: keepsStoredValue,
+                  getStoredValues: getStoredValues,
+                  translator: translator,
+                })
+              : [drawn]),
+          );
         }
       }
     }
@@ -1235,62 +1201,12 @@ const ModelForm: <TBaseModel extends BaseModel>(
       );
     }
 
-    const relationSelect: Select<TBaseModel> = getRelationSelect();
-
-    for (const key in relationSelect) {
-      if (!item) {
-        continue;
-      }
-
-      const isFileColumn: boolean = model.isFileColumn(key);
-
-      if (Array.isArray((item as any)[key])) {
-        if (isFileColumn) {
-          (item as any)[key] = ((item as any)[key] as Array<JSONObject>).map(
-            (file: JSONObject) => {
-              return BaseModel.fromJSON(file, FileModel) as FileModel;
-            },
-          );
-          continue;
-        }
-
-        const idArray: Array<string> = [];
-        let isModelArray: boolean = false;
-
-        for (const itemInArray of (item as any)[key] as Array<JSONObject>) {
-          if (typeof itemInArray === "object" && itemInArray) {
-            const id: string | undefined = itemInArray["_id"] as
-              | string
-              | undefined;
-            if (id) {
-              isModelArray = true;
-              idArray.push(id);
-            }
-          }
-        }
-
-        if (isModelArray) {
-          (item as any)[key] = idArray;
-        }
-      } else if ((item as any)[key] && typeof (item as any)[key] === "object") {
-        if (isFileColumn) {
-          (item as any)[key] = BaseModel.fromJSON(
-            (item as any)[key] as JSONObject,
-            FileModel,
-          );
-          continue;
-        }
-
-        if (!((item as any)[key] instanceof FileModel)) {
-          const id: string | undefined = ((item as any)[key] as JSONObject)[
-            "_id"
-          ] as string | undefined;
-
-          if (id) {
-            (item as any)[key] = id;
-          }
-        }
-      }
+    if (item) {
+      holdRelationsById(
+        model,
+        item,
+        getFormRelationSelect(model, props.fields),
+      );
     }
 
     if (item && props.onItemFetched) {
@@ -2309,8 +2225,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
       const valuesToSend: JSONObject = {};
 
       for (const key in getSelectFields()) {
-        // A write-only field left blank keeps what is stored (isWriteOnlyField).
+        /*
+         * A write-only field left blank keeps what is stored
+         * (isWriteOnlyField), unless it says that it removes it.
+         */
         if (isWriteOnlyField(key) && isBlankWriteOnlyValue(values[key])) {
+          if (doesBlankRemoveStoredValue(key, values)) {
+            valuesToSend[key] = null;
+          }
+
           continue;
         }
 
@@ -2319,16 +2242,27 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
       /*
        * An emptied number, date or port box hands back "", which those
-       * columns cannot hold: it is sent as none, or the column's default
-       * where the column may not be empty (Types/Database/BlankColumnValue).
+       * columns cannot hold, and "" keeps a stored secret: it is sent as
+       * none, or the column's default where the column may not be empty
+       * (Types/Database/BlankColumnValue).
        */
-      clearBlankColumnValues(valuesToSend, model);
+      clearBlankColumnValues(
+        valuesToSend,
+        model,
+        storedValues.current as unknown as Record<string, unknown> | null,
+      );
 
-      applyRuleCriteriaLegacySafetyShadow({
-        model: model,
-        fields: props.fields,
-        values: valuesToSend,
-      });
+      if (shouldUseRuleCriteriaBuilder(model, props.fields)) {
+        const ruleCriteriaForm: RuleCriteriaModelFormLibrary =
+          await loadRuleCriteriaModelForm();
+
+        ruleCriteriaForm.keepRuleCriteriaToSend({
+          fields: props.fields,
+          values: values,
+          storedValues: storedValues.current,
+          valuesToSend: valuesToSend,
+        });
+      }
 
       if (props.formType === FormType.Update && props.modelIdToEdit) {
         (valuesToSend as any)["_id"] = props.modelIdToEdit.toString();

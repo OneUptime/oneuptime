@@ -115,13 +115,13 @@ Dra over et diagram for å zoome inn på et øyeblikk, og dobbeltklikk for å zo
 
 ## Innsikt i målinger
 
-Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **Rapporterende tjenester** og gjennomsnittet per tjeneste. Den deler målingene inn i kategorier og viser tjenestene som rapporterer dem.
+Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **Rapporterende tjenester** og gjennomsnittet per tjeneste. Den deler målingene inn i kategorier og viser tjenestene som rapporterer dem. Når et tidsintervall inneholder for mye til å telles på én gang, beskriver fanen den nyeste delen og oppgir når den begynner.
 
 ## Forbedre målinger og legg til de som mangler med KI
 
 Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
-OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter for i timen, hver med minst 1 000 av dem, og registrerer fire typer funn:
+Hver time leser OneUptime grundig opptil 10 av målingene som tjenestene dine sendte minst 1 000 datapunkter for, og registrerer fire typer funn:
 
 | Funn | Når OneUptime registrerer det | Pull-forespørselen |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter 
 | **Manglende målinger** | En tjeneste sendte 1 000 eller flere spans i timen og har aldri sendt en måling. | Legger til antall forespørsler, feilene og varigheten for de travleste operasjonene som målinger. |
 | **Manglende forespørselsmålinger** | En tjeneste sendte 1 000 eller flere spans i timen, og også målinger, men har aldri sendt en forespørselsmåling for HTTP-forespørslene, RPC-kallene eller meldingene den håndterer, for eksempel `http.server.request.duration`. | Legger til disse forespørselsmålingene med OpenTelemetry-instrumenteringen for rammeverket den bruker. |
 
+Har flere målinger så mange datapunkter, fortsetter de neste timene med dem det er lengst siden ble lest, og en måling som ennå ikke er lest, kommer først. Målinger med navn som bare skiller seg i en ID, leses som én. **Manglende målinger** og **Manglende forespørselsmålinger** registreres hver for opptil tre tjenester i timen, og de neste timene fortsetter med de andre.
+
 Et funn lagrer aldri verdiene til et attributt: bare attributtets navn, hvor mange verdier det fikk og hvordan de ser ut.
 
 ### Slå det på
 
 **Målinger → KI → Innstillinger** har to brytere: **Finn målingsproblemer og manglende målinger**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Forbedre målinger og legg til de som mangler med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
-OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
+OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
@@ -148,7 +150,7 @@ Uten regler undersøker OneUptime AI hvert problem i målingene dine med en gang
 | **Undersøke** | **Med en gang**, eller **Bare hvis fortsatt funnet etter en ventetid**: et problem som forsvinner i ventetiden, blir ikke undersøkt. |
 | **Rettelse** | **Ikke rett**, **Spør før retting** eller **Rett uten å spørre**. Å spørre først overlater pull-forespørselen til en person: funnet tilbyr **Fiks med AI**. |
 
-Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør.
+Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør. Regelens **AI-kontekst** er [notater om det den samsvarer med](/docs/ai/ai-context#en-ai-regels-egne-notater), som OneUptime AI leser etter prosjektets.
 
 ### Se hva den gjorde
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender 
 
 ## Hva som skjer med målinger når de kommer inn
 
-**Målinger → Innstillinger → Pipelineregler** endrer målinger når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester.
+**Målinger → Innstillinger → Pipelineregler** endrer målinger når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester. Oppgi et attributt slik det sendes, også et som ressursen sender, som `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes bare ressursens.
 
 | Regeltype | Hva den gjør |
 | --- | --- |
 | Filter (tillatelsesliste) | Beholder bare datapunktene som passer, og forkaster resten. |
 | Forkast | Forkaster datapunktene som passer. |
-| Gi måling nytt navn | Gir målingen et nytt navn. |
+| Gi måling nytt navn | Gir målingen som er oppgitt under **Gi nytt navn fra**, et nytt navn, og ingen andre. En regel uten det navnet gir nytt navn til det filtrene dens treffer, og til ingenting hvis den ikke har noen. |
 | Gi attributt nytt navn | Gir nøkkelen til et attributt nytt navn på datapunktene som passer. |
 | Legg til attributt | Legger til et attributt på datapunktene som passer. |
 | Fjern attributt | Fjerner et attributt, for eksempel ett med for mange verdier til å være nyttig. |
@@ -198,7 +198,7 @@ Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender 
 
 En regel virker på hvert datapunkt, eller bare på dem som filtrene dens treffer. Et filter sammenligner navnet til målingen eller ett attributt med en verdi eller et regulært uttrykk, eller spør med **Samsvarer med mønstertype** om det inneholder en e-postadresse, et kredittkortnummer, et personnummer, et telefonnummer, en IP-adresse, et postnummer eller en koordinat, funnet slik en rensingsregel for logger eller traces med den **Mønstertype** finner den, under attributtets nøkkel: et nasjonalt telefonnummer alene under `user.phone` er et slikt, og det samme gjelder en amerikansk ZIP-kode alene under `address.zip`. Et attributt som inneholder en liste eller et map, leses som JSON-teksten det er lagret som, av **Samsvarer med mønstertype** og av et regulært uttrykk, så et telefonnummer sendt som tall i `[{"system": "phone", "value": 2012345678}]` er et slikt. Regelen **Sladd attributt** som [Datasikkerhet](/docs/data-security/telemetry) lager for en IP-adresse, en e-postadresse, et kortnummer, et telefonnummer, et personnummer, et postnummer eller en nøyaktig posisjon i et attributt, bruker den. En regel av typen Forkast, Fjern attributt eller Sladd attributt, som skjuler data, ser også etter treff på det regulære uttrykket sitt i verdien slik Datasikkerhet leser den: med prosentkodingene dekodet, slik et skjema skriver spørrestrengen i en URL, med et plusstegn for hvert mellomrom, med sifrene i alle skrifter lest som ASCII-sifre, med tegnene og skilletegnene i full bredde i et nummer og de andre strekene mellom sifrene lest som ASCII-tegn og med bokstaver i full bredde lest som ASCII-tegn. De andre reglene ser etter treff i verdien slik den er skrevet.
 
-**Målinger → Innstillinger → Opptaksregler** regner hvert minutt ut nye målinger fra andre målinger. Se [Opptaksregler for logger](/docs/telemetry/log-recording-rules) for hvordan opptaksregler fungerer.
+**Målinger → Innstillinger → Opptaksregler** regner hvert minutt ut nye målinger fra andre målinger. Se [Opptaksregler for logger](/docs/telemetry/log-recording-rules) for hvordan opptaksregler fungerer. En regel leser et histogram, et eksponentielt histogram eller en summary etter de enkelte måleverdiene, slik et diagram over samme måling gjør: **Antall** er hvor mange måleverdier det var, **Gjennomsnitt** er summen av dem delt på antallet, og **Minimum** og **Maksimum** er den minste og den største av dem, så langt datapunktene oppgir dem. En regel som er opprettet via API-et, kan også registrere en persentil, `P50`, `P75`, `P90`, `P95` eller `P99`, som regnes ut fra bøttene eller fra kvantilene i en summary.
 
 ## Feilsøking
 

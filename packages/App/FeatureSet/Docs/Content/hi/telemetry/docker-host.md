@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-docker-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-docker-agent-config-check:
+    image: oneuptime/docker-agent:release
+    container_name: oneuptime-docker-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 उस फ़ोल्डर में इसे शुरू करें:
@@ -218,7 +234,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 जिस operator को कलेक्टर बना नहीं सकता, उसके साथ वह शुरू ही नहीं होता, इसलिए एजेंट के चलाने से पहले operators को जाँचें:
 
 - इन्हें सेट करके चलाया गया `install.sh` आपके मौजूदा एजेंट को छूने से पहले इन्हें कलेक्टर के अपने `validate` से जाँचता है। अगर कलेक्टर इन्हें अस्वीकार करता है, तो स्क्रिप्ट कलेक्टर के संदेश के साथ रुक जाती है, और आपका एजेंट चलता रहता है।
-- Docker Compose के साथ, इन्हें `docker-compose.yml` के बगल की `.env` में रखें, हर मान सिंगल कोट्स में, और `docker compose up -d` चलाएँ। `oneuptime-docker-agent-config-check` सेवा पहले यही जाँच चलाती है, और एजेंट तभी शुरू होता है जब जाँच सफल हो।
+- Docker Compose के साथ, इन्हें `docker-compose.yml` के बगल की `.env` में रखें, हर मान सिंगल कोट्स में, और `docker compose up -d` चलाएँ। `oneuptime-docker-agent-config-check` सेवा पहले यही जाँच चलाती है, और एजेंट तभी शुरू होता है जब जाँच सफल हो। जिस `docker-compose.yml` में यह सेवा नहीं है, वह इन्हें एजेंट तक नहीं पहुँचाती: [एजेंट शुरू करें](#एजेंट-शुरू-करें) वाली फ़ाइल अपने मानों के साथ उपयोग करें।
 - Docker CLI के साथ, एजेंट के बाकी वेरिएबल देकर जाँच खुद चलाएँ, और फिर एजेंट को उन्हीं `-e` फ़्लैग के साथ शुरू करें:
 
 ```bash

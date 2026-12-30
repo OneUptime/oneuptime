@@ -87,7 +87,7 @@ const SVG_FILL = /fill="#([0-9a-fA-F]{6})"/g;
 
 /*
  * The product under the intro: the home page's hero window
- * (packages/Home/Views/Partials/home-mocks/mock-hero.ejs) on the home page's
+ * (rust/crates/ou-home/templates/Partials/home-mocks/mock-hero.html.j2) on the home page's
  * stage, once on GitHub's white page and once on its dark one, so neither
  * theme shows it as a box of the other's colour. Its alt text is translated.
  */
@@ -740,8 +740,8 @@ describe("installing with Docker Compose", () => {
         INSTALLER,
       );
       // The website serves the script the command fetches, which asks for HOST.
-      expect(read("packages/Home/Routes.ts")).toContain(
-        'app.get("/install.sh", (_req: ExpressRequest, res: ExpressResponse) => {',
+      expect(read("rust/crates/ou-home/src/server.rs")).toContain(
+        '.get("/install.sh", get(handle_install_sh))',
       );
       expect(read("packages/Home/Scripts/Install.sh")).toContain(
         "Which address will people use to open OneUptime?",
@@ -763,10 +763,10 @@ describe("installing with Docker Compose", () => {
   test("npm start ends with the status check, which says OneUptime is up only once the backend holds ready", () => {
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
+    // Then only the removal of a Valkey that OneUptime runs without now (#18704), and the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(
       packageJson.scripts.start.endsWith(
-        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/StopTurnedOffServices.js --after-start && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
     expect(packageJson.scripts["status-check"]).toContain(
@@ -794,13 +794,11 @@ describe("installing with Docker Compose", () => {
    * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
    */
   test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
-    const userService = read("packages/Common/Server/Services/UserService.ts");
+    const authRouter = read("rust/crates/ou-auth/src/router/account.rs");
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    expect(userService).toContain(
-      "FirstAdminSetupToken.assertMatches(data.setupToken);",
-    );
-    expect(userService).toContain("data.user.isMasterAdmin = isFirstAccount;");
+    expect(authRouter).toContain("first_admin::setup_token_matches(");
+    expect(authRouter).toContain("is_creating_first_admin");
     expect(statusCheck).toContain("/accounts/register?setup=$(url_encode");
     expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
       statusCheck.indexOf("OneUptime is up!"),
@@ -1010,9 +1008,9 @@ describe("the addresses the README gives", () => {
       expect(targetsOf(readme.text)).toContain(
         `${WEBSITE_ORIGIN}/accounts/register`,
       );
-      expect(read("packages/Home/Views/Partials/home-hero.ejs")).toContain(
-        'href="/accounts/register"',
-      );
+      expect(
+        read("rust/crates/ou-home/templates/Partials/home-hero.html.j2"),
+      ).toContain('href="/accounts/register"');
       expect(read("packages/App/FeatureSet/Accounts/src/App.tsx")).toContain(
         '<Route path="/accounts/register" element={<RegisterPage />} />',
       );
@@ -1144,9 +1142,9 @@ describe("the addresses the README gives", () => {
 
       expect(invites).toHaveLength(1);
       expect(defaultChatOf(read(HELP_AND_SUPPORT))).toBe(invites[0]);
-      expect(slackInvitesOf(read("packages/Home/Views/support.ejs"))).toContain(
-        invites[0],
-      );
+      expect(
+        slackInvitesOf(read("rust/crates/ou-home/templates/support.html.j2")),
+      ).toContain(invites[0]);
     },
   );
 
@@ -1155,7 +1153,7 @@ describe("the addresses the README gives", () => {
     (_language, readme) => {
       expect(targetsOf(readme.text)).toContain("mailto:support@oneuptime.com");
       expect(targetsOf(readme.text)).toContain("mailto:sales@oneuptime.com");
-      expect(read("packages/Home/Views/support.ejs")).toContain(
+      expect(read("rust/crates/ou-home/templates/support.html.j2")).toContain(
         'href="mailto:support@oneuptime.com"',
       );
       expect(read(`${DOCS_CONTENT}/en/self-hosted/enterprise.md`)).toContain(
@@ -1388,9 +1386,7 @@ describe("Persian keeps English punctuation in place", () => {
  * beside the docs page in its own language.
  */
 describe("the MCP server", () => {
-  const registryEntry = JSON.parse(
-    read("packages/App/FeatureSet/MCP/server.json"),
-  );
+  const registryEntry = JSON.parse(read("Scripts/MCP/server.json"));
   const address = registryEntry.remotes[0].url;
 
   test.each(byLanguage)(

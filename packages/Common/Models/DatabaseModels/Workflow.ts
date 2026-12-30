@@ -12,8 +12,6 @@ import OperationalResource from "../../Types/Database/AccessControl/OperationalR
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -29,15 +27,6 @@ import HashedString from "../../Types/HashedString";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { WorkflowRunAs } from "../../Types/Workflow/WorkflowRunAs";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @OperationalResource()
 @EnableDocumentation()
@@ -109,10 +98,6 @@ import {
  * main list hides archived rows, the Archived page shows only them), so
  * the pair is indexed together, like every other archivable resource.
  */
-@Index(["projectId", "isArchived"])
-@Entity({
-  name: "Workflow",
-})
 @TableMetadata({
   tableName: "Workflow",
   singularName: "Workflow",
@@ -149,18 +134,6 @@ export default class Workflow extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -190,11 +163,6 @@ export default class Workflow extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -231,11 +199,6 @@ export default class Workflow extends BaseModel {
     description: "Any friendly name of this object",
     example: "Incident Response Automation",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -260,11 +223,6 @@ export default class Workflow extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -301,11 +259,6 @@ export default class Workflow extends BaseModel {
     example:
       "Automatically creates incidents, notifies team members, and escalates critical issues based on alert severity",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -336,17 +289,6 @@ export default class Workflow extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -375,11 +317,6 @@ export default class Workflow extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -429,11 +366,6 @@ export default class Workflow extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -462,10 +394,6 @@ export default class Workflow extends BaseModel {
     description:
       "When this workflow was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -490,17 +418,6 @@ export default class Workflow extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -522,11 +439,6 @@ export default class Workflow extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -562,10 +474,6 @@ export default class Workflow extends BaseModel {
     description: "Is this workflow enabled?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -600,10 +508,6 @@ export default class Workflow extends BaseModel {
     title: "Workflow Graph",
     description:
       "Workflow Graph in JSON. Ideally, create this via UI and not via API.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public graph?: JSONObject = undefined;
 
@@ -644,11 +548,6 @@ export default class Workflow extends BaseModel {
     isDefaultValueColumn: true,
     example: 4,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public graphRevision?: number = undefined;
 
   @ColumnAccessControl({
@@ -683,23 +582,6 @@ export default class Workflow extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "WorkflowLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "workflowId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -749,12 +631,6 @@ export default class Workflow extends BaseModel {
     defaultValue: WorkflowRunAs.Default,
     example: WorkflowRunAs.Default,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: WorkflowRunAs.Default,
-  })
   public runAs?: WorkflowRunAs = undefined;
 
   @ColumnAccessControl({
@@ -790,18 +666,6 @@ export default class Workflow extends BaseModel {
     description:
       "The custom role the workflow's steps act as, when Run As is CustomRole.",
   })
-  @ManyToOne(
-    () => {
-      return CustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runAsCustomRoleId" })
   public runAsCustomRole?: CustomRole = undefined;
 
   @ColumnAccessControl({
@@ -835,11 +699,6 @@ export default class Workflow extends BaseModel {
     description:
       "ID of the custom role the workflow's steps act as, when Run As is CustomRole. Empty otherwise.",
     example: "4b2c1d3e-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runAsCustomRoleId?: ObjectID = undefined;
 
@@ -875,17 +734,6 @@ export default class Workflow extends BaseModel {
     description:
       "The person whose permissions the workflow runs with when it runs as more than Default: whoever last chose its Run As, or saved its steps or its variables. Set by OneUptime.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "runAsGivenByUserId" })
   public runAsGivenByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -907,11 +755,6 @@ export default class Workflow extends BaseModel {
     title: "Run As Given by User ID",
     description:
       "ID of the person whose permissions the workflow runs with when it runs as more than Default. Set by OneUptime.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runAsGivenByUserId?: ObjectID = undefined;
 
@@ -947,18 +790,6 @@ export default class Workflow extends BaseModel {
     description:
       "The project API key whose permissions the workflow runs with when it runs as more than Default and a key, not a person, last chose its Run As or saved its steps or variables. Set by OneUptime.",
   })
-  @ManyToOne(
-    () => {
-      return ApiKey;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runAsGivenByApiKeyId" })
   public runAsGivenByApiKey?: ApiKey = undefined;
 
   @ColumnAccessControl({
@@ -981,11 +812,6 @@ export default class Workflow extends BaseModel {
     title: "Run As Given by API Key ID",
     description:
       "ID of the project API key whose permissions the workflow runs with when it runs as more than Default and a key gave them. Set by OneUptime.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runAsGivenByApiKeyId?: ObjectID = undefined;
 
@@ -1010,10 +836,6 @@ export default class Workflow extends BaseModel {
     description:
       "When the person in runAsGivenByUserId last gave the workflow its permissions. Set by OneUptime.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public runAsGivenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1026,11 +848,6 @@ export default class Workflow extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public triggerId?: string = undefined;
 
   @ColumnAccessControl({
@@ -1042,10 +859,6 @@ export default class Workflow extends BaseModel {
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.JSON,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public triggerArguments?: JSONObject = undefined;
 
@@ -1098,10 +911,6 @@ export default class Workflow extends BaseModel {
     description:
       "The secret part of the Webhook trigger's URL (/workflow/trigger/<key>). Anyone who has the URL can start the workflow, so only people who can edit the workflow can read the key. Generated when the workflow is created; set a new value to reset the URL.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-  })
   public webhookSecretKey?: string = undefined;
 
   /*
@@ -1117,7 +926,6 @@ export default class Workflow extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -1125,12 +933,6 @@ export default class Workflow extends BaseModel {
     title: "Webhook Secret Key Hash",
     description:
       "The lookup hash of webhookSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public webhookSecretKeyHash?: HashedString = undefined;
 
@@ -1180,12 +982,6 @@ export default class Workflow extends BaseModel {
       "The secret part of the Incoming Email trigger's address (workflow-<key>@<inbound email domain>). Anyone who has the address can start the workflow, so only people who can edit the workflow can read the key. Given to the workflow when its graph first has an Incoming Email trigger; set a new UUID to reset the address. Unique across all workflows.",
     example: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public incomingEmailSecretKey?: ObjectID = undefined;
 
   /*
@@ -1201,7 +997,6 @@ export default class Workflow extends BaseModel {
     read: [],
     update: [],
   })
-  @Index({ unique: true })
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -1209,12 +1004,6 @@ export default class Workflow extends BaseModel {
     title: "Incoming Email Secret Key Hash",
     description:
       "The lookup hash of incomingEmailSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public incomingEmailSecretKeyHash?: HashedString = undefined;
 
@@ -1254,10 +1043,6 @@ export default class Workflow extends BaseModel {
     description:
       "The signing secret of a trigger that checks the signature of each request, such as the Huntress trigger's endpoint secret (whsec_...). A request that is not signed with it starts nothing. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public webhookSigningSecret?: string = undefined;
 
   /*
@@ -1293,11 +1078,6 @@ export default class Workflow extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isWebhookSigningSecretSet?: boolean = undefined;
 
   /*
@@ -1329,10 +1109,6 @@ export default class Workflow extends BaseModel {
     description:
       "When a request signed with the webhook signing secret last arrived. Empty until the sender's first one.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastWebhookRequestAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1357,10 +1133,6 @@ export default class Workflow extends BaseModel {
     description:
       "Why the last request to a trigger that checks signatures was refused, if it was. Cleared by the next request that is accepted, and by saving a new signing secret.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastWebhookError?: string = undefined;
 
   @ColumnAccessControl({
@@ -1384,10 +1156,6 @@ export default class Workflow extends BaseModel {
     title: "Last Webhook Error At",
     description: "When the last webhook error happened.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastWebhookErrorAt?: Date = undefined;
 
   // This is a BullMQ job key that is used to schedule job for this workflow. This is used internally to remove existing job.
@@ -1400,10 +1168,6 @@ export default class Workflow extends BaseModel {
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.LongText,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public repeatableJobKey?: string = undefined;
 }

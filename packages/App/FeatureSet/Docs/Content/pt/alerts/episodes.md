@@ -123,10 +123,10 @@ Uma variável para a qual o primeiro alerta não tem valor, ou uma que não est�
 
 Um episódio percorre seus estados de alerta, a mesma lista que os alertas usam, e tem seus próprios proprietários, notas, causa raiz e notas de remediação.
 
-- **Sua gravidade sobe com seus alertas.** Ele começa com a gravidade do seu primeiro alerta e assume a de qualquer alerta mais grave que entre nele, sendo "mais grave" o que está mais acima em **Alertas → Configurações → Severidade do alerta**.
+- **Sua gravidade sobe com seus alertas.** Ele começa com a gravidade do seu primeiro alerta e assume a de qualquer alerta mais grave que entre nele, sendo "mais grave" o que está mais acima em **Alertas → Configurações → Estados e gravidades → Severidade do alerta**.
 - **Seu estado move seus alertas.** Confirme ou resolva um episódio, ou leve-o a um estado seu, e cada alerta dentro dele se move também, exceto um alerta que já esteja nesse estado ou depois dele. A mudança de cada alerta fica na linha do tempo e no feed do próprio alerta. No Slack e no Microsoft Teams, a mudança de estado do próprio episódio diz quantos dos seus alertas se moveram com ele: uma mensagem, não uma por alerta. Um alerta com um canal próprio também fica sabendo da sua mudança ali, como quando se move sozinho. Um canal em que suas regras de alertas publicam e que não fica sabendo do episódio fica sabendo uma vez dos alertas que ele moveu, em uma única mensagem que os nomeia.
 - **Ele se resolve sozinho** quando todos os seus alertas estão resolvidos. **Aguardar antes de resolver um episódio** o mantém aberto antes por esse número de minutos, caso um alerta volte. Ele também se confirma sozinho quando todos os seus alertas estão confirmados ou resolvidos, interrompendo suas políticas de plantão.
-- **Ele pode reabrir.** Com **Reabrir episódios resolvidos recentemente** ativado, um alerta correspondente que chega dentro dos minutos após a resolução do episódio o reabre, em vez de abrir outro. É o único passo de volta para cima na lista de estados, e ele não reabre os alertas do episódio.
+- **Ele pode reabrir.** Com **Reabrir episódios resolvidos recentemente** ativado, um alerta correspondente que chega dentro dos minutos após a resolução do episódio o reabre, em vez de abrir outro. É o único passo de volta para cima na lista de estados, e ele não reabre os alertas do episódio. As políticas de plantão dele são então executadas de novo, como em um episódio novo, a menos que ele esteja oscilando.
 - **Os alertas que entram são anunciados juntos.** Os alertas que uma regra de agrupamento adiciona ao episódio nos 10 segundos depois que um entra são nomeados em uma única entrada do feed dele, registrada no momento em que o primeiro deles entrou, e essa entrada é publicada uma só vez no canal do Slack ou do Microsoft Teams do episódio. Uma tempestade de mil alertas é uma mensagem, não mil. Os alertas que você mesmo adiciona, ou que são adicionados pela API ou por um workflow, são publicados à medida que você os adiciona.
 - **Os acionamentos dele vêm primeiro.** As regras e os acionamentos de um episódio novo rodam na hora, no servidor que o abriu. Os canais do Slack e do Microsoft Teams dele e sua mensagem **Episódio criado** rodam depois, em um job em segundo plano, e cada worker roda um número fixo desses jobs por vez (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 por padrão): em uma tempestade de alertas, eles esperam sua vez na fila, e os acionamentos nunca esperam nela. Um episódio resolvido antes de seu job rodar não ganha um canal próprio; sua mensagem **Episódio criado** ainda vai para os canais que suas regras indicam. Se esse servidor parar no meio do caminho (um deploy ou uma falha), o job assume cerca de um minuto depois. Ele roda cada etapa que não terminou, e uma política que já acionou não aciona de novo.
 
@@ -135,18 +135,18 @@ Um episódio percorre seus estados de alerta, a mesma lista que os alertas usam,
 
 ## Quem um episódio aciona
 
-As políticas de plantão próprias de um alerta são executadas quando ele é criado, antes do agrupamento, entre ou não em um episódio. Um episódio adiciona as suas:
+Um novo alerta primeiro é agrupado. As políticas de plantão próprias dele são executadas logo depois, entre ou não em um episódio. Um episódio adiciona as suas:
 
 ```mermaid title="Um alerta que abre um episódio aciona duas vezes; um que entra nele, uma vez"
 flowchart TB
-    alert["Novo alerta"] --> own["As políticas do<br/>alerta são executadas"]
-    own --> grouped{"Agrupamento"}
-    grouped -->|"Abre um episódio"| ep["As do episódio também<br/>são executadas"]
-    grouped -->|"Entra em um episódio"| none["Nada mais é executado"]
+    alert["Novo alerta"] --> grouped{"Agrupamento"}
+    grouped -->|"Abre um episódio"| ep["As políticas do<br/>episódio são executadas"]
+    grouped -->|"Entra em um episódio"| own["As políticas do<br/>alerta são executadas"]
+    ep --> own
 ```
 
 - **Um novo episódio** executa as **Políticas de plantão** da regra, mais as de qualquer regra correspondente na aba **Regras de episódios** de **Alertas → Regras → Regras de plantão**.
-- **Um alerta que entra em um episódio aberto** executa apenas suas próprias políticas. As do episódio não são executadas de novo.
+- **Um alerta que entra em um episódio aberto** executa apenas suas próprias políticas. As do episódio não são executadas de novo. Com **Notificar no episódio em vez de cada alerta** ativado, nem ele nem o alerta que abriu o episódio executam suas próprias políticas: só o episódio aciona.
 - **Um alerta que aguarda mais alertas** também executa apenas suas próprias políticas. Quando **Aguardar mais alertas** está ativado e as políticas da regra são as únicas que acionam, um alerta isolado não aciona ninguém até que haja alertas suficientes em andamento.
 - **Responder ao acionamento de um episódio** confirma o episódio e, com ele, cada alerta que ele contém.
 

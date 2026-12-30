@@ -29,7 +29,7 @@ Cliquez sur **Créer : Runbook**, saisissez un **Nom** et, si vous le souhaitez,
 
 ### Ajouter des étapes
 
-Sous **Commencez votre runbook**, choisissez le type de la première étape ; sous la dernière étape, **Ajouter une autre étape** propose les mêmes sept types. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**. Dès que le runbook a une étape, **Ajouter une étape**, en haut de la carte, ajoute une étape Manual.
+Sous **Commencez votre runbook**, choisissez le type de la première étape. Dès que le runbook a une étape, **Ajouter une étape**, sous la dernière, ouvre les mêmes sept types, chacun avec ce qu'il fait : choisissez-en un pour l'ajouter à la fin. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**.
 
 ### Ordonner les étapes
 
@@ -74,7 +74,7 @@ Utilisez-la pour ce que seul un humain peut vérifier ou faire : « Confirmer da
 
 ### JavaScript
 
-Un extrait de JavaScript, exécuté dans un bac à sable `isolated-vm` sur un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
+Un extrait de JavaScript, exécuté dans le bac à sable JavaScript d'un [agent Runbook](/docs/runbooks/agents), pas sur le Worker OneUptime : sur l'un des vôtres, ou sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) quand l'étape n'en choisit aucun.
 
 | Champ | Ce qu'il fait | Valeur par défaut |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Un script bash, exécuté avec `bash -c <script>` sur un [agent Runbook](/docs/r
 | **Délai d'exécution** | Combien de temps l'agent Runbook laisse tourner le script avant de le tuer avec `SIGKILL`. Augmentez-le pour les étapes qui prennent légitimement des minutes. | 30 secondes |
 | **Délai de prise en charge** | Combien de temps le Worker attend que l'agent Runbook prenne la tâche en charge. | 2 minutes |
 
-Le script s'exécute dans le conteneur de l'agent Runbook, avec les outils que fournit son image, comme `curl`, `wget` et le client `ssh`, et avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
+Le script s'exécute dans le conteneur de l'agent Runbook, avec l'accès réseau de l'hôte sur lequel il tourne. Par exemple, pour vérifier un service que seul votre réseau peut joindre :
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Une étape s'exécute sous l'utilisateur `node` (UID 1000) de l'image, dont le dossier personnel est `/home/node` : montez les clés et le kubeconfig qu'utilisent vos étapes dans `/home/node/.ssh` et `/home/node/.kube`, lisibles par cet utilisateur. L'image contient les commandes de base de Debian, ainsi que `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` et `xz`.
 
 Si l'agent Runbook choisi est hors ligne quand l'exécution atteint cette étape, l'étape attend jusqu'au **délai de prise en charge** (2 minutes par défaut) puis échoue pour dépassement de délai. Ajoutez un agent sous **Runbooks → Agents de runbook** avant de compter sur une étape Bash.
 

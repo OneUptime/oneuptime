@@ -36,6 +36,7 @@ import {
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthCollectorResourceFact,
+  SetupHealthConditionWithoutQuery,
   SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
   SetupHealthDomainFact,
@@ -451,6 +452,46 @@ describe("the monitors' chains, as findings", () => {
     );
   });
 
+  // Their grouping rule notifies on the episode instead of each alert (#18921).
+  test("a monitor whose alerts are left to an episode that pages nobody is worth fixing in the grouping rules, beside its other alerts", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        policies: [{ id: PRIMARY, name: "Primary" }],
+        policyIdsRunByRules: [PRIMARY],
+        chains: [
+          chain({
+            breaks: [
+              brk({
+                kind: WhoIsToldBreakKind.EpisodePagesNobody,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+              brk({
+                kind: WhoIsToldBreakKind.NobodyPaged,
+                recordKind: OnCallTestPageRecordKind.Alert,
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    const ofEpisode: SetupHealthFinding | undefined = findings.find(
+      (finding: SetupHealthFinding): boolean => {
+        return finding.fix === SetupHealthFix.AlertGroupingRules;
+      },
+    );
+
+    expect(findings).toHaveLength(2);
+    expect(ofEpisode).toMatchObject({
+      check: SetupHealthCheck.MonitorPagesNobody,
+      level: SetupHealthLevel.WorthFixing,
+      record: { kind: SetupHealthRecordKind.Monitor, id: CHECKOUT },
+      fixRecordId: "",
+    });
+    expect(ofEpisode!.sentence).toBe(
+      "Nobody is paged for the alerts of Checkout API once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    );
+  });
+
   test("a policy with no escalation rules is the policy's finding, said once with every monitor that runs it", () => {
     const noLevels: WhoIsToldBreak = brk({
       kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -542,7 +583,7 @@ describe("the monitors' chains, as findings", () => {
     [
       WhoIsToldPersonProblem.NoRuleNoFallback,
       SetupHealthResponderReason.NoRuleNoFallback,
-      "Ana Lopez has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
+      "Ana Lopez has no on-call rule that works for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
     ],
     [
       WhoIsToldPersonProblem.OptedOut,
@@ -974,6 +1015,11 @@ describe("responders, from Readiness", () => {
     [
       SetupHealthResponderReason.NoVerifiedMethod,
       "Ben Ito has no verified notification method, so pages don't reach them.",
+    ],
+    // Their methods are verified, and every channel of them is off (#18293).
+    [
+      SetupHealthResponderReason.ChannelsOff,
+      "Ben Ito can be reached only by channels that are switched off, so pages don't reach them.",
     ],
     // Their methods are verified, and the last pages sent to them were not delivered (#12946).
     [
@@ -1648,6 +1694,37 @@ describe("monitors that are not checked, or off for long", () => {
         SetupHealthCheck.MonitorNotChecked,
       ),
     ).toEqual([]);
+  });
+
+  test("a condition whose query is gone is worth fixing, on the monitor's Criteria", () => {
+    const conditionWithoutQuery: SetupHealthConditionWithoutQuery = {
+      criteria: "High error rate",
+      name: "b",
+      judgedBy: "a",
+    };
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        monitors: [
+          monitorFact({ conditionWithoutQuery }),
+          monitorFact({
+            id: BILLING,
+            conditionWithoutQuery,
+            isTurnedOff: true,
+          }),
+        ],
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.MonitorConditionWithoutQuery,
+      level: SetupHealthLevel.WorthFixing,
+      fix: SetupHealthFix.MonitorCriteria,
+      fixRecordId: CHECKOUT,
+    });
+    expect(findings[0]!.sentence).toBe(
+      'Checkout API has no query or formula "b", which its criteria "High error rate" compares. It is judged by "a" instead.',
+    );
   });
 
   test("a monitor off and unchanged for more than 30 days is a suggestion, on its overview", () => {
@@ -2824,6 +2901,7 @@ describe("owners no Created email reaches", () => {
   const DAN: string = "68120000-0000-4000-8000-0000000000c4";
   const OWNER_RULE: string = "68120000-0000-4000-8000-0000000000f7";
   const DEVICE: string = "68120000-0000-4000-8000-0000000000f8";
+  const GROUPING_RULE: string = "68120000-0000-4000-8000-0000000000fa";
 
   function owner(
     data: Partial<WhoIsToldOwnerNotReached> & {
@@ -2850,6 +2928,8 @@ describe("owners no Created email reaches", () => {
     notReached: Array<WhoIsToldOwnerNotReached>;
     isPrivate?: boolean;
     declares?: Array<WhoIsToldOwnerNotReached>;
+    // Of the episode a grouping rule opens for it (#20122).
+    episode?: Array<WhoIsToldOwnerNotReached>;
   }): WhoIsToldEvent {
     const made: WhoIsToldEvent = {
       kind: data.kind || OnCallTestPageRecordKind.Incident,
@@ -2877,6 +2957,25 @@ describe("owners no Created email reaches", () => {
         rule: { id: "68120000-0000-4000-8000-0000000000f9", name: "Declare" },
         waitInMinutes: 0,
         incident: event({ notReached: data.declares }),
+      };
+    }
+
+    if (data.episode) {
+      made.groupingRule = {
+        id: GROUPING_RULE,
+        name: "Checkout outages",
+        kind: made.kind,
+        episodePolicies: [],
+        episode: {
+          rules: [],
+          policies: [],
+          owners: {
+            source: WhoIsToldOwnersSource.ProjectOwners,
+            userNames: [],
+            teamNames: [],
+            notReached: data.episode,
+          },
+        },
       };
     }
 
@@ -3183,6 +3282,85 @@ describe("owners no Created email reaches", () => {
     ]);
   });
 
+  test("an episode's owner: about the grouping rule that names them, or the owner rule for episodes that adds them, each opened on its own page", () => {
+    const inGroupingRule: WhoIsToldOwnerNotReached = owner({
+      problem: WhoIsToldOwnerProblem.NotInProject,
+      addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+      rule: { id: GROUPING_RULE, name: "Checkout outages" },
+    });
+    const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = owner({
+      id: ELSEWHERE,
+      problem: WhoIsToldOwnerProblem.TeamOfAnotherProject,
+      addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+      rule: { id: OWNER_RULE, name: "Episode routes" },
+    });
+
+    const findings: Array<SetupHealthFinding> = ownerFindings([
+      ownersChain({
+        events: [
+          event({
+            notReached: [],
+            episode: [inGroupingRule, byEpisodeOwnerRule],
+          }),
+        ],
+      }),
+      ownersChain({
+        monitorId: BILLING,
+        monitorName: "Billing API",
+        events: [
+          event({
+            kind: OnCallTestPageRecordKind.Alert,
+            notReached: [],
+            episode: [inGroupingRule, byEpisodeOwnerRule],
+          }),
+          event({ notReached: [], episode: [inGroupingRule] }),
+        ],
+      }),
+    ]);
+
+    const about: (
+      kind: SetupHealthRecordKind,
+    ) => SetupHealthFinding | undefined = (
+      kind: SetupHealthRecordKind,
+    ): SetupHealthFinding | undefined => {
+      return findings.find((finding: SetupHealthFinding): boolean => {
+        return finding.record.kind === kind;
+      });
+    };
+
+    expect(findings).toHaveLength(4);
+    expect(about(SetupHealthRecordKind.IncidentGroupingRule)).toMatchObject({
+      level: SetupHealthLevel.WorthFixing,
+      subject: SetupHealthOwnerSubject.GroupingRuleNotInProject,
+      record: { id: GROUPING_RULE, name: "Checkout outages" },
+      related: [
+        { kind: SetupHealthRecordKind.Monitor, id: CHECKOUT },
+        { kind: SetupHealthRecordKind.Monitor, id: BILLING },
+      ],
+      fix: SetupHealthFix.IncidentGroupingRules,
+      fixRecordId: "",
+      sentence:
+        "Grouping rule Checkout outages names someone who isn't a member of this project as an episode owner, so they aren't emailed.",
+    });
+    expect(about(SetupHealthRecordKind.AlertGroupingRule)).toMatchObject({
+      subject: SetupHealthOwnerSubject.GroupingRuleNotInProject,
+      related: [{ kind: SetupHealthRecordKind.Monitor, id: BILLING }],
+      fix: SetupHealthFix.AlertGroupingRules,
+    });
+    expect(about(SetupHealthRecordKind.IncidentEpisodeOwnerRule)).toMatchObject(
+      {
+        subject: SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject,
+        record: { id: OWNER_RULE, name: "Episode routes" },
+        fix: SetupHealthFix.IncidentEpisodeOwnerRules,
+        sentence:
+          "Episode owner rule Episode routes adds a team of another project as an owner, so nobody is emailed through it.",
+      },
+    );
+    expect(about(SetupHealthRecordKind.AlertEpisodeOwnerRule)).toMatchObject({
+      fix: SetupHealthFix.AlertEpisodeOwnerRules,
+    });
+  });
+
   test("an owner the card links no page for is not listed: a device's with no device, a rule's with no rule", () => {
     expect(
       ownerFindings([
@@ -3197,6 +3375,12 @@ describe("owners no Created email reaches", () => {
                 owner({
                   problem: WhoIsToldOwnerProblem.NotInProject,
                   addedBy: WhoIsToldOwnerAddedBy.OwnerRule,
+                }),
+              ],
+              episode: [
+                owner({
+                  problem: WhoIsToldOwnerProblem.NotInProject,
+                  addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
                 }),
               ],
             }),
@@ -3297,7 +3481,19 @@ describe("owners no Created email reaches", () => {
     });
   });
 
-  test("a team, an owner rule: each shown only to whoever may read it", () => {
+  test("a team, an owner rule, a grouping rule: each shown only to whoever may read it", () => {
+    const episodeOwners: Array<WhoIsToldOwnerNotReached> = [
+      owner({
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+        rule: { id: GROUPING_RULE, name: "Checkout outages" },
+      }),
+      owner({
+        problem: WhoIsToldOwnerProblem.NotInProject,
+        addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+        rule: { id: OWNER_RULE, name: "Episode routes" },
+      }),
+    ];
     const findings: Array<SetupHealthFinding> = ownerFindings([
       ownersChain({
         events: [
@@ -3313,6 +3509,7 @@ describe("owners no Created email reaches", () => {
                 rule: { id: OWNER_RULE, name: "Checkout routes" },
               }),
             ],
+            episode: episodeOwners,
           }),
           event({
             kind: OnCallTestPageRecordKind.Alert,
@@ -3323,6 +3520,7 @@ describe("owners no Created email reaches", () => {
                 rule: { id: OWNER_RULE, name: "Alert routes" },
               }),
             ],
+            episode: episodeOwners,
           }),
         ],
       }),
@@ -3354,6 +3552,18 @@ describe("owners no Created email reaches", () => {
     expect(seen({ alertOwnerRuleIds: new Set<string>([OWNER_RULE]) })).toEqual([
       SetupHealthRecordKind.AlertOwnerRule,
     ]);
+    expect(
+      seen({ incidentGroupingRuleIds: new Set<string>([GROUPING_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.IncidentGroupingRule]);
+    expect(
+      seen({ alertGroupingRuleIds: new Set<string>([GROUPING_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.AlertGroupingRule]);
+    expect(
+      seen({ incidentEpisodeOwnerRuleIds: new Set<string>([OWNER_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.IncidentEpisodeOwnerRule]);
+    expect(
+      seen({ alertEpisodeOwnerRuleIds: new Set<string>([OWNER_RULE]) }),
+    ).toEqual([SetupHealthRecordKind.AlertEpisodeOwnerRule]);
   });
 
   test("they are worth fixing, listed after a monitor's own breaks", () => {
@@ -3407,9 +3617,28 @@ describe("owners no Created email reaches", () => {
         rule: { id: OWNER_RULE, name: "Checkout routes" },
       }),
     ];
+    const ofItsEpisode: Array<WhoIsToldOwnerNotReached> = [
+      WhoIsToldOwnerAddedBy.GroupingRule,
+      WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+    ].flatMap(
+      (addedBy: WhoIsToldOwnerAddedBy): Array<WhoIsToldOwnerNotReached> => {
+        return [
+          WhoIsToldOwnerProblem.NotInProject,
+          WhoIsToldOwnerProblem.TeamOfAnotherProject,
+        ].map((problem: WhoIsToldOwnerProblem): WhoIsToldOwnerNotReached => {
+          return owner({
+            problem: problem,
+            addedBy: addedBy,
+            rule: { id: GROUPING_RULE, name: "Checkout outages" },
+          });
+        });
+      },
+    );
 
     const findings: Array<SetupHealthFinding> = ownerFindings([
-      ownersChain({ events: [event({ notReached: subjects })] }),
+      ownersChain({
+        events: [event({ notReached: subjects, episode: ofItsEpisode })],
+      }),
     ]);
 
     expect(
@@ -3865,6 +4094,13 @@ describe("fleet health findings (#11670)", () => {
               lastError: "401 Unauthorized",
             },
             {
+              kind: SetupHealthRecordKind.SecurityEventDestination,
+              id: "11670000-0000-4000-8000-000000000009",
+              name: "Splunk",
+              isEnabled: true,
+              lastError: "Splunk refused 1 event",
+            },
+            {
               kind: SetupHealthRecordKind.DataBiConnection,
               id: DATA_ID,
               name: "Snowflake",
@@ -3898,6 +4134,7 @@ describe("fleet health findings (#11670)", () => {
     expect(checks).toContain(SetupHealthCheck.DockerHostDisconnected);
     expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
     expect(checks).toContain(SetupHealthCheck.SecurityEventConnectionFailed);
+    expect(checks).toContain(SetupHealthCheck.SecurityEventDestinationFailed);
     expect(checks).toContain(SetupHealthCheck.DataConnectionFailed);
     expect(
       findings.filter((f: SetupHealthFinding): boolean => {

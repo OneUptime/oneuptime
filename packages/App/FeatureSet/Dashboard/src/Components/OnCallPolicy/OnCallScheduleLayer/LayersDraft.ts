@@ -279,6 +279,37 @@ export const reprojectLayerToTimezone: (data: {
   return moved;
 };
 
+/*
+ * A layer of the draft when another zone is picked for its schedule, as the
+ * server will have the layer once that zone is saved. From one zone to another
+ * each time keeps reading as it does (reprojectLayerToTimezone). A schedule's
+ * first zone, and none any more, keep the moments, which then read on another
+ * clock. That goes by the zone the schedule is saved with, whatever was picked
+ * on the way.
+ */
+export const stageLayerInTimezone: (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  savedTimezone: string | undefined;
+  // The zone picked before this one, and the one picked now: undefined for none.
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}) => OnCallDutyPolicyScheduleLayer = (data: {
+  layer: OnCallDutyPolicyScheduleLayer;
+  savedTimezone: string | undefined;
+  fromTimezone: string | undefined;
+  toTimezone: string | undefined;
+}): OnCallDutyPolicyScheduleLayer => {
+  if (!WorkingHours.isKnownTimezone(data.savedTimezone)) {
+    return data.layer;
+  }
+
+  return reprojectLayerToTimezone({
+    layer: data.layer,
+    fromTimezone: data.fromTimezone || data.savedTimezone,
+    toTimezone: data.toTimezone || data.savedTimezone,
+  });
+};
+
 const sameId: (a: string, b: string) => boolean = (
   a: string,
   b: string,

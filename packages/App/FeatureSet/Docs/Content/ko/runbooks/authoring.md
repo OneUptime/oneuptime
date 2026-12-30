@@ -29,7 +29,7 @@ Runbook은 **단계** 페이지에서 순서 있는 단계 목록으로 작성�
 
 ### 단계 추가
 
-**런북 시작하기** 아래에서 첫 단계의 유형을 고릅니다. 마지막 단계 아래에서는 **단계 하나 더 추가**가 같은 일곱 가지 유형을 보여 줍니다. 각 단계는 **제목**과 유형에 필요한 항목과 함께 열리고, **설명**과 제한 시간 같은 나머지는 **추가 필드** 아래에 접혀 있습니다. Runbook에 단계가 하나 있으면 카드 위쪽의 **단계 추가**로 Manual 단계를 추가할 수 있습니다.
+**런북 시작하기** 아래에서 첫 단계의 유형을 고릅니다. Runbook에 단계가 하나 있으면 마지막 단계 아래의 **단계 추가**가 같은 일곱 가지 유형을 하는 일과 함께 엽니다. 하나를 고르면 끝에 추가됩니다. 각 단계는 **제목**과 유형에 필요한 항목과 함께 열리고, **설명**과 제한 시간 같은 나머지는 **추가 필드** 아래에 접혀 있습니다.
 
 ### 단계 순서 정하기
 
@@ -74,7 +74,7 @@ Runbook은 **단계** 페이지에서 순서 있는 단계 목록으로 작성�
 
 ### JavaScript
 
-OneUptime Worker가 아니라 [Runbook 에이전트](/docs/runbooks/agents)에서 `isolated-vm` 샌드박스로 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
+OneUptime Worker가 아니라 [Runbook 에이전트](/docs/runbooks/agents)의 JavaScript 샌드박스에서 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
 
 | 필드 | 하는 일 | 기본값 |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ config = {
 | **실행 제한 시간** | Runner가 `SIGKILL`로 종료하기 전까지 스크립트를 실행하게 두는 시간입니다. 정당한 이유로 몇 분이 걸리는 단계라면 늘리세요. | 30초 |
 | **가져가기 제한 시간** | Worker가 Runner가 작업을 가져가기를 기다리는 시간입니다. | 2분 |
 
-스크립트는 Runner의 컨테이너에서 이미지에 포함된 도구(`curl`, `wget`, `ssh` 클라이언트 등)와 실행 중인 호스트의 네트워크 접근으로 실행됩니다. 예를 들어 자체 네트워크에서만 접근할 수 있는 서비스를 확인하려면 다음과 같이 합니다.
+스크립트는 Runner의 컨테이너에서 실행 중인 호스트의 네트워크 접근으로 실행됩니다. 예를 들어 자체 네트워크에서만 접근할 수 있는 서비스를 확인하려면 다음과 같이 합니다.
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+단계는 이미지의 사용자 `node`(UID 1000)로 실행되며, 홈 폴더는 `/home/node`입니다. 단계에서 쓰는 키와 kubeconfig는 이 사용자가 읽을 수 있게 `/home/node/.ssh`와 `/home/node/.kube`에 마운트하세요. 이미지에는 Debian의 기본 명령과 `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget`, `xz`가 있습니다.
 
 실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runbook 에이전트**에서 에이전트를 추가하세요.
 

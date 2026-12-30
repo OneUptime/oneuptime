@@ -1,5 +1,6 @@
 // UX rule: Docs/ux/README.md#ask-only-what-you-cannot-work-out
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
 import path from "path";
 import { listScanRoots, listSourceFiles } from "../../ForeignHiddenRuleGuard";
 import {
@@ -20,7 +21,6 @@ import {
   getEscalationRuleNotifyPickerConfig,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleForm";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
-import { FIRST_RESPONDER_KEYS } from "../../../Types/OnCallDutyPolicy/FirstResponders";
 import Field from "../../../UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "../../../UI/Components/Forms/Types/FormValues";
@@ -265,9 +265,22 @@ describe("the create form's fields", () => {
 
   test("write exactly the lists the server reads", () => {
     const field: PolicyField = firstRespondersField(fields);
+    const rustSource: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-domain-incidents/src/hooks/oncall/first_responders.rs",
+      ),
+      "utf8",
+    );
+    const rustFirstResponderKeys: Array<string> = [
+      ...rustSource.matchAll(/read_misc_id_list\(misc,\s*"([^"]+)"/g),
+    ].map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
 
+    expect(rustFirstResponderKeys.length).toBeGreaterThan(0);
     expect(getPeoplePickerValueKeys(field.peoplePicker!)).toEqual(
-      FIRST_RESPONDER_KEYS,
+      rustFirstResponderKeys,
     );
   });
 

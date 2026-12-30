@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Anslutningarna som finns kvar är de under [Vad som fortfarande ansluter utåt](#vad-som-fortfarande-ansluter-utåt). Deras inställningar finns också i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` för MCP-inloggning, och `CLAMAV_HOST` för en egen ClamAV-daemon.
+Anslutningarna som finns kvar är de under [Vad som fortfarande ansluter utåt](#vad-som-fortfarande-ansluter-utåt). Deras inställningar finns också i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` för MCP-inloggning, och `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` eller `CLAMAV_HOST` för ClamAV.
 
 ### Uppdatera från ett paket
 

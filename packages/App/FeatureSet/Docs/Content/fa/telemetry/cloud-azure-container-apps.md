@@ -40,7 +40,7 @@ Container Apps تشخیص‌دهنده‌های منبع دارد: تشخیص‌
 
 - **یک کلید دریافت داده.** در **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** یک کلید **سرور** بسازید و توکن آن را کپی کنید.
 - **Azure CLI با افزونهٔ `containerapp`** (`az extension add --name containerapp --upgrade`)، واردشده به اشتراک، یا پورتال Azure.
-- **برنامهٔ شما که با یک SDK اپن‌تلمتری ابزارگذاری شده** و OTLP صادر می‌کند.
+- **برنامهٔ شما که با یک SDK OpenTelemetry ابزارگذاری شده** و OTLP صادر می‌کند.
 
 ## انتخاب این‌که تله‌متری چگونه از برنامه خارج شود
 
@@ -201,25 +201,28 @@ properties:
                   detectors: [env, azurecontainerapps]
                   timeout: 2s
                   override: false
-                batch: {}
               exporters:
                 otlphttp/oneuptime:
                   endpoint: https://oneuptime.com/otlp
                   headers:
                     x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                  sending_queue:
+                    sizer: items
+                    queue_size: 100000
+                    batch: {}
               service:
                 pipelines:
                   traces:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
                   metrics:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
                   logs:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
         resources:
           cpu: 0.25

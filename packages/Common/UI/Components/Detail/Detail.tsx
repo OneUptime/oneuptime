@@ -52,6 +52,7 @@ import CustomFieldFileList, {
   readCustomFieldFileEntries,
 } from "../CustomFields/CustomFieldFileList";
 import { CustomFieldFile } from "../../../Types/CustomField/CustomFieldFile";
+import { formatJson } from "../../../Types/Code/JsonSyntax";
 import Color from "../../../Types/Color";
 import DatabaseProperty from "../../../Types/Database/DatabaseProperty";
 import OneUptimeDate from "../../../Types/Date";
@@ -990,21 +991,22 @@ const Detail: DetailFunction = <T extends GenericObject>(
       if (field.fieldType === FieldType.JSON) {
         language = "json";
 
-        //make sure json is well formatted.
-
+        /*
+         * A JSON text is set on lines of its own, and says what it said: read
+         * into JavaScript and written again, a long number loses digits.
+         */
         if (typeof data === "string") {
-          try {
-            data = JSON.stringify(JSON.parse(data), null, 2);
-          } catch (e) {
-            // cant format json for some reason. ignore.
+          const formatted: string | null = formatJson(data, "  ");
+
+          if (formatted === null) {
             Logger.error(
               "Cant format json for field: " +
                 field.title +
                 " with value: " +
-                data +
-                " Error: " +
-                e,
+                data,
             );
+          } else {
+            data = formatted;
           }
         } else if (typeof data === "object" && data !== null) {
           // If data is already an object, convert it to a formatted JSON string

@@ -1,0 +1,1802 @@
+{
+  "className": "Span",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/Span.ts",
+  "tableName": "SpanItemV3",
+  "singularName": "Span",
+  "pluralName": "Spans",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/span",
+  "partitionKey": "toYYYYMMDD(startTime)",
+  "primaryKeys": [
+    "projectId",
+    "startTime",
+    "primaryEntityId",
+    "traceId"
+  ],
+  "sortKeys": [
+    "projectId",
+    "startTime",
+    "primaryEntityId",
+    "traceId"
+  ],
+  "shardingKey": "cityHash64(traceId)",
+  "defaultSortColumn": "startTime",
+  "ttlExpression": "toStartOfDay(retentionDate + toIntervalSecond(least(greatest(dateDiff('second', createdAt, startTime), 0), 86400))) + INTERVAL 1 DAY DELETE",
+  "tableSettings": "non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": true,
+  "isOperationalResource": true,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "CreateTelemetryServiceTraces"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "TelemetryViewer",
+      "ReadTelemetryServiceTraces"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "EditTelemetryServiceTraces"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "DeleteTelemetryServiceTraces"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "primaryEntityId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Service ID",
+      "description": "ID of the resource the span belongs to (Service / Host / DockerHost / KubernetesCluster / Monitor — disambiguated by primaryEntityType)"
+    },
+    {
+      "key": "primaryEntityType",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_service_type",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Service Type",
+      "description": "Discriminator for primaryEntityId — tells the read side which resource table to dispatch to"
+    },
+    {
+      "key": "startTime",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Start Time",
+      "description": "When did the span start?"
+    },
+    {
+      "key": "endTime",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "End Time",
+      "description": "When did the span end?"
+    },
+    {
+      "key": "startTimeUnixNano",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Start Time in Unix Nano",
+      "description": "When did the span start?"
+    },
+    {
+      "key": "durationUnixNano",
+      "columnType": "Long Number",
+      "clickhouseType": "Int128",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Duration in Unix Nano",
+      "description": "How long did the span last?"
+    },
+    {
+      "key": "endTimeUnixNano",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "End Time",
+      "description": "When did the span end?"
+    },
+    {
+      "key": "traceId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_trace_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Trace ID",
+      "description": "ID of the trace"
+    },
+    {
+      "key": "spanId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_span_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Span ID",
+      "description": "ID of the span"
+    },
+    {
+      "key": "sessionId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_session_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Session ID",
+      "description": "Session replay session ID that produced this span; '' when the span has no browser session in context."
+    },
+    {
+      "key": "parentSpanId",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_parent_span_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Parent Span ID",
+      "description": "ID of the parent span"
+    },
+    {
+      "key": "traceState",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Trace State",
+      "description": "Trace State"
+    },
+    {
+      "key": "attributes",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": "idx_attribute_values",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Attributes",
+      "description": "Attributes"
+    },
+    {
+      "key": "attributeKeys",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": "mapKeys(attributes)",
+      "documentedDefault": "[]",
+      "skipIndex": "idx_attribute_keys",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Attribute Keys",
+      "description": "Attribute keys extracted from attributes"
+    },
+    {
+      "key": "entityKeys",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": "idx_entity_keys",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Entity Keys",
+      "description": "Stable keys of every OpenTelemetry entity (service, host, k8s.pod, container, ...) this signal belongs to. A superset that includes the primary entity. Enables cross-cutting membership queries via has(entityKeys, :key)."
+    },
+    {
+      "key": "serviceEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_service_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Service Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "hostEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_host_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Host Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sPodEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_k8s_pod_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Pod Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sNodeEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Node Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sClusterEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Cluster Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "containerEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Container Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "events",
+      "columnType": "JSON Array",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Events",
+      "description": "Span Events"
+    },
+    {
+      "key": "links",
+      "columnType": "JSON",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Links",
+      "description": "Span Links"
+    },
+    {
+      "key": "statusCode",
+      "columnType": "Number",
+      "clickhouseType": "Nullable(Int32)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_status_code",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Status Code",
+      "description": "Status Code"
+    },
+    {
+      "key": "statusMessage",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Status Message",
+      "description": "Status Message"
+    },
+    {
+      "key": "name",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": "idx_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Name",
+      "description": "Name of the span"
+    },
+    {
+      "key": "kind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_kind",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Kind",
+      "description": "Kind of the span"
+    },
+    {
+      "key": "hasException",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": "idx_has_exception",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Has Exception",
+      "description": "Whether this span contains an exception event, populated at ingest time for fast error filtering"
+    },
+    {
+      "key": "isRootSpan",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": "idx_is_root_span",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Is Root Span",
+      "description": "Whether this span is a root span (has no parent), populated at ingest time for fast root-only filtering"
+    },
+    {
+      "key": "isEntrySpan",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": "isRootSpan OR (ifNull(kind, '') IN ('SPAN_KIND_SERVER', 'SPAN_KIND_CONSUMER'))",
+      "documentedDefault": "false",
+      "skipIndex": "idx_is_entry_span",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Is Entry Span",
+      "description": "Whether work enters a service at this span (a root span, or a SERVER or CONSUMER span), populated at ingest time for fast entry-span filtering"
+    },
+    {
+      "key": "isLlmSpan",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": "idx_is_llm_span",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "Is LLM Span",
+      "description": "Whether this span is an LLM / GenAI / AI-agent operation, populated at ingest time for fast filtering of AI calls"
+    },
+    {
+      "key": "llmSystem",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_llm_system",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM System",
+      "description": "GenAI provider / system, e.g. openai, anthropic, aws.bedrock (gen_ai.system)"
+    },
+    {
+      "key": "llmOperation",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_llm_operation",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Operation",
+      "description": "GenAI operation, e.g. chat, embeddings, execute_tool, invoke_agent (gen_ai.operation.name)"
+    },
+    {
+      "key": "llmRequestModel",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_llm_request_model",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Request Model",
+      "description": "Model requested by the caller (gen_ai.request.model)"
+    },
+    {
+      "key": "llmResponseModel",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Response Model",
+      "description": "Model the provider actually served (gen_ai.response.model)"
+    },
+    {
+      "key": "llmAgentName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Agent Name",
+      "description": "Name of the agent for agent-framework spans (gen_ai.agent.name)"
+    },
+    {
+      "key": "llmToolName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Tool Name",
+      "description": "Name of the tool invoked for tool-call spans (gen_ai.tool.name)"
+    },
+    {
+      "key": "llmInputTokens",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Input Tokens",
+      "description": "Input/prompt token count (gen_ai.usage.input_tokens)"
+    },
+    {
+      "key": "llmOutputTokens",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Output Tokens",
+      "description": "Output/completion token count (gen_ai.usage.output_tokens)"
+    },
+    {
+      "key": "llmTotalTokens",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Total Tokens",
+      "description": "Total token count (gen_ai.usage.total_tokens, or input + output)"
+    },
+    {
+      "key": "llmCost",
+      "columnType": "Decimal",
+      "clickhouseType": "Float64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Cost (USD)",
+      "description": "Cost of this LLM call in USD. The instrumentation-reported cost (gen_ai.usage.cost) when present; otherwise estimated at ingest from token counts and the built-in model price catalog (Common/Types/Telemetry/LlmCostCatalog.ts). 0 when neither is available."
+    },
+    {
+      "key": "llmConversationId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_llm_conversation_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Conversation ID",
+      "description": "Conversation / session id that groups the LLM calls of one user interaction across traces (gen_ai.conversation.id, session.id); '' when the instrumentation reports none."
+    },
+    {
+      "key": "llmUserId",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_llm_user_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM User ID",
+      "description": "Id of the employee / internal actor who made this LLM call (user.id, enduser.id, or the gateway / coding-agent equivalent). NOT the caller's own downstream customer — that identity is deliberately never mapped here. '' when the instrumentation reports none."
+    },
+    {
+      "key": "llmUserEmail",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_llm_user_email",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM User Email",
+      "description": "Email of the employee / internal actor who made this LLM call (user.email, emitted natively by Claude Code, Gemini CLI and Codex). Subject to the project's Attributes-scoped trace scrub rules. '' when the instrumentation reports none."
+    },
+    {
+      "key": "llmTeam",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Team",
+      "description": "Team / cost centre the LLM spend charges to (team.id, cost_center, department — conventionally set via OTEL_RESOURCE_ATTRIBUTES). '' when none is reported."
+    },
+    {
+      "key": "llmCallKind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Call Kind",
+      "description": "What the AI call did: answer (a model generating a response), agent, tool, embedding, retrieval or other. '' on calls ingested before this column existed."
+    },
+    {
+      "key": "llmIssues",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM Answer Issues",
+      "description": "What went wrong with the AI call's answer: failed, refused, cut_off, empty or flagged (by an evaluation the app sent). Empty when nothing did."
+    },
+    {
+      "key": "llmUserMessagePreview",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryServiceTraces"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryServiceTraces"
+        ],
+        "update": []
+      },
+      "title": "LLM User Message Preview",
+      "description": "The first 300 characters of the newest message the person sent in this AI call, read after the project's scrub rules, so conversations can be listed under and searched by what was asked. '' when the prompt was not recorded."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion: when the row was written (createdAt) plus the retention its resource keeps traces of its status for. Set by the server, on ingest and on create."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": "idx_created_at",
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [
+    "proj_agg_by_service",
+    "proj_hist_by_minute_v2"
+  ],
+  "materializedViews": []
+}

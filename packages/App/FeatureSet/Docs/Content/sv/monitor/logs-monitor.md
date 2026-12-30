@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Inget| Default["Standardstatus"]
 ```
 
-Varje minut räknar OneUptime de loggar som matchar monitorns filter och har kommit in inom dess tidsfönster. Antalet jämförs med monitorns kriterier uppifrån och ned, och det första kriteriet som matchar avgör vad som händer. När inget matchar går monitorn tillbaka till sin standardstatus.
+Varje minut räknar OneUptime de loggar som matchar monitorns filter och skrevs inom dess tidsfönster. Antalet jämförs med monitorns kriterier uppifrån och ned, och det första kriteriet som matchar avgör vad som händer. När inget matchar går monitorn tillbaka till sin standardstatus.
 
 ## Innan du börjar
 
@@ -97,7 +97,7 @@ En logg utan allvarlighetsnummer får sin allvarlighetsgrad från sin allvarligh
 ## Så utvärderas den
 
 - **Varje minut.** En loggmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
-- **Ett tal per utvärdering.** Monitorn räknar de loggar som matchar alla filter och har kommit in inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
+- **Ett tal per utvärdering.** Monitorn räknar de loggar som matchar alla filter och skrevs inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
 - **Inga loggar är ett antal på 0.** En tjänst som slutar logga ger 0, och det är vad **Loggar uteblir** letar efter.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsfönstret innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier uppifrån och ned.** Det första kriteriet som matchar avgör, så lägg det allvarligaste överst. En grupperad monitor fungerar annorlunda: den kontrollerar alla kriterier för varje grupp (se [Utvärderingen av kriterier skiljer sig](#utvärderingen-av-kriterier-skiljer-sig)).
@@ -119,7 +119,7 @@ En loggmonitors kriterier har en enda **Filtertyp**: **Antal loggar**, antalet l
 | **Onormalt låg** | under det intervallet |
 | **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 
-Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen omfattar bara monitorns tjänster och allvarlighetsgrader: dess text- och attributfilter ingår inte. Minuter utan loggar räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll loggar, och bara med minst 20, 10 eller 5 loggar vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första rader löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
+Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen räknar med alla monitorns filter, även dess text- och attributfilter. En monitor med något av dem behöver de lagrade loggarna för mer än två veckor: där de sparas kortare tid fortsätter kriteriet att lära sig och löser aldrig ut. Minuter utan loggar räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll loggar, och bara med minst 20, 10 eller 5 loggar vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första rader löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
 
 En loggmonitor som skapats i Skapa monitor börjar med regeln för det du valde under **Vad ska den här övervakningen berätta om?**:
 
@@ -129,7 +129,7 @@ En loggmonitor som skapats i Skapa monitor börjar med regeln för det du valde 
 | **Ett meddelande dyker upp** | **Fler än** `0` under **Senaste 5 minuterna** | Skapar ett larm, som löser sig själv |
 | **Loggar uteblir** | **Exakt** `0` under **Senaste 10 minuterna** | Deklarerar en incident, som löser sig själv |
 
-En loggmonitor som skapats via API:et eller Terraform utan kriterier börjar med dessa kriterier:
+En loggmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två är en början:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ Värdet för varje Group By-attribut är en [mallvariabel](/docs/monitor/inciden
 - Upp till 10 attribut. Varje distinkt kombination av deras värden är en grupp.
 - En logg som saknar ett Group By-attribut räknas med ett **tomt värde** för det, så loggar utan attributet bildar en egen grupp, vars larm inte nämner något värde för det. Kommer alla larm utan gruppvärde kontrollerar du attributets nyckel: en loggpipeline med målprefix lagrar `con_name` som `sophos.con_name`.
 - Gruppvärden på över 256 tecken kortas till 256.
-- Högst **100 grupper** utvärderas per kontroll: de 100 med flest loggar. Matchar fler grupper hoppas resten över i den kontrollen och en varning loggas; begränsa monitorns filter för att täcka dem.
+- **Varje grupp utvärderas vid varje kontroll**, upp till 10 000 grupper. När fler matchar tar kontrollen först grupperna med ett öppet larm eller en öppen incident, sedan dem med flest loggar. För resten öppnas eller löses inget vid den kontrollen, och monitorns logg säger hur många de är. Begränsa då monitorns filter, eller gruppera efter attribut med färre värden.
 
 ### Utvärderingen av kriterier skiljer sig
 
@@ -250,7 +250,7 @@ Kriterierna kontrolleras uppifrån och ned, och den första träffen avgör. Ett
 :::
 
 :::details Ett avvikelsekriterium utlöses aldrig
-Det lär sig fortfarande: monitorns tjänster har ännu inte två veckors historik. På en monitor med **Gruppera efter attribut** matchar avvikelsevillkor aldrig; använd ett tröskelvärde där.
+Det lär sig fortfarande: monitorns tjänster har ännu inte två veckors historik, eller så filtrerar monitorn på text eller attribut och dess loggar sparas inte i mer än två veckor. På en monitor med **Gruppera efter attribut** matchar avvikelsevillkor aldrig; använd ett tröskelvärde där.
 :::
 
 :::details Grupplarm kommer utan gruppvärde

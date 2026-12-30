@@ -1,8 +1,5 @@
-import ServiceElement from "../../Components/Service/ServiceElement";
 import ProjectUtil from "Common/UI/Utils/Project";
-import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
 import ObjectID from "Common/Types/ObjectID";
-import ServiceType from "Common/Types/Telemetry/ServiceType";
 import PageComponentProps from "../PageComponentProps";
 import Currency from "Common/Types/Currency";
 import Decimal from "Common/Types/Decimal";
@@ -18,10 +15,11 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useMemo,
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import TelemetryUsageOverview from "Common/UI/Components/TelemetryUsage/TelemetryUsageOverview";
 import { formatTelemetryUsageExceptionsPart } from "Common/UI/Components/TelemetryUsage/TelemetryUsageWords";
@@ -29,11 +27,18 @@ import {
   fetchProjectTelemetryUsage,
   getTelemetryUsageResourceRoute,
 } from "../../Components/TelemetryUsage/ProjectTelemetryUsage";
+import UsageHistoryResourceCell, {
+  extractNonServiceEntityLookup,
+  getUsageHistoryResourceTypeOptions,
+  UsageHistoryEntityLookupInput,
+} from "../../Components/TelemetryUsage/UsageHistoryResourceCell";
 import ModelTableColumn from "Common/UI/Components/ModelTable/Column";
 import TelemetryIngestionBudgetStatusCard from "Common/UI/Components/TelemetryIngestionBudget/TelemetryIngestionBudgetStatusCard";
 import { fetchProjectTelemetryIngestionBudgetStatus } from "../../Components/TelemetryIngestionBudget/ProjectTelemetryIngestionBudget";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { isExceptionBillingProductType } from "Common/Types/Telemetry/ExceptionSource";
+import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
+import useTelemetryEntityNames from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import {
   FOLDED_SECTION_ON,
@@ -91,9 +96,24 @@ const Settings: FunctionComponent<ComponentProps> = (
   const [teamLabelBudgetCount, setTeamLabelBudgetCount] = useState<number>(0);
   const [isPublishingUsageMetrics, setIsPublishingUsageMetrics] =
     useState<boolean>(false);
+  const [fetchedUsageRows, setFetchedUsageRows] = useState<
+    Array<TelemetryUsageBilling>
+  >([]);
 
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const canEditSignalBudgets: boolean = canEditProjectSignalBudgets();
+
+  const entityLookup: UsageHistoryEntityLookupInput = useMemo(() => {
+    return extractNonServiceEntityLookup(
+      fetchedUsageRows,
+      projectId ? projectId.toString() : null,
+    );
+  }, [fetchedUsageRows, projectId]);
+
+  const resolvedEntities: TelemetryEntityNameMap = useTelemetryEntityNames(
+    entityLookup.ids,
+    { typeHints: entityLookup.typeHints },
+  );
 
   return (
     <Fragment>
@@ -153,6 +173,9 @@ const Settings: FunctionComponent<ComponentProps> = (
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
         }}
+        onFetchSuccess={(items: Array<TelemetryUsageBilling>) => {
+          setFetchedUsageRows(items);
+        }}
         showRefreshButton={true}
         filters={[
           {
@@ -176,6 +199,14 @@ const Settings: FunctionComponent<ComponentProps> = (
             },
             title: "Day",
             type: FieldType.Date,
+          },
+          {
+            field: {
+              primaryEntityType: true,
+            },
+            title: "Resource Type",
+            type: FieldType.Dropdown,
+            filterDropdownOptions: getUsageHistoryResourceTypeOptions(),
           },
           {
             field: {
@@ -225,66 +256,13 @@ const Settings: FunctionComponent<ComponentProps> = (
             title: "Service",
             type: FieldType.Element,
             getElement: (item: TelemetryUsageBilling) => {
-              const service: Service | undefined = item["service"] as
-                | Service
-                | undefined;
-              if (service) {
-                return <ServiceElement service={service} />;
-              }
-
-              const primaryEntityType: ServiceType | undefined = item[
-                "primaryEntityType"
-              ] as ServiceType | undefined;
-
-              /*
-               * Non-Service telemetry (unattributed / Host / Docker /
-               * Kubernetes) has no Service row, so the relation resolves to
-               * null. Render a label from the primaryEntityType discriminator
-               * instead of crashing on the null relation.
-               */
-              const projectId: ObjectID | null =
-                ProjectUtil.getCurrentProjectId();
-              if (
-                projectId &&
-                (primaryEntityType === ServiceType.Unknown ||
-                  TelemetryServiceUtil.isUnknownServiceId(
-                    item.primaryEntityId,
-                    projectId,
-                  ))
-              ) {
-                return (
-                  <ServiceElement
-                    service={TelemetryServiceUtil.getUnknownService(projectId)}
-                  />
-                );
-              }
-
-              const typeLabels: Record<string, string> = {
-                [ServiceType.Host]: translationKey("Host telemetry"),
-                [ServiceType.DockerHost]: translationKey(
-                  "Docker host telemetry",
-                ),
-                [ServiceType.PodmanHost]: translationKey(
-                  "Podman host telemetry",
-                ),
-                [ServiceType.KubernetesCluster]: translationKey(
-                  "Kubernetes telemetry",
-                ),
-                [ServiceType.DatabaseServer]:
-                  translationKey("Database telemetry"),
-              };
-              const label: string | undefined = primaryEntityType
-                ? typeLabels[primaryEntityType]
-                : undefined;
-              if (label) {
-                return (
-                  <div className="text-gray-700">
-                    {translator.translateText(label)}
-                  </div>
-                );
-              }
-
-              return <TableEmptyValue />;
+              return (
+                <UsageHistoryResourceCell
+                  item={item}
+                  projectId={projectId}
+                  resolvedEntities={resolvedEntities}
+                />
+              );
             },
           },
           /*

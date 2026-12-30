@@ -276,7 +276,7 @@ Die Listen gehören CrowdSec: Sie dürfen sie in Ihren eigenen Tools nutzen, abe
 | **Sign in to the Local API** | `POST /v1/watchers/login` nimmt die Maschine und ihr Passwort oder ihr Client-Zertifikat an und nennt die Maschine, als die sie angemeldet wurde. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` antwortet, und wie viele Adressen und Bereiche sie enthalten. Eine Local API älter als 1.6.8, die keine hat, besteht. |
 | **Block with CrowdSec** | Nur mit eingeschaltetem **Adressen mit CrowdSec sperren**: Die Maschine kann die Entscheidungen von OneUptime zurücklesen, und wie viele in Kraft sind. Die Prüfung ändert nichts. |
-| **Background workers**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, die speichern, was CrowdSec sendet, und der Speicher der Sicherheitsereignisse antwortet. |
+| **Background workers**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, die Ihre Sperren in CrowdSec eintragen, und der Speicher der Sicherheitsereignisse, in den die Warnungen von CrowdSec gehen, antwortet. |
 | **Alerts received** | Für eine gespeicherte Verbindung: wann die letzte Warnung eingetroffen ist. Ist noch keine eingetroffen, ergibt das eine Warnung, mit dem Hinweis, wie Sie eine Testwarnung senden. |
 
 Ein Test bannt oder entfernt nie etwas. **Bericht kopieren** kopiert die Prüfliste als JSON, ohne das Passwort oder Tokens.
@@ -317,7 +317,7 @@ Fahren Sie mit der Maus über ihr **Durchgesetzt bei**: Es nennt eine Allowlist,
 :::
 
 :::details CrowdSec sendet seine Warnungen, aber keine wird gespeichert
-Was CrowdSec sendet, speichern die Hintergrund-Worker: Bei einer selbst gehosteten Installation mit `DISABLE_QUEUE_WORKERS=true` an der App und ohne eigene Worker-Bereitstellung werden Warnungen angenommen und nie gespeichert. **Verbindung testen** zeigt das als fehlgeschlagene Prüfung **Background workers**. Setzen Sie es auf `false` oder betreiben Sie die Worker-Bereitstellung (Helm: `worker.enabled: true`).
+OneUptime speichert, was CrowdSec sendet, noch innerhalb der Anfrage, die es bringt, gleich ob Hintergrund-Worker laufen: Später wird nichts gespeichert. Kann eine Warnung nicht gespeichert werden, antwortet OneUptime mit `503` und `Retry-After`, und **Verbindung testen** zeigt eine fehlgeschlagene Prüfung **Security event storage**. Prüfen Sie bei einer selbst gehosteten Installation, ob ClickHouse läuft und die App es erreicht.
 :::
 
 ## Nächste Schritte

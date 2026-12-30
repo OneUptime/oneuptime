@@ -27,16 +27,16 @@
  *        -> remove(remove-severity-attr)      drop the scratch attribute
  *        -> noop(severity-unspecified)        where the stderr line joins them
  *
- * Everything in here is derived from opentelemetry-collector-contrib v0.166.0,
+ * Everything in here is derived from opentelemetry-collector-contrib v0.167.0,
  * which is the collector the three agent images are built FROM (see
- * DockerAgent/Dockerfile.tpl: `FROM otel/opentelemetry-collector-contrib:0.166.0`).
+ * DockerAgent/Dockerfile.tpl: `FROM otel/opentelemetry-collector-contrib:0.167.0`).
  * It was first derived from v0.154.0; severity_builder.go is byte-identical
  * between that tag and v0.165.0, and v0.166.0 adds only `drop_field` to it
  * (and to every parser), which deletes the field a parser read once it has
  * read it, and is off unless set: no chain here sets it.
  */
 
-const OTEL_COLLECTOR_VERSION = "0.166.0";
+const OTEL_COLLECTOR_VERSION = "0.167.0";
 
 /**
  * The OTel severity numbers, from the logs data model.
@@ -294,6 +294,40 @@ function compileRe2AsJs(pattern) {
   }
 
   return new RegExp(source.replace(/\(\?P</g, "(?<"), flags);
+}
+
+/** The directives of a stanza time layout that our configs and guides use. */
+const TIME_DIRECTIVES = {
+  "%Y": "\\d{4}",
+  "%m": "\\d{2}",
+  "%d": "\\d{2}",
+  "%H": "\\d{2}",
+  "%M": "\\d{2}",
+  "%S": "\\d{2}",
+  "%L": "\\d{1,9}",
+  "%f": "\\d{1,9}",
+  "%j": "[+-]\\d{2}:\\d{2}",
+  "%z": "(?:Z|[+-]\\d{4})",
+};
+
+/**
+ * The times a stanza time layout reads, as a JavaScript RegExp. What is no
+ * directive has to stand there as it is: the Z of "%LZ" is a letter.
+ */
+function timeLayoutAsJs(layout) {
+  const source = layout.replace(/%?[^%]/g, (part) => {
+    if (!part.startsWith("%")) {
+      return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    if (!TIME_DIRECTIVES[part]) {
+      throw new Error(`a time directive no config used before: ${part}`);
+    }
+
+    return TIME_DIRECTIVES[part];
+  });
+
+  return new RegExp(`^${source}$`);
 }
 
 /**
@@ -794,6 +828,7 @@ module.exports = {
   outputTargets,
   resolveSeverityNumber,
   severityKeywordsFromRegex,
+  timeLayoutAsJs,
   topLevelAlternatives,
   unescapeGoStringLiteral,
 };

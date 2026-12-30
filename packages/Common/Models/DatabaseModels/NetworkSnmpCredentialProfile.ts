@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,7 +14,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A reusable SNMP credential set, scoped to a project.
@@ -31,17 +28,19 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * with no edit to the device itself. That is also what turns a community
  * string rotation into a single edit instead of one per device.
  *
- * RESOLUTION ORDER AT POLL TIME. The poller looks for a usable credential set
- * (Utils/NetworkDevice/SnmpCredentialUtil decides "usable") in this order and
- * stops at the first hit:
+ * RESOLUTION ORDER AT POLL TIME. The server looks for a usable credential set
+ * (a community string, or an SNMPv3 user name) in this order and stops at the
+ * first hit:
  *
  *   1. the device's own snmp* columns,
  *   2. the profile the device points at (NetworkDevice.snmpCredentialProfileId),
  *   3. the profile the device's site points at (NetworkSite.snmpCredentialProfileId).
  *
- * With none of the three the device is pinged and never walked. Both
- * relations are ON DELETE SET NULL: deleting a profile must never delete the
- * devices or sites using it - they simply drop down the resolution order.
+ * With none of the three the device is pinged and never walked. The port is
+ * the device's own whichever of them it is; the profile's is for a device left
+ * at SNMP's 161. Both relations are ON DELETE SET NULL: deleting a profile must
+ * never delete the devices or sites using it - they simply drop down the
+ * resolution order.
  *
  * SECRETS. snmpCommunityString, snmpV3AuthKey and snmpV3PrivKey carry exactly
  * the column access control the same three columns carry on NetworkDevice:
@@ -102,9 +101,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "A reusable set of SNMP credentials. Attach a profile to a device or to a site and every device it covers is walked over SNMP with these credentials instead of carrying its own.",
 })
-@Entity({
-  name: "NetworkSnmpCredentialProfile",
-})
 export default class NetworkSnmpCredentialProfile extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -134,18 +130,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -169,18 +153,12 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -226,11 +204,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     description: "Any friendly name of this object",
     example: "Branch offices - v3 authPriv",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -268,11 +241,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "Read-only community used by every branch office switch.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -324,12 +292,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     description:
       "SNMP version devices using this profile are polled with (V1, V2c, V3)",
     example: "V2c",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "V2c",
   })
   public snmpVersion?: string = undefined;
 
@@ -390,10 +352,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     description: "Community string used for SNMP v1/v2c polling",
     example: "public",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public snmpCommunityString?: string = undefined;
 
   @ColumnAccessControl({
@@ -428,13 +386,9 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     title: "SNMP Port",
-    description: "UDP port used for SNMP polling",
+    description:
+      "UDP port devices are read on with this profile's credentials, unless they have a port of their own other than 161",
     example: "161",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 161,
   })
   public snmpPort?: number = undefined;
 
@@ -474,11 +428,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
       "SNMP v3 security level: noAuthNoPriv, authNoPriv, or authPriv",
     example: "authPriv",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public snmpV3SecurityLevel?: string = undefined;
 
   @ColumnAccessControl({
@@ -516,11 +465,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     description: "Security name (username) used for SNMP v3 polling",
     example: "monitoring",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public snmpV3Username?: string = undefined;
 
   @ColumnAccessControl({
@@ -557,11 +501,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "SNMP v3 Authentication Protocol",
     description: "SNMP v3 authentication protocol: MD5, SHA, SHA256, or SHA512",
     example: "SHA",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public snmpV3AuthProtocol?: string = undefined;
 
@@ -605,10 +544,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "SNMP v3 Authentication Key",
     description: "SNMP v3 authentication passphrase",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public snmpV3AuthKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -645,11 +580,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "SNMP v3 Privacy Protocol",
     description: "SNMP v3 privacy (encryption) protocol: DES, AES, or AES256",
     example: "AES",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public snmpV3PrivProtocol?: string = undefined;
 
@@ -692,10 +622,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "SNMP v3 Privacy Key",
     description: "SNMP v3 privacy (encryption) passphrase",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public snmpV3PrivKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -727,17 +653,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -766,11 +681,6 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

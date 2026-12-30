@@ -13,9 +13,10 @@ import NetworkPathTrace, {
 import ObjectID from "../../../Types/ObjectID";
 import ProbeAttempt from "../../../Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
-import ProbeNetworkFailureUtil, {
-  ProbeNetworkOperation,
-} from "../../../Utils/ProbeNetworkFailureUtil";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "../../../Utils/Monitor/ProbeFailureCauses";
 import {
   getHopHostParts,
   getHopHostText,
@@ -110,14 +111,14 @@ function renderPath(traceRoute: TraceRoute | undefined): HTMLElement {
 
 describe("Network path card when traceroute recorded no hops", () => {
   it("shows the customer's IPv6 check without a route verdict on top of the probe's reason", () => {
-    // The cause PingMonitor now gives for the customer's ping6 output.
-    const probeCause: string | null = ProbeNetworkFailureUtil.describeOutput({
-      host: CUSTOMER_ADDRESS,
-      output: "ping6: connect: Cannot assign requested address\n",
-      operation: ProbeNetworkOperation.PingOrTraceroute,
-    });
-
-    expect(probeCause).not.toBeNull();
+    // The cause PingMonitor gives for the customer's ping6 output.
+    const probeCause: string = writeProbeFailureCause(
+      ProbeFailureCause.ProbeCannotSendIPv6,
+      {
+        host: CUSTOMER_ADDRESS,
+        detail: "ping6: connect: Cannot assign requested address",
+      },
+    );
 
     const failureCause: string = `Error: ${probeCause} Monitor ID: ${MONITOR_ID}`;
 

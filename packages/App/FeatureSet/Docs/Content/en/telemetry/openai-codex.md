@@ -139,7 +139,7 @@ The most precise cost per turn, with the person on it, is the `codex.turn_cost` 
 
 `log_user_prompt` and `log_agent_responses` default to `false`: leave them off. The `codex.user_prompt` event still arrives, with the prompt replaced by `[REDACTED]`, so you keep the turn, its tokens and its cost without the prompt text. The person (`user.email`, `user.account_id`) is on log records whatever these switches say.
 
-If you turn content on for an investigation, the traces' **Scrub Rules** and **Drop Filters** under **Traces → Settings** mask or drop it before it is stored.
+If you turn content on for an investigation, Codex sends it in log records, so the logs' **Scrub Rules** and **Drop Filters** under **Logs → Settings** mask or drop it before it is stored. The traces' rules do not touch logs: see [Scrub sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data).
 
 ## Using the OpenAI API instead of Codex
 

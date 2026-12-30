@@ -151,7 +151,7 @@ Set `<service>.keda.fallback.replicas` so a tier holds a sane replica count when
 
 ### CPU targets and requests
 
-Each pod of `app`, `worker`, `criticalWorker`, `ingest` and `telemetryWriter` runs one Node.js process, which uses at most one CPU. KEDA measures CPU utilization against `<service>.resources.requests.cpu`, so a pod can show at most `100 / requests.cpu` percent (in cores): 50% at 2 CPUs, about 66% at 1500m. A `<service>.keda.targetCPUUtilizationPercentage` above that is never reached, KEDA does not scale, and the saturated pods are restarted by the liveness probe. Keep the target at or under `100 / requests.cpu`, or request fewer CPUs per pod and run more pods. `helm install` and `helm upgrade` print a warning for such a target, and keep going.
+KEDA measures CPU utilization against `<service>.resources.requests.cpu`, so set it on each tier that scales on CPU. Each pod of `app`, `worker`, `criticalWorker`, `ingest` and `telemetryWriter` runs OneUptime's Rust server, which works on a thread per CPU it may use: those of its CPU limit, or its node's when it has none. So a pod can use more CPU than it requests, and a `<service>.keda.targetCPUUtilizationPercentage` above 100 can be reached. Releases that ran one Node.js process per pod, which used at most one CPU, asked for a target at or under `100 / requests.cpu`; that limit is gone with Node.js.
 
 ### Turning KEDA back off
 

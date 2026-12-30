@@ -1,3 +1,4 @@
+import StatusPageSubscriberNotificationEventType from "Common/Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import StatusPageSubscriberNotificationMethod from "Common/Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import StatusPageSubscriberChannel, {
   STATUS_PAGE_SUBSCRIBER_CHANNELS,
@@ -10,8 +11,14 @@ import SubscriberChannelsCopy, {
 } from "../../FeatureSet/Dashboard/src/Components/StatusPage/SubscriberChannelsCopy";
 import {
   getTemplateConfigurationWarning,
+  getUnusedTemplateReason,
+  getUnusedTemplateReasons,
+  ONLY_EMAIL_TEMPLATES_USED,
+  SubscriberTemplateKind,
   TemplateConfigurationWarning,
+  WEBHOOK_TEMPLATES_NOT_USED,
 } from "../../FeatureSet/Dashboard/src/Components/StatusPage/SubscriberTemplateConfiguration";
+import { getDefaultSubscriberNotificationTemplate } from "../../FeatureSet/Dashboard/src/Utils/SubscriberNotificationTemplateDefaults";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -331,15 +338,15 @@ describe("every channel's list", () => {
 });
 
 describe("the Notification Templates warning", () => {
-  const { Email, SMS, Slack, MicrosoftTeams, Webhook } =
+  const { Email, SMS, Slack, MicrosoftTeams } =
     StatusPageSubscriberNotificationMethod;
 
   test.each([
     // Nothing linked: nothing to warn about, whatever is configured.
     [[], false, false, null],
     [[], true, true, null],
-    // Chat and webhook templates need nothing more.
-    [[Slack, MicrosoftTeams, Webhook], false, false, null],
+    // Chat templates need nothing more.
+    [[Slack, MicrosoftTeams], false, false, null],
     // Email templates need a Custom SMTP.
     [[Email], false, false, TemplateConfigurationWarning.Smtp],
     [[Email], false, true, TemplateConfigurationWarning.Smtp],
@@ -373,7 +380,19 @@ describe("the Notification Templates warning", () => {
     ) => {
       expect(
         getTemplateConfigurationWarning({
-          linkedMethods,
+          linkedTemplates: linkedMethods.map(
+            (
+              notificationMethod:
+                | StatusPageSubscriberNotificationMethod
+                | undefined,
+            ): SubscriberTemplateKind => {
+              return {
+                notificationMethod,
+                eventType:
+                  StatusPageSubscriberNotificationEventType.SubscriberIncidentCreated,
+              };
+            },
+          ),
           hasCustomSmtp,
           hasCustomTwilio,
         }),
@@ -386,7 +405,7 @@ describe("the Notification Templates warning", () => {
 
     expect(source).toContain("getTemplateConfigurationWarning({");
     expect(source).toContain(
-      "onFetchSuccess={() => { void fetchLinkedMethods(); }}",
+      "onFetchSuccess={() => { void fetchLinkedTemplates(); }}",
     );
     // The title the docs quote is unchanged.
     expect(source).toContain(
@@ -394,6 +413,122 @@ describe("the Notification Templates warning", () => {
     );
     // And no longer shown merely for a page without SMTP or Twilio.
     expect(source).not.toContain("hasNoCustomSMTP || hasNoCustomTwilio");
+  });
+});
+
+/*
+ * A webhook gets the standard JSON payload whatever is linked, and a
+ * confirmation, the welcome and a report are filled in from an Email template
+ * only (#20557).
+ */
+describe("templates that are never used", () => {
+  const { Email, SMS, Slack, MicrosoftTeams, Webhook } =
+    StatusPageSubscriberNotificationMethod;
+  const {
+    SubscriberSubscriptionConfirmation,
+    SubscriberSubscribed,
+    SubscriberReport,
+  } = StatusPageSubscriberNotificationEventType;
+  const everyEvent: Array<StatusPageSubscriberNotificationEventType> =
+    Object.values(StatusPageSubscriberNotificationEventType);
+
+  test("no webhook template is ever used, whatever its event", () => {
+    for (const eventType of [...everyEvent, undefined]) {
+      expect(
+        getUnusedTemplateReason({ notificationMethod: Webhook, eventType }),
+      ).toBe(WEBHOOK_TEMPLATES_NOT_USED);
+    }
+  });
+
+  test("an Email template is used for every event, the other channels' for all but three", () => {
+    for (const eventType of everyEvent) {
+      expect(
+        getUnusedTemplateReason({ notificationMethod: Email, eventType }),
+      ).toBeNull();
+
+      const emailOnly: boolean = [
+        SubscriberSubscriptionConfirmation,
+        SubscriberSubscribed,
+        SubscriberReport,
+      ].includes(eventType);
+
+      for (const notificationMethod of [SMS, Slack, MicrosoftTeams]) {
+        expect({
+          notificationMethod,
+          eventType,
+          reason: getUnusedTemplateReason({ notificationMethod, eventType }),
+        }).toEqual({
+          notificationMethod,
+          eventType,
+          reason: emailOnly ? ONLY_EMAIL_TEMPLATES_USED : null,
+        });
+      }
+    }
+  });
+
+  test("a template that could not be read is not called unused", () => {
+    expect(
+      getUnusedTemplateReason({
+        notificationMethod: undefined,
+        eventType: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  test("each reason is given once, however many templates it holds for", () => {
+    expect(getUnusedTemplateReasons([])).toEqual([]);
+    expect(
+      getUnusedTemplateReasons([
+        { notificationMethod: SMS, eventType: SubscriberReport },
+        { notificationMethod: Webhook, eventType: SubscriberReport },
+        { notificationMethod: Email, eventType: SubscriberReport },
+        { notificationMethod: Webhook, eventType: SubscriberSubscribed },
+      ]),
+    ).toEqual([WEBHOOK_TEMPLATES_NOT_USED, ONLY_EMAIL_TEMPLATES_USED]);
+  });
+
+  test("a template that is never used asks for no Twilio Config", () => {
+    const state: { hasCustomSmtp: boolean; hasCustomTwilio: boolean } = {
+      hasCustomSmtp: false,
+      hasCustomTwilio: false,
+    };
+
+    expect(
+      getTemplateConfigurationWarning({
+        ...state,
+        linkedTemplates: [
+          { notificationMethod: SMS, eventType: SubscriberSubscribed },
+          { notificationMethod: Webhook, eventType: SubscriberSubscribed },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  // The form starts a new template with the default one, where it is used.
+  test("every template that is used has a default to start from, and no other has", () => {
+    for (const eventType of everyEvent) {
+      for (const notificationMethod of Object.values(
+        StatusPageSubscriberNotificationMethod,
+      )) {
+        expect({
+          eventType,
+          notificationMethod,
+          hasDefault: Boolean(
+            getDefaultSubscriberNotificationTemplate(
+              eventType,
+              notificationMethod,
+            ),
+          ),
+        }).toEqual({
+          eventType,
+          notificationMethod,
+          hasDefault: !getUnusedTemplateReason({
+            notificationMethod,
+            eventType,
+          }),
+        });
+      }
+    }
   });
 });
 
@@ -423,6 +558,11 @@ describe("translations", () => {
       ];
     }),
     "Status page not found.",
+    WEBHOOK_TEMPLATES_NOT_USED,
+    ONLY_EMAIL_TEMPLATES_USED,
+    "This Template Is Not Used",
+    "Some Linked Templates Are Not Used",
+    "Status pages this template is linked to.",
   ];
 
   test("en.json maps every string to itself", () => {

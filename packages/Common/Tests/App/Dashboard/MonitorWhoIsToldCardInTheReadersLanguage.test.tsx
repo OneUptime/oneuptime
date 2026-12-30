@@ -96,10 +96,12 @@ import {
   WhoIsToldBreakKind,
   WhoIsToldChannels,
   WhoIsToldCriteria,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
+  WhoIsToldOwnerNotReached,
   WhoIsToldOwnerProblem,
   WhoIsToldOwnersSource,
   WhoIsToldPerson,
@@ -107,6 +109,8 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkflowTrigger,
 } from "../../../Types/Monitor/WhoIsTold";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
@@ -196,6 +200,8 @@ const NAMES: ReadonlyArray<string> = [
   // The episode a grouping rule opens, and its rules (#12124).
   "Checkout outages",
   "Page for checkout episodes",
+  // What a new episode starts (#20123).
+  "Tell the shop",
 ];
 
 const LOCALES: string = path.join(
@@ -847,6 +853,49 @@ const ANSWERS: ReadonlyArray<Answer> = [
                 },
               ],
             },
+            // #20122: its episode's, by a grouping rule or an episode owner rule.
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: OnCallTestPageRecordKind.Incident,
+              episodePolicies: [],
+              episode: {
+                rules: [],
+                policies: [],
+                owners: {
+                  source: WhoIsToldOwnersSource.ProjectOwners,
+                  userNames: ["Ana Lopez"],
+                  teamNames: [],
+                  notReached: [
+                    { id: "checkout-outages", name: "Checkout outages" },
+                    { id: "hidden-grouping-rule", name: "" },
+                  ].flatMap(
+                    (rule: {
+                      id: string;
+                      name: string;
+                    }): Array<WhoIsToldOwnerNotReached> => {
+                      return [
+                        WhoIsToldOwnerAddedBy.GroupingRule,
+                        WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+                      ].map(
+                        (
+                          addedBy: WhoIsToldOwnerAddedBy,
+                        ): WhoIsToldOwnerNotReached => {
+                          return {
+                            kind: WhoIsToldOwnerKind.User,
+                            id: "70780000-0000-4000-8000-0000000000e6",
+                            name: "",
+                            problem: WhoIsToldOwnerProblem.NotInProject,
+                            addedBy: addedBy,
+                            rule: rule,
+                          };
+                        },
+                      );
+                    },
+                  ),
+                },
+              },
+            },
           }),
           event({
             title: "",
@@ -1044,6 +1093,101 @@ const ANSWERS: ReadonlyArray<Answer> = [
             },
           }),
         ],
+      },
+    ]),
+  },
+  /*
+   * #20123: the status pages an incident's episode shows on, one the reader
+   * can't see among them, or none as it is private; and the workflows that
+   * wait for what opens, each with what starts it.
+   */
+  {
+    name: "incidents whose episodes show on status pages or are private, and the workflows that start",
+    result: {
+      ...result([
+        {
+          id: "offline",
+          name: "Offline",
+          statusName: "Offline",
+          events: [
+            {
+              statusPages: [
+                {
+                  id: "payments-status",
+                  name: "Payments status",
+                  groups: [
+                    { id: "checkout-monitors", name: "Checkout monitors" },
+                  ],
+                },
+                { id: "hidden-page", name: "" },
+              ],
+            },
+            { isPrivateOffStatusPages: true },
+          ].map((shown: Partial<WhoIsToldEpisode>): WhoIsToldEvent => {
+            return event({
+              statusPages: [],
+              groupingRule: {
+                id: "checkout-outages",
+                name: "Checkout outages",
+                kind: OnCallTestPageRecordKind.Incident,
+                episodePolicies: [],
+                episode: { rules: [], policies: [policy()], ...shown },
+              },
+            });
+          }),
+        },
+      ]),
+      workflows: Object.values(WhoIsToldWorkflowTrigger).flatMap(
+        (trigger: WhoIsToldWorkflowTrigger): Array<WhoIsToldWorkflow> => {
+          return [
+            { id: `named-${trigger}`, name: "Tell the shop", trigger: trigger },
+            { id: `hidden-${trigger}`, name: "", trigger: trigger },
+          ];
+        },
+      ),
+    },
+  },
+  /*
+   * #20484: episodes that are private and not the reader's to see, of an
+   * incident and of an alert, by a rule they can't see among others.
+   */
+  {
+    name: "an incident and an alert whose episodes the reader can't see",
+    result: result([
+      {
+        id: "offline",
+        name: "Offline",
+        statusName: "Offline",
+        events: [
+          OnCallTestPageRecordKind.Incident,
+          OnCallTestPageRecordKind.Alert,
+        ].map((kind: OnCallTestPageRecordKind): WhoIsToldEvent => {
+          return event({
+            kind: kind,
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: kind,
+              episodePolicies: [],
+              notifiesOnEpisodeOnly: kind === OnCallTestPageRecordKind.Alert,
+              episode: {
+                severityName: "Critical",
+                rules: [],
+                policies: [],
+                recordsToOpen: 3,
+                isPrivate: true,
+                privacyRules: [
+                  { id: "payments-are-private", name: "Payments are private" },
+                  { id: "hidden-privacy-rule", name: "" },
+                ],
+                isHidden: true,
+              },
+            },
+          });
+        }),
       },
     ]),
   },

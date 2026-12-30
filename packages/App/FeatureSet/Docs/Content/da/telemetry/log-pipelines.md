@@ -13,7 +13,7 @@ Pipelines findes under **Protokoller → Indstillinger → Pipelines**.
 
 ## Sådan kører en pipeline
 
-Pipelines kører på hver log, OneUptime indlæser, uanset om det er OpenTelemetry-logs, syslog eller Fluentd, efter drop-filtre og scrub-regler og før loggen gemmes:
+Pipelines kører på hver log, OneUptime indlæser, uanset om det er OpenTelemetry-logs, syslog, Fluentd eller loggen af en SNMP-trap, efter drop-filtre og scrub-regler og før loggen gemmes:
 
 ```mermaid title="Hvor pipelines kører, mens en log indlæses"
 flowchart TB
@@ -32,6 +32,7 @@ flowchart TB
 - **Processorer kører også i rækkefølge**, og hver af dem ser, hvad den forrige har lavet, så en parser skal komme før en processor, der læser de felter, den trækker ud. En senere pipelines filter ser også, hvad tidligere pipelines har ændret.
 - **Behandlingen sker ved indlæsning.** En ændring af en pipeline påvirker de logs, der ankommer bagefter, inden for få sekunder; allerede gemte logs behandles ikke igen.
 - **En processor kasserer eller tømmer aldrig en log.** En linje, som en parser ikke kan læse, går uændret igennem. Brug **Protokoller → Indstillinger → Drop-filtre** til at kassere logs.
+- **Angiv en attribut, som den sendes**, også en, som ressourcen sender, såsom `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes kun ressourcens.
 - **Kun aktiverede pipelines og processorer kører.** Slå en fra på dens side for at sætte den på pause uden at miste dens opsætning.
 
 ## Processortyper

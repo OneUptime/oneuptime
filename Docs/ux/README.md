@@ -89,7 +89,7 @@ learned one can find their way around the next.
   systems operational" - and Clear all brings the whole project back. The filter lives in Home's
   address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
   unfiltered number would count other teams' work (#12729). Enforced by
-  [HomeOwnerFilter](../../packages/Common/Tests/App/Dashboard/HomeOwnerFilter.test.tsx).
+  [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real
@@ -960,7 +960,9 @@ what was further down.
   timeline's icon. Enforced by
   [ProviderLogosGuard](../../packages/Common/Tests/UI/Components/ProviderLogo/ProviderLogosGuard.test.ts)
   and [TimelineIconGuard](../../packages/App/Tests/Dashboard/TimelineIconGuard.test.ts).
-- **A person has one colour** on every on-call screen. Enforced by
+- **A person has one colour on a page,** and no two people on a schedule share one while a colour is
+  free: an on-call page colours its people together, and every card on it reads that colouring.
+  Enforced by
   [OnCallPersonColorGuard](../../packages/Common/Tests/App/Dashboard/OnCallPersonColorGuard.test.ts).
 - **Every page works in the dark theme.** Enforced by
   [AccountsDarkModeGuard](../../packages/App/Tests/Accounts/AccountsDarkModeGuard.test.ts) for the
@@ -985,6 +987,13 @@ what was further down.
   by the page within it (On-Call's policies and schedules) is listed in the guard with why. Enforced
   by
   [MenuEntriesNameTheirPagesGuard](../../packages/Common/Tests/App/Dashboard/MenuEntriesNameTheirPagesGuard.test.tsx).
+- **A path in copy walks the menus and tabs as drawn.** Any sentence in the server, Common, the
+  Dashboards or the docs that tells a person where to find a page or setting names each menu step
+  from left to right, including the consolidated settings page before its tab (such as
+  `Alerts > Settings > States & Severities > Alert Severity`) and the current menu title (`Health
+  log`, not `Instance Logs`). External products' consoles are told apart by a reasoned allowlist.
+  Enforced by
+  [MenuPathsInCopyGuard](../../packages/App/Tests/Dashboard/MenuPathsInCopyGuard.test.ts).
 - **Signing in is "Sign in" and signing out is "Sign out", never "log in", "login" or "log out".**
   One flow once said "Log Out" in the status page's nav, "Log out" and "Sign Out" in the Dashboard,
   and "Please login again" from the server (#9212). Now it is **Sign Out** in every menu, and
@@ -995,7 +1004,7 @@ what was further down.
   front end's English locale, the server's sign-in messages, the mobile app's labels and the bold
   labels in the English docs.
 - **A retired name does not come back.** When one thing had several names, #6817 kept one and retired
-  the rest ([`RetiredNames`](../../packages/Common/Types/Docs/RetiredNames.ts)): "On-Call Duty" is
+  the rest ([`RetiredNames`](../../packages/Common/Tests/Helpers/RetiredNames.ts)): "On-Call Duty" is
   On-Call, a person's "on-call rules" are How to Reach Me, the project's "Notification Settings" are
   Notification Channels, a "Scheduled Maintenance Event" is a Maintenance Event. A retired name stays
   only where people who learned it look: a Search keyword, the glossary's "Also called", a docs-search
@@ -1263,11 +1272,9 @@ what was further down.
   [DurationWordsHeldInSentences](../../packages/Common/Tests/App/DurationWordsHeldInSentences.test.ts)
   (a sentence built in code, #8695),
   [TranslatedDurationWordsHeld](../../packages/Common/Tests/App/TranslatedDurationWordsHeld.test.ts)
-  (a wording and a page's English, #8770),
+  (a wording and a page's English, #8770) and
   [TranslationHoldsEnglishDurations](../../packages/Common/Tests/UI/Utils/TranslationHoldsEnglishDurations.test.tsx)
-  (an English key a page draws as written, #8811) and
-  [PageEnglishDurationsHeld](../../packages/App/Tests/Notification/PageEnglishDurationsHeld.test.ts)
-  (a module's own English fallback, and an email's English, #8811).
+  (an English key a page draws as written, #8811).
 - **A probe's message on a monitor's summary reads in the reader's language.** The probe stores why
   a check failed in English, and the summaries drew it as it came: "Request was tried 3 times and
   it timed out." stayed English on every page, and on an Arabic or Persian page an English message
@@ -1743,12 +1750,12 @@ person writes in Give Feedback also reaches whoever can answer it.
   admins, and nothing is sent anywhere else (#7209). On Cloud, docs answers, searches that find
   nothing (with any word that could name someone dropped) and docs links opened from the product
   go to product analytics only with consent (#7207). Enforced by
-  [DocsSearchAndFeedbackRoutes](../../packages/App/Tests/FeatureSet/Docs/DocsSearchAndFeedbackRoutes.test.ts).
+  [docs_suite](../../rust/crates/ou-frontend-host/tests/integration/docs_suite.rs).
 - **How Ask AI's answers were rated is counts, never words, and only for whom may read it.** A
   project's owners and admins see its answers' ratings and what the answers rated down read (a
   product, the docs, nothing), never a question or an answer: a conversation stays its person's
   (#7365). Enforced by
-  [AskAiRatingsRoute](../../packages/Common/Tests/Server/API/AskAiRatingsRoute.test.ts).
+  [pipelines_pg](../../rust/crates/ou-ai/tests/integration/pipelines_pg.rs).
 - **Before each release, someone who has not seen the changes walks the core jobs as a newcomer**,
   and posts what made them hesitate, guess or go back on the epic #6802:
   [the newcomer walkthrough](newcomer-walkthrough.md). Not enforced: use judgement.

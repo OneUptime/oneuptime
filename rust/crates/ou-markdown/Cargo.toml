@@ -1,0 +1,24 @@
+[package]
+name = "ou-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
+[dependencies]
+base64.workspace = true
+icu_properties.workspace = true
+ou-config.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ou-markdown = { path = ".", features = ["testkit"] }

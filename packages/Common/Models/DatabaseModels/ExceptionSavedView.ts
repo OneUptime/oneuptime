@@ -6,8 +6,6 @@ import TelemetrySavedViewState from "../../Types/Telemetry/TelemetrySavedViewSta
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/exception-saved-view"))
-@Entity({
-  name: "ExceptionSavedView",
-})
 @TableMetadata({
   tableName: "ExceptionSavedView",
   singularName: "Exception Saved View",
@@ -100,18 +94,6 @@ export default class ExceptionSavedView extends BaseModel {
     description:
       "Relation to the project this saved exceptions view belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -133,18 +115,12 @@ export default class ExceptionSavedView extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this saved exceptions view belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,11 +156,6 @@ export default class ExceptionSavedView extends BaseModel {
     title: "Name",
     description: "Friendly name for this saved exceptions view.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -207,17 +178,6 @@ export default class ExceptionSavedView extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this saved exceptions view.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -237,11 +197,6 @@ export default class ExceptionSavedView extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this saved exceptions view.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -278,10 +233,6 @@ export default class ExceptionSavedView extends BaseModel {
     description:
       "Serialized exceptions list view state (search, filters, time range, page size, status, lens, assignee filter and sort) for this saved view.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public query?: TelemetrySavedViewState = undefined;
 
   @ColumnAccessControl({
@@ -309,7 +260,6 @@ export default class ExceptionSavedView extends BaseModel {
       Permission.TelemetryMember,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -319,11 +269,6 @@ export default class ExceptionSavedView extends BaseModel {
       "Whether this saved exceptions view should be applied by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isDefault?: boolean = undefined;
 }

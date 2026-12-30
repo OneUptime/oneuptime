@@ -303,7 +303,7 @@ describe("each fix names the one setting for its kind, as the copy is run", () =
       ]),
     ).toMatchObject({
       fix: PROBE_REPLICA_DEGRADED_FIX.helmSyntheticChecksMemory,
-      values: { setting: "probes.one.resources.limits.memory" },
+      values: { setting: "probes.one.browserRunner.resources.limits.memory" },
     });
     expect(onlyOf([replica(SYNTHETIC_WAITING)]).fix).toBe(
       PROBE_REPLICA_DEGRADED_FIX.customSyntheticChecks,

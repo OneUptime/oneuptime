@@ -50,7 +50,7 @@ Every new project starts with four maintenance states, in this order:
 | **Ended**     | `3`     | `isEndedState`     | `#4a4a4a` | The window is over, and checks resume.                         |
 | **Completed** | `4`     | `isResolvedState`  | `#2ab57d` | Someone signed the work off, and the owners' reminders stop.   |
 
-The four flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, and they cannot be deleted: their **Delete** stays locked, and says why.
+The four flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, and they cannot be deleted: their **Delete** stays locked, and says why. They keep their flags too: a change sent through the API, Terraform or a workflow that would take a flag off, or give it to a second state, is refused, and says why.
 
 **Ended** and **Completed** are both over. The difference is who moves the event: OneUptime moves it to **Ended** at its **Ends At**, and a person, a chat button or the API moves it to **Completed** once the work is checked.
 
@@ -144,7 +144,7 @@ Archive a state of your own that your team should stop using, instead of deletin
 
 The event's **State Timeline** page is the record of every state it has been in. Its card draws them as a timeline: a band with each state as long as it lasted, and under it every change, newest first. **Table**, in the card's header, lists them as rows instead, with **Scheduled Maintenance Status**, **Starts At**, **Ends At**, **Duration**, whether subscribers were to be notified, and how their notification went.
 
-In the dashboard, rows can be added and deleted, but not edited, and an event always keeps at least one. Through the API, a row's `startsAt` can be corrected, and every measurement worked out from the timeline follows it. Deleting the latest row puts the event back in the state of the row before it.
+In the dashboard, rows can be added and deleted, but not edited, and an event always keeps at least one. Through the API, a row's `startsAt` can be corrected, and every measurement worked out from the timeline follows it. The row before it then ends at the new time, which has to lie between the starts of the rows before and after it. Deleting the latest row puts the event back in the state of the row before it.
 
 > [!WARNING]
 > Deleting a row rewrites the event's history and every measurement worked out from it. Use it to correct a mistake, not to tidy up.

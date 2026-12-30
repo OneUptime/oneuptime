@@ -40,6 +40,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import {
+  NO_CALLS_LATELY,
   formatCallRate,
   formatDurationMs,
   formatErrorRate,
@@ -1022,10 +1023,10 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
         ) : (
           <p className="text-sm text-gray-900">{sentence}</p>
         )}
-        {(hasMetrics || typeLabel) && (
+        {(config.showMetrics || typeLabel) && (
           <p className="mt-0.5 text-xs text-gray-500">
             {typeLabel ? t(typeLabel) : ""}
-            {typeLabel && hasMetrics ? <InlineSeparator /> : null}
+            {typeLabel && config.showMetrics ? <InlineSeparator /> : null}
             {hasMetrics
               ? formatInline(
                   [
@@ -1051,7 +1052,9 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                   ],
                   translator,
                 )
-              : ""}
+              : config.showMetrics
+                ? t(NO_CALLS_LATELY)
+                : ""}
           </p>
         )}
       </li>

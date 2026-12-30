@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Keiner| Default["Standardstatus"]
 ```
 
-Jede Minute zählt OneUptime die Logs, die zu den Filtern des Monitors passen und innerhalb seines Zeitfensters eingetroffen sind. Diese Anzahl prüft es von oben nach unten gegen die Kriterien des Monitors, und das erste passende Kriterium entscheidet, was geschieht. Passt keines, kehrt der Monitor zu seinem Standardstatus zurück.
+Jede Minute zählt OneUptime die Logs, die zu den Filtern des Monitors passen und innerhalb seines Zeitfensters geschrieben wurden. Diese Anzahl prüft es von oben nach unten gegen die Kriterien des Monitors, und das erste passende Kriterium entscheidet, was geschieht. Passt keines, kehrt der Monitor zu seinem Standardstatus zurück.
 
 ## Bevor Sie beginnen
 
@@ -97,7 +97,7 @@ Ein Log ohne Schweregradnummer erhält seinen Schweregrad aus seinem Schweregrad
 ## Wie er ausgewertet wird
 
 - **Jede Minute.** Ein Logs-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
-- **Eine Zahl pro Auswertung.** Der Monitor zählt die Logs, die zu jedem Filter passen und innerhalb des **Zeitfenster** vor der Auswertung eingetroffen sind. Mit **Letzte 5 Minuten** blickt jede Auswertung fünf Minuten zurück, sodass sich die Fenster aufeinanderfolgender Auswertungen überlappen.
+- **Eine Zahl pro Auswertung.** Der Monitor zählt die Logs, die zu jedem Filter passen und innerhalb des **Zeitfenster** vor der Auswertung geschrieben wurden. Mit **Letzte 5 Minuten** blickt jede Auswertung fünf Minuten zurück, sodass sich die Fenster aufeinanderfolgender Auswertungen überlappen.
 - **Keine Logs ergeben die Anzahl 0.** Ein Dienst, der keine Logs mehr schreibt, liefert 0 – genau darauf achtet **Logs bleiben aus**.
 - **Die eigene Ausfallzeit von OneUptime ist keine Stille.** Solange das Zeitfenster Zeit enthält, in der OneUptime selbst keine Daten empfangen hat – weil es neu startete, aktualisiert wurde oder einen Rückstand aufholte –, wartet die Prüfung: Der Status ändert sich nicht, und kein Vorfall und keine Warnung wird eröffnet oder behoben. Siehe [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterien von oben nach unten.** Das erste passende Kriterium entscheidet; stellen Sie also das schwerwiegendste nach oben. Ein gruppierter Monitor arbeitet anders: Er prüft jedes Kriterium für jede Gruppe – siehe [Die Auswertung der Kriterien unterscheidet sich](#die-auswertung-der-kriterien-unterscheidet-sich).
@@ -119,7 +119,7 @@ Die Kriterien eines Logs-Monitors haben einen **Filtertyp**: **Protokollanzahl**
 | **Anomal niedrig** | unter diesem Bereich liegt |
 | **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 
-Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline umfasst nur die Dienste und Schweregrade des Monitors: Seine Text- und Attributfilter gehören nicht dazu. Minuten ohne Logs zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Logs enthielten, und nur mit mindestens 20, 10 oder 5 Logs bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Zeilen eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
+Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline zählt mit allen Filtern des Monitors, auch mit seinen Text- und Attributfiltern. Ein Monitor mit einem davon braucht die gespeicherten Logs von mehr als zwei Wochen: Werden sie kürzer aufbewahrt, lernt das Kriterium immer weiter und löst nie aus. Minuten ohne Logs zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Logs enthielten, und nur mit mindestens 20, 10 oder 5 Logs bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Zeilen eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
 
 Ein in „Monitor erstellen“ angelegter Logs-Monitor beginnt mit der Regel dessen, was Sie unter **Worüber soll dieser Monitor Sie informieren?** gewählt haben:
 
@@ -129,7 +129,7 @@ Ein in „Monitor erstellen“ angelegter Logs-Monitor beginnt mit der Regel des
 | **Eine Meldung erscheint** | **Mehr als** `0` in **Letzte 5 Minuten** | Erstellt eine Warnung, die sich selbst behebt |
 | **Logs bleiben aus** | **Genau** `0` in **Letzte 10 Minuten** | Meldet einen Vorfall, der sich selbst behebt |
 
-Ein über die API oder Terraform ohne Kriterien angelegter Logs-Monitor beginnt mit diesen Kriterien:
+Ein über die API oder Terraform angelegter Logs-Monitor hat nur die Kriterien, die Sie ihm geben. Ohne Kriterien wird er nie ausgewertet und bleibt in dem Status, in dem er begonnen hat. Diese beiden sind ein Anfang:
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ Der Wert jedes Group-By-Attributs ist eine [Vorlagenvariable](/docs/monitor/inci
 - Bis zu 10 Attribute. Jede unterschiedliche Kombination ihrer Werte ist eine Gruppe.
 - Ein Log ohne ein Group-By-Attribut wird unter einem **leeren Wert** dafür gezählt; Logs ohne das Attribut bilden also eine eigene Gruppe, deren Warnung keinen Wert dafür nennt. Kommt jede Warnung ohne Gruppenwert an, prüfen Sie den Attributschlüssel – eine Log-Pipeline mit Zielpräfix speichert `con_name` als `sophos.con_name`.
 - Gruppenwerte, die länger als 256 Zeichen sind, werden auf 256 gekürzt.
-- Pro Prüfung werden höchstens **100 Gruppen** ausgewertet: die 100 mit den meisten Logs. Passen mehr, werden die übrigen bei dieser Prüfung übersprungen und eine Warnung wird protokolliert – grenzen Sie die Filter des Monitors ein, um sie abzudecken.
+- **Jede Gruppe wird bei jeder Prüfung ausgewertet**, bis zu 10.000 Gruppen. Passen mehr, nimmt die Prüfung zuerst die Gruppen mit einer offenen Warnung oder einem offenen Vorfall, dann die mit den meisten Logs. Für die übrigen öffnet sich bei dieser Prüfung nichts und nichts löst sich auf, und das Protokoll des Monitors sagt, wie viele es sind. Grenzen Sie dann die Filter des Monitors ein, oder gruppieren Sie nach Attributen mit weniger Werten.
 
 ### Die Auswertung der Kriterien unterscheidet sich
 
@@ -250,7 +250,7 @@ Die Kriterien werden von oben nach unten geprüft, und der erste Treffer entsche
 :::
 
 :::details Ein Anomaliekriterium löst nie aus
-Es lernt noch: Die Dienste des Monitors haben noch keine zwei Wochen Verlauf. Bei einem Monitor mit **Gruppieren nach Attributen** passen Anomaliebedingungen nie – verwenden Sie dort einen Schwellenwert.
+Es lernt noch: Die Dienste des Monitors haben noch keine zwei Wochen Verlauf, oder der Monitor filtert nach Text oder Attribut und seine Logs werden nicht länger als zwei Wochen aufbewahrt. Bei einem Monitor mit **Gruppieren nach Attributen** passen Anomaliebedingungen nie – verwenden Sie dort einen Schwellenwert.
 :::
 
 :::details Gruppenwarnungen kommen ohne Gruppenwert an

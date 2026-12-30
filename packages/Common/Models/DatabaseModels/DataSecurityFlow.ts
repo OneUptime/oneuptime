@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,8 +18,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import DataSensitivity from "../../Types/DataSecurity/DataSensitivity";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One edge of where data goes: a store read or written by a service (from
@@ -83,9 +80,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-flow"))
-@Entity({
-  name: "DataSecurityFlow",
-})
 @TableMetadata({
   tableName: "DataSecurityFlow",
   singularName: "Data Flow",
@@ -101,8 +95,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "flowKey"], { unique: true })
-@Index(["projectId", "sourceDataStoreId"])
 export default class DataSecurityFlow extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -112,18 +104,6 @@ export default class DataSecurityFlow extends BaseModel {
     title: "Project",
     description: "Relation to the project this data flow belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -133,11 +113,6 @@ export default class DataSecurityFlow extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this data flow belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -151,11 +126,6 @@ export default class DataSecurityFlow extends BaseModel {
     description:
       "The flow's kind, source and destination, which identify it within the project.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public flowKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -168,11 +138,6 @@ export default class DataSecurityFlow extends BaseModel {
     description:
       "What the flow is: Read, Write, AI Provider, External Host or Copy.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -183,22 +148,9 @@ export default class DataSecurityFlow extends BaseModel {
     title: "Source Store",
     description: "Relation to the store the data comes from.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "sourceDataStoreId" })
   public sourceDataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -206,11 +158,6 @@ export default class DataSecurityFlow extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Source Store ID",
     description: "The store the data comes from.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public sourceDataStoreId?: ObjectID = undefined;
 
@@ -222,22 +169,9 @@ export default class DataSecurityFlow extends BaseModel {
     title: "Service",
     description: "Relation to the service the data passes through.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -245,11 +179,6 @@ export default class DataSecurityFlow extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Service ID",
     description: "The service the data passes through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -261,22 +190,9 @@ export default class DataSecurityFlow extends BaseModel {
     title: "Destination Store",
     description: "Relation to the store the data reaches.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "destinationDataStoreId" })
   public destinationDataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -284,11 +200,6 @@ export default class DataSecurityFlow extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Destination Store ID",
     description: "The store the data reaches, for a write or a copy.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public destinationDataStoreId?: ObjectID = undefined;
 
@@ -302,11 +213,6 @@ export default class DataSecurityFlow extends BaseModel {
     description:
       "Where the data goes, when it is not a store: a host or an AI provider.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public destination?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -316,10 +222,6 @@ export default class DataSecurityFlow extends BaseModel {
     computed: true,
     title: "Data Types",
     description: "The sensitive data types that can travel along the flow.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataTypeIds?: Array<string> = undefined;
 
@@ -335,12 +237,6 @@ export default class DataSecurityFlow extends BaseModel {
     defaultValue: "Public",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Public",
-  })
   public sensitivity?: DataSensitivity = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -354,11 +250,6 @@ export default class DataSecurityFlow extends BaseModel {
       "A scan found the data at the destination, not only the path to it.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isConfirmed?: boolean = undefined;
 
@@ -374,11 +265,6 @@ export default class DataSecurityFlow extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public overlapPercent?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -393,11 +279,6 @@ export default class DataSecurityFlow extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public callCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -409,14 +290,9 @@ export default class DataSecurityFlow extends BaseModel {
     title: "First Seen At",
     description: "When the flow was first seen.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -425,10 +301,6 @@ export default class DataSecurityFlow extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When the flow was last seen.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSeenAt?: Date = undefined;
 }

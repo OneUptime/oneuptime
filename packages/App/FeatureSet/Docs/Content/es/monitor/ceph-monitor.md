@@ -118,7 +118,7 @@ Las plantillas leen los últimos 5 minutos salvo que la tabla diga otra cosa. Un
 | Cluster Health Error | Crítico | `ceph_health_status`, Max, último minuto | 2 o más: `HEALTH_ERR` | Por debajo de 1,8: `HEALTH_WARN` o mejor |
 | Cluster Health Warning | Advertencia | `ceph_health_status`, Max | 1 o más: `HEALTH_WARN` o peor | Por debajo de 0,9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Crítico | `ceph_mon_quorum_status`, Min por `ceph_daemon`, último minuto | Un monitor baja de 1 y sale del quórum. Un incidente por monitor | Vuelve a 1 |
-| Slow Operations | Advertencia | `ceph_healthcheck_slow_ops`, Max | Por encima de 0: el check `SLOW_OPS` del clúster está activo | En 0 |
+| Slow Operations | Advertencia | `ceph_healthcheck_slow_ops`, Max | Por encima de 0: el check `SLOW_OPS` del clúster está activo | At 0 or the check clears |
 | Daemon Slow Operations | Advertencia | `ceph_daemon_health_metrics` para `type = SLOW_OPS`, Max por `ceph_daemon` | Por encima de 0. Un incidente por OSD o monitor | La serie desaparece |
 | Daemon Crash | Crítico | `ceph_health_detail` para `name = RECENT_CRASH`, Max | El check está activo: hay caídas de daemons sin archivar. El mgr no tiene ninguna métrica `ceph_crash_*`, así que esta es la única señal de caídas | Las caídas se archivan |
 | Monitor Clock Skew | Advertencia | `ceph_health_detail` para `name = MON_CLOCK_SKEW`, Max | El check está activo: los relojes de los monitores se desvían más de lo permitido (0,05 s por defecto) | El check desaparece |
@@ -248,7 +248,7 @@ Un monitor que no creas a partir de una plantilla empieza con dos criterios:
 | 2 | Comprobar si _nombre del monitor_ está en línea | La primera consulta tiene datos | Marca el monitor como **Operativo**. |
 
 > [!IMPORTANT]
-> Un valor de `0` son datos, así que una métrica que suele valer cero, como los reinicios o los errores, no deja el monitor fuera de línea. Para recibir alertas sobre un valor, empiece con una plantilla o añada un criterio con un umbral. Cuando no llega ningún dato y no se cumple ningún criterio, el monitor conserva su estado y los incidentes abiertos siguen abiertos: el silencio no es una recuperación. El tiempo en que OneUptime no recibía datos nunca cuenta como falta de datos: una comprobación cuya ventana lo incluye espera, como explica [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
+> Un valor de `0` son datos, así que una métrica que suele valer cero, como los reinicios o los errores, no deja el monitor fuera de línea. Para recibir alertas sobre un valor, empiece con una plantilla o añada un criterio con un umbral. Cuando no llega ningún dato y no se cumple ningún criterio, el monitor conserva su estado y los incidentes abiertos siguen abiertos: el silencio no es una recuperación. Lo mismo vale para un recurso que queda en silencio mientras otros informan, hasta que vuelve a informar, se archiva o lleva 24 horas en silencio. El tiempo en que OneUptime no recibía datos nunca cuenta como falta de datos: una comprobación cuya ventana lo incluye espera, como explica [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Solución de problemas
 

@@ -157,6 +157,7 @@ describe("Columns OneUptime rewrites as a record runs (#12470)", () => {
       "telemetryMonitorNextMonitorAt",
       "isAllProbesDisconnectedFromThisMonitor",
       "isNoProbeEnabledOnThisMonitor",
+      "noProbeCanCheckReason",
       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
       "disableActiveMonitoringBecauseOfManualIncident",
     ]) {

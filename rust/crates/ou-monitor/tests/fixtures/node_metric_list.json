@@ -1,0 +1,1489 @@
+{
+ "_recorded": "What the last release with the Node server (18.8.0) enters in a project's list of metrics (MetricType): for a check of each kind of monitor (MonitorMetricUtil.saveMonitorMetrics) and for the poll of a network device (NetworkDeviceMetricUtil.saveWalkMetrics).",
+ "monitors": [
+  {
+   "monitorType": "Website",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "responseCode": 200,
+    "responseBody": "<html></html>",
+    "httpTimings": {
+     "dnsLookupInMs": 4,
+     "tcpConnectInMs": 11,
+     "tlsHandshakeInMs": 24,
+     "timeToFirstByteInMs": 70,
+     "downloadInMs": 0
+    },
+    "sslResponse": {
+     "isOnline": true,
+     "isSelfSigned": false,
+     "createdAt": "2026-09-01T00:00:00.000Z",
+     "expiresAt": "2027-09-01T00:00:00.000Z",
+     "commonName": "example.com"
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.dns.lookup.time": {
+     "description": "DNS lookup time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.tcp.connect.time": {
+     "description": "TCP connect time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.tls.handshake.time": {
+     "description": "TLS handshake time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.time.to.first.byte": {
+     "description": "Time to first byte for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.download.time": {
+     "description": "Response download time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    },
+    "oneuptime.monitor.response.status.code": {
+     "description": "Response Status Code for this monitor",
+     "unit": "Status Code"
+    },
+    "oneuptime.monitor.ssl.certificate.expires.in.days": {
+     "description": "How many whole days the SSL certificate the probe was served has left before it expires. It drops by one a day, and jumps up when the certificate is renewed.",
+     "unit": "days"
+    }
+   }
+  },
+  {
+   "monitorType": "API",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": false,
+    "responseTimeInMs": 120,
+    "responseCode": 503,
+    "httpTimings": {
+     "dnsLookupInMs": 4,
+     "tcpConnectInMs": 11,
+     "timeToFirstByteInMs": 70,
+     "downloadInMs": 0
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.dns.lookup.time": {
+     "description": "DNS lookup time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.tcp.connect.time": {
+     "description": "TCP connect time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.time.to.first.byte": {
+     "description": "Time to first byte for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.http.download.time": {
+     "description": "Response download time for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    },
+    "oneuptime.monitor.response.status.code": {
+     "description": "Response Status Code for this monitor",
+     "unit": "Status Code"
+    }
+   }
+  },
+  {
+   "monitorType": "Ping",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "pingResponse": {
+     "packetsSent": 3,
+     "packetsReceived": 3,
+     "packetLossPercent": 0,
+     "minRoundTripTimeInMs": 1,
+     "avgRoundTripTimeInMs": 1.5,
+     "maxRoundTripTimeInMs": 2,
+     "jitterInMs": 0.5
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.ping.packet.loss.percent": {
+     "description": "Packet Loss (in %) for this monitor",
+     "unit": "%"
+    },
+    "oneuptime.monitor.ping.jitter": {
+     "description": "Jitter (in ms) for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "IP",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "pingResponse": {
+     "packetsSent": 3,
+     "packetsReceived": 3,
+     "packetLossPercent": 0,
+     "minRoundTripTimeInMs": 1,
+     "avgRoundTripTimeInMs": 1.5,
+     "maxRoundTripTimeInMs": 2
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.ping.packet.loss.percent": {
+     "description": "Packet Loss (in %) for this monitor",
+     "unit": "%"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Port",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "portTimings": {
+     "dnsLookupInMs": 3,
+     "tcpConnectInMs": 9,
+     "totalConnectionInMs": 12
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.port.dns.lookup.time": {
+     "description": "DNS lookup time for this Port monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.port.tcp.connect.time": {
+     "description": "TCP connect time for this Port monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "SSL Certificate",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "sslResponse": {
+     "isOnline": true,
+     "isSelfSigned": false,
+     "createdAt": "2026-09-01T00:00:00.000Z",
+     "expiresAt": "2027-09-01T00:00:00.000Z",
+     "commonName": "example.com"
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    },
+    "oneuptime.monitor.ssl.certificate.expires.in.days": {
+     "description": "How many whole days the SSL certificate the probe was served has left before it expires. It drops by one a day, and jumps up when the certificate is renewed.",
+     "unit": "days"
+    }
+   }
+  },
+  {
+   "monitorType": "DNS",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "dnsResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": "",
+     "records": [
+      {
+       "type": "A",
+       "value": "192.0.2.1",
+       "ttl": 60
+      }
+     ]
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "DNSSEC",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "dnssecResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": ""
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Domain",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "domainResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": "",
+     "domainName": "example.com"
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "NTP",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "ntpResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": "",
+     "clockOffsetInMs": -3.5,
+     "stratum": 2,
+     "isSynchronized": true,
+     "rootDispersionInMs": 0.7
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.ntp.clock.offset": {
+     "description": "NTP Clock Offset (in ms) of this time server",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.ntp.stratum": {
+     "description": "NTP Stratum of this time server",
+     "unit": ""
+    },
+    "oneuptime.monitor.ntp.synchronized": {
+     "description": "NTP Is Synchronized status of this time server",
+     "unit": ""
+    },
+    "oneuptime.monitor.ntp.root.dispersion": {
+     "description": "NTP Root Dispersion (in ms) of this time server",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "External Status Page",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "externalStatusPageResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": "",
+     "overallStatus": "operational",
+     "componentStatuses": [],
+     "activeIncidentCount": 0
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "SQL Query",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "sqlQueryMonitorResponse": {
+     "isOnline": true,
+     "executionTimeInMs": 120,
+     "rowCount": 1,
+     "scalarValue": 5,
+     "failureCause": ""
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Database",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "databaseMonitorResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 120,
+     "failureCause": "",
+     "metrics": {
+      "oneuptime.monitor.database.uptime.seconds": 1,
+      "oneuptime.monitor.database.metric.groups.failed": 2,
+      "oneuptime.monitor.database.connections.total": 3,
+      "oneuptime.monitor.database.connections.active": 4,
+      "oneuptime.monitor.database.connections.max": 5,
+      "oneuptime.monitor.database.connections.used.percent": 6,
+      "oneuptime.monitor.database.connections.idle.in.transaction": 7,
+      "oneuptime.monitor.database.connections.aborted.total": 8,
+      "oneuptime.monitor.database.transactions.total": 9,
+      "oneuptime.monitor.database.queries.total": 10,
+      "oneuptime.monitor.database.queries.slow.total": 11,
+      "oneuptime.monitor.database.rollback.percent": 12,
+      "oneuptime.monitor.database.query.longest.seconds": 13,
+      "oneuptime.monitor.database.transaction.longest.seconds": 14,
+      "oneuptime.monitor.database.transaction.open.count": 15,
+      "oneuptime.monitor.database.sessions.blocked": 16,
+      "oneuptime.monitor.database.locks.waiting": 17,
+      "oneuptime.monitor.database.deadlocks.total": 18,
+      "oneuptime.monitor.database.table.locks.waited.total": 19,
+      "oneuptime.monitor.database.cache.hit.percent": 20,
+      "oneuptime.monitor.database.disk.reads.total": 21,
+      "oneuptime.monitor.database.disk.writes.total": 22,
+      "oneuptime.monitor.database.io.read.time.ms": 23,
+      "oneuptime.monitor.database.io.write.time.ms": 24,
+      "oneuptime.monitor.database.page.life.expectancy.seconds": 25,
+      "oneuptime.monitor.database.memory.grants.pending": 26,
+      "oneuptime.monitor.database.size.bytes": 27,
+      "oneuptime.monitor.database.temp.bytes.total": 28,
+      "oneuptime.monitor.database.temp.disk.tables.total": 29,
+      "oneuptime.monitor.database.log.space.used.percent": 30,
+      "oneuptime.monitor.database.tempdb.free.bytes": 31,
+      "oneuptime.monitor.database.replica.count": 32,
+      "oneuptime.monitor.database.replication.lag.seconds": 33,
+      "oneuptime.monitor.database.replication.lag.bytes": 34,
+      "oneuptime.monitor.database.is.in.recovery": 35,
+      "oneuptime.monitor.database.replication.slots.inactive": 36,
+      "oneuptime.monitor.database.transaction.id.used.percent": 37,
+      "oneuptime.monitor.database.dead.tuples": 38,
+      "oneuptime.monitor.database.tables.never.autovacuumed": 39,
+      "oneuptime.monitor.database.checkpoints.requested.total": 40,
+      "oneuptime.monitor.database.checkpoints.timed.total": 41
+     }
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.database.uptime.seconds": {
+     "description": "Seconds since the database server started. A sudden drop means the server restarted - often the real story behind a burst of connection errors.",
+     "unit": "s"
+    },
+    "oneuptime.monitor.database.metric.groups.failed": {
+     "description": "How many collection groups failed on the last check, usually because the monitoring login is missing a grant or an engine feature is off. Alert on this to catch lost visibility - a partial failure never takes the monitor offline.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.connections.total": {
+     "description": "Client connections currently open to the server. Compare against the maximum to see how much headroom is left.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.connections.active": {
+     "description": "Connections actually executing a statement right now, as opposed to sitting idle. Sustained growth here is the earliest sign of saturation.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.connections.max": {
+     "description": "The server's configured connection ceiling. SQL Server leaves this unlimited by default, so it is not reported there.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.connections.used.percent": {
+     "description": "Open connections as a percentage of the configured ceiling. The single best connection-exhaustion alert: page at 90%, warn at 75%.",
+     "unit": "%"
+    },
+    "oneuptime.monitor.database.connections.idle.in.transaction": {
+     "description": "PostgreSQL backends holding an open transaction while doing nothing. These pin the xmin horizon, block vacuum, and quietly cause table bloat.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.connections.aborted.total": {
+     "description": "Cumulative failed connection attempts since server start. A rising rate points at bad credentials, TLS problems, or a client pool misconfiguration.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.transactions.total": {
+     "description": "Cumulative committed plus rolled-back transactions. Difference two points in time to get transactions per second.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.queries.total": {
+     "description": "Cumulative statements (MySQL) or batch requests (SQL Server) executed since server start. Difference it to get throughput.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.queries.slow.total": {
+     "description": "Cumulative statements that exceeded MySQL's long_query_time. Requires the slow query log threshold to be set meaningfully.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.rollback.percent": {
+     "description": "Share of transactions since the previous check that rolled back rather than committed. A step change usually means the application started throwing where it used to succeed.",
+     "unit": "%"
+    },
+    "oneuptime.monitor.database.query.longest.seconds": {
+     "description": "Age of the oldest statement currently executing. Catches a runaway report holding resources long before it shows up as a timeout somewhere else.",
+     "unit": "s"
+    },
+    "oneuptime.monitor.database.transaction.longest.seconds": {
+     "description": "Age of the oldest open transaction. Long transactions block vacuum on PostgreSQL and grow the log on MySQL and SQL Server.",
+     "unit": "s"
+    },
+    "oneuptime.monitor.database.transaction.open.count": {
+     "description": "Transactions currently open against the InnoDB engine.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.sessions.blocked": {
+     "description": "Sessions waiting on a lock held by another session. Anything sustained above zero is a user-visible stall.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.locks.waiting": {
+     "description": "Lock requests that have not been granted yet. Rises before blocked sessions does, so it makes a good early warning.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.deadlocks.total": {
+     "description": "Cumulative deadlocks detected and broken by the server. Stock MySQL exposes no deadlock counter, so this is PostgreSQL and SQL Server only.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.table.locks.waited.total": {
+     "description": "Cumulative table-level lock requests that had to wait. Typically points at MyISAM tables or explicit LOCK TABLES usage.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.cache.hit.percent": {
+     "description": "Share of block reads since the previous check served from the buffer cache instead of disk. A sustained fall means the working set no longer fits in memory.",
+     "unit": "%"
+    },
+    "oneuptime.monitor.database.disk.reads.total": {
+     "description": "Cumulative reads that had to go to disk rather than the cache. Difference it to get read rate.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.disk.writes.total": {
+     "description": "Cumulative physical writes issued by the storage engine.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.io.read.time.ms": {
+     "description": "Cumulative milliseconds spent waiting on read I/O. PostgreSQL only reports this when track_io_timing is on; the series is simply absent otherwise.",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.database.io.write.time.ms": {
+     "description": "Cumulative milliseconds spent waiting on write I/O. Same track_io_timing caveat as read time on PostgreSQL.",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.database.page.life.expectancy.seconds": {
+     "description": "How long SQL Server expects a page to stay in the buffer pool. Falling PLE is the classic memory-pressure signal.",
+     "unit": "s"
+    },
+    "oneuptime.monitor.database.memory.grants.pending": {
+     "description": "Queries waiting for a memory grant before they can run. Anything above zero means queries are queueing on memory.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.size.bytes": {
+     "description": "On-disk size of the monitored database. Chart it over weeks to turn capacity planning into arithmetic.",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.database.temp.bytes.total": {
+     "description": "Cumulative bytes PostgreSQL spilled to temporary files because work_mem was too small for a sort or hash.",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.database.temp.disk.tables.total": {
+     "description": "Cumulative internal temporary tables MySQL had to materialize on disk instead of in memory.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.log.space.used.percent": {
+     "description": "Percentage of the SQL Server transaction log in use. A log that fills stops all writes, so this is worth paging on.",
+     "unit": "%"
+    },
+    "oneuptime.monitor.database.tempdb.free.bytes": {
+     "description": "Unallocated space left in tempdb. Running tempdb dry takes down every session that needs a spill or a version store.",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.database.replica.count": {
+     "description": "Replicas currently streaming from this server. Alert on a drop to catch a replica that detached silently.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.replication.lag.seconds": {
+     "description": "How far behind the replica is, in seconds. Reported from whichever side of the replication link this monitor is connected to. SQL Server availability groups do not publish a delay in seconds - use Replication Lag (Bytes) there.",
+     "unit": "s"
+    },
+    "oneuptime.monitor.database.replication.lag.bytes": {
+     "description": "Bytes of WAL sent but not yet replayed, or the SQL Server send and redo queue. Survives an idle primary, where lag in seconds reads as zero.",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.database.is.in.recovery": {
+     "description": "1 when this PostgreSQL server is a standby, 0 when it is a primary. Alert on a change to catch an unplanned failover.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.replication.slots.inactive": {
+     "description": "PostgreSQL replication slots with no consumer attached. Each one pins WAL forever and will eventually fill the disk.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.transaction.id.used.percent": {
+     "description": "How far the oldest unfrozen transaction ID has advanced toward wraparound. PostgreSQL shuts down writes if this ever reaches 100%, which makes it the most important PostgreSQL metric almost nobody watches.",
+     "unit": "%"
+    },
+    "oneuptime.monitor.database.dead.tuples": {
+     "description": "Dead rows waiting to be reclaimed by vacuum across user tables. Growth without a matching vacuum means bloat and worsening plans.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.tables.never.autovacuumed": {
+     "description": "User tables that have dead rows but have never been autovacuumed - usually a sign autovacuum is starved or disabled for them.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.checkpoints.requested.total": {
+     "description": "Cumulative checkpoints forced by WAL volume rather than by the timer. A high ratio against timed checkpoints means max_wal_size is too small.",
+     "unit": ""
+    },
+    "oneuptime.monitor.database.checkpoints.timed.total": {
+     "description": "Cumulative checkpoints triggered on schedule. The healthy counterpart to requested checkpoints.",
+     "unit": ""
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Custom JavaScript Code",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "customCodeMonitorResponse": {
+     "executionTimeInMS": 40,
+     "result": 1,
+     "logMessages": [],
+     "capturedMetrics": [
+      {
+       "name": "queue.depth",
+       "value": 7,
+       "attributes": {
+        "queue": "emails"
+       }
+      },
+      {
+       "name": "Orders per minute",
+       "value": 2.5
+      },
+      {
+       "name": "",
+       "value": 1
+      },
+      {
+       "name": "no number",
+       "value": "12"
+      }
+     ]
+    }
+   },
+   "list": {
+    "oneuptime.monitor.execution.time": {
+     "description": "Execution Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "custom.monitor.queue.depth": {
+     "description": "Custom metric: queue.depth",
+     "unit": ""
+    },
+    "custom.monitor.Orders per minute": {
+     "description": "Custom metric: Orders per minute",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Synthetic Monitor",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "syntheticMonitorResponse": [
+     {
+      "executionTimeInMS": 40,
+      "result": 1,
+      "logMessages": [],
+      "capturedMetrics": [
+       {
+        "name": "queue.depth",
+        "value": 7,
+        "attributes": {
+         "queue": "emails"
+        }
+       },
+       {
+        "name": "Orders per minute",
+        "value": 2.5
+       },
+       {
+        "name": "",
+        "value": 1
+       },
+       {
+        "name": "no number",
+        "value": "12"
+       }
+      ],
+      "browserType": "Chromium",
+      "screenSizeType": "Desktop"
+     },
+     {
+      "executionTimeInMS": 40,
+      "result": 1,
+      "logMessages": [],
+      "capturedMetrics": [
+       {
+        "name": "checkout",
+        "value": 3
+       }
+      ],
+      "browserType": "Firefox",
+      "screenSizeType": "Mobile"
+     }
+    ]
+   },
+   "list": {
+    "oneuptime.monitor.execution.time": {
+     "description": "Execution Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "custom.monitor.queue.depth": {
+     "description": "Custom metric: queue.depth",
+     "unit": ""
+    },
+    "custom.monitor.Orders per minute": {
+     "description": "Custom metric: Orders per minute",
+     "unit": ""
+    },
+    "custom.monitor.checkout": {
+     "description": "Custom metric: checkout",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Network Device",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "probeId": "10000000-0000-4000-8000-000000000003",
+    "monitorStepId": "10000000-0000-4000-8000-000000000004",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "monitoredAt": "2026-10-07T10:00:00.000Z",
+    "failureCause": "",
+    "isOnline": true,
+    "responseTimeInMs": 120,
+    "pingResponse": {
+     "packetsSent": 3,
+     "packetsReceived": 3,
+     "packetLossPercent": 0,
+     "minRoundTripTimeInMs": 1,
+     "avgRoundTripTimeInMs": 1.5,
+     "maxRoundTripTimeInMs": 2,
+     "jitterInMs": 0.5,
+     "isReachable": true
+    },
+    "snmpResponse": {
+     "isOnline": true,
+     "responseTimeInMs": 40,
+     "failureCause": "",
+     "oidResponses": [
+      {
+       "oid": "1.3.6.1.4.1.99999.1.1",
+       "name": "CPU Load",
+       "value": 12,
+       "type": "Gauge"
+      },
+      {
+       "oid": "1.3.6.1.4.1.99999.1.2",
+       "name": "Name",
+       "value": "switch-1",
+       "type": "OctetString"
+      }
+     ],
+     "interfaces": [
+      {
+       "interfaceIndex": 1,
+       "name": "ge-0/0/1",
+       "isOperationallyUp": true,
+       "isAdministrativelyUp": true,
+       "inBitsPerSecond": 1000,
+       "outBitsPerSecond": 2000,
+       "utilizationPercent": 3,
+       "errorsPerSecond": 0,
+       "fibreChannel": {
+        "ratesPerSecond": {
+         "crcErrors": 0,
+         "linkFailures": 1
+        }
+       }
+      }
+     ],
+     "transceivers": [
+      {
+       "interfaceIndex": 1,
+       "interfaceName": "ge-0/0/1",
+       "isPresent": true,
+       "measurements": {
+        "temperature": {
+         "readings": [
+          {
+           "value": 35
+          }
+         ]
+        },
+        "voltage": {
+         "readings": [
+          {
+           "value": 3.3
+          }
+         ]
+        },
+        "biasCurrent": {
+         "readings": [
+          {
+           "value": 6
+          }
+         ]
+        },
+        "txPower": {
+         "readings": [
+          {
+           "value": -2
+          }
+         ]
+        },
+        "rxPower": {
+         "readings": [
+          {
+           "value": -3
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "transceiverResults": [
+      {
+       "interfaceIndex": 1
+      }
+     ],
+     "tables": [
+      {
+       "key": "vpn",
+       "name": "VPN Tunnels",
+       "columns": [
+        {
+         "oid": "1.3.6.1.4.1.99999.2.3",
+         "name": "Load",
+         "unit": "%"
+        }
+       ],
+       "rows": [
+        {
+         "index": "1",
+         "label": "Paris",
+         "cells": {
+          "1.3.6.1.4.1.99999.2.3": {
+           "text": "90",
+           "numeric": 90
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "list": {
+    "oneuptime.monitor.response.time": {
+     "description": "Response Time (in ms) of this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.snmp.interface.oper.status": {
+     "description": "SNMP interface operational status (1 up, 0 down)",
+     "unit": ""
+    },
+    "oneuptime.monitor.snmp.interface.in.bits.per.second": {
+     "description": "SNMP interface inbound bandwidth",
+     "unit": "bps"
+    },
+    "oneuptime.monitor.snmp.interface.out.bits.per.second": {
+     "description": "SNMP interface outbound bandwidth",
+     "unit": "bps"
+    },
+    "oneuptime.monitor.snmp.interface.utilization.percent": {
+     "description": "SNMP interface utilization",
+     "unit": "%"
+    },
+    "oneuptime.monitor.snmp.interface.errors.per.second": {
+     "description": "SNMP interface errors per second",
+     "unit": "errors/s"
+    },
+    "oneuptime.monitor.snmp.oid.value": {
+     "description": "Value of a polled SNMP OID",
+     "unit": ""
+    },
+    "oneuptime.monitor.ping.packet.loss.percent": {
+     "description": "Packet Loss (in %) for this monitor",
+     "unit": "%"
+    },
+    "oneuptime.monitor.ping.jitter": {
+     "description": "Jitter (in ms) for this monitor",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.ping.reachable": {
+     "description": "Whether the device answered its probe's ping (1 yes, 0 no)",
+     "unit": ""
+    },
+    "oneuptime.monitor.ping.round.trip.time": {
+     "description": "ICMP Response Time (in ms) of the device's ping",
+     "unit": "ms"
+    },
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    }
+   }
+  },
+  {
+   "monitorType": "Server",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "requestReceivedAt": "2026-10-07T10:00:00.000Z",
+    "timeNow": "2026-10-07T10:00:00.000Z",
+    "onlyCheckRequestReceivedAt": false,
+    "hostname": "server-1",
+    "failureCause": "",
+    "processes": [
+     {
+      "pid": 1,
+      "name": "init",
+      "command": "/sbin/init"
+     }
+    ],
+    "basicInfrastructureMetrics": {
+     "cpuMetrics": {
+      "percentUsed": 12,
+      "cores": 4,
+      "timeUserPercent": 7,
+      "timeSystemPercent": 3,
+      "timeIdlePercent": 88,
+      "timeIoWaitPercent": 1,
+      "timeStealPercent": 0
+     },
+     "memoryMetrics": {
+      "total": 1000,
+      "free": 600,
+      "used": 400,
+      "percentUsed": 40,
+      "percentFree": 60,
+      "available": 700,
+      "swapTotal": 100,
+      "swapUsed": 10,
+      "swapFree": 90,
+      "swapPercentUsed": 10
+     },
+     "diskMetrics": [
+      {
+       "total": 1000,
+       "free": 400,
+       "used": 600,
+       "diskPath": "/",
+       "percentUsed": 60,
+       "percentFree": 40,
+       "device": "/dev/sda1",
+       "fstype": "ext4",
+       "readBytes": 10,
+       "writeBytes": 20,
+       "readCount": 1,
+       "writeCount": 2
+      }
+     ],
+     "loadMetrics": {
+      "load1": 0.5,
+      "load5": 0.4,
+      "load15": 0.3
+     },
+     "networkMetrics": {
+      "interfaces": [
+       {
+        "interfaceName": "eth0",
+        "bytesReceived": 10,
+        "bytesSent": 20,
+        "packetsReceived": 1,
+        "packetsSent": 2,
+        "errorsIn": 0,
+        "errorsOut": 0,
+        "dropsIn": 0,
+        "dropsOut": 0
+       }
+      ],
+      "connectionsEstablished": 3,
+      "connectionsListen": 4
+     },
+     "hostMetrics": {
+      "uptimeSeconds": 3600,
+      "numProcesses": 120
+     }
+    }
+   },
+   "list": {
+    "oneuptime.monitor.online": {
+     "description": "Is Online status for monitor",
+     "unit": ""
+    },
+    "oneuptime.monitor.cpu.usage.percent": {
+     "description": "CPU Usage (in %) of Server/VM",
+     "unit": "%"
+    },
+    "oneuptime.monitor.memory.usage.percent": {
+     "description": "Memory Usage (in %) of Server/VM",
+     "unit": "%"
+    },
+    "oneuptime.monitor.disk.usage.percent": {
+     "description": "Disk Usage (in %) of Server/VM",
+     "unit": "%"
+    },
+    "oneuptime.monitor.disk.io.read.bytes.total": {
+     "description": "Total bytes read from disk since boot",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.disk.io.write.bytes.total": {
+     "description": "Total bytes written to disk since boot",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.disk.io.read.ops.total": {
+     "description": "Total disk read operations since boot",
+     "unit": "ops"
+    },
+    "oneuptime.monitor.disk.io.write.ops.total": {
+     "description": "Total disk write operations since boot",
+     "unit": "ops"
+    },
+    "oneuptime.monitor.load.avg.1min": {
+     "description": "1-minute load average",
+     "unit": ""
+    },
+    "oneuptime.monitor.load.avg.5min": {
+     "description": "5-minute load average",
+     "unit": ""
+    },
+    "oneuptime.monitor.load.avg.15min": {
+     "description": "15-minute load average",
+     "unit": ""
+    },
+    "oneuptime.monitor.memory.swap.usage.percent": {
+     "description": "Swap memory usage percentage",
+     "unit": "%"
+    },
+    "oneuptime.monitor.memory.available.bytes": {
+     "description": "Memory available to new allocations",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.cpu.time.user.percent": {
+     "description": "CPU time spent in user space",
+     "unit": "%"
+    },
+    "oneuptime.monitor.cpu.time.system.percent": {
+     "description": "CPU time spent in kernel space",
+     "unit": "%"
+    },
+    "oneuptime.monitor.cpu.time.iowait.percent": {
+     "description": "CPU time spent waiting on I/O",
+     "unit": "%"
+    },
+    "oneuptime.monitor.cpu.time.idle.percent": {
+     "description": "CPU time spent idle",
+     "unit": "%"
+    },
+    "oneuptime.monitor.cpu.time.steal.percent": {
+     "description": "CPU time stolen by the hypervisor",
+     "unit": "%"
+    },
+    "oneuptime.monitor.network.bytes.received.total": {
+     "description": "Network bytes received since boot (per-interface)",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.network.bytes.sent.total": {
+     "description": "Network bytes sent since boot (per-interface)",
+     "unit": "bytes"
+    },
+    "oneuptime.monitor.network.packets.received.total": {
+     "description": "Network packets received since boot (per-interface)",
+     "unit": "packets"
+    },
+    "oneuptime.monitor.network.packets.sent.total": {
+     "description": "Network packets sent since boot (per-interface)",
+     "unit": "packets"
+    },
+    "oneuptime.monitor.network.errors.in": {
+     "description": "Network receive errors since boot (per-interface)",
+     "unit": "errors"
+    },
+    "oneuptime.monitor.network.errors.out": {
+     "description": "Network transmit errors since boot (per-interface)",
+     "unit": "errors"
+    },
+    "oneuptime.monitor.network.connections.established": {
+     "description": "Count of ESTABLISHED network connections",
+     "unit": "connections"
+    },
+    "oneuptime.monitor.network.connections.listen": {
+     "description": "Count of LISTENing network sockets",
+     "unit": "connections"
+    },
+    "oneuptime.monitor.host.uptime.seconds": {
+     "description": "Host uptime in seconds",
+     "unit": "seconds"
+    },
+    "oneuptime.monitor.process.count.total": {
+     "description": "Total running processes on the server",
+     "unit": "processes"
+    }
+   }
+  },
+  {
+   "monitorType": "Server",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "requestReceivedAt": "2026-10-07T10:00:00.000Z",
+    "timeNow": "2026-10-07T10:09:00.000Z",
+    "onlyCheckRequestReceivedAt": true
+   },
+   "list": {}
+  },
+  {
+   "monitorType": "Probe Status",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "evaluatedAt": "2026-10-07T10:00:00.000Z",
+    "connectedProbeCount": 2,
+    "disconnectedProbeCount": 1,
+    "probes": [
+     {
+      "probeId": "10000000-0000-4000-8000-000000000003",
+      "probeName": "Berlin",
+      "isConnected": true,
+      "isBehind": true
+     },
+     {
+      "probeId": "10000000-0000-4000-8000-000000000005",
+      "probeName": "Paris",
+      "isConnected": true
+     },
+     {
+      "probeId": "10000000-0000-4000-8000-000000000006",
+      "probeName": "Rome",
+      "isConnected": false
+     }
+    ]
+   },
+   "list": {
+    "oneuptime.monitor.probes.connected": {
+     "description": "How many of the probes this monitor watches are connected",
+     "unit": "probes"
+    },
+    "oneuptime.monitor.probes.disconnected": {
+     "description": "How many of the probes this monitor watches are disconnected",
+     "unit": "probes"
+    },
+    "oneuptime.monitor.probes.behind": {
+     "description": "How many of the probes this monitor watches are behind",
+     "unit": "probes"
+    }
+   }
+  },
+  {
+   "monitorType": "Incoming Request",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "requestHeaders": {},
+    "requestBody": "{}",
+    "requestMethod": "POST",
+    "incomingRequestReceivedAt": "2026-10-07T10:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false
+   },
+   "list": {}
+  },
+  {
+   "monitorType": "Incoming Email",
+   "check": {
+    "monitorId": "10000000-0000-4000-8000-000000000002",
+    "projectId": "10000000-0000-4000-8000-000000000001",
+    "emailFrom": "person@example.com",
+    "emailTo": "monitor@example.com",
+    "emailSubject": "Backup finished",
+    "emailBody": "ok",
+    "emailReceivedAt": "2026-10-07T10:00:00.000Z",
+    "onlyCheckForIncomingEmailReceivedAt": false
+   },
+   "list": {}
+  }
+ ],
+ "networkDevice": {
+  "poll": {
+   "networkDeviceId": "10000000-0000-4000-8000-000000000007",
+   "isOnline": true,
+   "responseTimeInMs": 40,
+   "pingResponse": {
+    "packetsSent": 3,
+    "packetsReceived": 3,
+    "packetLossPercent": 0,
+    "minRoundTripTimeInMs": 1,
+    "avgRoundTripTimeInMs": 1.5,
+    "maxRoundTripTimeInMs": 2,
+    "jitterInMs": 0.5
+   },
+   "snmpResponse": {
+    "isOnline": true,
+    "responseTimeInMs": 40,
+    "failureCause": "",
+    "oidResponses": [
+     {
+      "oid": "1.3.6.1.4.1.99999.1.1",
+      "name": "CPU Load",
+      "value": 12,
+      "type": "Gauge"
+     },
+     {
+      "oid": "1.3.6.1.4.1.99999.1.2",
+      "name": "Name",
+      "value": "switch-1",
+      "type": "OctetString"
+     }
+    ],
+    "interfaces": [
+     {
+      "interfaceIndex": 1,
+      "name": "ge-0/0/1",
+      "isOperationallyUp": true,
+      "isAdministrativelyUp": true,
+      "inBitsPerSecond": 1000,
+      "outBitsPerSecond": 2000,
+      "utilizationPercent": 3,
+      "errorsPerSecond": 0,
+      "fibreChannel": {
+       "ratesPerSecond": {
+        "crcErrors": 0,
+        "linkFailures": 1
+       }
+      }
+     }
+    ],
+    "transceivers": [
+     {
+      "interfaceIndex": 1,
+      "interfaceName": "ge-0/0/1",
+      "isPresent": true,
+      "measurements": {
+       "temperature": {
+        "readings": [
+         {
+          "value": 35
+         }
+        ]
+       },
+       "voltage": {
+        "readings": [
+         {
+          "value": 3.3
+         }
+        ]
+       },
+       "biasCurrent": {
+        "readings": [
+         {
+          "value": 6
+         }
+        ]
+       },
+       "txPower": {
+        "readings": [
+         {
+          "value": -2
+         }
+        ]
+       },
+       "rxPower": {
+        "readings": [
+         {
+          "value": -3
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "transceiverResults": [
+     {
+      "interfaceIndex": 1
+     }
+    ],
+    "tables": [
+     {
+      "key": "vpn",
+      "name": "VPN Tunnels",
+      "columns": [
+       {
+        "oid": "1.3.6.1.4.1.99999.2.3",
+        "name": "Load",
+        "unit": "%"
+       }
+      ],
+      "rows": [
+       {
+        "index": "1",
+        "label": "Paris",
+        "cells": {
+         "1.3.6.1.4.1.99999.2.3": {
+          "text": "90",
+          "numeric": 90
+         }
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "list": {
+   "oneuptime.monitor.online": {
+    "description": "Reachability of this network device by ping or SNMP (1 up, 0 down)",
+    "unit": ""
+   },
+   "oneuptime.monitor.response.time": {
+    "description": "SNMP walk time of this network device (absent when the poll ran no walk)",
+    "unit": "ms"
+   },
+   "oneuptime.monitor.ping.round.trip.time": {
+    "description": "Ping round-trip time to this network device",
+    "unit": "ms"
+   },
+   "oneuptime.monitor.ping.packet.loss.percent": {
+    "description": "Ping packet loss to this network device",
+    "unit": "%"
+   },
+   "oneuptime.monitor.ping.jitter": {
+    "description": "Ping jitter to this network device",
+    "unit": "ms"
+   },
+   "oneuptime.monitor.snmp.interface.oper.status": {
+    "description": "SNMP interface operational status (1 up, 0 down)",
+    "unit": ""
+   },
+   "oneuptime.monitor.snmp.interface.in.bits.per.second": {
+    "description": "SNMP interface inbound bandwidth",
+    "unit": "bps"
+   },
+   "oneuptime.monitor.snmp.interface.out.bits.per.second": {
+    "description": "SNMP interface outbound bandwidth",
+    "unit": "bps"
+   },
+   "oneuptime.monitor.snmp.interface.utilization.percent": {
+    "description": "SNMP interface utilization",
+    "unit": "%"
+   },
+   "oneuptime.monitor.snmp.interface.errors.per.second": {
+    "description": "SNMP interface errors per second",
+    "unit": "errors/s"
+   },
+   "oneuptime.monitor.snmp.interface.fibre.channel.per.second": {
+    "description": "Fibre Channel counters per second of a SAN switch port (CRC errors, link failures, discards, credit loss)",
+    "unit": "/s"
+   },
+   "oneuptime.monitor.snmp.oid.value": {
+    "description": "Value of a polled SNMP OID",
+    "unit": ""
+   },
+   "oneuptime.monitor.snmp.table.value": {
+    "description": "Value of a walked SNMP table cell",
+    "unit": "%"
+   },
+   "oneuptime.monitor.snmp.transceiver.rx.power": {
+    "description": "Transceiver rx power of a network device port (SFP, SFP+, QSFP)",
+    "unit": "dBm"
+   },
+   "oneuptime.monitor.snmp.transceiver.tx.power": {
+    "description": "Transceiver tx power of a network device port (SFP, SFP+, QSFP)",
+    "unit": "dBm"
+   },
+   "oneuptime.monitor.snmp.transceiver.temperature": {
+    "description": "Transceiver temperature of a network device port (SFP, SFP+, QSFP)",
+    "unit": "°C"
+   },
+   "oneuptime.monitor.snmp.transceiver.voltage": {
+    "description": "Transceiver supply voltage of a network device port (SFP, SFP+, QSFP)",
+    "unit": "V"
+   },
+   "oneuptime.monitor.snmp.transceiver.bias.current": {
+    "description": "Transceiver bias current of a network device port (SFP, SFP+, QSFP)",
+    "unit": "mA"
+   }
+  }
+ }
+}

@@ -95,7 +95,7 @@ flowchart TB
 - 響了但沒有人接聽的電話：它已到達該手機；
 - 規則中仍有內容要傳送的人，例如 5 分鐘後的電話，或重複傳送直到被確認的通知。
 
-失敗後重新傳送的呼叫，要等到最後一次嘗試失敗才算失敗。策略的最後一級在策略重新開始或停止之前，一定會等到其等待時間結束，因此關機的手機不會在一分鐘內再次被呼叫。一旦事件或警示被確認或解決，呼叫會照常停止。
+因提供者沒有回應而未能送出的訊息也算失敗：策略會繼續進行，OneUptime 會持續嘗試傳送它，直到有人回應呼叫，最長一天。策略的最後一級在策略重新開始或停止之前，一定會等到其等待時間結束，因此關機的手機不會在一分鐘內再次被呼叫。一旦事件或警示被確認或解決，呼叫會照常停止。
 
 若要重複策略，請在 **重複策略** 卡片上點選 **編輯** ，選擇 **從 Level 1 重新開始** ，並設定 **再重複幾次？** 。
 
@@ -180,7 +180,7 @@ OneUptime 傳給你的其他簡訊，例如你作為擁有者的事件有所變�
 
 專案擁有者會就此收到一封電子郵件，直到餘額加值或管道重新開啟。
 
-未能抵達 OneUptime 通知服務的呼叫會顯示 `Could not reach the Notification service to send this (ECONNREFUSED).` ，括號裡是網路錯誤的代碼。傳送始終沒有完成的呼叫（例如傳送過程中伺服器重新啟動）會顯示 `Sending did not finish within 15 minutes, so this notification may not have been sent.` 。如果傳送最終完成，其結果會取代這則訊息。
+傳送始終沒有完成的呼叫（例如傳送過程中伺服器重新啟動）會顯示 `Sending did not finish within 15 minutes, so this notification may not have been sent.` 。如果傳送最終完成，其結果會取代這則訊息。
 
 在 OneUptime Cloud 上，每則簡訊、每通電話、每則 WhatsApp 和 Telegram 訊息都從 **專案設定 > 通知 > 通知管道** 上的專案餘額支付：服務供應商接受訊息時，確切費用就會從餘額扣除，不論同時送出多少則訊息。
 
@@ -272,7 +272,7 @@ flowchart TB
 
 上報規則是 `/api/on-call-duty-policy-escalation-rule` 資源；規則所呼叫的人員、團隊和排程是 `/api/on-call-duty-policy-escalation-rule-user` 、 `-team` 和 `-schedule` 資源。
 
-- 不帶 `name` 建立的規則會像在儀表板中一樣以其級別命名：成為策略第三級的規則命名為 **Level 3** 。Terraform 的上報規則資源仍然需要名稱。
+- 不帶 `name` 建立的規則會像在儀表板中一樣以其級別命名：成為策略第三級的規則命名為 **Level 3** 。
 - `escalateAfterInMinutes` 在儀表板之外沒有預設值。不帶它建立的規則不會等待：此級別執行後會立即呼叫下一級。請明確設定它——儀表板建議的值是 30。
 - 在 `miscDataProps` 中帶 `onCallSchedules` 、 `teams` 或 `users` （ID 清單）建立的規則會取得這些回應者，儀表板的 **通知** 選擇器就是這樣傳送它們的。不帶它們建立的規則，在你透過上述資源新增回應者之前不會呼叫任何人。
 - 在 `miscDataProps` 中帶 `nextInRotationSchedules` （待命排程 ID 清單）建立的規則，會呼叫其中每個待命排程輪換中的下一個人。在 `-schedule` 資源上， `pageNextInRotation` 設為 `true` 的列作用相同；此值在建立該列時設定。

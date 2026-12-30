@@ -1,6 +1,6 @@
 # Journaux de notification
 
-Les journaux de notification listent chaque message que OneUptime a envoyé pour votre projet, un onglet par canal, et ce qu'il est devenu : s'il est parti, s'il est arrivé et, sinon, pourquoi. Ouvrez-les sous **Paramètres du projet → Notifications → Journaux de notification**, ou sous **Journaux de notification** sur un incident, une alerte, un événement de maintenance, une page de statut ou une politique d'astreinte, pour ce qui a été envoyé à son sujet.
+Les journaux de notification listent chaque message que OneUptime a envoyé pour votre projet, un onglet par canal, et ce qu'il est devenu : s'il est parti, s'il est arrivé et, sinon, pourquoi. Ouvrez-les sous **Paramètres du projet → Notifications → Journaux de notification**, ou sous **Journaux de notification** sur un incident, une alerte, un événement de maintenance, une page de statut ou une politique d'astreinte, pour ce qui a été envoyé à son sujet. Dans le message d'une alerte d'astreinte, `[link]` remplace les liens qui la prennent en compte et l'escaladent : ils sont réservés à la personne à qui elle a été envoyée.
 
 :::cards
 - [Lire un statut](#lire-un-statut): Sa couleur indique où en est le message, et le pointer indique ce qu'il signifie.
@@ -83,8 +83,8 @@ Un code qui ne vient pas de Twilio, comme le statut HTTP qu'a renvoyé votre pas
 
 | Statut | Ce qu'il signifie |
 | --- | --- |
-| **Appel en cours** | Twilio a passé l'appel. Le statut change dès que Twilio indique comment l'appel s'est terminé. |
-| **Succès** | L'appel a été décroché, et **Voir le message de statut** indique sa durée. Un appel que la passerelle SMS et appels du serveur a pris est **Succès** dès que la passerelle l'accepte. |
+| **Appel en cours** | Le fournisseur a passé l'appel. Le statut change dès que le fournisseur indique comment l'appel s'est terminé. |
+| **Succès** | L'appel a été décroché, et **Voir le message de statut** indique sa durée. Un appel que la passerelle SMS et appels du serveur a pris est **Succès** dès que la passerelle l'accepte, sauf si la passerelle indique comment les appels se terminent. |
 | **Appel manqué** | L'appel a sonné sans réponse : personne n'a décroché. |
 | **Occupé** | La ligne était occupée, ou l'appel a été refusé. |
 | **Messagerie vocale** | La messagerie vocale a répondu à un appel d'astreinte. **Voir le message de statut** indique si un message a été laissé. |
@@ -101,7 +101,7 @@ Telegram ne signale plus rien après avoir pris un message, donc le statut **Env
 
 Ces onglets indiquent **Succès** ou **Erreur**, et un e-mail peut en dire plus, comme ci-dessous. **Succès** signifie que le serveur de messagerie a accepté l'e-mail, que le service push a accepté la notification, que l'adresse du webhook a répondu qu'elle avait pris la requête, ou que l'espace de travail a fait ce qui était demandé ; une notification push passe à **Erreur** si le service push signale plus tard qu'elle n'a pas été livrée.
 
-Là où le serveur lit les rebonds et les plaintes pour spam de son service de messagerie (voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam)), un e-mail envoyé par les propres paramètres du serveur va au-delà de **Succès** : vers **Livrés** une fois que le serveur de messagerie du destinataire le prend, vers **Rebondi** si ce serveur l'a refusé définitivement, ou vers **Marqué comme spam** si le destinataire l'a signalé ainsi. Ailleurs, et pour un e-mail envoyé par le propre serveur de messagerie de votre projet, **Succès** est son dernier statut.
+Là où le serveur lit les rebonds et les plaintes pour spam de son service de messagerie (voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam)), un e-mail envoyé par les propres paramètres du serveur va au-delà de **Succès** : vers **Livrés** une fois que le serveur de messagerie du destinataire le prend, vers **Rebondi** si ce serveur l'a refusé définitivement, ou vers **Marqué comme spam** si le destinataire l'a signalé ainsi. Un e-mail que le service de messagerie n'a pas envoyé, ou qu'il a cessé d'essayer de livrer, passe à **Erreur**. Ailleurs, et pour un e-mail envoyé par le propre serveur de messagerie de votre projet, **Succès** est son dernier statut.
 
 **Voir le message de statut** indique pourquoi un message est en **Erreur** ou **Rebondi**, comme **Motif** sur l'onglet **Espace de travail**.
 

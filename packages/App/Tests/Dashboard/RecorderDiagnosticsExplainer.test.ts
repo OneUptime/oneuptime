@@ -3,6 +3,7 @@ import fs from "fs";
 import nodePath from "path";
 import {
   RECORDER_DEBUG_CODE_COPY,
+  RecorderDiagnosticsExplanation,
   RecorderDiagnosticsResult,
   UNKNOWN_RECORDER_DEBUG_CODE_COPY,
   explainRecorderDebugCode,
@@ -253,6 +254,169 @@ describe("RecorderDiagnosticsExplainer same-origin-propagation reasons", () => {
     expect(explanation).toContain("tracked session");
     expect(explanation).toContain("distributed tracing on");
     expect(explanation).toContain("traceparent header name");
+  });
+});
+
+/*
+ * A recorder whose key may not send stops, and its record carries the
+ * server's own words (#20397). The copy sends the reader to them, and to the
+ * page where a key is put right.
+ */
+describe("RecorderDiagnosticsExplainer refusals of the key", () => {
+  test.each(["config-fetch-rejected", "chunk-rejected-terminal"])(
+    "%s names the message in the record, what it can say, and where the key is put right",
+    (code: string) => {
+      const copy: { explanation: string; action: string | null } =
+        explainRecorderDebugCode(code);
+
+      expect(copy.explanation).toContain("The message in the record's detail");
+
+      for (const cause of [
+        "expired",
+        "turned off",
+        "this page's origin",
+        "pinned to another application",
+      ]) {
+        expect(copy.explanation).toContain(cause);
+      }
+
+      expect(copy.action).toContain("Ingestion Keys");
+    },
+  );
+
+  test("analytics-stopped explains every status the recorder stops sending events at", () => {
+    const productAnalytics: string = fs.readFileSync(
+      nodePath.join(RECORDER_SRC_DIR, "ProductAnalytics.ts"),
+      "utf8",
+    );
+    const statuses: Array<string> = (
+      productAnalytics.match(
+        /const STOPPING_STATUSES: Array<number> = \[([\d, ]+)\]/,
+      )?.[1] || ""
+    )
+      .split(",")
+      .map((status: string): string => {
+        return status.trim();
+      });
+
+    expect(statuses).toContain("403");
+
+    const explanation: string =
+      explainRecorderDebugCode("analytics-stopped").explanation;
+
+    for (const status of statuses) {
+      expect(explanation).toMatch(new RegExp(`\\b${status} (?:means|that) `));
+    }
+  });
+});
+
+/*
+ * A project whose plan does not include session replay is not recorded
+ * (#20436), nor is one whose budget is spent (#20653). No switch changes
+ * that, so the copy names the plan or the budget and not the switches: when
+ * the page asked, and when it was told while it recorded.
+ */
+describe("RecorderDiagnosticsExplainer on a project the server takes no recording of", () => {
+  type Detail = Record<string, string>;
+
+  const explain: (
+    code: string,
+    detail: Detail,
+  ) => RecorderDiagnosticsExplanation = (
+    code: string,
+    detail: Detail,
+  ): RecorderDiagnosticsExplanation => {
+    const result: RecorderDiagnosticsResult = explainRecorderDiagnostics(
+      JSON.stringify({ records: [{ code: code, level: "warn", detail }] }),
+    );
+
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+
+    return result.explanation;
+  };
+
+  const refusals: Array<[string, Detail]> = [
+    [
+      "config-disabled",
+      {
+        disabledReason: "not-enabled-for-application",
+        disabledDetail: "plan-not-included",
+      },
+    ],
+    ["recorder-stopped-by-server", { reason: "plan-not-included" }],
+  ];
+
+  test.each(refusals)(
+    "%s names the plan and what to do about it",
+    (code: string, detail: Detail) => {
+      const explained: RecorderDiagnosticsExplanation = explain(code, detail);
+
+      expect(explained.headline).toBe(
+        "This project's plan does not include session replay, so nothing is recorded.",
+      );
+      expect(explained.records[0]?.explanation).toBe(explained.headline);
+      expect(explained.records[0]?.action).toContain(
+        "Session replay needs the Growth plan.",
+      );
+    },
+  );
+
+  const daily: string =
+    "This project used its daily budget for session replay. Uploads resume tomorrow.";
+  const monthly: string =
+    "This application used its monthly budget. Uploads resume next month, or as soon as the budget is raised.";
+  const budgets: Array<[string, Detail, string]> = [
+    [
+      "config-disabled",
+      {
+        disabledReason: "budget-exhausted",
+        disabledDetail: "project-daily-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+      daily,
+    ],
+    [
+      "config-disabled",
+      {
+        disabledReason: "budget-exhausted",
+        disabledDetail: "app-monthly-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+      monthly,
+    ],
+    ["recorder-stopped-by-server", { reason: "budget-exhausted" }, daily],
+    [
+      "recorder-stopped-by-server",
+      { reason: "app-monthly-budget-exhausted" },
+      monthly,
+    ],
+  ];
+
+  test.each(budgets)(
+    "%s names the budget that is spent, and sends nobody to the switches: %j",
+    (code: string, detail: Detail, sentence: string) => {
+      const explained: RecorderDiagnosticsExplanation = explain(code, detail);
+
+      expect(explained.headline).toBe(sentence);
+      expect(explained.records[0]?.explanation).toBe(sentence);
+      expect(explained.records[0]?.action).toBeNull();
+      expect(explained.records[0]?.detail).toEqual(detail);
+    },
+  );
+
+  test("a switch that is off is still answered with the switches", () => {
+    const explained: RecorderDiagnosticsExplanation = explain(
+      "config-disabled",
+      {
+        disabledReason: "not-enabled-for-application",
+        disabledDetail: "project-not-allowed",
+      },
+    );
+
+    expect(explained.headline).toContain("session replay is off");
+    expect(explained.records[0]?.action).toContain("Replay Policy");
   });
 });
 

@@ -45,7 +45,7 @@ De link van een sjabloon is de link van het formulier: hij werkt zolang het form
 
 ### Een formulier uitzetten
 
-Zet **Accepteert inzendingen** uit om geen inzendingen meer aan te nemen zonder het formulier te verwijderen. De link toont dan "Dit formulier is niet beschikbaar. Het is mogelijk uitgeschakeld, of de link is verouderd.", en de kaart **Deellink** herinnert je eraan dat het formulier uitstaat. Zet het weer aan en dezelfde link werkt opnieuw. De aangepaste domeinen van het formulier tonen hetzelfde bericht zolang het uitstaat.
+Zet **Accepteert inzendingen** uit om geen inzendingen meer aan te nemen zonder het formulier te verwijderen. De link toont dan "Dit formulier is niet beschikbaar. Het is mogelijk uitgeschakeld, of de link is verouderd.", en de kaart **Deellink** herinnert je eraan dat het formulier uitstaat. Zet het weer aan en dezelfde link werkt opnieuw. De aangepaste domeinen van het formulier tonen hetzelfde bericht zolang het uitstaat. De aanvragen die het al had aangenomen, blijven open voor [wie ze volgt](/docs/forms/follow-ups).
 
 ### Het bedankbericht
 
@@ -162,7 +162,7 @@ Elke regel is een van deze:
 | --- | --- | --- |
 | Een IPv4-adres | `203.0.113.7` | |
 | Een IPv6-adres | `2001:db8::7` | Past hoe het ook is geschreven, in hoofdletters of met de nullen uitgeschreven. |
-| Een IPv4-bereik, in CIDR-notatie | `10.0.0.0/8` | IPv6-bereiken worden niet ondersteund — zet elk IPv6-adres op een eigen regel. |
+| Een IPv4- of IPv6-bereik, in CIDR-notatie | `10.0.0.0/8`, `2001:db8::/32` | `/0`-bereiken worden geweigerd — laat de lijst leeg om elk netwerk toe te staan. |
 
 Een IPv4-adres moet als IPv4-adres worden geschreven: op de IPv6-manier geschreven, zoals `::ffff:203.0.113.7`, wordt het geweigerd. De lijst wordt gecontroleerd telkens als hij wordt opgeslagen — vanuit het dashboard, de API, Terraform of een workflow —, en een regel die nooit kan passen, wordt geweigerd met een bericht dat hem noemt. Laat de lijst leeg om elk netwerk toe te staan. Zodra hij een invoer heeft, wordt een verzoek waarvan het adres niet kan worden vastgesteld, geweigerd.
 
@@ -210,7 +210,7 @@ Als je OneUptime-instantie hCaptcha aan heeft staan, toont het formulier een cap
 
 Een zelf gehoste installatie kan elk bestand dat mensen sturen met ClamAV op malware laten scannen voordat het wordt opgeslagen: de bestanden van een formulier, en de bestanden die mensen ingelogd of met een API-sleutel uploaden. Stel `CLAMAV_HOST` (en `CLAMAV_PORT`, standaard `3310`) in op een ClamAV-daemon. Met Docker Compose starten `COMPOSE_PROFILES=clamav` en `CLAMAV_HOST=clamav` in `config.env` de ClamAV die bij OneUptime hoort; met Helm zet u `clamav.enabled` aan. Een bestand dat ClamAV markeert, wordt geweigerd met de naam erbij, en van de inzending wordt niets opgeslagen. Zolang ClamAV niet antwoordt, wordt elk bestand geweigerd met "Bestanden kunnen op dit moment niet op virussen worden gecontroleerd, dus ze zijn niet aangenomen. Probeer het over een paar minuten opnieuw." (503), zodat geen bestand ongecontroleerd wordt opgeslagen. Zonder `CLAMAV_HOST` worden bestanden niet gescand, zoals voorheen.
 
-De ClamAV die bij OneUptime hoort, downloadt zijn handtekeningen bij het starten van `database.clamav.net` en houdt ze actueel: een verbinding die uit het netwerk naar buiten gaat. Stel op een netwerk zonder internettoegang `CLAMAV_HOST` (`clamav.host` in de Helm-chart) in op een eigen ClamAV-daemon, die actueel blijft via een mirror binnen dat netwerk: zie [Air-gapped installatie](/docs/installation/air-gapped#wat-nog-naar-buiten-gaat). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+De ClamAV die bij OneUptime hoort, downloadt zijn handtekeningen bij het starten van `database.clamav.net` en houdt ze actueel: een verbinding die uit het netwerk naar buiten gaat. Stel op een netwerk zonder internettoegang `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` bij Docker Compose) in om ze van een interne CVD-mirror te halen (met `ssl.trustedCaBundle` of `TRUSTED_CA_CERTIFICATES_FILE` voor HTTPS-mirrors met een interne CA), stel `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) in met vooraf geladen handtekeningen in `clamav.existingSignaturesPvc`, of stel `CLAMAV_HOST` (`clamav.host` in de Helm-chart) in op een eigen ClamAV-daemon: zie [Air-gapped installatie](/docs/installation/air-gapped#wat-nog-naar-buiten-gaat).
 
 ## Problemen oplossen
 
@@ -265,7 +265,7 @@ Dat is zo bedoeld: incidenten uit een formulier worden verborgen gemeld, en onde
 :::
 
 :::details Niemand werd opgeroepen
-Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen en het sjabloon noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident; de waarschuwing van een formulier voert het beleid uit dat de instellingen noemen, en wat je bereikbaarheidsregels voor waarschuwingen toevoegen. Zonder een van die wordt niemand opgeroepen. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept bewust niemand op. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten of waarschuwingen past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
+Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen noemen, of dat van het sjabloon als ze er geen noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident; de waarschuwing van een formulier voert het beleid uit dat de instellingen noemen, en wat je bereikbaarheidsregels voor waarschuwingen toevoegen. Zonder een van die wordt niemand opgeroepen. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept bewust niemand op. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten of waarschuwingen past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
 :::
 
 ## Volgende stappen

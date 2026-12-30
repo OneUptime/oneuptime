@@ -39,6 +39,7 @@ import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import { isKnownFormMessage } from "../Utils/FormMessage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { PublicFormImage } from "Common/Types/Form/FormBranding";
+import { PublicFormRequestHeading } from "Common/Types/Form/FormFollowUp";
 import {
   findPublicFormTemplate,
   getPublicFormForTemplate,
@@ -123,6 +124,12 @@ import { Params, useParams } from "react-router-dom";
  * form as the chosen template asks it (getPublicFormForTemplate). The
  * submission names the template it started from, and the server holds it to
  * the same questions and answers the ones it was not asked from it.
+ *
+ * A form that takes no more submissions is not available, but the requests
+ * it took are: whoever comes with a request's link, or signs in where the
+ * form asks for it, opens their request here as before. There is no form to
+ * go back to then, so the page is named after what the request's answer
+ * says of the form.
  */
 
 const CAPTCHA_TOKEN_KEY: string = "captchaToken";
@@ -266,6 +273,13 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
   // A form that asks its visitors to sign in (#10249); null for one that does not.
   const [signIn, setSignIn] = useState<FormPageSignIn | null>(null);
 
+  // A form that takes no more submissions: only the requests it took open.
+  const [isClosed, setIsClosed] = useState<boolean>(false);
+
+  // What such a form is called, once a request of it, or My requests, says so.
+  const [requestHeading, setRequestHeading] =
+    useState<PublicFormRequestHeading | null>(null);
+
   // Bumped by "Try again" on a form that could not be loaded.
   const [loadAttempt, setLoadAttempt] = useState<number>(0);
 
@@ -313,6 +327,16 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
     window.scrollTo(0, 0);
   };
 
+  /*
+   * Why there is nothing to show: what went wrong, or that the form takes no
+   * more submissions and the visitor did not come for a request.
+   */
+  const shownFailure: FormFailure | null =
+    loadFailure ||
+    (isClosed && !followUpView
+      ? { kind: FormFailureKind.NotAvailable, retryAfterSeconds: 0 }
+      : null);
+
   const [captchaResetSignal, setCaptchaResetSignal] = useState<number>(0);
 
   /*
@@ -337,14 +361,16 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
     }
   }, [result]);
 
+  const isShownFailure: boolean = Boolean(shownFailure);
+
   useEffect(() => {
-    if (!focusHeadingOnLoadRef.current || (!form && !loadFailure)) {
+    if (!focusHeadingOnLoadRef.current || (!form && !isShownFailure)) {
       return;
     }
 
     focusHeadingOnLoadRef.current = false;
     pageHeadingRef.current?.focus();
-  }, [form, loadFailure]);
+  }, [form, isShownFailure]);
 
   /*
    * hCaptcha only where the server asks for it AND this install has a site
@@ -374,12 +400,15 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
 
     setForm(null);
     setLoadFailure(null);
+    setIsClosed(false);
+    setRequestHeading(null);
 
     /*
      * The form's sign-in first (#10249): on a form that asks its visitors
      * to sign in, single sign-on's code is exchanged, a link's reset token
      * is taken, and a session whose access token ran out is renewed -
-     * before the form is read, which it is only for somebody signed in.
+     * before the form is read, which it is only for somebody signed in, and
+     * only while it takes submissions.
      */
     // Whether the form asks its visitors to sign in, once its state is read.
     let requiresSignIn: boolean = false;
@@ -391,8 +420,9 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
         if (!state.requireSignIn || !state.formId) {
           if (isCurrent) {
             setSignIn(null);
+            setIsClosed(!state.isAcceptingSubmissions);
           }
-          return true;
+          return state.isAcceptingSubmissions;
         }
 
         requiresSignIn = true;
@@ -435,9 +465,12 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
             resetToken: resetToken,
             error: error,
           });
+          setIsClosed(!state.isAcceptingSubmissions);
         }
 
-        return Boolean(signedInAs) && !resetToken;
+        return (
+          state.isAcceptingSubmissions && Boolean(signedInAs) && !resetToken
+        );
       };
 
     prepareSignIn()
@@ -488,10 +521,25 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
   }, [shareKey, isOnCustomDomain, loadAttempt]);
 
   /*
+   * The form's name and branding: its own, or what a request says of a form
+   * that takes no more submissions.
+   */
+  const heading: PublicFormRequestHeading | null = form
+    ? {
+        formName: form.name,
+        logo: form.logo,
+        logoAltText: form.logoAltText,
+        favicon: form.favicon,
+      }
+    : isClosed
+      ? requestHeading
+      : null;
+
+  /*
    * The tab is named after the form while it is open - its name and nothing
    * else, since the name is already on the page. Put back on the way out.
    */
-  const formName: string = form ? form.name : "";
+  const formName: string = heading ? heading.formName : "";
 
   useEffect(() => {
     if (!formName) {
@@ -510,7 +558,7 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
    * The form's favicon is the tab's icon while it is open, and the page's
    * own comes back on the way out.
    */
-  const favicon: PublicFormImage | undefined = form?.favicon;
+  const favicon: PublicFormImage | undefined = heading?.favicon;
 
   useEffect(() => {
     if (!favicon) {
@@ -752,8 +800,15 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
   /*
    * A form that asks its visitors to sign in, and nobody has on this host
    * (#10249): its sign-in, titled with its name - nothing else of the form.
+   * One that takes no more submissions asks whoever comes for a request, or
+   * to choose the password they were sent a link for.
    */
-  if (signIn && !signIn.signedInAs && !loadFailure) {
+  if (
+    signIn &&
+    !signIn.signedInAs &&
+    !loadFailure &&
+    (!isClosed || followUpView || signIn.resetToken)
+  ) {
     return (
       <PageShell
         heading={signIn.name}
@@ -774,25 +829,25 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
     );
   }
 
-  if (loadFailure) {
+  if (shownFailure) {
     const failure: { message: string; retryAfter: string | null } =
       describeFailure({
-        failure: loadFailure,
+        failure: shownFailure,
         stage: FormStage.Load,
       });
 
     // Worth another go: a limit that lapses, a server that comes back.
     const canTryAgain: boolean =
-      loadFailure.kind === FormFailureKind.RateLimited ||
-      loadFailure.kind === FormFailureKind.Unavailable;
+      shownFailure.kind === FormFailureKind.RateLimited ||
+      shownFailure.kind === FormFailureKind.Unavailable;
 
     let icon: IconProp = IconProp.Alert;
 
-    if (loadFailure.kind === FormFailureKind.NotAvailable) {
+    if (shownFailure.kind === FormFailureKind.NotAvailable) {
       icon = IconProp.ClipboardDocumentList;
-    } else if (loadFailure.kind === FormFailureKind.NetworkNotAllowed) {
+    } else if (shownFailure.kind === FormFailureKind.NetworkNotAllowed) {
       icon = IconProp.Lock;
-    } else if (loadFailure.kind === FormFailureKind.RateLimited) {
+    } else if (shownFailure.kind === FormFailureKind.RateLimited) {
       icon = IconProp.Clock;
     }
 
@@ -833,21 +888,32 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
           ) : (
             <></>
           )}
+          {isClosed && signIn && signIn.signedInAs ? (
+            <div className="mt-6 flex justify-center">
+              <Button
+                title={t("formFollowUp.myRequests")}
+                isTitleTranslated={true}
+                buttonStyle={ButtonStyleType.NORMAL}
+                dataTestId="form-my-requests-link"
+                onClick={() => {
+                  openFollowUpView({ kind: "mine" });
+                }}
+              />
+            </div>
+          ) : (
+            <></>
+          )}
         </div>
       </PageShell>
     );
   }
 
-  if (!form) {
-    return <AuthPageSkeleton fields={3} />;
-  }
-
-  if (followUpView) {
+  if (followUpView && (form || isClosed)) {
     return (
       <PageShell
-        heading={form.name}
-        logo={form.logo}
-        logoAltText={form.logoAltText}
+        heading={heading?.formName}
+        logo={heading?.logo}
+        logoAltText={heading?.logoAltText}
         isOnCustomDomain={isOnCustomDomain}
       >
         <FormFollowUpView
@@ -855,13 +921,22 @@ const FormPage: (props: FormPageProps) => JSX.Element = (
           view={followUpView}
           isSignInForm={Boolean(signIn)}
           onOpenView={openFollowUpView}
-          onBackToForm={() => {
-            openFollowUpView(null);
-            startAnotherResponse();
-          }}
+          onHeadingLoaded={setRequestHeading}
+          onBackToForm={
+            isClosed
+              ? undefined
+              : () => {
+                  openFollowUpView(null);
+                  startAnotherResponse();
+                }
+          }
         />
       </PageShell>
     );
+  }
+
+  if (!form) {
+    return <AuthPageSkeleton fields={3} />;
   }
 
   if (result) {

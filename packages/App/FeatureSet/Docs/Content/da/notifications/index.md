@@ -91,13 +91,13 @@ Når du er med i en vagtpolitik, og din opsætning ikke er færdig, viser klokke
 
 ## Når ingen regel passer
 
-Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
+Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. Eller hver af dine regler for den går gennem en kanal, der er slået fra, for eksempel sms i et projekt, hvor sms er slået fra, eller angiver en metode, der ikke længere kan bruges, for eksempel en telefon, der ikke længere modtager notifikationer. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
 
 1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams bruges kun, mens projektets forbindelse til dem virker.
 2. Har du ingen af dem, én betalt metode, i denne rækkefølge: sms, et telefonopkald, WhatsApp, Telegram. Det er den første, du har bekræftet, på en kanal, projektet har slået til.
 3. Har du heller ingen af dem, en webhook.
 
-Du får en e-mail om det, og det gør vagtpolitikkens ejere også, eller Projektejere, hvis politikken ingen har. Er intet bekræftet, kan tilkaldet ikke leveres, og e-mailen siger det i stedet. Disse e-mails holdes tilbage, mens tilkaldene bliver ved med at komme, så en storm af tilkald ikke bliver en storm af e-mails. Hvordan du tilføjer den manglende regel, står under [Sådan når man mig](/docs/notifications/on-call-rules#når-en-alvorlighed-ingen-regel-har).
+Du får en e-mail om det, og det gør vagtpolitikkens ejere også, eller Projektejere, hvis politikken ingen har. Er intet bekræftet, kan tilkaldet ikke leveres, og e-mailen siger det i stedet. Det siger den også, og hvorfor, når ingen af metoderne tog imod tilkaldet. Disse e-mails holdes tilbage, mens tilkaldene bliver ved med at komme, så en storm af tilkald ikke bliver en storm af e-mails. Hvordan du tilføjer den manglende regel, står under [Sådan når man mig](/docs/notifications/on-call-rules#når-en-alvorlighed-ingen-regel-har).
 
 ## Sproget i dine tilkald
 

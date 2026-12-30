@@ -11,7 +11,7 @@
 
 ## 工作原理
 
-Docker Compose 把 OneUptime 的每个部分作为容器运行在你的服务器上。所有流量都从 `ingress` 容器进入，再由它路由到 `app`。应用把数据保存在 PostgreSQL、ClickHouse 和 Valkey 中。内置的探测器执行监视器的检查，并通过 ingress 回报结果。
+Docker Compose 把 OneUptime 的每个部分作为容器运行在你的服务器上。所有流量都从 `ingress` 容器进入，再由它路由到 `app`。应用把数据保存在 PostgreSQL 和 ClickHouse 中。内置的探测器执行监视器的检查，并通过 ingress 回报结果。
 
 ```mermaid title="Docker Compose 部署"
 flowchart TB
@@ -21,13 +21,12 @@ flowchart TB
     subgraph Server["你的服务器"]
         Ingress["ingress"]
         App["app"]
-        Probe["probe-1"]
+        Probe["probe-1,<br/>browser-runner"]
         Runner["global-runner"]
         subgraph Data["数据存储"]
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|结果| Ingress
     Runner -->|任务| App
     Probe -->|检查| Targets
@@ -49,15 +47,18 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | 接收端口 80 和 443 上的所有流量，并路由到应用。当 OneUptime 管理证书时提供 HTTPS。 |
 | `app` | `oneuptime/app` | 仪表板、API、状态页面、遥测数据接收和后台任务进程。 |
 | `probe-1` | `oneuptime/probe` | 执行监视器检查的全局探测器。它使用主机网络。 |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:17` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
-| `valkey` | `valkey/valkey:9.1-alpine` | 缓存和队列。除非设置 `VALKEY_APPEND_ONLY=yes`，它不在磁盘上保存任何数据；设置后，排队的作业和已接收的遥测数据会保存在 `valkey` 卷中，重启后仍然保留。 |
+| `valkey` | `valkey/valkey:9.1-alpine` | 供多台 OneUptime 服务器共用的缓存。只有一个 `app` 时，缓存保存在它自己的进程中，因此该服务不会自动启动：`COMPOSE_PROFILES` 中的 `ha` 配置档会启动它，扩展覆盖配置的任一配置档也会启动它。 |
 
 新安装运行 `postgres:17`：`npm start` 会在 PostgreSQL 首次启动之前，在 `config.env` 中设置 `POSTGRES_VERSION=17`。`config.env` 中没有 `POSTGRES_VERSION` 的安装运行 `postgres:15`，直到 `npm run upgrade-postgres` 把它迁移到 PostgreSQL 17 和 `postgres-17` 卷，如[将 PostgreSQL 升级到更新的主要版本](#将-postgresql-升级到更新的主要版本)所述。独立快速开始运行 `postgres:15`。
 
+没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey，或再把它关掉时，计数会一起移过去，而不能丢失的内容仍留在 PostgreSQL 中。
+
 > [!NOTE]
-> `valkey` 服务运行 [Valkey](https://valkey.io)，即 Redis 7.2 的 BSD 许可分支，通过 `config.env` 中的 `VALKEY_*` 设置进行配置。任何支持 Redis 协议的服务器都可以使用——如果你愿意，可以把 `VALKEY_HOST` 指向托管的 Redis。这些设置在 13.0.0 之前名为 `REDIS_*`；旧名称仍然会被读取，容器仍然响应主机名 `redis`，而且 `npm run update` 不会改写它们，因此较旧的 `config.env` 无需修改。
+> 要运行 `valkey` 服务，请在 `config.env` 中把 `ha` 加入 `COMPOSE_PROFILES`，并设置 `VALKEY_HOST=valkey`。它运行 [Valkey](https://valkey.io)，即 Redis 7.2 的 BSD 许可分支，通过 `VALKEY_*` 设置进行配置。任何支持 Redis 协议的服务器都可以使用：如果你愿意，可以把 `VALKEY_HOST` 指向托管的 Redis。这些设置在 13.0.0 之前名为 `REDIS_*`；旧名称仍然会被读取，容器也仍然响应主机名 `redis`。较旧的 `config.env` 无需修改：当其中的 `VALKEY_HOST` 或 `REDIS_HOST` 指向 `valkey` 服务而没有任何东西启动它时，`npm start` 会清空该设置并说明这一点。
 
 对于大规模生产环境，或需要高可用性时，请改用 Kubernetes 上的 [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime)：Docker Compose 在一台服务器上为每个服务只运行一个副本。要把一个安装连同它的数据和密钥一起迁移过去，请参阅[迁移 OneUptime](/docs/installation/move)。
 
@@ -91,9 +92,10 @@ Docker 把 OneUptime 的数据库保存在它的数据根目录 `/var/lib/docker
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | 基于 gRPC、不带 TLS 的 OTLP，来自 OpenTelemetry 导出器和你自己的代理。将该设置留空即可关闭此端口。请参阅[通过 gRPC 发送 OTLP](#通过-grpc-发送-otlp)。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 让 `npm run backup` 和 `restore.sh` 从服务器本机访问 PostgreSQL。它只发布在 `127.0.0.1` 上。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探测器自身的服务器。服务器之外不需要访问它。 |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1` 在这里把合成检查交给它，仅限 `127.0.0.1`。如果其他程序占用了该端口，`npm start` 会说明：请在此设置一个空闲端口。 |
 | 5140，UDP 和 TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 来自你的网络设备的 syslog。请参阅[网络事件](/docs/monitor/network-events)。 |
 | 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 来自你的网络设备的 NetFlow、IPFIX 和 sFlow。请参阅[网络流量](/docs/monitor/network-traffic)。 |
-| 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探测器没有使用 1024 以下端口的权限，因此在大多数服务器上它无法打开这个端口：请设置一个 1024 以上的端口，例如 `1162`，并把你的设备的 trap 发送到那里。请参阅[网络设备监控](/docs/monitor/network-device-monitor)。 |
+| 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。如果服务器上的其他程序占用了这个端口，请设置一个 1024 以上的端口，例如 `1162`，并把你的设备的 trap 发送到那里。请参阅[网络设备监控](/docs/monitor/network-device-monitor)。 |
 
 `probe-1` 使用主机的网络，因此它会在服务器的每个地址上监听 syslog、流记录和 SNMP trap。请通过防火墙只让你的网络设备访问这些端口。要关闭某个接收器，请在 `config.env` 中把它的设置设为 `false`，然后运行 `npm start`：`GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`（全部三个流端口）或 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`。设为 `0` 的流端口只关闭该端口。低内存覆盖配置 `docker-compose.low-ram.yml` 会关闭 syslog 接收器和流收集器。
 
@@ -148,7 +150,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-首次启动时，`init-secrets` 会在持久化 Docker 卷中生成随机 256 位密钥，重启后会自动复用；ClickHouse 配置也已直接内置在 Compose 文件中。探测器会像完整安装中一样，在受限环境中运行你的合成监视器的浏览器，所用的 seccomp 配置文件是 `compose.quickstart.seccomp.json`：请把它放在同一个文件夹中，否则启动会在做出任何更改之前停止。
+首次启动时，`init-secrets` 会在持久化 Docker 卷中生成随机 256 位密钥，重启后会自动复用；ClickHouse 配置也已直接内置在 Compose 文件中。`browser-runner` 服务会像完整安装中一样，在受限环境中运行你的合成监视器的浏览器，所用的 seccomp 配置文件是 `compose.quickstart.seccomp.json`：请把它放在同一个文件夹中，否则启动会在做出任何更改之前停止。
 
 如需自定义 `HOST`、HTTPS、端口、邮件或你自己的密钥，只需在 `compose.quickstart.yml` 同级目录放置标准 `.env` 文件，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) 中为应用、ingress、探测器和 Runner 提供的每项设置都可以在这里使用，默认值与完整安装中相同。值中含有 `$` 或 `#` 时，请用单引号括起来，例如 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`：否则 Compose 会把 `$` 当作变量的开头，把 `#` 当作注释的开头。
 
@@ -164,7 +166,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-它检查 PostgreSQL、Valkey 和 ClickHouse 是否响应、应用是否就绪，像 `npm run doctor` 一样询问 OneUptime 对自身的观察，并列出有问题的地方，最严重的排在最前，每项都附有修复方法；然后列出值得了解但并非故障的情况，标记为 •，例如哪些产品已关闭。当有标记为 ✗ 的项需要修复时，它以 `1` 退出，并像 `npm run doctor` 一样接受 `--json` 和 `--quiet`。它看不到容器本身，会提示你运行 `docker compose -f compose.quickstart.yml ps` 来查看它们，除非你在这次运行时把 Docker 套接字以只读方式交给它：
+它检查 PostgreSQL 和 ClickHouse（以及 `.env` 中指定的 Valkey）是否响应、应用是否就绪，像 `npm run doctor` 一样询问 OneUptime 对自身的观察，并列出有问题的地方，最严重的排在最前，每项都附有修复方法；然后列出值得了解但并非故障的情况，标记为 •，例如哪些产品已关闭。当有标记为 ✗ 的项需要修复时，它以 `1` 退出，并像 `npm run doctor` 一样接受 `--json` 和 `--quiet`。它看不到容器本身，会提示你运行 `docker compose -f compose.quickstart.yml ps` 来查看它们，除非你在这次运行时把 Docker 套接字以只读方式交给它：
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
@@ -177,7 +179,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-在 Unraid 中打开 Docker 并点击 Add Stack。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并替换底部的 `volumes:` 块，使每个卷都绑定到这些文件夹：
+在 Unraid 中打开 Docker，点击 Add Stack，并将堆栈命名为 `oneuptime`。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并将底部的 `volumes:` 块替换为下面的内容：数据和密钥保存到这些文件夹中，其他卷留在 `docker.img` 中：
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +207,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+堆栈的 Compose 文件旁边还需要 `compose.quickstart.seccomp.json`，即探测器浏览器的安全配置文件：没有它，什么都不会启动。在 Unraid 的终端中将它下载到堆栈的文件夹（这是名为 `oneuptime` 的堆栈的文件夹；如果你选择了其他名称或文件夹，请使用相应的文件夹）：
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid 的 WebGUI 占用了 80 和 443 端口，因此请在 ENV 标签页中将 OneUptime 改到其他端口，并将 `HOST` 设为你的 Unraid 地址和端口（或在反向代理后配置 `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`）：
@@ -273,6 +285,8 @@ npm start
 sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 首次启动前，请按 [生成随机密钥](#生成随机密钥) 中的说明自己替换占位密钥：只有 `npm start` 会替你完成这一步。
+
+直接运行 `docker compose` 时，它读取的是 `.env`，而不是 `config.env`。要在不使用 `WithConfig.sh` 的情况下运行它，请先创建一次链接：`ln -s config.env .env`。它仍然不会添加低内存覆盖配置（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`），并且 shell 导出的变量优先于 `.env` 中的变量。如果您依赖其中任何一项，请使用 `npm start` 或 `sh Scripts/Install/WithConfig.sh docker compose ...`。
 :::
 
 `npm start` 会先检查服务器：Docker、内存、磁盘空间、OneUptime 使用的端口以及 `HOST`。遇到任何会让 OneUptime 无法工作的问题，它都会停下来并说明要改什么。然后它为 `config.env` 中的每个占位密钥生成各自的随机值，启动 OneUptime，并等待每个部分都有响应。首次启动需要几分钟，因为 Docker 要下载镜像，OneUptime 要创建数据库。最后它输出 **OneUptime is up!** 和要打开的地址。
@@ -500,7 +514,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-最后一行把基于 gRPC 的 OTLP 也只发布在回环地址上。[经由你自己的代理](#经由你自己的代理)介绍如何由你的代理转发它。
+最后一行把基于 gRPC 的 OTLP 的端口也只发布在回环地址上，[你的代理可以在那里访问它](#经由你自己的代理)。
 
 探测器使用主机网络，通过 `http://localhost` 访问 OneUptime。`npm start` 会把它改到 ingress 的新端口 `http://localhost:8080`，并加以说明。
 
@@ -546,12 +560,14 @@ map $http_upgrade $oneuptime_connection_upgrade {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name oneuptime.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name oneuptime.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem;
@@ -573,16 +589,15 @@ server {
         proxy_pass http://127.0.0.1:8080;
     }
 
-    # MCP clients keep a stream open.
-    location /mcp {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_buffering off;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+    # OpenTelemetry over gRPC.
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
     }
 }
 ```
 证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo nginx -t && sudo systemctl reload nginx` 检查文件并重新加载 Nginx。
+
+在 Red Hat Enterprise Linux、基于它构建的系统（例如 Rocky Linux 和 AlmaLinux）以及 Fedora 上，SELinux 不允许 Nginx 连接到 OneUptime，访问者会得到 **502 Bad Gateway**，直到你运行 `sudo setsebool -P httpd_can_network_connect on`。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Nginx 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
@@ -634,6 +649,29 @@ http:
 ```
 Traefik 会自己获取并续期证书，传递主机名，用自己的值替换访问者发送的任何 `X-Forwarded-Proto` 和 `X-Forwarded-For`，并放行 WebSocket 连接和 MCP 流。从 Traefik 3 起，它会结束 60 秒内未读完的请求，例如较长的上传：`readTimeout` 给它与 OneUptime 自己的 ingress 相同的 300 秒。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。修改静态配置后请重新启动 Traefik；动态配置文件它会自行重新读取。
 
+OneUptime 的 ingress 上的 Docker 标签可以代替动态配置文件。为此，请在静态配置中用 Docker 代替 `file` 作为提供者；当 Traefik 在容器中运行时，还要把 `/var/run/docker.sock` 挂载进去：
+
+```yaml title="/etc/traefik/traefik.yml"
+providers:
+  docker:
+    exposedByDefault: false
+```
+
+创建 `docker-compose.override.yml`（放在 `docker-compose.yml` 旁边），或把以下内容加到你已有的文件中；`npm start` 和 `npm run update` 会读取它：
+
+```yaml title="docker-compose.override.yml"
+services:
+  ingress:
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.oneuptime.rule=Host(`oneuptime.example.com`)
+      - traefik.http.routers.oneuptime.entrypoints=websecure
+      - traefik.http.routers.oneuptime.tls.certresolver=letsencrypt
+      - traefik.http.services.oneuptime.loadbalancer.server.port=7849
+```
+
+然后运行 `npm start`。入口点、证书解析器和读取超时仍留在静态配置中，因为标签无法设置它们。`7849` 是 ingress 在其容器内接收 HTTP 的端口。
+
 如果 Traefik 前面还有 Cloudflare 的代理，请在入口点的 `forwardedHeaders.trustedIPs` 下列出 Cloudflare 的地址，让 Traefik 保留 Cloudflare 发送的访问者地址，并设置 `TRUSTED_PROXY_HOPS=3`：Cloudflare、Traefik 和 ingress。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Traefik 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
@@ -651,25 +689,25 @@ defaults
     timeout tunnel  1h
 
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     http-request redirect scheme https code 301
 
 frontend oneuptime_https
-    bind :443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem
+    bind :::443 v4v6 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime
 
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy 按浏览器发送的样子传递主机名，`option forwardfor` 把访问者的地址添加到 `X-Forwarded-For`，`timeout tunnel` 让空闲的 WebSocket 连接保持打开。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy。
+`:::443 v4v6` 同时接受通过 IPv6 和 IPv4 来的访问者。HAProxy 按浏览器发送的样子传递主机名，`option forwardfor` 把访问者的地址添加到 `X-Forwarded-For`，`timeout tunnel` 让空闲的 WebSocket 连接保持打开。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 HAProxy 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
 在 Debian 和 Ubuntu 上，开启该站点需要的模块：
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
+sudo a2enmod ssl http2 proxy proxy_http headers
 ```
 
 ```apache title="/etc/apache2/sites-available/oneuptime.conf"
@@ -680,6 +718,7 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
 
 <VirtualHost *:443>
     ServerName oneuptime.example.com
+    Protocols h2 http/1.1
 
     SSLEngine on
     SSLCertificateFile    /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem
@@ -691,20 +730,17 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyTimeout 300
     LimitRequestBody 52428800
 
-    # WebSocket connections.
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule ^/(.*)$ ws://127.0.0.1:8080/$1 [P,L]
+    # Some page addresses hold a name with a slash in it, such as qemu%2F100.
+    AllowEncodedSlashes NoDecode
 
-    # MCP clients keep a stream open.
-    ProxyPass        /mcp http://127.0.0.1:8080/mcp flushpackets=on
-    ProxyPassReverse /mcp http://127.0.0.1:8080/mcp
-
-    ProxyPass        / http://127.0.0.1:8080/
+    # Everything goes to OneUptime, WebSocket connections included.
+    ProxyPass        / http://127.0.0.1:8080/ nocanon upgrade=websocket
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache 会自己把访问者的地址添加到 `X-Forwarded-For`。证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 启用该站点并重新加载 Apache。
+Apache 会自己把访问者的地址添加到 `X-Forwarded-For`。`upgrade=websocket` 需要 Apache 2.4.47 或更高版本。证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 启用该站点并重新加载 Apache。
+
+在 Red Hat Enterprise Linux、基于它构建的系统（例如 Rocky Linux 和 AlmaLinux）以及 Fedora 上，SELinux 不允许 Apache 连接到 OneUptime，访问者会得到 **503 Service Unavailable**，直到你运行 `sudo setsebool -P httpd_can_network_connect on`。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Apache 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
@@ -746,7 +782,24 @@ Application Load Balancer 使用来自 AWS Certificate Manager 的证书终止 T
 :::
 
 > [!NOTE]
-> 基于 HTTP 的 OTLP（`/otlp`）会原样经由你的代理到达 OneUptime。对于基于 gRPC 的 OTLP，请让你的代理把它转发到端口 4317：请参阅[经由你自己的代理](#经由你自己的代理)。
+> OpenTelemetry 也会经由你的代理到达 OneUptime：基于 HTTP 时使用 `/otlp`，基于 gRPC 时如[经由你自己的代理](#经由你自己的代理)所述。
+
+### 让探测器、代理和 CLI 通过防火墙
+
+OneUptime 前面的 Web 应用防火墙（例如 Cloudflare 的防火墙或 AWS WAF）可能会拒绝并非来自浏览器的请求。OneUptime 的程序会在每个请求的 `User-Agent` 标头中写明自己的名称，因此你可以编写一条让它们通过的规则：
+
+| 程序 | `User-Agent` |
+| --- | --- |
+| [探测器](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| [服务器](/docs/monitor/server-monitor)、[Docker 主机](/docs/telemetry/docker-host)和 [Kubernetes 集群](/docs/telemetry/kubernetes-agent)上的代理 | `OneUptime-Agent/19.0.0` |
+| Kubernetes AI 代理 | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| 其他[基础设施 AI 代理](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [SIP 语音网关](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
+
+每个名称只需匹配到斜杠为止：斜杠后面的版本会随每次发布而变化。任何人都可以发送这些名称，所以该规则应当只跳过针对机器人和浏览器的检查；每个程序的密钥由 OneUptime 自行检查。OpenTelemetry Collector 和 SDK 发送它们自己的名称，而探测器[替其他系统转发的内容](/docs/probe/incoming-request-ingress)会保留发送方的 `User-Agent`。
 
 ### 在你自己的代理后面使用自定义域名
 
@@ -818,14 +871,14 @@ defaults
 # Port 80: HOST goes to HTTPS. Every other name goes on to OneUptime,
 # which answers Let's Encrypt's checks of the custom domains there.
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     mode http
     http-request redirect scheme https code 301 if { hdr(host) -i oneuptime.example.com }
     default_backend oneuptime_ingress_http
 
 # Port 443: TLS for HOST ends at HAProxy. Every other name passes on whole.
 frontend oneuptime_https
-    bind :443
+    bind :::443 v4v6
     mode tcp
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
@@ -834,10 +887,10 @@ frontend oneuptime_https
 
 backend oneuptime_host_tls
     mode tcp
-    server host 127.0.0.1:4443 send-proxy-v2
+    server host abns@oneuptime_host send-proxy-v2
 
 frontend oneuptime_host
-    bind 127.0.0.1:4443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem accept-proxy
+    bind abns@oneuptime_host accept-proxy ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     mode http
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime_ingress_http
@@ -873,59 +926,9 @@ exporters:
 
 ### 经由你自己的代理
 
-你的代理终止 TLS，并以不带 TLS 的 HTTP/2 把 gRPC 转发到端口 4317。如果代理在这台服务器上，请像[使用你自己的反向代理](#使用你自己的反向代理)中那样，只在回环地址上发布该端口：
+你的代理终止 TLS，因此导出器通过 TLS 发送到 `oneuptime.example.com:443`，不带 `insecure: true`。按照[使用你自己的反向代理](#使用你自己的反向代理)中所示进行配置后，Caddy、Traefik、HAProxy 和 Apache 会把 gRPC 与其他所有内容一起转发。Nginx 默认不转发尾部字段（trailers），而 gRPC 正是在其中说明 OneUptime 是否接收了遥测数据，因此它的配置把 gRPC 以不带 TLS 的 HTTP/2 发送到端口 4317。
 
-```ini title="config.env"
-ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
-```
-
-然后让代理把 OTLP gRPC 服务转发到那里，与它已经转发给 OneUptime 的内容并列：
-
-:::tabs
-@tab Caddy
-```text title="Caddyfile"
-oneuptime.example.com {
-	@otlpGrpc path /opentelemetry.proto.collector.*
-	reverse_proxy @otlpGrpc h2c://localhost:4317
-	reverse_proxy localhost:8080
-}
-```
-@tab Nginx
-```nginx title="/etc/nginx/conf.d/oneuptime.conf"
-server {
-    listen 443 ssl;
-    http2 on;
-    server_name oneuptime.example.com;
-
-    location /opentelemetry.proto.collector. {
-        grpc_pass grpc://127.0.0.1:4317;
-        # The limit OneUptime's own ingress uses for gRPC.
-        client_max_body_size 4M;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-    }
-}
-```
-把 `location` 和 `http2 on;` 添加到你已有的 server 中，并保留它的证书和 `proxy_set_header` 行。1.25.1 之前的 Nginx 使用 `listen 443 ssl http2;` 而不是 `http2 on;`。
-@tab Traefik
-```yaml title="traefik-dynamic.yaml"
-http:
-  routers:
-    oneuptime-otlp-grpc:
-      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
-      service: oneuptime-otlp-grpc
-      tls: {}
-  services:
-    oneuptime-otlp-grpc:
-      loadBalancer:
-        servers:
-          - url: h2c://127.0.0.1:4317
-```
-:::
-
-之后，导出器通过 TLS 发送到 `oneuptime.example.com:443`，不带 `insecure: true`。如果代理在另一台机器上，请把它指向这台服务器的端口 4317，而不是 `127.0.0.1:4317`，并且只让代理访问该端口。
+其他任何代理都必须接受来自导出器的 HTTP/2，并且要么转发尾部字段，要么同样把以 `/opentelemetry.proto.collector.` 开头的路径发送到端口 4317。如果代理在另一台机器上，那就是这台服务器的端口 4317，而不是 `127.0.0.1:4317`：只让代理访问它。
 
 ### 关闭该端口
 
@@ -1293,7 +1296,7 @@ MQTT_INGEST_ENABLED=false
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 服务不会启动。只有运行手册和 OneUptime AI 的代码修复会用到它。 |
 | `MQTT_INGEST_ENABLED=false` | 关闭 IoT 设备发送数据所用的 MQTT 监听器。 |
 
-仍有六个服务在运行：`ingress`、`app`、`probe-1`、`postgres`、`clickhouse` 和 `valkey`。ClickHouse 会保留，因为监视器把结果和日志保存在其中。在 Kubernetes 上，请在 Helm values 中设置 `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true` 和 `globalRunner.enabled: false`。
+仍有六个服务在运行：`ingress`、`app`、`probe-1`、`browser-runner`、`postgres` 和 `clickhouse`。ClickHouse 会保留，因为监视器把结果和日志保存在其中。在 Kubernetes 上，请在 Helm values 中设置 `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true` 和 `globalRunner.enabled: false`。
 
 **所需资源。** 在 18.3.0 版本上用 Docker Compose 测量，每个服务都限制在相同的 4 个 CPU 核心上，与 4 核服务器相同。内存为 `docker stats` 报告的值，取间隔 30 秒的五次读数的平均值：
 
@@ -1317,39 +1320,28 @@ MQTT_INGEST_ENABLED=false
 
 ## 内存上限
 
-在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为每个服务设定各自的内存上限，并写入 `config.env`。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
+在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为 ClickHouse、Valkey 和 `probe-1` 设定各自的内存上限，并写入 `config.env`。OneUptime 自己的服务已不再运行 Node.js，也没有可设定的上限：`npm start` 改为给每个服务留出一份内存，数量与其 Node.js 堆原有的相同。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区和留出的份额，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
 
 | 设置 | 限制的对象 | 占内存的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/4 | 1536 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/16 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：它的 Node.js 进程和合成运行所用的浏览器 | — | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 和 `browser-runner` 各自：探测器本身，以及合成运行所用的浏览器 | — | 2048 MB |
 
-`GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台设定它的服务器上都是 2048 MB：足够容纳探测器和一次最多 1.5 GiB 的合成运行，因此 `probe-1` 一次只进行一次合成运行，启动时日志会说明这一点。它不计入那五分之四，因为一次运行的浏览器通常占用 600 到 900 MiB，且只在运行期间占用内存。只要 `config.env` 设定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不给 `probe-1` 设定上限，并在每次启动时提示：18.3.0 及更早版本的 `config.env` 将它们设为 `4` 和 `1610612736`，即同时进行四次运行、每次最多 1.5 GiB，2048 MB 容纳不下。清空这两项即可设定该上限。
+`GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台设定它的服务器上都是 2048 MB：`browser-runner` 中足够容纳一次最多 1.5 GiB 的合成运行，因此 `probe-1` 一次只进行一次合成运行，`browser-runner` 启动时会在日志中说明这一点。它不计入那五分之四，因为一次运行的浏览器通常占用 600 到 900 MiB，且只在运行期间占用内存。只要 `config.env` 设定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不给 `probe-1` 设定上限，并在每次启动时提示：18.3.0 及更早版本的 `config.env` 将它们设为 `4` 和 `1610612736`，即同时进行四次运行、每次最多 1.5 GiB，2048 MB 容纳不下。清空这两项即可设定该上限。
 
 `npm start` 会填写为空或缺失的设置，并保留你设定的值：你清空的设置会在下次启动时重新计算。内存在 16 GB 及以上时，它不设定任何值，每个服务保留自己的默认值。使用低内存覆盖配置时它也不设定，因为该覆盖配置会自行限制每个容器。在这些设置出现之前安装的实例，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 会保留它：当它提示上限合计占内存过多时，请清空该设置。
 
 `npm start` 还会把它计算上限时所依据的内存写入 `config.env`，即 `ONEUPTIME_MEMORY_SIZED_FOR`。当 Docker 的内存变化超过 5% 时（例如你调整了服务器的规格），它会重新计算仍为它所写值的每个上限。内存在 16 GB 及以上且没有使用扩展覆盖配置时，它会清空这些上限，让每个服务重新使用自己的默认值。它会输出它更改的每个上限。你更改过的上限保持你设定的值；当它少于 `npm start` 会给出的值的一半时，`npm start` 会在每次启动时提示。
 
-需要超出上限内存的 Node.js 服务会在日志中留下 `JavaScript heap out of memory` 并停止，然后重新启动。如果它反复重启，`npm run doctor` 会指出需要调高的设置。ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。`probe-2` 使用 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 把它留给你设置。
+ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。19.0.0 之前的 `config.env` 可能仍保留着 `npm start` 写入的 Node.js 堆，例如 `APP_NODE_MAX_HEAP_MB`：由于已没有任何组件读取它们，`npm start` 会清空仍是其写入值的每一项，而你自己设定的值，服务器会指名提示。
 
-使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并一并计算覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的堆。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。因此其他服务分得的比例更小，每个副本各算一份堆，ClickHouse 使用内存的 85% 中剩下的部分。任何堆都不会超过 8096 MB，即镜像自己的默认值。
+使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并为覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的每个副本留出一份内存。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。只有当 `COMPOSE_PROFILES` 指定了配置文件（任意一个）时，覆盖配置才会启动这个 Valkey：仅使用覆盖配置时，`npm start` 不计入 Valkey，并把这 4 GB 留给 ClickHouse。因此各服务的份额更小，ClickHouse 使用内存的 85% 中剩下的部分。任何服务留出的内存都不会超过 8096 MB。
 
 | 设置 | 限制的对象 | 占内存的比例 | 至少 |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/8 | 1536 MB |
-| `WORKER_NODE_MAX_HEAP_MB` | 每个 `worker` 的 Node.js 堆，单位 MB | 1/28 | 512 MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | 每个 `critical-worker` 的 Node.js 堆，单位 MB | 1/28 | 512 MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | 每个 `telemetry-writer` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 85% 中剩下的部分 | 1024 MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/32 | 384 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：它的 Node.js 进程和合成运行所用的浏览器 | 1/8 | 2048 MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | 每个 `global-runner` 的 Node.js 堆，单位 MB | 1/40 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 和 `browser-runner` 各自：探测器本身，以及合成运行所用的浏览器 | 1/8 | 2048 MB |
 
 在每个层都运行两个副本的 16 GB 服务器上，这些上限合计占内存的 85%。`probe-1` 在 16 GB 服务器上一次进行一次合成运行，在 32 GB 上同时进行两次，在 64 GB 上同时进行四次。当 `WORKER_REPLICAS`、`CRITICAL_WORKER_REPLICAS` 或 `TELEMETRY_WRITER_REPLICAS` 运行更多副本、使上限合计超过内存的十分之九时，`npm start` 会指出需要调低的设置。在 16 GB 及以上的服务器上去掉该覆盖配置后，`npm start` 会清空它写入的上限。
 
@@ -1394,24 +1386,24 @@ DATABASE_PORT=6432
 
 | 配置档 | 新增内容 | 对应的 `config.env` 设置 |
 | --- | --- | --- |
-| `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
+| `worker` | 代替 `app` 运行后台任务的工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
 | `critical-worker` | 只处理值班呼叫与升级、探测器的结果、遥测监视器的评估以及新事件的后续处理的工作进程，因此大量涌入的遥测数据不会拖慢它们（`CRITICAL_WORKER_REPLICAS`，默认为 `2`）。 | 设置 `WORKER_QUEUES=-critical`，让 `app` 和 `worker` 把这些队列留给它们。 |
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
 
-当 `config.env` 把工作交给一个不会运行的层时，`npm start` 会在启动任何内容之前停止，并说明需要添加什么：设置了 `DISABLE_QUEUE_WORKERS=true` 却没有 `worker` 服务，队列就无人处理，因此不会发送任何通知，也不会运行任何计划任务；设置了 `WORKER_QUEUES=-critical` 却没有 `critical-worker` 服务，呼叫就无人处理。当某个层运行在另一台服务器上时（例如共享这台服务器的 Valkey 的 worker），请在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
+当 `config.env` 把工作交给一个不会运行的层时，`npm start` 会在启动任何内容之前停止，并说明需要添加什么：设置了 `DISABLE_QUEUE_WORKERS=true` 却没有 `worker` 服务，队列就无人处理，因此不会发送任何通知，也不会运行任何计划任务；设置了 `WORKER_QUEUES=-critical` 却没有 `critical-worker` 服务，呼叫就无人处理。当某个层运行在另一台服务器上时（例如从这台服务器的 PostgreSQL 领取任务的 worker），请在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
 
 `worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。`critical-worker` 容器只启动关键队列的工作进程（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`），无论 `config.env` 中的 `WORKER_QUEUES` 为其他容器设定了什么。
 
-使用该覆盖配置时，`npm start` 会按服务器计算每个服务的内存上限，包括 `worker` 和 `telemetry-writer` 的堆，如上文的内存上限一节所述。
+使用该覆盖配置时，`npm start` 会按服务器计算内存上限，并为每个 `worker`、`critical-worker` 和 `telemetry-writer` 留出一份内存，如上文的内存上限一节所述。
 
 你也可以直接在 `config.env` 中通过 `POSTGRES_SHARED_BUFFERS`、`POSTGRES_EFFECTIVE_CACHE_SIZE`、`POSTGRES_MAX_CONNECTIONS`、`POSTGRES_WORK_MEM`、`POSTGRES_MAINTENANCE_WORK_MEM`、`POSTGRES_AUTOVACUUM_WORK_MEM`、`POSTGRES_AUTOVACUUM_MAX_WORKERS`、`CLICKHOUSE_MAX_CONCURRENT_QUERIES`、`CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`、`CLICKHOUSE_MARK_CACHE_SIZE`、`CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 以及 Valkey 的内存来微调数据存储的上限：在此覆盖配置下，Valkey 的内存是 `SCALE_VALKEY_MAX_MEMORY`（为空时为 `4gb`），而不是 `VALKEY_MAX_MEMORY`。
 
-使用 `pgbouncer` 配置档时，PostgreSQL 只能看到 PgBouncer 连接池打开的连接：最多 `PGBOUNCER_DEFAULT_POOL_SIZE` 个（默认 200），上限为 `PGBOUNCER_MAX_DB_CONNECTIONS`。这些连接全部被占用后，语句会在 PgBouncer 中等待，并在 `PGBOUNCER_QUERY_WAIT_TIMEOUT`（30 秒）之后被拒绝。**健康状况 > 容量** 读取 PgBouncer 的连接池：一旦某条语句在其中等待了一秒，或者在相隔一秒的两次读取中都有语句在等待，**PostgreSQL 连接** 就接近其上限，主管理员会收到一封邮件。已满但没有任何等待的连接池是健康的。请在 `config.env` 中调高 `PGBOUNCER_DEFAULT_POOL_SIZE`，但不超过 `PGBOUNCER_MAX_DB_CONNECTIONS`（默认 450）和 `POSTGRES_MAX_CONNECTIONS`（默认 500），需要更多时也一并调高它们，然后运行 `npm start`。或者给 PostgreSQL 更多 CPU，让每条语句占用连接的时间更短。
+使用 `pgbouncer` 配置档时，PostgreSQL 只能看到 PgBouncer 连接池打开的连接：最多 `PGBOUNCER_DEFAULT_POOL_SIZE` 个（默认 200），上限为 `PGBOUNCER_MAX_DB_CONNECTIONS`。这些连接全部被占用后，语句会在 PgBouncer 中等待，并在 `PGBOUNCER_QUERY_WAIT_TIMEOUT`（30 秒）之后被拒绝。**健康状况 > 容量** 读取 PgBouncer 的连接池：一旦某条语句在其中等待了一秒，或者在相隔一秒的两次读取中都有语句在等待，**PostgreSQL 连接** 就接近其上限，主管理员会收到一封邮件。已满但没有任何等待的连接池是健康的。请在 `config.env` 中调高 `PGBOUNCER_DEFAULT_POOL_SIZE`，但不超过 `PGBOUNCER_MAX_DB_CONNECTIONS`（默认 450）和 `POSTGRES_MAX_CONNECTIONS`（默认 500），需要更多时也一并调高它们，然后运行 `npm start`。或者给 PostgreSQL 更多 CPU，让每条语句占用连接的时间更短。除了连接池的连接，每台运行后台任务的服务器在 PostgreSQL 上还有一个连接，用来获知新任务。
 
 要让该覆盖配置及其配置档在 `npm start` 和 `npm run update` 中保持开启，请在 `config.env` 中设置它们：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你运行的配置档的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出了该覆盖配置读取的每项设置。
 
-要了解服务器是否需要该覆盖配置，请打开 **Admin Dashboard → OneUptime 健康状况 → 容量**。在 **容量规划** 下，它把服务器过去 30 天接收的遥测数据与[起步档位](/docs/installation/sizing#起步档位)进行对照，并输出运行 `medium` 配置档各层的 `config.env` 行（已与 `config.env` 中已指定的文件和配置档合并），以及随后要运行的 `npm start`。
+要了解服务器是否需要该覆盖配置，请打开 **Admin Dashboard → OneUptime 健康状况 → 容量**。**容量规划** 会说明服务器上是否有资源不足：某个限制即将达到，或遥测数据被拒绝。一旦有，它会输出运行 `medium` 配置档各层的 `config.env` 行（已与 `config.env` 中已指定的文件和配置档合并），以及随后要运行的 `npm start`。
 
 ## 把 OneUptime 的数据放到单独的磁盘上
 
@@ -1554,13 +1546,15 @@ git checkout release
 npm run update
 ```
 
-`npm run update` 会把 `config.example.env` 中的新设置添加到你的 `config.env`（你自己的值保持不变），拉取新镜像并重启 OneUptime。与 `npm start` 一样，它最后输出 **OneUptime is up!**
+`npm run update` 会把 `config.example.env` 中的新设置添加到你的 `config.env`（你自己的值保持不变），拉取新镜像并启动新版本。与 `npm start` 一样，它最后输出 **OneUptime is up!**
 
 新设置会添加到 `config.env` 的末尾，位于一行注明版本的内容之下，每项都带有 `config.example.env` 中解释它的注释，`npm run update` 会输出它们的名称。任何版本都不再读取的设置会留在原处：`npm run update` 会指出它，方便你删除这一行。
 
-重启时，Docker 会给应用一分钟时间停止。应用用这段时间完成正在运行的后台任务，并保存它持有的数据。到这一分钟快结束时仍在运行的任务会被停止，队列会在几分钟后重新开始它。
+新版本启动时，正在运行的版本会继续提供服务。首先，新版本的数据库迁移会在单独的容器中运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。请让它运行完：停止它会回滚该迁移，下次运行 `npm start` 时会重新运行它。然后，新应用会在旧应用旁边启动，就绪后接管服务。其间 Docker 替换 `ingress` 时，OneUptime 约有两秒钟不响应。如果新应用未能就绪，旧应用会继续提供服务，`npm run update` 会停止并说明原因，并附上新应用的最后几行日志。
 
-新版本的数据库迁移会在应用启动时、开始响应之前运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。Docker 给应用 20 分钟时间就绪，就绪后再启动 `ingress`、`probe-1` 和 `global-runner`。在此期间，`npm run doctor` 会指出正在运行的迁移，并附上应用的最后几行日志，应用的 `/status/ready` 会以 `503` 响应，并给出迁移的名称和开始时间。请让它运行完：重启应用会回滚该迁移，下次启动时会重新运行它。如果迁移耗时超过 20 分钟，`npm run update` 会以 `dependency failed to start` 停止，doctor 会指出仍在运行的是哪一个迁移。迁移完成后，运行 `npm start` 启动其余服务。
+Docker 会给旧应用一分钟时间停止。应用用这段时间完成正在运行的后台任务，并保存它持有的数据。到这一分钟快结束时仍在运行的任务会被停止，队列会在几分钟后重新开始它。
+
+第二个应用需要 512 MB 空闲内存，持续约一分钟。如果空闲内存不足，`npm start` 会说明这一点，旧应用会先停止，在新应用就绪之前 OneUptime 不会响应。此时迁移会在新应用启动时运行，Docker 会给它 20 分钟时间。如果迁移耗时更长，`npm run update` 会以 `dependency failed to start` 停止，`npm run doctor` 会指出仍在运行的迁移。迁移完成后，运行 `npm start` 启动其余服务。
 
 拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除已没有标签的 OneUptime 镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。带标签的镜像只要服务器上的另一个安装（例如已停止的预发布环境副本）可能还需要它，就会保留：它会被列出，并附上在不再需要它时将其删除的 `docker image rm`。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
 
@@ -1568,7 +1562,7 @@ npm run update
 
 在做出任何更改之前，`npm run update` 会询问是否运行 `npm run backup`。如果设置了 Enterprise Edition 的备份并开启了计划备份，当新版本有数据库迁移要运行时，它会改为让正在运行的应用备份 PostgreSQL，并等待该备份完成：备份失败时，更新会因其错误而停止，不做任何更改。如果 `npm run backup` 已安排为每晚运行，而终端前没有人回答（例如在 cron 任务中），它会先运行 `npm run backup`，除非新版本没有要运行的迁移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不做备份，`SKIP_PRE_UPGRADE_BACKUP=true npm run update` 则不做 Enterprise Edition 的备份。
 
-`npm run upgrade` 会完成所有这些工作，而且做得更多：当 `npm run doctor` 发现需要修复的问题时，它会在做出任何更改之前停止；它会在正在运行的版本仍提供服务时应用新版本的迁移，因此状态页会持续响应；之后它还会说明新出现和已消失的问题。请参阅[用一条命令升级](/docs/installation/upgrading#用一条命令升级)。
+`npm run upgrade` 会完成所有这些工作，而且做得更多：当 `npm run doctor` 发现需要修复的问题时，它会在做出任何更改之前停止；之后它还会说明新出现和已消失的问题。请参阅[用一条命令升级](/docs/installation/upgrading#用一条命令升级)。
 
 升级到新的主版本（例如从 13 到 14）可能需要更多操作：开始前请阅读 [升级 OneUptime](/docs/installation/upgrading)。
 
@@ -1642,9 +1636,15 @@ docker compose -f compose.quickstart.yml up -d
 
 对于你的 `.env` 中没有写明的每个设置，新文件也会带来已更改的默认值，而不会像 `npm run update` 那样先发出警告：[默认值已更改的设置](/docs/installation/upgrading#默认值已更改的设置)列出了它们。如果你的 `.env` 让快速开始通过 TLS 连接你自己的 PostgreSQL，那么从 18.4.0 之后的版本起，OneUptime 会检查数据库的证书（`DATABASE_SSL_REJECT_UNAUTHORIZED` 为 `true`），证书未通过检查时就不会连接。更新之前，请把签发该证书的 CA 写入 `.env` 中的 `DATABASE_SSL_CA`（由公共 CA 签发的除外），或者在那里设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一样不检查证书就连接。
 
-与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
+新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 
-从 18.4.0 之后的版本起，快速开始的 Valkey 把数据保存在 `valkey` 卷中，并像完整安装的 Valkey 一样从 `.env` 读取 `VALKEY_APPEND_ONLY`：不设置时为 `no`，Valkey 和以前一样不在磁盘上保存任何内容。在那里设置 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重启后保留等待运行的任务和已接收的遥测数据。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
+在 18.7 及更早的版本中，快速开始会运行一个 Valkey，里面保存着排队的任务和还没有人答复的工作流审批。新版本不需要它。从这些版本更新时，新版本会自行接管旧 Valkey 中还留着的内容，`up -d` 会为此让那个容器继续运行。一小时后，删除该容器：
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+如果仍想让快速开始运行 Valkey，请在 `.env` 中设置 `COMPOSE_PROFILES=ha` 和 `VALKEY_HOST=valkey`；如果也运行 ClamAV，则设置 `COMPOSE_PROFILES=clamav,ha`。它不在磁盘上保存任何内容，因此重启后速率限制的计数器会重新开始计数。要把它们保留在它的 `valkey` 卷中，请在那里再设置 `VALKEY_APPEND_ONLY=yes`。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
 
 新文件还会像完整安装一样，把它旁边的 `certs` 文件夹挂载到 ingress 中，并把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的文件挂载到应用、ingress、探测器、全局 Runner 和 doctor 中：你自己的证书和你自己的证书颁发机构都可以通过 `.env` 使用。`certs` 文件夹不存在时，Docker 会创建一个空文件夹。如果你的 `.env` 已经设置了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不会传到任何容器），请在更新前把该文件放到位：在它不存在期间，`up -d` 会在替换任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 
@@ -1680,7 +1680,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、过去一天中已接收后又丢失的遥测数据以及没有在接收的时段、因队列中等待的数据过多而正在拒绝的遥测数据、PostgreSQL、ClickHouse 和 Valkey 的时钟是否与它自己的一致、版本，以及服务器的设置步骤，例如电子邮件和探测器。OneUptime 无法运行的检查绝不会被算作通过：自身读取失败的检查（例如查询超时）会标记为 ! 并说明原因；只要有任何检查无法运行，doctor 最后就会说明服务器的检查中有多少项没有发现问题、有多少项无法运行，而绝不会显示 **Everything looks right.** 每项这样的检查只有几秒钟，因此 OneUptime 会在 doctor 等待的 10 秒内响应：接受连接但未能及时响应的数据库会标记为 ✗（太慢），超时的检查会标记为 !（无法运行）。当 OneUptime 完全不响应 doctor 时（例如某个数据库挂起），也会标记为 ✗，并附上查看应用日志的命令。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品、是在哪里设置的，以及因所需的数据库没有响应而无法运行的检查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。doctor 还会在 Docker 不随开机启动（这样 OneUptime 在服务器重启后不会重新运行）时发出警告，并在无法判断的服务器上标记 •。
+它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、过去一天中已接收后又丢失的遥测数据以及没有在接收的时段、因磁盘上的缓冲区或 Valkey 的内存快满而正在拒绝的遥测数据、PostgreSQL、ClickHouse 和 Valkey 的时钟是否与它自己的一致、版本，以及服务器的设置步骤，例如电子邮件和探测器。OneUptime 无法运行的检查绝不会被算作通过：自身读取失败的检查（例如查询超时）会标记为 ! 并说明原因；只要有任何检查无法运行，doctor 最后就会说明服务器的检查中有多少项没有发现问题、有多少项无法运行，而绝不会显示 **Everything looks right.** 每项这样的检查只有几秒钟，因此 OneUptime 会在 doctor 等待的 10 秒内响应：接受连接但未能及时响应的数据库会标记为 ✗（太慢），超时的检查会标记为 !（无法运行）。当 OneUptime 完全不响应 doctor 时（例如某个数据库挂起），也会标记为 ✗，并附上查看应用日志的命令。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品、是在哪里设置的，以及因所需的数据库没有响应而无法运行的检查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。doctor 还会在 Docker 不随开机启动（这样 OneUptime 在服务器重启后不会重新运行）时发出警告，并在无法判断的服务器上标记 •。
 
 当启动失败时（因为 Docker Compose 无法启动某个容器，或 OneUptime 没有及时响应），`npm start` 会在停止之前运行 doctor：屏幕上最后显示的就是出错的地方以及修复方法。它仍会以错误结束，因此运行 `npm start` 的脚本也会停止。`npm run update` 以 `npm start` 结束，所以更新时也是如此。
 
@@ -1783,16 +1783,16 @@ npm run --silent doctor -- --quiet
 | 地址 | 以 `200` 响应的条件 |
 | --- | --- |
 | `/status/health` | **OneUptime 健康状况** 上没有需要修复的问题。 |
-| `/status/ready` | 应用已就绪，并能访问 PostgreSQL 和 Valkey。 |
+| `/status/ready` | 应用已就绪，并能访问 PostgreSQL。 |
 | `/status/database` | PostgreSQL 有响应。 |
-| `/status/global-cache` | Valkey 有响应。 |
+| `/status/global-cache` | Valkey 有响应，或者 OneUptime 不使用 Valkey。 |
 | `/status/analytics-database` | ClickHouse 有响应。 |
 
 地址只有在服务器响应时才会响应：当整台服务器宕机时，只有心跳的沉默能说明这一点。请两者都用。
 
 OneUptime 的后台任务每 5 分钟检查一次它对自身的观察，并把发现保留 90 天。**OneUptime 健康状况** 显示最近一次检查，以及每个问题从何时开始存在、过去 24 小时内哪些问题已消除；它的“历史记录”页面显示过去 30 天：每个问题何时开始、何时消除，以及每天没有发现需要修复的问题的检查所占的比例。“历史记录”页面还会显示服务器上发生的变化：每个启动的 `app` 或 `worker` 进程及其运行的版本、每次版本变更、每次迁移运行，以及每次保存服务器设置（包括设置的名称和保存者，但绝不包括它们的值）。在版本变更、设置变更或迁移运行之后 2 小时内开始的问题会与之一起显示。如果最近一次检查已超过 15 分钟，两个页面都会指出这一点：请检查 `app` 服务（或扩展覆盖配置的 `worker` 服务）是否在运行。页面上的“重新检查”、`npm run doctor` 和 `diagnose.sh` 始终会立即检查。
 
-应用启动时会等待 PostgreSQL、Valkey 和 ClickHouse，直到每一个都有响应，而不是重启。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
+应用启动时会等待 PostgreSQL，直到它有响应，而不是重启。ClickHouse 以及（如果使用）Valkey 有几秒钟的时间响应，之后应用会在没有它们的情况下启动：监视器、事件和值班呼叫继续运行，`/status/ready` 和 **OneUptime 健康状况** 会说明缺少哪一个。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
@@ -1800,7 +1800,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 修复该行指出的问题，然后运行 `npm start`。如果希望应用在一段时间后停止，请在 `config.env` 中把 `DATASTORE_BOOT_WAIT_TIMEOUT_MS` 设为该时长（毫秒）。
 
-应用代码没有捕获的错误会让应用停止，然后 Docker 会重新启动它：应用无法知道这个错误留下了哪些做了一半的事。停止之前，应用最多用 10 秒完成它能完成的工作。这时它的日志中有一行以 `Uncaught exception` 开头，并说明错误发生在代码的哪里。`npm run doctor -- --logs` 也会显示这一行。如果希望应用在这类错误之后继续运行，请在 `config.env` 中设置 `EXIT_ON_UNCAUGHT_EXCEPTION=false`。
+应用代码没有处理的错误（panic）只会结束发生该错误的请求或任务，应用会继续运行：请求会得到错误响应，任务会像其他失败的任务一样重试。只有当它结束了应用不可缺少的部分（例如从队列中取出任务的部分）时，应用才会在最多 10 秒内完成力所能及的工作，然后以代码 1 退出，再由 Docker 重新启动。它的日志中有一行包含 `panicked at`，说明错误发生在代码的什么位置。`npm run doctor -- --logs` 会显示这一行。
 
 ## 故障排除
 
@@ -1931,16 +1931,16 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details 你需要某个服务的 DEBUG 日志行
-在 Admin Dashboard 中，打开 **OneUptime 健康状况 > 诊断日志**，提高某个服务的日志级别：应用、worker（连同 critical worker）、telemetry writer、全局探测器或全局 Runner。选择一个级别和持续时间：15 分钟、1 小时或 4 小时。不会重启任何东西，因此你正在调试的问题会保持原样。应用、worker 和 telemetry writer 会在 10 秒内以该级别记录日志；自带的探测器和全局 Runner 会从下一次签到开始（一分钟之内）这样做。时间到了，或者你选择 **立即恢复为 LOG_LEVEL** 时，每个服务都会自行回到 `LOG_LEVEL`。**实例日志** 会记录谁提高了哪个级别，以及何时恢复。DEBUG 行可能包含敏感数据，因此只在需要的时间内提高级别。
+在 Admin Dashboard 中，打开 **OneUptime 健康状况 > 诊断日志**，提高某个服务的日志级别：应用、worker（连同 critical worker）、telemetry writer、全局探测器或全局 Runner。选择一个级别和持续时间：15 分钟、1 小时或 4 小时。不会重启任何东西，因此你正在调试的问题会保持原样。应用、worker 和 telemetry writer 会在 10 秒内以该级别记录日志；自带的探测器和全局 Runner 会从下一次签到开始（一分钟之内）这样做。时间到了，或者你选择 **立即恢复为 LOG_LEVEL** 时，每个服务都会自行回到 `LOG_LEVEL`。**健康日志** 会记录谁提高了哪个级别，以及何时恢复。DEBUG 行可能包含敏感数据，因此只在需要的时间内提高级别。
 
 要让某个服务保持在它自己的级别，请在 `config.env` 中设置它的变量，然后运行 `npm start`：`APP_LOG_LEVEL`、`GLOBAL_PROBE_1_LOG_LEVEL`、`GLOBAL_PROBE_2_LOG_LEVEL` 或 `GLOBAL_RUNNER_LOG_LEVEL`，使用 `docker-compose.scale.yml` 时还有 `WORKER_LOG_LEVEL`、`CRITICAL_WORKER_LOG_LEVEL` 和 `TELEMETRY_WRITER_LOG_LEVEL`。为空时，每个变量都跟随 `LOG_LEVEL`。
 :::
 
 :::details 错误消息给出了参考编号
-参考编号（例如 `1a2b3c4d`）是失败请求的 ID 的开头部分，OneUptime 对该请求的响应会在 `X-Request-Id` 标头中给出完整的 ID。ingress 和应用都会在该请求的日志行中写入这个 ID：ingress 写在访问日志行的末尾，形式为 `req=` 加上 ID；应用写在响应期间所写的每一行的时间和级别之后，形式为 `[ref 1a2b3c4d]`。应用会把错误连同其堆栈写在单独一行中，并注明参考编号，因此在两份日志中搜索该参考编号，就能看到什么失败了以及在哪里失败：
+参考编号（例如 `1a2b3c4d`）是失败请求的 ID 的开头部分，OneUptime 对该请求的响应会在 `X-Request-Id` 标头中给出完整的 ID。ingress 和应用都会在该请求的日志行中写入这个 ID：ingress 写在访问日志行的末尾，形式为 `req=` 加上 ID；应用写在响应期间所写的每一行的时间和级别之后，形式为 `[ref 1a2b3c4d]`。对于失败的请求，应用还会写一行，说明是哪个请求以及出了什么问题，因此在两份日志中搜索该参考编号，就能看到什么失败了以及为什么失败：
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 使用 `LOG_FORMAT=json` 时，应用的每一行都会在 `reference` 字段中包含参考编号，在 `requestId` 中包含完整的 ID。

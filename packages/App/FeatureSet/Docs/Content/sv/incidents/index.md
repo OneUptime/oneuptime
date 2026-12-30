@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bekräftad**    | 2       | Gul (`#ffbf53`)    | Någon har tagit incidenten och arbetar med den.                           |
 | **Löst**         | 3       | Grön (`#2ab57d`)   | Incidenten är över. Det är lösningen som tar bort den från din statussida. |
 
-Namnen är bara etiketter — det som faktiskt styr beteendet är tre booleans på tillståndets rad: `isCreatedState`, `isAcknowledgedState` och `isResolvedState`. Bara ett tillstånd per projekt förväntas ha varje flagga.
+Namnen är bara etiketter — det som faktiskt styr beteendet är tre booleans på tillståndets rad: `isCreatedState`, `isAcknowledgedState` och `isResolvedState`. Ett projekt har ett tillstånd med varje flagga.
 
 Den skillnaden betyder mer än det låter:
 
@@ -133,7 +133,7 @@ Den skillnaden betyder mer än det låter:
 > [!NOTE]
 > Det första förskapade tillståndet heter **Identifierad**, även om flera beskrivningar i produkten fortfarande kallar det skapandetillståndet ("created"). Letar du efter "Created" i projektets lista över tillstånd är det raden som heter **Identifierad**.
 
-Du kan lägga till egna tillstånd under **Incidenter → Inställningar → Incidentstatus**. Ett nytt tillstånd läggs till precis ovanför det lösta tillståndet, och du drar raderna för att ändra ordningen; kolumnen **Räknas som** visar vad en incident i varje tillstånd räknas som — inte bekräftad, bekräftad eller löst. De tre tillstånden med flaggor har märket **Inbyggd**: de behåller sin ordning och kan inte tas bort, men du kan byta namn och färg på dem och flytta dem, och därför läser gränssnittet tillståndsnamn dynamiskt.
+Du kan lägga till egna tillstånd under **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus**. Ett nytt tillstånd läggs till precis ovanför det lösta tillståndet, och du drar raderna för att ändra ordningen; kolumnen **Räknas som** visar vad en incident i varje tillstånd räknas som — inte bekräftad, bekräftad eller löst. De tre tillstånden med flaggor har märket **Inbyggd**: de behåller sin ordning och kan inte tas bort, men du kan byta namn och färg på dem och flytta dem, och därför läser gränssnittet tillståndsnamn dynamiskt.
 
 Ordningen upprätthålls och är inte kosmetisk: en incident kan inte gå till ett tillstånd som står tidigare i ordningen än dess nuvarande. Alla detaljer finns i [Incidentstatusar och allvarlighetsgrader](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Varje nytt projekt får också tre allvarlighetsgrader:
 
 Allvarlighetsgrader har `name`, `description`, `color` och `order` och inget annat. Det finns inga flaggor, och ingen kodväg behandlar "Kritisk incident" annorlunda än någon annan rad. Allvarlighetsgraden är hur människor prioriterar, och den kan användas som matchningskriterium när du skriver jourregler — men att välja en allvarlighetsgrad larmar inte i sig någon.
 
-Redigera eller lägg till allvarlighetsgrader under **Incidenter → Inställningar → Incidentallvar**. De fullständiga förskapade beskrivningarna finns i [Incidentstatusar och allvarlighetsgrader](/docs/incidents/states-and-severities).
+Redigera eller lägg till allvarlighetsgrader under **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentallvar**. De fullständiga förskapade beskrivningarna finns i [Incidentstatusar och allvarlighetsgrader](/docs/incidents/states-and-severities).
 
 ## Var incidenterna finns i instrumentpanelen
 

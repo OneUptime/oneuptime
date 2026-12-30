@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Bare det som var aktivt, tegnes.** En visning viser tjenestene og ressursene som sendte data i tidsrommet, og forbindelsene som ble sett i det. Slå på **Vis inaktive** for også å tegne de stille.
-- **Kall telles over et nylig vindu.** OneUptime ser etter kall mellom tjenester hvert 10. minutt, og trafikktallene dekker de siste 15 minuttene, ikke hele tidsrommet.
+- **Kall telles over et nylig vindu.** OneUptime ser etter kall mellom tjenester hvert 10. minutt, og trafikktallene dekker de siste 15 minuttene, ikke hele tidsrommet. En forbindelse uten kall i dem blir stående på kartet, i grått, og sier det.
 - **Nettverksvisningen er live.** Den viser enhetene dine slik de er koblet nå, så den har ikke noe tidsrom.
 
 ## Før du begynner
@@ -84,7 +84,7 @@ Klikk på en pil for å se forespørselsraten, feilraten og gjennomsnittlig vent
 
 ## Åpne en ressurs sitt eget kart
 
-Et vCenter, en XCP-ng-pool, en Kubernetes-klynge, en vert, en Docker- eller Podman-vert, en Docker Swarm-, Proxmox- eller Ceph-klynge og et lagringsarray har hver sin egen side **Topologi**. Den tegner nettopp den ressursen i dybden ut fra dens eget inventar: hva som ligger i hva, hver del farget etter hvordan den har det, og hver åpen hendelse og hvert åpent varsel på delen det gjelder.
+Et vCenter, en XCP-ng-pool, en Kubernetes-klynge, en vert, en Docker- eller Podman-vert, en Docker Swarm-, Proxmox- eller Ceph-klynge, en OpenStack-sky og et lagringsarray har hver sin egen side **Topologi**. Den tegner nettopp den ressursen i dybden ut fra dens eget inventar: hva som ligger i hva, hver del farget etter hvordan den har det, og hver åpen hendelse og hvert åpent varsel på delen det gjelder.
 
 - **Les det som et tre.** Ressursen står øverst, og delene i hver del tegnes til høyre for den, koblet til den med en linje som blir rød eller oransje der noe krever oppmerksomhet. Deler med problemer inni åpner seg selv, den runde knappen på en del åpner eller lukker den, og piltastene beveger seg gjennom kartet.
 - **Finn det som krever oppmerksomhet.** **Krever oppmerksomhet** beholder bare delene med problemer og veien til hver av dem, og søket finner en del hvor som helst i ressursen.

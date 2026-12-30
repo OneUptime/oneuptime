@@ -589,7 +589,7 @@ if command -v node >/dev/null 2>&1; then
         set +o pipefail
         docker run --rm \
             --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-            "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only \
+            "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only --file=- \
             --table=InstanceEncryptionKeyCheck \
             --table=EncryptionSecretPendingRehash \
             --table=GlobalConfig \
@@ -743,9 +743,10 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
     fi
 
     if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
-        # A File backup is in ClickHouse's volume: it is there, or the restore stops before it starts.
+        # A File backup is in ClickHouse's volume, a folder with .backup in it or one archive file
+        # (File('clickhouse.zip')): it is there, or the restore stops before it starts.
         if CLICKHOUSE_NATIVE_FOLDER="$(backup_clickhouse_file_folder "$CLICKHOUSE_NATIVE_DESTINATION")" &&
-            ! docker compose exec -T clickhouse test -f "$CLICKHOUSE_NATIVE_FOLDER/.backup" < /dev/null; then
+            ! docker compose exec -T clickhouse test -f "$CLICKHOUSE_NATIVE_FOLDER/.backup" -o -f "$CLICKHOUSE_NATIVE_FOLDER" < /dev/null; then
             restore_fail "There is no native ClickHouse backup at $CLICKHOUSE_NATIVE_DESTINATION: ClickHouse's $CLICKHOUSE_NATIVE_FOLDER holds none. See what is there with docker compose exec clickhouse ls /var/lib/clickhouse/backups"
         fi
 
@@ -785,9 +786,9 @@ if [ "$ROLLBACK" = "true" ]; then
         echo "  - ClickHouse's Distributed tables and views are made again by that release, when it starts."
     fi
 elif [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
-    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate, which makes ClickHouse's Distributed tables and views again."
+    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with oneuptime migrate, which makes ClickHouse's Distributed tables and views again."
 elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
-    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate."
+    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with oneuptime migrate."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
     echo "  - Only then does it take the place of $DATABASE_RESTORE_NAME, which is kept as $SET_ASIDE_DATABASE."
@@ -847,7 +848,8 @@ fi
 if [ "$SAFETY_BACKUP" = "true" ]; then
     restore_step "Saving the current database to $SAFETY_NAME"
 
-    mkdir -p "$BACKUPS_FOLDER"
+    mkdir -p -m 700 "$BACKUPS_FOLDER"
+    chmod 700 "$BACKUPS_FOLDER" 2>/dev/null || true
 
     if ! RESTORE_ROOM="$(backup_dumps_have_room "$BACKUPS_FOLDER")"; then
         restore_fail "$RESTORE_ROOM Free some space there, or run npm run restore -- --no-safety-backup to restore without saving it: the current database is kept beside the restored one either way."
@@ -865,6 +867,7 @@ if [ "$SAFETY_BACKUP" = "true" ]; then
         restore_fail "pg_dump did not save the current database (it exited with $SAFETY_STATUS)."
     fi
 
+    chmod 600 "$BACKUPS_FOLDER/$SAFETY_NAME" 2>/dev/null || true
     echo "Saved: $BACKUPS_FOLDER/$SAFETY_NAME"
 fi
 
@@ -949,9 +952,11 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
     # job runs the same - once, in the app's image, on the restored database,
     # while the current one is still in its place: one that fails leaves it
     # there. A restore onto a newer release, or before APP_TAG is set back,
-    # brings the data up to the release that runs on it.
-    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app npm run migrate ||
-        restore_fail "npm run migrate did not bring the restored database up to this OneUptime: its output above says why."
+    # brings the data up to the release that runs on it. Nothing runs beside
+    # it, so it needs no Valkey to share its locks through: a new server has
+    # none, though a config.env from before 18.8 names one.
+    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" -e VALKEY_HOST= -e REDIS_HOST= app migrate ||
+        restore_fail "oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why."
 fi
 
 # ---------------------------------------------------------------------------
@@ -977,13 +982,25 @@ trap - INT TERM
 # Deletes the permissions OneUptime cached in Valkey from the data before,
 # as the Enterprise restore does (ee/Server/Backup/BackupCaches.ts), in the
 # Valkey container. Valkey that does not answer leaves them to expire.
+restore_clear_valkey() {
+    docker compose exec -T -e RESTORE_VALKEY_DB="${VALKEY_DB:-${REDIS_DB:-0}}" valkey sh -s < ./Scripts/Install/ClearPermissionCaches.sh
+}
+
 restore_clear_caches() {
     local cleared
     # As docker-compose.base.yml reads them: the REDIS_* names still work.
-    local host="${VALKEY_HOST:-${REDIS_HOST:-valkey}}"
-    local database="${VALKEY_DB:-${REDIS_DB:-0}}"
+    local host="${VALKEY_HOST:-${REDIS_HOST:-}}"
 
     case "$host" in
+        "")
+            # OneUptime has no Valkey then, but one may still run from before an update.
+            if cleared="$(restore_clear_valkey 2> /dev/null)"; then
+                echo "Cleared ${cleared:-0} cached permission sets."
+            else
+                echo "OneUptime runs without Valkey here, so the permissions it cached ended when it stopped."
+            fi
+            return 0
+            ;;
         valkey | redis) ;;
         *)
             echo "Valkey is at $host, not in this Docker Compose, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."
@@ -991,7 +1008,7 @@ restore_clear_caches() {
             ;;
     esac
 
-    if cleared="$(docker compose exec -T -e RESTORE_VALKEY_DB="$database" valkey sh -s < ./Scripts/Install/ClearPermissionCaches.sh)"; then
+    if cleared="$(restore_clear_valkey)"; then
         echo "Cleared ${cleared:-0} cached permission sets."
     else
         echo "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."

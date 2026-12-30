@@ -55,7 +55,7 @@ export const SELF_MONITORING_ALERT_RULES: ReadonlyArray<SelfMonitoringAlertRule>
       annotations: {
         summary: "A job that on-call paging depends on keeps failing.",
         description:
-          "{{ $labels.messaging_operation_name }}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out {{ $value | humanize }} times in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.",
+          "{{ $labels.messaging_operation_name }}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out 3 times or more in 15 minutes (now {{ $value | humanize }}). Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing",
       },
@@ -70,7 +70,7 @@ export const SELF_MONITORING_ALERT_RULES: ReadonlyArray<SelfMonitoringAlertRule>
       annotations: {
         summary: "A scheduled job keeps failing.",
         description:
-          "{{ $labels.cron_job }}, in {{ $labels.job }}, failed {{ $value | humanize }} times in 15 minutes. In a probe, these jobs fetch the monitors it checks and report that it is alive. Its errors are in that workload's logs.",
+          "{{ $labels.cron_job }}, in {{ $labels.job }}, failed 3 times or more in 15 minutes (now {{ $value | humanize }}). In a probe, these jobs fetch the monitors it checks and report that it is alive. Its errors are in that workload's logs.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecronfailing",
       },
@@ -95,7 +95,7 @@ and
       annotations: {
         summary: "A queue's backlog keeps growing.",
         description:
-          "The {{ $labels.messaging_destination_name }} queue holds {{ $value | humanize }} waiting jobs, more than 30 minutes ago: the workers take them more slowly than they come. Add worker replicas, or look for a slow job in the worker's traces.",
+          "The {{ $labels.messaging_destination_name }} queue holds more than 1000 waiting jobs (now {{ $value | humanize }}), and more than 30 minutes ago: the workers take them more slowly than they come. Add worker replicas, or look for a slow job in the worker's traces.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimequeuebackloggrowing",
       },
@@ -110,7 +110,7 @@ and
       annotations: {
         summary: "A OneUptime process is too busy to answer in time.",
         description:
-          "The event loop of {{ $labels.pod }} waited {{ $value | humanize }} ms (p99): every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long synchronous task, does this.",
+          "The event loop of {{ $labels.pod }} is more than 500 ms late at p99 (now {{ $value | humanize }}): every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long synchronous task, does this.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeeventlooplaghigh",
       },
@@ -125,7 +125,7 @@ and
       annotations: {
         summary: "Queries wait for a database connection.",
         description:
-          "{{ $value | humanize }} queries in {{ $labels.pod }} wait for a Postgres connection ({{ $labels.db_pool_role }} pool), and have for 10 minutes: its pool is full. Look for slow queries, or raise the pool's size within what Postgres allows.",
+          "Queries in {{ $labels.pod }} wait for a Postgres connection ({{ $labels.db_pool_role }} pool), and have for 10 minutes (now {{ $value | humanize }}): its pool is full. Look for slow queries, or raise the pool's size within what Postgres allows.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimedatabaseconnectionswaiting",
       },
@@ -150,12 +150,27 @@ sum by (namespace, job) (
       annotations: {
         summary: "OneUptime answers many requests with a server error.",
         description:
-          "{{ $value | humanizePercentage }} of the requests {{ $labels.job }} answered in the last 5 minutes were 5xx errors. Their causes are in its logs and traces.",
+          "More than 5% of the requests {{ $labels.job }} answered in the last 5 minutes were 5xx errors (now {{ $value | humanizePercentage }}). Their causes are in its logs and traces.",
         runbook_url:
           "https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeservererrors",
       },
     },
   ];
+
+/*
+ * A rule's expression, as a OneUptime project reads it. `pod` is a label that
+ * Prometheus gives what it scrapes. OneUptime's own telemetry names the pod
+ * it comes from in an attribute, or its host where it runs in no pod, so
+ * `pod` is made of the one there is.
+ */
+export const readInOneUptimeProject: (expr: string) => string = (
+  expr: string,
+): string => {
+  return expr.replace(
+    /(by \([^()]*\bpod\b[^()]*\) \(\s*)([^()]*[^()\s])/g,
+    '$1label_join($2, "pod", "", "resource_k8s_pod_name", "resource_host_name")',
+  );
+};
 
 /*
  * The rules as one rule file: the document Monitors > Import reads
@@ -173,7 +188,7 @@ export const getSelfMonitoringAlertRulesDocument: () => Record<
           (rule: SelfMonitoringAlertRule): Record<string, unknown> => {
             return {
               alert: rule.alert,
-              expr: rule.expr,
+              expr: readInOneUptimeProject(rule.expr),
               for: rule.for,
               labels: { ...rule.labels },
               annotations: { ...rule.annotations },

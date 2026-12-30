@@ -115,13 +115,13 @@ Dra över ett diagram för att zooma in på ett ögonblick, och dubbelklicka fö
 
 ## Insikter i mätvärden
 
-Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärden**, **Rapporterande tjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem.
+Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärden**, **Rapporterande tjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem. När ett tidsintervall innehåller för mycket för att räknas på en gång beskriver fliken den senaste delen och anger från när.
 
 ## Förbättra mätvärden och lägg till de som saknas med AI
 
 Varje timme går OneUptime igenom mätvärdena som dina tjänster skickade under den senaste timmen efter sådana som registrerar för många värden, histogram vars buckets inte passar och hårt belastade tjänster som inte skickar några mätvärden för sina förfrågningar. Det den hittar registrerar den som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
-OneUptime läser noga de 10 mätvärden som dina tjänster skickade flest datapunkter för under timmen, vart och ett med minst 1 000 av dem, och registrerar fyra sorters fynd:
+Varje timme läser OneUptime noggrant upp till 10 av de mätvärden som dina tjänster skickade minst 1 000 datapunkter för, och registrerar fyra sorters fynd:
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime läser noga de 10 mätvärden som dina tjänster skickade flest datapu
 | **Saknade mätvärden** | En tjänst skickade 1 000 eller fler spans under timmen och har aldrig skickat ett mätvärde. | Lägger till antalet förfrågningar, felen och varaktigheten för dess mest belastade operationer som mätvärden. |
 | **Saknade förfrågningsmätvärden** | En tjänst skickade 1 000 eller fler spans under timmen, och även mätvärden, men har aldrig skickat ett förfrågningsmätvärde för de HTTP-förfrågningar, RPC-anrop eller meddelanden den hanterar, till exempel `http.server.request.duration`. | Lägger till de förfrågningsmätvärdena med OpenTelemetry-instrumenteringen för dess ramverk. |
 
+Har fler mätvärden så många datapunkter fortsätter de följande timmarna med dem som lästes för längst sedan, och ett mätvärde som ännu inte har lästs kommer först. Mätvärden vars namn bara skiljer sig i ett ID läses som ett. **Saknade mätvärden** och **Saknade förfrågningsmätvärden** registreras vart och ett för upp till tre tjänster i timmen, och de följande timmarna fortsätter med de andra.
+
 Ett fynd lagrar aldrig ett attributs värden: bara attributets namn, hur många värden det fick och hur de ser ut.
 
 ### Slå på det
 
 **Mätvärden → AI → Inställningar** har två reglage: **Hitta mätvärdesproblem och saknade mätvärden**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Förbättra mätvärden och lägg till de som saknas med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
-OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
+OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
@@ -148,7 +150,7 @@ Utan regler undersöker OneUptime AI direkt varje problem i dina mätvärden och
 | **Utreda** | **Direkt**, eller **Bara om fortfarande hittad efter en väntetid**: ett problem som försvinner under väntetiden undersöks inte. |
 | **Åtgärd** | **Åtgärda inte**, **Fråga innan något åtgärdas** eller **Åtgärda utan att fråga**. Att fråga först lämnar pull requesten till en person: fyndet erbjuder **Åtgärda med AI**. |
 
-Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör.
+Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör. Regelns **AI-kontext** är [anteckningar om det den matchar](/docs/ai/ai-context#en-ai-regels-egna-anteckningar), som OneUptime AI läser efter projektets.
 
 ### Se vad den gjorde
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Starta om collectorn. Varje tjänst vars spår passerar genom den skickar då `t
 
 ## Vad som händer med mätvärden när de kommer in
 
-**Mätvärden → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster.
+**Mätvärden → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster. Ange ett attribut som det skickas, även ett som resursen skickar, till exempel `deployment.environment`. Med `resource.` framför, som i `resource.deployment.environment`, menas bara resursens.
 
 | Regeltyp | Vad den gör |
 | --- | --- |
 | Filter (tillåtelselista) | Behåller bara de datapunkter som matchar och kastar resten. |
 | Kassera | Kastar de datapunkter som matchar. |
-| Byt namn på mätvärde | Byter namn på mätvärdet. |
+| Byt namn på mätvärde | Byter namn på mätvärdet som anges under **Byt namn från**, och inget annat. En regel utan det namnet byter namn på det som dess filter matchar, och på ingenting om den saknar filter. |
 | Byt namn på attribut | Byter namn på ett attributs nyckel i matchande datapunkter. |
 | Lägg till attribut | Lägger till ett attribut i matchande datapunkter. |
 | Ta bort attribut | Tar bort ett attribut, till exempel ett med för många värden för att vara användbart. |
@@ -198,7 +198,7 @@ Starta om collectorn. Varje tjänst vars spår passerar genom den skickar då `t
 
 En regel verkar på varje datapunkt, eller bara på dem som dess filter matchar. Ett filter jämför mätvärdets namn eller ett attribut med ett värde eller ett reguljärt uttryck, eller frågar med **Matchar mönstertyp** om det innehåller en e-postadress, ett kreditkortsnummer, ett socialförsäkringsnummer, ett telefonnummer, en IP-adress, ett postnummer eller en koordinat, hittad så som en rensningsregel för loggar eller spår med den **Mönstertyp** hittar den, under attributets nyckel: ett nationellt telefonnummer ensamt under `user.phone` är ett sådant, och det är även en amerikansk ZIP-kod ensam under `address.zip`. Ett attribut som innehåller en lista eller en map läses som den JSON-text det lagras som, av **Matchar mönstertyp** och av ett reguljärt uttryck, så att ett telefonnummer som skickas som tal i `[{"system": "phone", "value": 2012345678}]` är ett sådant. Regeln **Maskera attribut** som [Datasäkerhet](/docs/data-security/telemetry) skapar för en IP-adress, en e-postadress, ett kortnummer, ett telefonnummer, ett socialförsäkringsnummer, ett postnummer eller en exakt position i ett attribut använder det. En regel av typen Kassera, Ta bort attribut eller Maskera attribut, som döljer data, matchar också sitt reguljära uttryck i ett värde som läses som Datasäkerhet läser det: med dess procentkodade tecken lästa, som ett formulär skriver en URL:s frågesträng, med ett plustecken för varje mellanslag, med alla skriftsystems siffror lästa som ASCII-siffror, med ett nummers tecken och avgränsare med full bredd och de andra strecken mellan dess siffror lästa som ASCII-tecken och med bokstäver med full bredd lästa som ASCII-tecken. De andra reglerna matchar värdet som det är skrivet.
 
-**Mätvärden → Inställningar → Inspelningsregler** räknar ut nya mätvärden från andra mätvärden, varje minut. Se [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules) för hur inspelningsregler fungerar.
+**Mätvärden → Inställningar → Inspelningsregler** räknar ut nya mätvärden från andra mätvärden, varje minut. Se [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules) för hur inspelningsregler fungerar. En regel läser ett histogram, ett exponentiellt histogram eller en summary efter de enskilda mätningarna, precis som ett diagram över samma mätvärde: **Antal** är hur många mätningar det var, **Genomsnitt** är deras summa delad med antalet, och **Minimum** och **Maximum** är den minsta och den största av dem, i den mån datapunkterna anger dem. En regel som skapats via API:et kan också spela in en percentil, `P50`, `P75`, `P90`, `P95` eller `P99`, som räknas ut från hinkarna eller från kvantilerna i en summary.
 
 ## Felsökning
 

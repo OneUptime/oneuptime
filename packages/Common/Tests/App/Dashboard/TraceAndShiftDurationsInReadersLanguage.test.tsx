@@ -178,6 +178,7 @@ describe("the on-call schedule timeline's legend", () => {
         onToggleHighlight={(): void => {}}
         showOverrideKey={false}
         showGapKey={false}
+        showPolicyKey={false}
       />,
     );
   };

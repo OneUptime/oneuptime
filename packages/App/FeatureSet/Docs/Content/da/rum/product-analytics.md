@@ -11,6 +11,11 @@ Produktanalyse tæller de mennesker, der bruger en RUM-applikation, hvordan dere
 - [Fastholdelse af brugere](#fastholdelse-af-brugere): Hvem der kom tilbage, kohorte for kohorte.
 :::
 
+## Før du begynder
+
+- En RUM-applikation med [Sessionsafspilning](/docs/telemetry/session-replay): dens optager optager de sessioner, siderne her tæller, og sender begivenhederne.
+- **Growth-planen, på OneUptime Cloud.** På en lavere plan åbner siderne her ikke, og ingen session optages. De begivenheder, din app sender, tages stadig imod og er her, når projektet er på planen. En selvhostet server kræver ingen plan.
+
 ## Hvordan personer tælles
 
 En applikations sidemenu har en sektion **Produktanalyse**: **Brugere**, **Sessioner**, **Begivenheder**, **Tragte**, **Fastholdelse af brugere**, **Brugerforløb** og **Analyseindstillinger**. **Brugere** og **Sessioner** tæller de sessioner, som Sessionsafspilning optager, så de begynder, når applikationens optager gør, og en session, som afspilningspolitikken ikke optager, tælles ikke. På en installation, der er opgraderet fra en version uden Produktanalyse, kopierer opgraderingen de sessioner ind, som Sessionsafspilning stadig gemte, så de begynder med den ældste optagelse, der gemmes. Hver session tæller for én person eller for ingen:

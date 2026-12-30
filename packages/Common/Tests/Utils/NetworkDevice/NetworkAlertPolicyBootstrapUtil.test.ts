@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import MonitorTemplate from "../../../Models/DatabaseModels/MonitorTemplate";
 import NetworkAlertPolicy from "../../../Models/DatabaseModels/NetworkAlertPolicy";
+import ColumnLength from "../../../Types/Database/ColumnLength";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -386,6 +387,39 @@ describe("NetworkAlertPolicyBootstrapUtil.buildRecommendedPolicy", () => {
 
     expect(policy.description).toContain("pinged rather than walked");
     expect(policy.description).toContain("only the reachability item can fire");
+  });
+
+  /*
+   * Regression guard (#15188): MonitorTemplate.templateDescription,
+   * MonitorTemplate.monitorDescription and NetworkAlertPolicy.description are
+   * LongText columns (VARCHAR(500)), and templateName / policy.name are
+   * ShortText (VARCHAR(100)). Exceeding those limits causes PostgreSQL /
+   * validation to reject creating the recommended template during SNMP
+   * discovery import or one-click Alert Policy bootstrap.
+   */
+  test("every built name and description fits its database column length limit", () => {
+    const template: MonitorTemplate = buildTemplate();
+    const policy: NetworkAlertPolicy =
+      NetworkAlertPolicyBootstrapUtil.buildRecommendedPolicy({
+        projectId: PROJECT_ID,
+        monitorTemplateId: TEMPLATE_ID,
+      });
+
+    expect((template.templateName || "").length).toBeLessThanOrEqual(
+      ColumnLength.ShortText,
+    );
+    expect((template.templateDescription || "").length).toBeLessThanOrEqual(
+      ColumnLength.LongText,
+    );
+    expect((template.monitorDescription || "").length).toBeLessThanOrEqual(
+      ColumnLength.LongText,
+    );
+    expect((policy.name || "").length).toBeLessThanOrEqual(
+      ColumnLength.ShortText,
+    );
+    expect((policy.description || "").length).toBeLessThanOrEqual(
+      ColumnLength.LongText,
+    );
   });
 });
 

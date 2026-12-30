@@ -4,7 +4,7 @@
  * Valkey counts the keys it evicted (INFO evicted_keys) and the
  * connections it refused (rejected_connections) from its start, so one
  * burst of evictions a month ago left the card red, `npm run doctor`
- * exiting 1 and the Master Admin Alert failing until Valkey restarted.
+ * exiting 1 and the outage notification failing until Valkey restarted.
  * OneUptime Health now speaks of what they grew by lately, as the
  * Enterprise check does:
  *
@@ -261,24 +261,5 @@ export default class ValkeyCountersUtil {
     return uptime < VALKEY_COUNTER_RECENT_UPTIME_SECONDS
       ? { count: total, seconds: uptime, total: total }
       : null;
-  }
-
-  /*
-   * A count told as recent, in English, for the Master Admin Alert's
-   * reason: "1240 keys were evicted in the last 30 minutes", or "42 keys
-   * have been evicted" for a reader that says no uptime.
-   */
-  public static describe(data: {
-    counted: ValkeyRecentCount;
-    things: string;
-    happened: string;
-  }): string {
-    if (data.counted.seconds === null) {
-      return `${data.counted.count} ${data.things} have been ${data.happened}`;
-    }
-
-    const minutes: number = Math.max(1, Math.floor(data.counted.seconds / 60));
-
-    return `${data.counted.count} ${data.things} were ${data.happened} in the last ${minutes} minute${minutes === 1 ? "" : "s"}`;
   }
 }

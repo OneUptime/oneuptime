@@ -115,7 +115,7 @@ Eine Vorlage, die erstellt wurde, bevor Vorlagen eine Zeitzone hatten, zeigt **U
 
 Setzen Sie **Erstes Ereignis geplant für** so weit vor den Beginn, wie Ihre Kunden im Voraus von der Arbeit erfahren sollen. Alle drei Zeiten müssen beim Erstellen der Vorlage in der Zukunft liegen, das Ereignis muss vor seinem Beginn und Ende erstellt werden, und es muss beginnen, bevor es endet; das Formular sagt, gegen welche Regel eine Zeit verstößt.
 
-Ein Job prüft die wiederkehrenden Vorlagen jede Minute. Wenn die nächste Zeit einer Vorlage kommt, erstellt er das Ereignis und schiebt diese Zeit auf das nächste Ereignis des Zeitplans weiter. Die Vorlagenliste zeigt diese Zeit in ihrer Spalte **Wiederkehrendes Ereignis**, und **Nein** bei einer Vorlage, die nicht wiederkehrt. Ein nach Zeitplan erstelltes Ereignis ist wie jedes andere: Seine Regeln laufen, seine Eigentümer werden hinzugefügt, und seine Abonnenten erfahren, dass es geplant ist.
+Ein Job prüft die wiederkehrenden Vorlagen jede Minute. Wenn die nächste Zeit einer Vorlage kommt, erstellt er das Ereignis und schiebt diese Zeit auf das nächste Ereignis des Zeitplans weiter. Lief der Server eine Zeit lang nicht, erstellt der Job jedes verpasste Ereignis, das noch nicht vorbei ist. Die Vorlagenliste zeigt diese Zeit in ihrer Spalte **Wiederkehrendes Ereignis**, und **Nein** bei einer Vorlage, die nicht wiederkehrt. Ein nach Zeitplan erstelltes Ereignis ist wie jedes andere: Seine Regeln laufen, seine Eigentümer werden hinzugefügt, und seine Abonnenten erfahren, dass es geplant ist.
 
 ## Eine Vorlage ändern oder stoppen
 
@@ -135,6 +135,8 @@ Alle drei ersten Zeiten müssen beim Erstellen nach dem jetzigen Zeitpunkt liege
 
 :::details Eine wiederkehrende Vorlage hat kein Ereignis erstellt
 Prüfen Sie, ob **Wiederkehrendes Ereignis** noch eingeschaltet ist, und sehen Sie sich die Zeit in der Spalte **Wiederkehrendes Ereignis** der Liste an: Das Ereignis wird dann erstellt, nicht zu seinem Beginn. Der Job läuft jede Minute, warten Sie also eine Minute.
+
+Steht in der Liste und auf der Seite der Vorlage, dass ein Ereignis hätte erstellt werden sollen, das aber noch nicht geschehen ist, konnte OneUptime es nicht erstellen. OneUptime versucht es jede Minute erneut, bis das Ereignis erstellt oder seine Endzeit vorbei ist, und macht dann mit dem nächsten weiter. Bei einer selbst gehosteten OneUptime-Instanz sagt das Log des Servers, warum.
 :::
 
 :::details Ereignisse aus einer wiederkehrenden Vorlage liegen nach der Zeitumstellung eine Stunde zu früh oder zu spät

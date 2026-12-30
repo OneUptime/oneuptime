@@ -69,17 +69,17 @@ Gebruik **Test-sms verzenden** en **Testoproep uitvoeren** op de pagina om de en
 
 ### Overschrijvingen per project
 
-Projecten kunnen hun eigen inloggegevens voor sms- of spraakproviders gebruiken zonder andere projecten op dezelfde server te beïnvloeden. Open **Projectinstellingen > Meldingen > Meldingskanalen**, voeg een providerconfiguratie toe en stel **Gebruiken voor** in op **Alleen sms**, **Alleen oproepen** of **Oproepen en sms**.
+Projecten kunnen hun eigen inloggegevens voor sms- of spraakproviders gebruiken zonder andere projecten op dezelfde server te beïnvloeden. Open **Projectinstellingen > Meldingen > Meldingskanalen**, voeg een providerconfiguratie toe en stel **Gebruiken voor** in op **Alleen sms**, **Alleen oproepen** of **Oproepen en sms**. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ## Omgevings- en Helm-overschrijvingen
 
-Voor GitOps-, Terraform- of Kubernetes-implementaties die inloggegevens opslaan in Secrets in plaats van PostgreSQL, stelt u `GLOBAL_SMS_PROVIDER` en `GLOBAL_CALL_PROVIDER` onafhankelijk in. Wanneer deze zijn ingesteld, toont het Admin Dashboard de actieve provider als beheerd door de omgevingsconfiguratie.
+Voor GitOps-, Terraform- of Kubernetes-implementaties die inloggegevens opslaan in Secrets in plaats van PostgreSQL, stelt u `GLOBAL_SMS_PROVIDER` en `GLOBAL_CALL_PROVIDER` onafhankelijk in. Zolang een van beide is ingesteld, toont het Admin Dashboard de provider die deze noemt en wat er mis is met de instellingen ervan. De provider wordt daar niet gewijzigd: wijzig de variabele en herstart OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Cloud- en lokale providers rapporteren asynchrone afleverstatussen en interactie
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Niet van toepassing | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Het Admin Dashboard leest deze meldingen voor de eigen provider van de server. Zijn er binnen een uur vijf sms'en naar drie of meer nummers niet afgeleverd, hoewel de provider ze heeft aangenomen, dan zegt het dat sms mislukt, totdat een sms van hetzelfde nummer is afgeleverd. Oproepen die niet tot stand kwamen, tellen op dezelfde manier mee. Bij Twilio telt ook de foutcode: zie [Test aflevering en callbacks afzonderlijk](/docs/self-hosted/twilio-integration#4-test-aflevering-en-callbacks-afzonderlijk).
 
 ## Volgende stappen
 

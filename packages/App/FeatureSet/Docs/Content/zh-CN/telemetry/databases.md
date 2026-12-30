@@ -451,7 +451,7 @@ Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，�
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 监控登录账号 | AI 代理专用的登录账号，只要这两项中任意一项已设置，就会代替 `DATABASE_USERNAME` / `DATABASE_PASSWORD` 使用。按原样写入：与 Collector 的登录账号不同，其中的 `$` 不需要写成两个 |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | 该登录账号的密码；请用单引号括起 |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL：代理连接的数据库。MongoDB：该登录账号的身份验证数据库 |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 挂载到容器中的 PEM CA 证书包（见 `oneuptime-database-ai-agent` 中被注释掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 时用于验证服务器证书 |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 挂载到容器中的 PEM CA 证书包（见 `oneuptime-database-ai-agent` 中被注释掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 时用于验证服务器证书。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector 的身份标识 | 将 AI 代理注册为与 Collector 不同的数据库：它在 OneUptime 中的 id，或 `<engine>\|<address>:<port>`。请留空 |
 | `LOG_LEVEL` | `info` | AI 代理的日志级别：`debug`、`info`、`warn` 或 `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` 允许代理为数据可观测性读取此服务器的数据库；其他任何值都使其保持关闭 |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-把它添加到 `logs` 管道中，放在 `batch` 之前。
+把它添加到 `logs` 管道中。
 
 ## 端点和唯一所有者规则
 
@@ -651,7 +651,7 @@ processors:
 
 ## 数据库的警报
 
-数据库的 **警报** 和 **事件** 选项卡显示指明它的监视器所打开的内容。当数据库处于进行中的计划维护窗口内时，这些监视器不会打开新的事件或警报，除非它们还指明了窗口之外的资源。它们的状态仍会更新，它们在窗口之前打开的内容也仍会解决。与其他资源一样，数据库也可以手动关联到事件、警报和计划维护：从数据库自己的 **事件**、**警报** 或 **计划维护** 选项卡创建时，会预先选好该数据库。
+数据库的 **警报** 和 **事件** 选项卡显示指明它的监视器所打开的内容。当数据库处于进行中的计划维护窗口内时，这些监视器不会打开新的事件或警报，除非它们还监视窗口之外的对象。它们的状态仍会更新，它们在窗口之前打开的内容也仍会解决。与其他资源一样，数据库也可以手动关联到事件、警报和计划维护：从数据库自己的 **事件**、**警报** 或 **计划维护** 选项卡创建时，会预先选好该数据库。
 
 ### 推荐的监视器
 
@@ -672,7 +672,7 @@ processors:
 
 ### 针对什么设置警报
 
-带阈值的仪表（连接数与其上限的对比、内存、复制延迟、缓存命中率、被阻塞的会话），或者同一次抓取中两个仪表的比值。累积计数器（慢查询、死锁、被拒绝的连接、驱逐）只会增长，而监视器没有速率函数，因此对其原始值设置的阈值只会触发一次且永不恢复；**指标** 选项卡仍会把它绘制为速率。要对这类计数器设置警报，请在 Collector 中用 `cumulativetodelta` 处理器把它转换为增量：这样每个点都是相对上一个点的增量，再对监视器窗口内的 Sum 设置阈值。在代理的 `otel-collector-config.yaml` 中添加该处理器，并把它放在 `metrics` 管道中 `batch` 之前：
+带阈值的仪表（连接数与其上限的对比、内存、复制延迟、缓存命中率、被阻塞的会话），或者同一次抓取中两个仪表的比值。累积计数器（慢查询、死锁、被拒绝的连接、驱逐）只会增长，而监视器没有速率函数，因此对其原始值设置的阈值只会触发一次且永不恢复；**指标** 选项卡仍会把它绘制为速率。要对这类计数器设置警报，请在 Collector 中用 `cumulativetodelta` 处理器把它转换为增量：这样每个点都是相对上一个点的增量，再对监视器窗口内的 Sum 设置阈值。在代理的 `otel-collector-config.yaml` 中添加该处理器，并把它放在 `metrics` 管道中：
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 只列出你要设置警报的计数器：从那以后，数据库的图表会按间隔显示这些指标。升级会替换配置，并把你编辑过的副本保留在它旁边（见 [升级和卸载](#升级和卸载)），因此升级后请重新应用修改。
@@ -711,7 +711,6 @@ SQL Server 的 `sqlserver.*.rate` 指标（批处理请求、编译、锁等待�
 
 | 变量 | 默认值 | 控制的内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 在每次 10 分钟运行所查看的 15 分钟窗口内，一个端点需要收到多少个查询，追踪才会为它创建数据库（`pg.connect` 之类的连接 span 不计入） |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 在追踪、Kubernetes、Docker、Podman 和 Collector 停止创建新数据库之前，一个项目可以拥有的活跃且未归档的已发现数据库数量。只有手动创建的数据库不受此限制；`0` 关闭自动创建 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 未经改动的已发现数据库在多少天未被看到后被归档（最少 1） |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector 沉默多少分钟后 Engine metrics 显示已断开（最少 10）：距离最后的数据至少这么久，并且最多再多约 12 分钟（见 [生命周期](#生命周期归档和保留)） |

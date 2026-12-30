@@ -112,6 +112,7 @@ describe("the pull", () => {
         runs: true,
         to: "18.4.0",
         command: "npm run update",
+        runCommand: dockerAnswering(null).runCommand,
         runOnTerminal: (command, args, options) => {
           ran.push({ command: command, args: args, options: options });
           return { status: 0 };
@@ -140,6 +141,7 @@ describe("the pull", () => {
         runs: true,
         to: "18.4.0",
         command: "npm run update",
+        runCommand: dockerAnswering(null).runCommand,
         runOnTerminal: () => {
           return { status: 18 };
         },
@@ -162,6 +164,7 @@ describe("the pull", () => {
         runs: true,
         to: "18.4.0",
         command: "npm run update",
+        runCommand: dockerAnswering(null).runCommand,
         runOnTerminal: () => {
           return { status: null, error: new Error("spawn sh ENOENT") };
         },
@@ -171,6 +174,86 @@ describe("the pull", () => {
       "  ! sh ./Scripts/Install/WithConfig.sh docker compose pull did not run: spawn sh ENOENT",
       "  ✗ 18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 18.4.0's now. Once Docker can pull them (it says why above), run npm run update again.",
     ]);
+  });
+});
+
+// Docker where an app image of 2.5 GB runs, on a disk with 3 GB free.
+const almostFull = (command, args) => {
+  const line = [command].concat(args).join(" ");
+  const id = "a".repeat(64);
+  const answers = [
+    ["docker compose ps", `${id}\n`],
+    ["docker inspect", `sha256:${id}\n`],
+    [
+      "docker image inspect",
+      JSON.stringify([
+        { Id: id, Size: 2.5e9, RepoTags: ["oneuptime/app:release"] },
+      ]),
+    ],
+    ["docker info", "/var/lib/docker\n"],
+    [
+      "df",
+      `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1 1 ${Math.floor(3e9 / 1024)} 60% /\n`,
+    ],
+  ];
+
+  return {
+    status: 0,
+    stdout: answers.find(([asked]) => {
+      return line.indexOf(asked) === 0;
+    })[1],
+  };
+};
+
+describe("a disk the backup has filled since the update looked at it first (#20761)", () => {
+  const pull = (more) => {
+    const out = logger();
+    const ran = [];
+
+    return {
+      pulled: pullImages(
+        Object.assign(
+          {
+            cwd: "/srv/oneuptime",
+            env: {},
+            log: out.log,
+            from: "18.8.0",
+            runs: true,
+            to: "18.9.0",
+            command: "npm run update",
+            runCommand: almostFull,
+            runOnTerminal: (command, args) => {
+              ran.push([command].concat(args).join(" "));
+              return { status: 0 };
+            },
+          },
+          more,
+        ),
+      ),
+      ran: ran,
+      lines: out.lines,
+    };
+  };
+
+  test("nothing is pulled onto it: how much to free is said, and what runs", () => {
+    const { pulled, ran, lines } = pull();
+
+    expect(pulled).toBe(false);
+    expect(ran).toEqual([]);
+    expect(lines[0]).toContain(
+      "✗ Only 3 GB is free at /var/lib/docker, where Docker keeps its images.",
+    );
+    expect(lines[0]).toContain("free up 1.5 GB, then run npm run update again");
+    expect(lines[0]).toMatch(
+      / OneUptime 18\.8\.0 still runs as it was; this checkout and config\.env are 18\.9\.0's now\.$/,
+    );
+  });
+
+  test("a rollback is not stopped on an estimate: the older release's images may still be here", () => {
+    expect(pull({ isRollback: true })).toMatchObject({
+      pulled: true,
+      lines: [],
+    });
   });
 });
 

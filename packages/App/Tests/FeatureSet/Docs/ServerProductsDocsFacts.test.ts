@@ -356,7 +356,7 @@ describe("the English section", () => {
   test("says how many monitors one probe checks at once, that it is not held to that many a minute, and that the measurement kept its defaults", () => {
     const compose: string = read("docker-compose.base.yml");
     const example: string = read("config.example.env");
-    const fetchList: string = read("packages/Probe/Jobs/Monitor/FetchList.ts");
+    const probeConfig: string = read("rust/crates/ou-probe/src/config.rs");
 
     expect(example).toMatch(/^GLOBAL_PROBE_1_MONITORING_WORKERS=5$/m);
     expect(example).toMatch(/^GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=10$/m);
@@ -367,8 +367,10 @@ describe("the English section", () => {
       "PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT}",
     );
     // At once: the workers times the monitors each asks for (#9488).
-    expect(fetchList).toContain(
-      "MONITOR_CHECKS_AT_ONCE: number =\n  PROBE_MONITORING_WORKERS * PROBE_MONITOR_FETCH_LIMIT;",
+    expect(probeConfig).toContain('"PROBE_MONITORING_WORKERS"');
+    expect(probeConfig).toContain('"PROBE_MONITOR_FETCH_LIMIT"');
+    expect(probeConfig).toContain(
+      "self.monitoring_workers\n            .saturating_mul(self.monitor_fetch_limit)",
     );
     expect(ENGLISH_SECTION).toContain(
       "With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`).",
@@ -530,8 +532,13 @@ describe("where the starting value is set", () => {
   });
 
   test("the server reads it", () => {
-    expect(read("packages/Common/Server/EnvironmentConfig.ts")).toContain(
-      'process.env["SERVER_PRODUCTS"]',
+    const serverProducts: string = read(
+      "rust/crates/ou-db-pg/src/server_products.rs",
     );
+
+    expect(serverProducts).toContain(
+      'pub const SERVER_PRODUCTS_ENV_VAR: &str = "SERVER_PRODUCTS";',
+    );
+    expect(serverProducts).toContain("env.get(SERVER_PRODUCTS_ENV_VAR)");
   });
 });

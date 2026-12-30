@@ -141,6 +141,7 @@ spec:
 - 只有 OneUptime 才會寫入的欄位，例如遙測監測器上次執行的時間（`telemetryMonitorLastMonitorAt`）或 Kubernetes 叢集的節點數（`nodeCount`），只會出現在 `status.atProvider` 中。
 - 可以指定記錄初始值的欄位，例如監測器的 `currentMonitorStatusId` 或事件的 `currentIncidentStateId`，可在建立記錄時寫在 `spec.initProvider` 或 `spec.forProvider` 中。此後 OneUptime 會改變它，就像監測器的檢查會改變監測器的狀態那樣；`status.atProvider` 顯示它目前的值。
 - 你和 OneUptime 都會變更的欄位，例如記錄的 `labels`（標籤規則會在其中加上標籤）、例外的 `isResolved` 或網路裝置的 `siteId`（網路探索會變更它），由你寫在 `spec.forProvider` 中。提供者在建立記錄時傳送它，之後每當資訊清單中的值有所變更時再次傳送，並保留 OneUptime 在這段期間所做的變更。像 `labels` 這樣的清單會保留 OneUptime 加上的項目，找回資訊清單中列出但被人移除的項目，並拿掉你從資訊清單中刪除的項目。
+- 只能開啟的欄位，例如網域的 `isVerified`：先為網域加上一筆 TXT 記錄，內容為 `status.atProvider.domainVerificationText` 中的文字，再在 `spec.forProvider` 中寫入 `true`，OneUptime 就會驗證該網域。在找到該記錄之前，資源的 `Synced` 狀況會說明缺少哪筆記錄。已驗證的網域保持已驗證狀態，無論資訊清單怎麼寫。狀態頁面訂閱者的 `isSubscriptionConfirmed` 和 `isUnsubscribed` 也是如此。
 
 `kubectl explain` 會在每個可以指定初始值的欄位以及每個 OneUptime 也會變更的欄位的說明中註明這一點。如果舊版的提供者曾把這些欄位填入某個資源的 `spec.forProvider`，該資源會自動不再與 OneUptime 衝突，你不需要修改任何內容。
 

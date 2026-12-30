@@ -7,7 +7,7 @@
  *
  * Each setting's type, default and the values it takes come from
  * SettingRegistry.json, which npm run generate-settings makes from the list
- * of every setting (packages/Common/Server/Config/Settings.ts). A value is
+ * of every setting (Scripts/Settings/Config/Settings/). A value is
  * read as the server's parsers read it (Common/Server/Utils/EnvParse.ts),
  * and as Common/Server/Config/SettingValues.ts reads it for OneUptime
  * Health and Admin Dashboard > Settings > Configuration: the tests run the
@@ -37,8 +37,9 @@ const registries = new Map();
 
 /*
  * SettingRegistry.json as written, with `byName` (each setting by its name)
- * added; null when it cannot be read or is not the list, so a check that
- * needs it says nothing rather than something wrong.
+ * and `notReadByName` (each setting nothing reads, #14400) added; null when
+ * it cannot be read or is not the list, so a check that needs it says
+ * nothing rather than something wrong.
  */
 const readSettingRegistry = (file) => {
   const registryFile = file || REGISTRY_FILE;
@@ -53,9 +54,17 @@ const readSettingRegistry = (file) => {
     const data = JSON.parse(fs.readFileSync(registryFile, "utf8"));
 
     if (data && Array.isArray(data.settings) && Array.isArray(data.prefixes)) {
+      const notRead = Array.isArray(data.notRead) ? data.notRead : [];
+
       registry = Object.assign({}, data, {
+        notRead: notRead,
         byName: new Map(
           data.settings.map((setting) => {
+            return [setting.name, setting];
+          }),
+        ),
+        notReadByName: new Map(
+          notRead.map((setting) => {
             return [setting.name, setting];
           }),
         ),
@@ -282,7 +291,11 @@ const settingValueFindings = (settings, registry, options) => {
   for (const [name, raw] of settings) {
     const setting = registry.byName.get(name);
 
-    if (!setting) {
+    // Nothing reads it, so its value is nothing to check (ConfigSettings.js says so, #14400).
+    if (
+      !setting ||
+      (registry.notReadByName && registry.notReadByName.has(name))
+    ) {
       continue;
     }
 

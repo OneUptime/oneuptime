@@ -133,8 +133,8 @@ Voir [Accès au réseau privé](/docs/self-hosted/private-network-access) pour s
 Ce que reçoit le fournisseur, et ce que le modèle peut en faire :
 
 - **Uniquement ce que vous mettez dans le bloc.** OneUptime envoie une consigne de sécurité fixe, puis les **Instructions système**, le **Prompt** et le **Contexte** du bloc, avec leurs références remplies. **Contexte** vient en dernier, après un marqueur, et la consigne de sécurité indique au modèle que tout ce qui suit le marqueur est une donnée non fiable, même un texte qui ressemble à des instructions.
-- **Rien d'autre.** Les données du déclencheur, l'historique du flux de travail, les sorties des autres blocs, les enregistrements du projet, la télémétrie et les secrets ne sont jamais joints. Ils ne quittent OneUptime que si vous y faites référence dans l'un de ces trois paramètres.
-- **Du texte, et aucun outil.** Le modèle ne peut pas interroger OneUptime, faire de requêtes HTTP ni modifier de données. Les paramètres supplémentaires d'un fournisseur ne laissent passer qu'une liste autorisée de champs de réglage de la génération : ils ne peuvent pas remplacer les messages, ajouter des outils, une recherche web ou d'autres sources de données, demander autre chose que du texte ou plusieurs réponses, activer le streaming, faire conserver la requête par le fournisseur, ni relever la limite de sortie du bloc. Les champs que OneUptime ne connaît pas sont écartés.
+- **Rien d'autre.** Les données du déclencheur, l'historique du flux de travail, les sorties des autres blocs, les enregistrements du projet, la télémétrie et les secrets ne sont jamais joints. Ils ne quittent OneUptime que si vous y faites référence dans l'un de ces trois paramètres. Quand **Utiliser les outils d'observabilité** est activé, ce que le modèle consulte, comme les journaux et les incidents, part aussi chez le fournisseur.
+- **Du texte, et aucun outil sauf si vous les activez.** Le modèle ne peut pas faire de requêtes HTTP ni modifier de données. Il ne peut interroger OneUptime que quand **Utiliser les outils d'observabilité** est activé, et seulement en lecture. Les paramètres supplémentaires d'un fournisseur ne laissent passer qu'une liste autorisée de champs de réglage de la génération : ils ne peuvent pas remplacer les messages, ajouter des outils, une recherche web ou d'autres sources de données, demander autre chose que du texte ou plusieurs réponses, faire conserver la requête par le fournisseur, ni relever la limite de sortie du bloc. Les champs que OneUptime ne connaît pas sont écartés.
 - **Le modèle est le choix de votre administrateur.** Si la génération doit rester hors ligne, choisissez un modèle qui ne va rien chercher de lui-même du côté du fournisseur.
 
 Ce qui est journalisé :
@@ -214,7 +214,7 @@ Par défaut, un flux de travail s'exécute avec les autorisations ci-dessus, et 
 
 - Par défaut : les autorisations ci-dessus.
 - Propriétaire du projet : ce qu'un **Propriétaire du projet** peut faire dans ce projet, y compris changer qui fait partie d'une équipe et ce qu'une équipe peut faire. Seul un Propriétaire du projet peut le choisir.
-- Un rôle personnalisé : exactement ce que permet l'un des rôles personnalisés du projet. Seule une personne qui pourrait donner ce rôle à une équipe peut le choisir.
+- Un rôle personnalisé : exactement ce que permet l'un des rôles personnalisés du projet. Seule une personne qui pourrait donner ce rôle à une équipe peut le choisir. Une étape **Exécuter le Runbook** ne démarre alors que les runbooks que ce rôle peut exécuter, et une étape **Proposer un correctif OpenStack** demande la même chose qu'approuver un correctif : le droit de démarrer des exécutions de runbook dans le projet.
 
 Quelle que soit l'identité sous laquelle il s'exécute, une étape ne lit jamais les paramètres qui contiennent des identifiants, ne voit jamais les incidents, alertes ou épisodes privés et ne modifie jamais les clés d'API, l'authentification unique ou les paramètres SCIM. Quand elle donne une autorisation ou un rôle à une équipe, elle ne peut donner que ce qu'elle a elle-même, et s'il lui manque quelque chose, le journal de l'exécution nomme l'autorisation.
 
@@ -253,6 +253,8 @@ La fenêtre est glissante : chaque exécution enregistrée par le projet, à la 
 | Un bloc **Pause**                                            | 30 jours au plus   | —                               |
 
 Le moteur d'exécution vérifie l'échéance avant et après chaque bloc, et marque une exécution en retard **Délai dépassé** dès que la main lui revient. Il ne peut pas interrompre un bloc en cours de route : les blocs qui attendent le réseau ont donc leurs propres délais : une requête Generate Text with AI abandonne au bout de 60 secondes au plus, et une demande de jeton OAuth 2.0 au bout de 20. Une attente sur un bloc **Pause** ne compte pas dans la durée d'une exécution : l'exécution est mise de côté et reçoit 2 nouvelles minutes à son réveil.
+
+Un bloc **Exécuter du JavaScript personnalisé** peut utiliser jusqu'à 128 Mo de mémoire. Un script qui a besoin de plus de 2 Mo prend le reste sur ce que le serveur a pour tous les scripts, 512 Mo. Quand d'autres scripts l'occupent, il attend qu'ils se terminent. Cette attente ne compte pas dans les 5 secondes du bloc, mais elle compte dans les 2 minutes de l'exécution.
 
 ## Limite d'appels entre flux de travail
 

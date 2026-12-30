@@ -201,6 +201,12 @@ describe("npm run upgrade's script", () => {
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
       "node ./Scripts/Install/FollowIngressPort.js",
       "node ./Scripts/Install/PointCnameRecordsAtHost.js",
+      // A Valkey config.env names and nothing starts (#17210).
+      "node ./Scripts/Install/MissingValkey.js",
+      // Before anything is stopped: the pooler this release cannot use (#17259).
+      "node ./Scripts/Install/CheckConnectionPooler.js",
+      // Waits for the jobs of a release written in Node.js (#16933).
+      "node ./Scripts/Install/WaitForNodeQueues.js",
       // Stops the containers of services config.env turns off (#13069).
       "node ./Scripts/Install/StopTurnedOffServices.js",
       "node ./Scripts/Install/CheckIngressPorts.js",
@@ -226,8 +232,6 @@ describe("npm run upgrade's script", () => {
       "-e",
       "ONEUPTIME_ALLOW_MAJOR_SKIP",
       "app",
-      "npm",
-      "run",
       "migrate",
     ]);
     expect(PULL_COMMAND.slice(1)).toEqual(["docker", "compose", "pull"]);
@@ -257,7 +261,7 @@ describe("before anything changes", () => {
       "ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade",
     );
     expect(indexOfCommand(result.commands, "docker compose pull")).toBe(-1);
-    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+    expect(indexOfCommand(result.commands, "app migrate")).toBe(-1);
   });
 
   test("goes on with the findings accepted, and says so", async () => {
@@ -451,7 +455,7 @@ describe("the upgrade, in order", () => {
 
     const pull = indexOfCommand(result.commands, "docker compose pull");
     const preflight = indexOfCommand(result.commands, "Preflight.js");
-    const migrate = indexOfCommand(result.commands, "npm run migrate");
+    const migrate = indexOfCommand(result.commands, "app migrate");
     const up = indexOfCommand(result.commands, "docker compose up");
     const doctorAfterStart = indexOfCommand(
       result.commands,
@@ -504,7 +508,7 @@ describe("the upgrade, in order", () => {
     expect(result.text.split("\n").slice(-1)).toEqual([
       "  ✗ 18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 18.4.0's now. Once Docker can pull them (it says why above), run npm run upgrade again.",
     ]);
-    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+    expect(indexOfCommand(result.commands, "app migrate")).toBe(-1);
   });
 
   test("pulls as its own step 3: Update.js checks what the pull needs, and leaves the pull to it (#13109)", async () => {
@@ -545,13 +549,11 @@ describe("the upgrade, in order", () => {
     expect(result.text).toContain(
       "3. 18.4.0's images came in the release bundle: nothing to pull.",
     );
-    expect(indexOfCommand(result.commands, "npm run migrate")).toBeGreaterThan(
-      -1,
-    );
+    expect(indexOfCommand(result.commands, "app migrate")).toBeGreaterThan(-1);
   });
 
   test("starts nothing new when the migrations fail, and names the way to stay", async () => {
-    const result = await upgrade({ fails: ["npm run migrate"] });
+    const result = await upgrade({ fails: ["app migrate"] });
 
     expect(result.code).toBe(1);
     expect(result.text).toContain(
@@ -578,11 +580,11 @@ describe("the upgrade, in order", () => {
     expect(result.updates[0].env.ONEUPTIME_ALLOW_MAJOR_SKIP).toBe("true");
 
     const migration = result.ran.find((command) => {
-      return command.text.includes("npm run migrate");
+      return command.text.includes("app migrate");
     });
 
     expect(migration.text).toBe(
-      "sh ./Scripts/Install/WithConfig.sh docker compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate",
+      "sh ./Scripts/Install/WithConfig.sh docker compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app migrate",
     );
     expect(migration.env.ONEUPTIME_ALLOW_MAJOR_SKIP).toBe("true");
   });
@@ -632,10 +634,10 @@ describe("the upgrade, in order", () => {
 
       expect(allowed.status).toBe(0);
       expect(allowed.stdout).toBe(
-        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate\ntrue\n",
+        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app migrate\ntrue\n",
       );
       expect(migrate({}).stdout).toBe(
-        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate\nunset\n",
+        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app migrate\nunset\n",
       );
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -646,7 +648,7 @@ describe("the upgrade, in order", () => {
     const result = await upgrade({ fails: ["Preflight.js"] });
 
     expect(result.code).toBe(1);
-    expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+    expect(indexOfCommand(result.commands, "app migrate")).toBe(-1);
     expect(result.text).toContain("so OneUptime 18.3.0 still runs");
   });
 

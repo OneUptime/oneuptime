@@ -1,0 +1,273 @@
+{
+ "openstack-rabbitmq-down": {
+  "config": {
+   "cloudIdentifier": "cloud-1",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "any_node_answers",
+       "title": "any_node_answers",
+       "description": "any_node_answers",
+       "legend": "any_node_answers"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {
+         "openstack_dependency": "rabbitmq"
+        },
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "service_reporting",
+       "title": "service_reporting",
+       "description": "service_reporting",
+       "legend": "service_reporting"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 5 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "ad1fdc7e-991e-4b69-8961-cf83da8451b6",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "any_node_answers",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[OpenStack] RabbitMQ Down - cloud-1",
+       "description": "No RabbitMQ node in this region answers. Every OpenStack service talks through RabbitMQ. With it gone nova-compute stops reporting within a minute, and on ML2/OVS Neutron's agents do too, while the APIs go on answering, so whatever they ask a worker to do hangs or fails. Instances that are already running carry on. Check rabbitmqctl cluster_status on each node (openstack compute service list will show the workers going down), and start the node that stopped last first, because nodes stopped together wait for each other. The incident resolves on its own once a node answers again, and the alerts it held back only open if their worker still reads down after that.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "f3826eff-65af-4eae-a87c-fd3e828d43e6",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[OpenStack] RabbitMQ Down - cloud-1",
+       "description": "No RabbitMQ node in this region answers. Every OpenStack service talks through RabbitMQ. With it gone nova-compute stops reporting within a minute, and on ML2/OVS Neutron's agents do too, while the APIs go on answering, so whatever they ask a worker to do hangs or fails. Instances that are already running carry on. Check rabbitmqctl cluster_status on each node (openstack compute service list will show the workers going down), and start the node that stopped last first, because nodes stopped together wait for each other. The incident resolves on its own once a node answers again, and the alerts it held back only open if their worker still reads down after that.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "6b59cc95-a2b5-4c74-8293-1eef93fed039",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "RabbitMQ Down - no node answers",
+     "description": "Triggers when no RabbitMQ node in a region answers for the whole window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "bafc07f7-56a5-4d72-b4e2-b1e1ec4807c0",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "any_node_answers",
+        "onNoDataPolicy": "Trigger",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "openstack-compute-service-down": {
+  "config": {
+   "cloudIdentifier": "cloud-1",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "compute_service_up",
+       "title": "compute_service_up",
+       "description": "compute_service_up",
+       "legend": "compute_service_up"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "openstack_nova_agent_state",
+        "attributes": {
+         "service": "nova-compute",
+         "adminState": "enabled"
+        },
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "hostname",
+        "service"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "service_reporting",
+       "title": "service_reporting",
+       "description": "service_reporting",
+       "legend": "service_reporting"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "openstack_nova_up",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "hostname",
+        "service"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "a38f298a-4583-4b3f-a3c6-7920ef44f6b3",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "compute_service_up",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[OpenStack] Compute Service Down - cloud-1",
+       "description": "An enabled nova-compute has stopped reporting to Nova. Instances on that host may still be running, but Nova cannot start, stop or move them, and it schedules nothing new there. Check openstack compute service list --host for the host named above, then nova-compute's service and logs on that host, and its route to RabbitMQ. If you are working on the host, disable the service first (openstack compute service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "b681fd76-034f-4b5e-97f5-d820f7f6d275",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[OpenStack] Compute Service Down - cloud-1",
+       "description": "An enabled nova-compute has stopped reporting to Nova. Instances on that host may still be running, but Nova cannot start, stop or move them, and it schedules nothing new there. Check openstack compute service list --host for the host named above, then nova-compute's service and logs on that host, and its route to RabbitMQ. If you are working on the host, disable the service first (openstack compute service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "d17085b4-3f77-426d-8f70-3f9677c56631",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Compute Service Down - enabled nova-compute < 1",
+     "description": "Triggers when an enabled nova-compute reports down for the whole window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "dcda39ac-e1eb-4d4b-8141-cb6ad8b89933",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "compute_service_up",
+        "onNoDataPolicy": "Trigger",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ }
+}

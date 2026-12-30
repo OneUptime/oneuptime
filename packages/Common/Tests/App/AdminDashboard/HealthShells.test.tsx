@@ -231,6 +231,42 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "server-alerts-card",
+        });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("div", {
+          "data-testid": "server-alert-destinations-card",
+        });
+      },
+    };
+  },
+);
+
 import HealthLanding from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
 import HealthQueues from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Queues";
 import HealthPostgres from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Postgres";
@@ -242,6 +278,7 @@ import HealthQueryConsole, {
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/QueryConsole";
 import HealthClickhouse from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Clickhouse";
 import HealthInstanceLogs from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceLogs";
+import HealthOutageNotifications from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/OutageNotifications";
 import HealthPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/HealthPage";
 import {
   ENTERPRISE_HEALTH_NOTE_DESCRIPTION,
@@ -654,6 +691,40 @@ describe("Health > ClickHouse", () => {
   });
 });
 
+/*
+ * Who is told of an outage (#18913): the ways that reach master admins, then
+ * the places elsewhere that are told too, on both editions and on Cloud.
+ */
+describe("Health > Outage Notifications", () => {
+  test.each([
+    { isEnterprise: false, isCloud: false },
+    { isEnterprise: true, isCloud: false },
+    { isEnterprise: true, isCloud: true },
+  ])(
+    "draws both cards and no upsell ($isEnterprise, Cloud $isCloud)",
+    (data: { isEnterprise: boolean; isCloud: boolean }) => {
+      enterpriseEditionForTest = data.isEnterprise;
+      billingEnabledForTest = data.isCloud;
+
+      render(<HealthOutageNotifications />);
+
+      const page: HTMLElement = screen.getByTestId("page");
+
+      expect(page).toHaveAttribute("data-title", "Outage Notifications");
+      expect(
+        Array.from(page.querySelectorAll("[data-testid]")).map(
+          (element: Element): string | null => {
+            return element.getAttribute("data-testid");
+          },
+        ),
+      ).toEqual(["server-alerts-card", "server-alert-destinations-card"]);
+      expect(
+        screen.queryByText("Learn about Enterprise Edition"),
+      ).not.toBeInTheDocument();
+    },
+  );
+});
+
 describe("Health > Health log", () => {
   test.each([false, true])(
     "renders the instance log on either edition (Enterprise=%s)",
@@ -778,6 +849,8 @@ describe("Health > Overview (the landing page)", () => {
       ).not.toBeInTheDocument();
 
       for (const page of [
+        // Who is told of an outage (#18913): the side menu's.
+        PageMap.HEALTH_OUTAGE_NOTIFICATIONS,
         PageMap.HEALTH_CAPACITY,
         // The versions (#12772): the side menu's too.
         PageMap.HEALTH_VERSIONS,

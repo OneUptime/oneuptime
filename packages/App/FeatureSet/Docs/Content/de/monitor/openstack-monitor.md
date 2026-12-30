@@ -84,7 +84,7 @@ Klicken Sie auf **Monitor erstellen**. OneUptime öffnet die Seite des Monitors 
 
 Ein Filter grenzt nur eine Serie ein, die sein Label trägt: `openstack_nova_up` hat kein Projekt, daher lässt ein Projektfilter sie unverändert.
 
-Halten Sie das Fenster bei mindestens drei Erfassungen dessen, was Sie lesen: 6 Minuten für Compute, Network, Volume und Placement, 15 für Identity und Image. Ein kürzeres Fenster enthält nicht genug Erfassungen, damit die Option **Alle Werte** eine Dauer bedeutet.
+Halten Sie das Fenster bei mindestens drei Erfassungen dessen, was Sie lesen: 6 Minuten für Compute, Network, Volume und Placement, 15 für Identity und Image. Ein kürzeres Fenster enthält nicht genug Erfassungen, damit die Option **Alle Werte** eine Dauer bedeutet. Erfasst eine [Sonde](/docs/telemetry/openstack-agentless) die Cloud seltener als alle 5 Minuten, ändert eine Prüfung zwischen zwei Erfassungen nichts, und **Cloud Stopped Reporting** löst aus, sobald zwei Erfassungen hintereinander fehlen.
 
 ## Identitätsattribute
 
@@ -308,7 +308,10 @@ Ein Vorfall, den eine Vorlage öffnet, nennt, was für den benannten Teil auszuf
 | Einen Router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Ein Netzwerk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Ein Projekt | `openstack limits show --absolute --project <project>` |
-| Einen Bare-Metal-Node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>`, sobald er fertig ist |
+| Einen Kubernetes-Cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Einen Bare-Metal-Node | `openstack baremetal node show <node>` |
+
+Wenn die Arbeit an einem Node beendet ist, nimmt `openstack baremetal node maintenance unset <node>` ihn aus der Wartung. Das ändert den Node, deshalb schlägt es kein Vorfall vor.
 
 ## Erfasste Metriken
 
@@ -735,7 +738,9 @@ Jeder Dienst kann gesund melden, während niemand eine Instanz starten kann. Das
 
 Ein Lifecycle-Lauf meldet einmal alle 30 Minuten, und eine Vorlage liest mehrere Erfassungen. Was der letzte Lauf fand, wird daher mit der API-Prüfung jeder Minute erneut gemeldet, solange er der letzte ist. Ein Vorfall öffnet sich innerhalb von Minuten nach einem fehlgeschlagenen Lauf und schließt sich innerhalb von Minuten nach dem nächsten bestandenen Lauf, gleich welches Intervall gilt. Der Vorfall eines fehlgeschlagenen Laufs nennt den Schritt und den Fehler, den Nova oder Cinder gab, gelesen aus dem, was der Lauf meldete. Ein Fehler ist Freitext und daher kein Label: Ein Start, der beim nächsten Mal anders fehlschlägt, ist derselbe Vorfall.
 
-Stille ist keine Erholung. Ein Ergebnis, das älter als zweieinhalb Intervalle ist, wird nicht mehr gemeldet, und auch nichts mehr, sobald die Sonde stoppt, sodass ein offener Vorfall offen bleibt, statt als gelöst zu erscheinen.
+Stille ist keine Erholung. Ein Ergebnis, das älter als zweieinhalb Intervalle ist, wird nicht mehr gemeldet, und auch nichts mehr, sobald die Sonde stoppt, sodass ein offener Vorfall offen bleibt, statt als gelöst zu erscheinen. Ein neues Intervall zählt ab dem letzten Lauf, und was dieser fand, wird gemeldet, bis der nächste Zeit hatte, fertig zu werden.
+
+Solange Keystone kein Token ausstellt, kann eine Prüfung den Katalog nicht lesen, der die Regionen und Dienste der Cloud nennt. `openstack_check_token_success` ist dann 0 für jede Region, die der Katalog zuletzt nannte, oder, wenn noch keine Prüfung ein Token hatte, für jede Region im Inventar der Cloud. Solange keine Region bekannt ist, ist es eine einzige Reihe ohne `openstack.region.name` und eröffnet einen Vorfall. Ein Dienst, der nicht geantwortet hat, steht weiter auf 0, und ein Zertifikat zählt weiter herunter, sodass offen bleibt, was für sie offen ist, bis eine Prüfung wieder ein Token hat.
 
 ### Auf diesen Serien aufbauen
 
@@ -778,7 +783,7 @@ Ein Monitor, den Sie nicht aus einer Vorlage erstellen, startet mit zwei Kriteri
 | 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage Daten hat | Setzt den Monitor auf **Betriebsbereit**. |
 
 > [!IMPORTANT]
-> Ein Wert von `0` sind Daten, sodass eine Metrik, die oft null ist, etwa Neustarts oder Fehler, den Monitor nicht offline setzt. Um bei einem Wert zu benachrichtigen, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Wenn gar keine Daten eintreffen und kein Kriterium zutrifft, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst nichts empfing, sind nie keine Daten: Eine Prüfung, deren Fenster sie enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+> Ein Wert von `0` sind Daten, sodass eine Metrik, die oft null ist, etwa Neustarts oder Fehler, den Monitor nicht offline setzt. Um bei einem Wert zu benachrichtigen, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Wenn gar keine Daten eintreffen und kein Kriterium zutrifft, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Dasselbe gilt für eine einzelne Ressource, die verstummt, während andere berichten, bis sie wieder berichtet, archiviert wird oder 24 Stunden lang still war. Zeit, in der OneUptime selbst nichts empfing, sind nie keine Daten: Eine Prüfung, deren Fenster sie enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ## Terraform
 

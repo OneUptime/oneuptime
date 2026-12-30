@@ -50,7 +50,7 @@ Todo projeto novo começa com quatro estados de manutenção, nesta ordem:
 | **Encerrado** | `3`     | `isEndedState`     | `#4a4a4a` | A janela acabou, e as verificações voltam.                     |
 | **Concluído** | `4`     | `isResolvedState`  | `#2ab57d` | Alguém aprovou o trabalho, e os lembretes aos proprietários param. |
 
-Os quatro estados marcados levam a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm sua ordem e não podem ser excluídos: o **Excluir** deles fica bloqueado e diz por quê.
+Os quatro estados marcados levam a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm sua ordem e não podem ser excluídos: o **Excluir** deles fica bloqueado e diz por quê. Eles também mantêm seus sinalizadores: uma alteração enviada pela API, pelo Terraform ou por um workflow que tiraria um sinalizador, ou o daria a um segundo estado, é recusada, com o motivo.
 
 **Encerrado** e **Concluído** estão ambos encerrados. A diferença é quem move o evento: o OneUptime o leva para **Encerrado** no seu **Termina em**, e uma pessoa, um botão de chat ou a API o leva para **Concluído** quando o trabalho é conferido.
 
@@ -144,7 +144,7 @@ Arquive um estado próprio que sua equipe não deve mais usar, em vez de excluí
 
 A página **Linha do tempo de estado** do evento é o registro de cada estado em que ele esteve. O cartão dela os desenha como uma linha do tempo: uma faixa com cada estado do tamanho que durou e, abaixo, cada mudança, a mais recente primeiro. **Tabela**, no cabeçalho do cartão, os lista como linhas, com **Status da manutenção programada**, **Começa em**, **Termina em**, **Duração**, se os assinantes deviam ser avisados e como foi a notificação deles.
 
-No painel, as linhas podem ser adicionadas e excluídas, mas não editadas, e um evento sempre mantém pelo menos uma. Pela API, o `startsAt` de uma linha pode ser corrigido, e cada medição calculada a partir da linha do tempo acompanha a correção. Excluir a linha mais recente devolve o evento ao estado da linha anterior.
+No painel, as linhas podem ser adicionadas e excluídas, mas não editadas, e um evento sempre mantém pelo menos uma. Pela API, o `startsAt` de uma linha pode ser corrigido, e cada medição calculada a partir da linha do tempo acompanha a correção. A linha anterior passa a terminar no novo horário, que deve ficar entre os inícios das linhas anterior e seguinte. Excluir a linha mais recente devolve o evento ao estado da linha anterior.
 
 > [!WARNING]
 > Excluir uma linha reescreve o histórico do evento e cada medição calculada a partir dele. Use isso para corrigir um erro, não para arrumar.

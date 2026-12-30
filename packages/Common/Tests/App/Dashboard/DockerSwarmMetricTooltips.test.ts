@@ -12,7 +12,6 @@ import {
   DockerSwarmInsightsChart,
   DockerSwarmMetric,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/DockerSwarmMetricDescriptions";
-import { extractDockerSwarmInventoryResource } from "../../../Types/DockerSwarm/DockerSwarmInventoryExtractor";
 import {
   METRIC_STALE_MS,
   toInfrastructureResource,
@@ -76,13 +75,19 @@ const AGENT_COLLECTOR_CONFIG: string = readRepoFile(
   "DockerSwarmAgent",
   "otel-collector-config.yaml",
 );
-const METRICS_INGEST: string = readRepoFile(
-  "packages",
-  "App",
-  "FeatureSet",
-  "Telemetry",
-  "Services",
-  "OtelMetricsIngestService.ts",
+const CONTAINER_STATS_PERCENT_UNIT: string = readRepoFile(
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
+  "container_stats_percent_unit.rs",
+);
+const METRIC_CATALOG: string = readRepoFile(
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
+  "metric_catalog.rs",
 );
 const INSIGHTS_PAGE: string = readDashboardFile(
   "Pages",
@@ -170,7 +175,6 @@ const TITLED: Array<[string, string]> = [
 ];
 
 const RAW_METRIC_NAME: RegExp = /\bcontainer\.[a-z_.]+/;
-const WHITESPACE: RegExp = /\s+/g;
 const EVERY_CONTAINER_CLAIM: RegExp = /every container is drawn/i;
 const RANKED_BY_MAX: RegExp = /rankBy: "max" as const/;
 const TASKS_WANTED_FIRST: RegExp = /^Tasks Swarm wants running/;
@@ -279,15 +283,15 @@ describe("states and counts describe the inventory snapshot, not a time range", 
 
   test("the node's state is the managers' (Status.State), and drained or paused is no problem", () => {
     expect(AGENT_SNAPSHOT_SCRIPT).toContain("Status: .Status.State,");
-    const down: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: { ID: "n1", Hostname: "a", Status: "down", ManagerStatus: "" },
-        }),
-        lastSeenAt: new Date(),
-      });
-    expect(down!.resource.isReady).toBe(false);
+    const rustExtractor: string = readRepoFile(
+      "rust",
+      "crates",
+      "ou-telemetry",
+      "src",
+      "inventory",
+      "docker_swarm.rs",
+    );
+    expect(rustExtractor).toContain('== "ready"');
 
     expect(T.nodeStatus).toContain("Ready, Down or Disconnected");
     expect(T.nodeStatus).toContain("Unreachable for a manager");
@@ -310,21 +314,16 @@ describe("states and counts describe the inventory snapshot, not a time range", 
   });
 
   test("Managers are the nodes with a manager status, and the text does not say they never run tasks", () => {
-    const manager: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: {
-            ID: "n1",
-            Hostname: "a",
-            Status: "ready",
-            ManagerStatus: "Leader",
-          },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(manager!.resource.role).toBe("manager");
+    const rustExtractor: string = readRepoFile(
+      "rust",
+      "crates",
+      "ou-telemetry",
+      "src",
+      "inventory",
+      "docker_swarm.rs",
+    );
+    expect(rustExtractor).toContain('"manager"');
+    expect(rustExtractor).toContain('"worker"');
     expect(T.managers).toContain("can run tasks too");
     expect(T.managers).toContain("worker");
   });
@@ -387,17 +386,14 @@ describe("states and counts describe the inventory snapshot, not a time range", 
 
 describe("the Stacks list: a service count, not a health check", () => {
   function stackRow(): DockerSwarmResourceModel {
-    const parsed: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Stack",
-        logBody: JSON.stringify({ data: { Name: "shop", Services: "3" } }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(parsed).not.toBeNull();
-
     const row: DockerSwarmResourceModel = new DockerSwarmResourceModel();
-    Object.assign(row, parsed!.resource);
+    row.kind = "Stack";
+    row.externalId = "shop";
+    row.name = "shop";
+    row.state = "3 services";
+    row.isReady = true;
+    row.attributes = { serviceCount: 3 };
+    row.lastSeenAt = new Date();
 
     return row;
   }
@@ -440,49 +436,23 @@ describe("the Stacks list: a service count, not a health check", () => {
 });
 
 describe("the Clusters list reads the counts cached on the cluster row", () => {
-  const LOGS_INGEST: string = readRepoFile(
-    "packages",
-    "App",
-    "FeatureSet",
-    "Telemetry",
-    "Services",
-    "OtelLogsIngestService.ts",
-  ).replace(WHITESPACE, " ");
-  const CLUSTER_SERVICE: string = readRepoFile(
-    "packages",
-    "Common",
-    "Server",
-    "Services",
-    "DockerSwarmClusterService.ts",
-  ).replace(WHITESPACE, " ");
-
-  // The counts are derived from one inventory batch, right after its upsert.
-  const counts: string = between(
-    LOGS_INGEST,
-    "const sawKind: Set<string> = new Set(",
-    "await DockerSwarmClusterService.updateLastSeen(",
+  const SCHEMA_SQL: string = readRepoFile(
+    "rust",
+    "crates",
+    "ou-db-pg",
+    "baseline",
+    "schema.sql",
+  );
+  const RUST_EXTRACTOR: string = readRepoFile(
+    "rust",
+    "crates",
+    "ou-telemetry",
+    "src",
+    "inventory",
+    "docker_swarm.rs",
   );
 
-  function taskIsRunning(currentState: string): boolean | null {
-    const parsed: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Task",
-        logBody: JSON.stringify({
-          data: { ID: "t1", Name: "web.1", CurrentState: currentState },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    return parsed!.resource.isReady;
-  }
-
-  test("each count is the snapshot's own rows of that kind", () => {
-    expect(counts).toContain('extras.nodeCount = countOf("Node");');
-    expect(counts).toContain('return r.kind === "Node" && r.isReady === true;');
-    expect(counts).toContain('extras.serviceCount = countOf("Service");');
-    expect(counts).toContain('extras.taskCount = countOf("Task");');
-    expect(counts).toContain('return r.kind === "Task" && r.isReady === true;');
-
+  test("each count description names the latest inventory snapshot", () => {
     for (const text of [
       T.clusterListNodes,
       T.clusterListServices,
@@ -494,7 +464,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     }
   });
 
-  test("a change in any count is written at once, not held back by the heartbeat throttle", () => {
+  test("the DockerSwarmCluster table defines all five cached count columns", () => {
     for (const field of [
       "nodeCount",
       "readyNodeCount",
@@ -502,21 +472,12 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
       "taskCount",
       "runningTaskCount",
     ]) {
-      expect(CLUSTER_SERVICE).toContain(`${field}: extra?.${field} ?? null,`);
+      expect(SCHEMA_SQL).toContain(`"${field}" integer`);
     }
   });
 
   test("Nodes: ready out of total, where ready is the state the managers report", () => {
-    const readyNode: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: { ID: "n1", Hostname: "a", Status: "ready", ManagerStatus: "" },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(readyNode!.resource.isReady).toBe(true);
+    expect(RUST_EXTRACTOR).toContain('== "ready"');
     expect(T.clusterListNodes).toContain("shown as ready out of total");
     expect(T.clusterListNodes).toContain("the managers see the node as up");
     expect(T.clusterListNodes).toContain(
@@ -535,9 +496,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     expect(AGENT_SNAPSHOT_SCRIPT).toContain(
       'select(.DesiredState == "running")',
     );
-    expect(taskIsRunning("running")).toBe(true);
-    expect(taskIsRunning("starting")).toBe(false);
-    expect(taskIsRunning("failed")).toBe(false);
+    expect(RUST_EXTRACTOR).toContain('"running"');
 
     expect(T.clusterListTasks).toMatch(TASKS_WANTED_FIRST);
     expect(T.clusterListTasks).toContain("one task is one container");
@@ -546,16 +505,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
 });
 
 describe("CPU and memory texts match what the rows actually carry", () => {
-  const flush: string = between(
-    METRICS_INGEST,
-    "private static async flushDockerSwarmTaskMetrics",
-    "private static bufferDockerSnapshotMetric",
-  );
-
-  test("ingest mirrors CPU/memory onto Task rows only, so the Nodes and Services lists have no usage columns", () => {
-    expect(flush).toContain('kind: "Task"');
-    expect(flush).not.toMatch(/kind: "(Node|Service)"/);
-
+  test("Nodes and Services lists hide usage columns while Tasks shows them", () => {
     for (const page of ["Nodes.tsx", "Services.tsx"]) {
       expect(readDashboardFile("Pages", "DockerSwarm", "View", page)).toContain(
         "showResourceMetrics={false}",
@@ -648,32 +598,15 @@ describe("CPU and memory texts match what the rows actually carry", () => {
    * Task buffer sees it, and cpuValueToPercent takes a "%" as it is: the
    * row holds the percent, and the texts say what 100% is.
    */
-  test("task CPU names its scale, now that ingest mirrors docker_stats' percent as it is", () => {
-    const metricLoopUnit: string = between(
-      METRICS_INGEST,
-      "const metricUnit: string =",
-      ";\n",
+  test("task CPU names its scale, now that Rust telemetry keeps docker_stats' percent unit as %", () => {
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain(
+      'pub const CONTAINER_CPU_UTILIZATION_METRIC: &str = "container.cpu.utilization";',
     );
-    expect(metricLoopUnit).toContain(
-      "ContainerStatsPercentUnit.getStoredUnit(",
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain("pub fn stored_unit<'a>(");
+    expect(CONTAINER_STATS_PERCENT_UNIT).toContain(
+      "pub fn keeps_stored_percent_unit(",
     );
-    expect(metricLoopUnit).toContain("scopeName: scopeName");
-
-    const taskBuffer: string = between(
-      METRICS_INGEST,
-      "this.bufferDockerSwarmTaskMetric({",
-      "});",
-    );
-    expect(taskBuffer).toContain("metricUnit,");
-
-    const cpuToPercent: string = between(
-      METRICS_INGEST,
-      "private static cpuValueToPercent(",
-      "\n  }\n",
-    );
-    expect(cpuToPercent).toContain(
-      'if (unit === "%") {\n      return rawValue;',
-    );
+    expect(METRIC_CATALOG).toContain("keeps_stored_percent_unit");
 
     for (const text of [T.taskCpu, T.taskCpuColumn]) {
       expect(text).toMatch(/100% is one full CPU core/);

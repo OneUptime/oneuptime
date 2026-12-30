@@ -91,6 +91,7 @@ export const COUNT_BY_GROUP_REFUSED_TABLES: ReadonlyArray<string> = [
   "TableView",
   "TelegramLog",
   "TelemetryExceptionActivity",
+  "UserTotpAuth",
   "VercelMarketplaceInstallation",
   "WebhookLog",
   "WhatsAppLog",

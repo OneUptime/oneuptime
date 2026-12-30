@@ -7,6 +7,8 @@ import {
   OnCallPolicyRunWaitReason,
   readOnCallPolicyRunWaitReason,
 } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
+import fs from "fs";
+import path from "path";
 
 /*
  * ISSUE #7552: WHY A WAITING RUN WAITS, READ BACK FROM ITS MESSAGE.
@@ -60,6 +62,50 @@ describe("the English messages, word for word as they were written before", () =
         isWaitingForWorkingHours: false,
       }),
     ).toBe("Waiting. Paging starts Wed, Feb 3, 2027 09:30 (UTC).");
+  });
+});
+
+describe("the lines the server writes", () => {
+  /*
+   * The server's own test holds what it writes against these lines, word for
+   * word, so a line it changes on its own is found here.
+   */
+  test("are read back into their reasons", () => {
+    const source: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-domain-incidents/src/policy_runs/run_wait.rs",
+      ),
+      "utf8",
+    );
+    const lines: Array<string> = [
+      ...source.matchAll(/"(Waiting[^"]* Paging starts [^"{]+)"/g),
+    ].map((match: RegExpMatchArray): string => {
+      return match[1]!;
+    });
+
+    expect(
+      lines.map((line: string) => {
+        return [line, readOnCallPolicyRunWaitReason(line)];
+      }),
+    ).toEqual([
+      [
+        "Waiting for working hours. Paging starts Wed 09:00 (Europe/London).",
+        OnCallPolicyRunWaitReason.WorkingHours,
+      ],
+      [
+        "Waiting for on-call hours. Paging starts Wed 09:00 (Europe/London).",
+        OnCallPolicyRunWaitReason.OnCallHours,
+      ],
+      [
+        "Waiting for OneUptime AI. Paging starts Wed 09:00 (UTC) unless it resolves this.",
+        OnCallPolicyRunWaitReason.OneUptimeAI,
+      ],
+      [
+        "Waiting. Paging starts Wed, Feb 3, 2027 09:30 (UTC).",
+        OnCallPolicyRunWaitReason.Other,
+      ],
+    ]);
   });
 });
 

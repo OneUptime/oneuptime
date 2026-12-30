@@ -123,10 +123,10 @@ Une variable pour laquelle la première alerte n'a pas de valeur, ou qui ne figu
 
 Un épisode parcourt vos états d'alerte, la même liste que celle des alertes, et a ses propres propriétaires, notes, cause racine et notes de remédiation.
 
-- **Sa gravité monte avec ses alertes.** Il commence avec la gravité de sa première alerte, et prend celle de toute alerte plus grave qui le rejoint, « plus grave » signifiant plus haut dans **Alertes → Paramètres → Gravité de l'alerte**.
+- **Sa gravité monte avec ses alertes.** Il commence avec la gravité de sa première alerte, et prend celle de toute alerte plus grave qui le rejoint, « plus grave » signifiant plus haut dans **Alertes → Paramètres → États et gravités → Gravité de l'alerte**.
 - **Son état fait bouger ses alertes.** Prenez en compte ou résolvez un épisode, ou faites-le passer dans un état à vous, et chaque alerte qu'il contient suit, sauf une alerte déjà dans cet état ou au-delà. Le déplacement de chaque alerte figure dans sa propre chronologie et son fil d'activité. Dans Slack et Microsoft Teams, le changement d'état de l'épisode lui-même indique combien de ses alertes ont suivi : un message, pas un par alerte. Une alerte qui a son propre canal y est aussi informée de son déplacement, comme lorsqu'elle bouge seule. Un canal où publient vos règles d'alertes et qui n'est pas informé de l'épisode est informé une fois des alertes qu'il a déplacées, en un seul message qui les nomme.
 - **Il se résout de lui-même** dès que toutes ses alertes sont résolues. **Attendre avant de résoudre un épisode** le garde d'abord ouvert ce nombre de minutes, au cas où une alerte reviendrait. Il se prend aussi en compte de lui-même dès que toutes ses alertes sont prises en compte ou résolues, ce qui arrête ses politiques d’astreinte.
-- **Il peut se rouvrir.** Avec **Rouvrir les épisodes résolus récemment** activé, une alerte correspondante qui arrive dans les minutes suivant la résolution de l'épisode le rouvre, au lieu d'en ouvrir un autre. C'est le seul retour vers le haut de la liste des états, et il ne rouvre pas les alertes de l'épisode.
+- **Il peut se rouvrir.** Avec **Rouvrir les épisodes résolus récemment** activé, une alerte correspondante qui arrive dans les minutes suivant la résolution de l'épisode le rouvre, au lieu d'en ouvrir un autre. C'est le seul retour vers le haut de la liste des états, et il ne rouvre pas les alertes de l'épisode. Ses politiques d'astreinte s'exécutent alors de nouveau, comme pour un nouvel épisode, sauf s'il est en battement.
 - **Les alertes qui le rejoignent sont annoncées ensemble.** Les alertes qu'une règle de regroupement ajoute à l'épisode dans les 10 secondes qui suivent l'arrivée de l'une d'elles sont nommées dans une seule entrée de son fil d'activité, datée du moment où la première d'entre elles l'a rejoint, et cette entrée est publiée une seule fois dans le canal Slack ou Microsoft Teams de l'épisode. Une tempête de mille alertes fait un message, pas mille. Les alertes que vous ajoutez vous-même, ou par l'API ou un flux de travail, sont publiées au fur et à mesure que vous les ajoutez.
 - **Ses appels passent en premier.** Les règles et les appels d'astreinte d'un nouvel épisode s'exécutent tout de suite, sur le serveur qui l'a ouvert. Ses canaux Slack et Microsoft Teams et son message **Épisode créé** s'exécutent ensuite, dans une tâche en arrière-plan, et chaque worker exécute un nombre fixe de ces tâches à la fois (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 par défaut) : lors d'une tempête d'alertes, elles attendent leur tour dans la file, et les appels d'astreinte n'y attendent jamais. Un épisode résolu avant que sa tâche ne s'exécute n'a pas de canal à lui ; son message **Épisode créé** part quand même vers les canaux que nomment vos règles. Si ce serveur s'arrête en cours de route (un déploiement ou un plantage), la tâche prend le relais environ une minute plus tard. Elle exécute chaque étape qui n'était pas terminée, et une politique qui a déjà alerté n'alerte pas de nouveau.
 
@@ -135,18 +135,18 @@ Un épisode parcourt vos états d'alerte, la même liste que celle des alertes, 
 
 ## Qui un épisode alerte
 
-Les propres politiques d'astreinte d'une alerte s'exécutent à sa création, avant le regroupement, qu'elle rejoigne un épisode ou non. Un épisode ajoute les siennes :
+Une nouvelle alerte est d'abord regroupée. Ses propres politiques d'astreinte s'exécutent juste après, qu'elle rejoigne un épisode ou non. Un épisode ajoute les siennes :
 
 ```mermaid title="Une alerte qui ouvre un épisode alerte deux fois ; une qui le rejoint, une fois"
 flowchart TB
-    alert["Nouvelle alerte"] --> own["Ses propres politiques<br/>s'exécutent"]
-    own --> grouped{"Regroupement"}
-    grouped -->|"Ouvre un épisode"| ep["Celles de l'épisode<br/>s'exécutent aussi"]
-    grouped -->|"Rejoint un épisode"| none["Rien d'autre<br/>ne s'exécute"]
+    alert["Nouvelle alerte"] --> grouped{"Regroupement"}
+    grouped -->|"Ouvre un épisode"| ep["Les politiques de<br/>l'épisode s'exécutent"]
+    grouped -->|"Rejoint un épisode"| own["Les politiques de<br/>l'alerte s'exécutent"]
+    ep --> own
 ```
 
 - **Un nouvel épisode** exécute les **Politiques d'astreinte** de la règle, plus celles de toute règle correspondante de l'onglet **Règles d'épisode** de **Alertes → Règles → Règles d'astreinte**.
-- **Une alerte qui rejoint un épisode ouvert** n'exécute que ses propres politiques. Celles de l'épisode ne s'exécutent pas à nouveau.
+- **Une alerte qui rejoint un épisode ouvert** n'exécute que ses propres politiques. Celles de l'épisode ne s'exécutent pas à nouveau. Avec **Notifier sur l'épisode plutôt que chaque alerte** activé, ni elle ni l'alerte qui a ouvert l'épisode n'exécutent leurs propres politiques : seul l'épisode alerte.
 - **Une alerte qui attend d'autres alertes** n'exécute elle aussi que ses propres politiques. Quand **Attendre d'autres alertes** est activé et que les politiques de la règle sont les seules à alerter, une alerte isolée n'alerte personne tant qu'il n'y en a pas assez en cours.
 - **Répondre à l'appel d'un épisode** prend en compte l'épisode, et avec lui chaque alerte qu'il contient.
 

@@ -8,6 +8,7 @@ const {
   isConfigValueUnused,
 } = require("./ReplacePlaceholderSecrets");
 const { KEEP_SETTING, oldDefaultsIn } = require("./ChangedDefaults");
+const { readSettingRegistry } = require("./SettingValues");
 
 /*
  * WHY
@@ -117,9 +118,8 @@ const SECRETS_ON_KUBERNETES =
  * file's alone (isConfigValueUnused): what config.env holds for them, empty
  * or a placeholder, is not the key OneUptime runs with, so it is not carried
  * either. The others other containers read from config.env as well, so it
- * keeps them, and they are carried as before. The list is
- * Common/Server/Utils/SecretFiles.ts's SECRETS_READ_FROM_FILES, and
- * DATABASE_PASSWORD, whose file the app reads for each connection
+ * keeps them, and they are carried as before. The list matches
+ * rust/crates/ou-config/src/lib.rs's SECRETS_READ_FROM_FILES
  * (Tests/Ops/ExportHelmValues.test.js keeps them the same).
  */
 const SECRETS_READ_FROM_FILES = [
@@ -127,11 +127,11 @@ const SECRETS_READ_FROM_FILES = [
   "ENCRYPTION_SECRET_PREVIOUS",
   "ONEUPTIME_SECRET",
   "REGISTER_PROBE_KEY",
+  "GLOBAL_RUNNER_KEY",
+  "ONEUPTIME_RUNNER_KEY",
   "CLICKHOUSE_PASSWORD",
   "VALKEY_PASSWORD",
   "VALKEY_SENTINEL_PASSWORD",
-  "VALKEY_QUEUE_PASSWORD",
-  "VALKEY_QUEUE_SENTINEL_PASSWORD",
   "GLOBAL_EMAIL_SMTP_PASSWORD",
   "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
   "GLOBAL_EMAIL_SENDGRID_API_KEY",
@@ -152,6 +152,19 @@ const secretOfFileSetting = (key) => {
   return match && SECRETS_READ_FROM_FILES.indexOf(match[1]) !== -1
     ? match[1]
     : null;
+};
+
+/*
+ * A setting OneUptime read once and nothing reads now (SettingRegistry.json's
+ * notRead, from Scripts/Settings/Config/NoLongerRead.ts, #14400), or null: a
+ * config.env that still sets one is told why it is not carried.
+ */
+const noLongerReadSetting = (key) => {
+  const registry = readSettingRegistry();
+  const setting =
+    registry && registry.notReadByName ? registry.notReadByName.get(key) : null;
+
+  return setting && setting.lastShippedIn ? setting : null;
 };
 
 /*
@@ -401,10 +414,6 @@ const SETTINGS = {
     ],
     as: asBoolean,
   },
-  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
-    path: "testServer.disableTelemetryCollection",
-    as: asBoolean,
-  },
   DISABLE_TELEMETRY_FOR_PROBE: {
     path: "probes.one.disableTelemetryCollection",
     as: asBoolean,
@@ -445,29 +454,9 @@ const SETTINGS = {
     reason:
       "how often npm start has npm run doctor check this server and report to OneUptime Health: on Kubernetes, the chart's doctor CronJob checks the cluster, as doctor.schedule says",
   },
-  APP_NODE_MAX_HEAP_MB: { path: "app.nodeMaxHeapMb", as: asInteger },
-  INGRESS_NODE_MAX_HEAP_MB: { path: "nginx.nodeMaxHeapMb", as: asInteger },
-  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
-    path: "probes.one.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  GLOBAL_PROBE_2_NODE_MAX_HEAP_MB: { reason: PROBE_TWO },
-  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
-    path: "globalRunner.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  WORKER_NODE_MAX_HEAP_MB: { path: "worker.nodeMaxHeapMb", as: asInteger },
-  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
-    path: "criticalWorker.nodeMaxHeapMb",
-    as: asInteger,
-  },
-  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
-    path: "telemetryWriter.nodeMaxHeapMb",
-    as: asInteger,
-  },
   GLOBAL_PROBE_1_MEMORY_LIMIT: {
     reason:
-      "Docker's memory limit for probe-1: on Kubernetes, give the probe its memory in probes.one.resources",
+      "Docker's memory limit for probe-1 and its browser-runner: on Kubernetes, give the browsers of its synthetic checks their memory in probes.one.browserRunner.resources, and the probe its own in probes.one.resources",
   },
   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: { reason: CLICKHOUSE_SERVER },
   VALKEY_MAX_MEMORY: {
@@ -676,12 +665,6 @@ const SETTINGS = {
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.username", always: true },
   },
-  VALKEY_IP_FAMILY: {
-    store: "valkey",
-    fallback: ["REDIS_IP_FAMILY"],
-    bundled: { reason: OWN_VALKEY },
-    external: { path: "externalValkey.ipFamily" },
-  },
   VALKEY_TLS_CA: {
     store: "valkey",
     fallback: ["REDIS_TLS_CA"],
@@ -793,6 +776,7 @@ const SETTINGS = {
     as: asInteger,
   },
   GLOBAL_PROBE_1_PORT: { reason: COMPOSE_WIRING },
+  GLOBAL_PROBE_1_BROWSER_RUNNER_PORT: { reason: COMPOSE_WIRING },
   GLOBAL_PROBE_1_HTTP_PROXY_URL: { path: "probes.one.proxy.httpProxyUrl" },
   GLOBAL_PROBE_1_HTTPS_PROXY_URL: { path: "probes.one.proxy.httpsProxyUrl" },
   GLOBAL_PROBE_1_NO_PROXY: { path: "probes.one.proxy.noProxy" },
@@ -826,10 +810,6 @@ const SETTINGS = {
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: {
-    reason: PROBE_TWO,
-  },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SHM_SIZE: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
     reason: PROBE_TWO,
@@ -883,10 +863,6 @@ const SETTINGS = {
   DISABLE_TELEMETRY_INGESTION: {
     path: "telemetry.disableIngestion",
     as: asBoolean,
-  },
-  TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT: {
-    path: "telemetry.projectQueueLimit",
-    as: asInteger,
   },
   TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: {
     path: "telemetry.valkeyMemoryLimitPercent",
@@ -1093,14 +1069,6 @@ const SETTINGS = {
     ],
     as: asInteger,
   },
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: {
-    path: [
-      "app.telemetryFanInMaxBatchRowsSessionReplay",
-      "worker.telemetryFanInMaxBatchRowsSessionReplay",
-      "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
-    ],
-    as: asInteger,
-  },
   TELEMETRY_FANIN_MAX_WAIT_MS: {
     path: [
       "app.telemetryFanInMaxWaitMs",
@@ -1114,22 +1082,6 @@ const SETTINGS = {
       "app.telemetryFanInMaxConcurrentInserts",
       "worker.telemetryFanInMaxConcurrentInserts",
       "telemetryWriter.telemetryFanInMaxConcurrentInserts",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_MAX_PENDING_ROWS: {
-    path: [
-      "app.telemetryFanInMaxPendingRows",
-      "worker.telemetryFanInMaxPendingRows",
-      "telemetryWriter.telemetryFanInMaxPendingRows",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: {
-    path: [
-      "app.telemetryFanInRetryMaxAttempts",
-      "worker.telemetryFanInRetryMaxAttempts",
-      "telemetryWriter.telemetryFanInRetryMaxAttempts",
     ],
     as: asInteger,
   },
@@ -1153,6 +1105,10 @@ const SETTINGS = {
     path: "telemetryWaitForAsyncInsert",
     as: asBoolean,
   },
+  TELEMETRY_WAL_DIR: {
+    reason:
+      "a directory inside the app's containers, where Docker Compose mounts its telemetry-wal volume: the chart's pods keep their own",
+  },
   TELEMETRY_WRITER_URL: { reason: COMPOSE_WIRING },
   TELEMETRY_WRITER_REQUEST_TIMEOUT_MS: { extraEnv: true },
   TELEMETRY_WRITER_MAX_BODY_BYTES: { extraEnv: true },
@@ -1165,8 +1121,6 @@ const SETTINGS = {
   SESSION_REPLAY_DEBUG: { extraEnv: true },
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE: { extraEnv: true },
   SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: { extraEnv: true },
-  SESSION_REPLAY_INLINE_STAGING_MAX_BYTES: { extraEnv: true },
-  SESSION_REPLAY_WORKER_CONCURRENCY: { extraEnv: true },
   SESSION_REPLAY_TRUSTED_GEO_HEADER: { extraEnv: true },
   MQTT_INGEST_ENABLED: { extraEnv: true },
   MQTT_INGEST_PORT: {
@@ -1185,9 +1139,7 @@ const SETTINGS = {
     as: asInteger,
   },
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: { extraEnv: true },
-  RECORD_CREATED_FOLLOW_UP_IN_QUEUE: { extraEnv: true },
   AUDIT_LOG_WRITE_CONCURRENCY: { extraEnv: true },
-  AUDIT_LOG_WRITE_IN_QUEUE: { extraEnv: true },
   AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: { extraEnv: true },
   DISABLE_QUEUE_WORKERS: {
     reason:
@@ -1231,6 +1183,8 @@ const SETTINGS = {
     path: "openTelemetryExporter.ingestTracesSampleRatio",
     as: asNumber,
   },
+  OTEL_TRACES_SAMPLER: { extraEnv: true },
+  OTEL_TRACES_SAMPLER_ARG: { extraEnv: true },
   OPENTELEMETRY_PROMETHEUS_PORT: {
     path: "metrics.prometheus.port",
     as: asInteger,
@@ -1247,27 +1201,6 @@ const SETTINGS = {
   },
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY: {
     path: "browserOpenTelemetryExporter.browserIngestionKey",
-  },
-  ENABLE_PROFILING_FOR_APP: {
-    path: [
-      "app.enableProfiling",
-      "worker.enableProfiling",
-      "telemetryWriter.enableProfiling",
-      "ingest.enableProfiling",
-    ],
-    as: asBoolean,
-  },
-  ENABLE_PROFILING_FOR_TEST_SERVER: {
-    path: "testServer.enableProfiling",
-    as: asBoolean,
-  },
-  ENABLE_PROFILING_FOR_PROBE: {
-    path: "probes.one.enableProfiling",
-    as: asBoolean,
-  },
-  ENABLE_PROFILING_FOR_RUNNER: {
-    path: "globalRunner.enableProfiling",
-    as: asBoolean,
   },
   ENABLE_QUEUE_DASHBOARD: { path: "queueDashboard.enabled", as: asBoolean },
   QUEUE_DASHBOARD_SECRET: { path: "queueDashboard.secret" },
@@ -1302,7 +1235,6 @@ const SETTINGS = {
   GITHUB_APP_CLIENT_SECRET: { path: "gitHubApp.clientSecret" },
   GITHUB_APP_PRIVATE_KEY: { path: "gitHubApp.privateKey" },
   GITHUB_APP_WEBHOOK_SECRET: { path: "gitHubApp.webhookSecret" },
-  INBOUND_EMAIL_PROVIDER: { path: "inboundEmail.provider" },
   INBOUND_EMAIL_DOMAIN: { path: "inboundEmail.domain" },
   INBOUND_EMAIL_WEBHOOK_SECRET: { path: "inboundEmail.webhookSecret" },
   SUBSCRIPTION_PLAN_BASIC: { path: "subscriptionPlan.basic" },
@@ -1331,22 +1263,6 @@ const SETTINGS = {
   },
   CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE: {
     path: "billing.callHighRiskValueInCentsPerMinute",
-    as: asInteger,
-  },
-  AVERAGE_SPAN_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageSpanRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_LOG_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageLogRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_METRIC_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageMetricRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageExceptionRowSizeInBytes",
     as: asInteger,
   },
   ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: {
@@ -1437,12 +1353,6 @@ const SETTINGS = {
   },
   MARKETING_WEBHOOK_URL: { path: "marketing.webhook.url" },
   MARKETING_WEBHOOK_SECRET: { path: "marketing.webhook.secret" },
-  DATABASE_MIGRATIONS_HOST: {
-    reason: "only for writing database migrations in development",
-  },
-  DATABASE_MIGRATIONS_PORT: {
-    reason: "only for writing database migrations in development",
-  },
   E2E_TEST_IS_USER_REGISTERED: {
     path: "cronJobs.e2e.isUserRegistered",
     as: asBoolean,
@@ -1461,6 +1371,22 @@ const SETTINGS = {
  * (fallback above), as Docker Compose reads them.
  */
 const OTHER_SETTINGS = {
+  /*
+   * Set by npm start (17 on a new install) and npm run upgrade-postgres, and
+   * kept commented out in config.example.env so npm run update does not change
+   * an older install's PostgreSQL 15 volume (#12893, #13257). Carrying
+   * POSTGRES_VERSION to postgresql.image.tag gives the chart the same major
+   * version so pg_restore can read the dump a PostgreSQL 17 server wrote.
+   */
+  POSTGRES_VERSION: {
+    store: "postgres",
+    bundled: { path: "postgresql.image.tag" },
+    external: { reason: POSTGRES_SERVER },
+  },
+  POSTGRES_VOLUME: {
+    reason:
+      "Docker Compose's name for this server's PostgreSQL volume: on Kubernetes, postgresql.primary.persistence keeps the chart's own",
+  },
   ENCRYPTION_SECRET_PREVIOUS: {
     reason:
       "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
@@ -1553,8 +1479,6 @@ const OTHER_SETTINGS = {
     reason:
       "the Docker Compose files this server runs: on the chart, worker.enabled and telemetryWriter.enabled run the scale overlay's services",
   },
-  // config.example.env had it until nothing read it any more.
-  FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
   // ChangedDefaults.js: the old defaults it names are carried as yours (#13082).
   [KEEP_SETTING]: {
     reason:
@@ -1568,7 +1492,6 @@ const ALIASES = [
   "REDIS_DB",
   "REDIS_USERNAME",
   "REDIS_PASSWORD",
-  "REDIS_IP_FAMILY",
   "REDIS_TLS_CA",
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",
@@ -1777,13 +1700,16 @@ const exportHelmValues = (settings, defaults, contents) => {
 
     if (!spec) {
       const secret = secretOfFileSetting(key);
+      const noLongerRead = noLongerReadSetting(key);
 
       if (text) {
         notCarried.push({
           key: key,
           reason: secret
             ? `OneUptime reads ${secret} from this file, at a path inside Docker Compose's containers that the chart's pods do not have: give the chart what the file holds as ${secret}'s value, or give the pods the file as ${SECRETS_ON_KUBERNETES} says`
-            : "config.example.env has no such setting",
+            : noLongerRead
+              ? `nothing in OneUptime reads it any more: ${noLongerRead.why}`
+              : "config.example.env has no such setting",
         });
       }
 

@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **Разрешённые источники** | Запросы принимаются только с этих источников, каждый со своей схемой и портом, если он есть. Хост может начинаться с одного подстановочного знака `*.`: `https://*.example.com` охватывает все поддомены `example.com`, но не сам `example.com`. |
 | **Лимит запросов в минуту** | Один потолок для всех посетителей, использующих ключ: 6000 запросов в минуту, если вы не зададите свой. |
-| **Закреплённое имя сервиса** | Принудительно задаёт `service.name` для всего, что пишет ключ, чтобы копия могла писать только в это одно приложение. |
+| **Закреплённое имя сервиса** | Принудительно задаёт `service.name` для всего, что пишет ключ, чтобы копия могла писать только в это одно приложение. Записи сеансов и события продуктовой аналитики принимаются, только если `appIdentifier` рекордера совпадает с этим именем. |
 | **Истекает в** | После этой даты ключ больше не принимается. |
 | **Включено** | Выключите, чтобы сразу остановить утёкший ключ. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Создавайте их с тем же объектом `resource`, чтобы их журналы и метрики относились к тому же приложению.
+Создавайте их с тем же объектом `resource`, чтобы их журналы и метрики относились к тому же приложению. С `temporalityPreference` каждый экспорт содержит то, что измерено после предыдущего, поэтому каждое измерение отправляется один раз.
 
 Конвейер журналов отправляет только те записи, которые пишет ваш код, поэтому пишите запись везде, где происходит что-то, о чём стоит знать:
 

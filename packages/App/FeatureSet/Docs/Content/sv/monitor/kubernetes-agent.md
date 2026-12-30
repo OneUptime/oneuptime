@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 Logg-tailern körs då bredvid nod-collectorerna, bara för poddarna på Windows-noder. Linux-poddar behåller den billigare filläsningen, och de två delar upp poddarna efter nodens operativsystem, så ingen loggrad skickas två gånger.
 
-- **Tailer-imagets version.** Uppdelningen som bara gäller Windows är inbyggd i imaget `kubernetes-log-tailer`. Ett äldre image ignorerar den och följer *varje* podd, så varje Linux-podds loggar skickas två gånger. Lås inte `logs.api.image.tag` till en version som är äldre än chartets release, och om en nod kan ha ett gammalt `release`-image i cachen lägger du till `--set logs.api.image.pullPolicy=Always` i uppgraderingen.
+- **Tailer-imagets version.** Uppdelningen som bara gäller Windows är inbyggd i loggtailern, som körs från imaget `oneuptime/agent`. Chartet avvisar värden som fortfarande anger imaget `kubernetes-log-tailer`, som det ersatte: sätt `logs.api.image.repository` till `oneuptime/agent` eller till din spegel av det. Lås inte `logs.api.image.tag` till en version som är äldre än chartets release, och om en nod kan ha ett gammalt `release`-image i cachen lägger du till `--set logs.api.image.pullPolicy=Always` i uppgraderingen.
 - **Filtrering efter allvarlighetsgrad.** Med `filters.logs.minSeverity` satt kastas en rad utan igenkännbar allvarlighetsgrad bort på nod-collectorns väg men behålls på logg-tailerns - se [Filtrering efter loggallvarlighetsgrad](/docs/telemetry/kubernetes-agent#filtrering-efter-loggallvarlighetsgrad). Windows-poddar kan då skicka fler rader utan nivå än Linux-poddar.
 
 ## Applikationsspår med eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Slår på OBI:s loggberikare och nod-collectorns lyft av `trace_id`. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Vilka processer berikaren rör. Varje post är en OBI-[GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery)-selektor, med fält som `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` och `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Länkar även loggrader i ren text (inte JSON). Ändrar raden som containerns loggfil behåller. |
+
+> [!NOTE]
+> Varje rad som en utvald process skriver står då två gånger i containerns loggfil på noden, den ena gången som nollbyte: OBI kan inte stoppa en skrivning, så den skriver över raden och skriver den själv på nytt, vare sig den är JSON eller inte och vare sig det finns ett spår att länka till eller inte. Nod-collectorn kastar nollbyten. Filen fylls och roteras ändå ungefär dubbelt så snabbt, `grep` tar den för en binärfil, och en annan logginsamlare på noden måste också kasta raderna som matchar `^[\x00\s]*$`. Ingen OBI-version till och med 1.0.1 har ett alternativ mot detta, så rikta `ebpf.logEnricher.services` mot de tjänster vars loggar du länkar.
 
 #### APM-agenter som kraschar med det
 
@@ -339,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **Profilering är avstängt som standard:** det kostar mer CPU och minne per nod än eBPF-instrumenteringen. Slå på det med `--set profiling.enabled=true`.
 
-Med eBPF-instrumenteringen också påslagen (standard) bär varje stickprov det spår det hör till, så ett span har sin egen flamgraf. För det ber chartet OBI att hålla den pågående spårkontexten tillgänglig (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), vilket kostar instrumenterade appar lite vid varje asynkront kontextbyte. Sätt `profiling.obiProcessContext=false` för flamgrafer utan länken till spans.
+Med eBPF-instrumenteringen också påslagen (avstängd som standard) bär varje stickprov det spår det hör till, så ett span har sin egen flamgraf. För det ber chartet OBI att hålla den pågående spårkontexten tillgänglig (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), vilket kostar instrumenterade appar lite vid varje asynkront kontextbyte. Sätt `profiling.obiProcessContext=false` för flamgrafer utan länken till spans.
 
 Profilering kräver **Linux 5.10** eller senare och en privilegierad podd med nodens process-ID:n: den kan inte köras på GKE Autopilot eller EKS Fargate, och deras preset låter den vara avstängd. På noder som själva är containrar, som kind eller k3d, kan den inte skilja processer åt, och nästan inget stickprov länkas till ett span.
 
@@ -487,16 +490,15 @@ En APM-agent som läses in via `LD_PRELOAD` finns i samma poddar: se [APM-agente
 :::
 
 :::details En logg-tailer räcker inte för klustret (api-läge)
-Fördela namespaces över flera releaser, var och en installerad med sina egna namespace-regler:
+Öka antalet logg-tailers. De delar poddarna mellan sig, så loggarna från varje podd läses, och skickas, av en av dem:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Att höja `logs.api.replicas` lägger till tailers, men var och en läser alla tillåtna namespaces, så du måste ändå fördela namespaces för att undvika dubbletter.
+En logg-tailer läser några tusen containrar. Ändra antalet med den här inställningen, inte med `kubectl scale`: varje tailer är en egen Deployment, och alla poddar i en Deployment läser samma sak.
 :::
 
 ## Nästa steg

@@ -1,0 +1,63 @@
+//! A value that a monitored system sent, as a sentence may quote it (`MonitorQuotedValue.ts`).
+//!
+//! A root cause goes out in emails and chats and is kept on the incident, so what it quotes has no
+//! credentials and no personal data in it, is on one line, where a list item takes it, and is
+//! cut: the rest is with the incident's evaluation details.
+
+use crate::evidence_redaction::{mask_sensitive_json_text_values, redact_json, redact_text};
+use serde_json::Value;
+
+/// How much of a value a sentence quotes, in UTF-16 units.
+const QUOTED_CHARS: usize = 300;
+/// How much of a long text is read for it: masking may make what comes first shorter.
+const READ_CHARS: usize = 16 * 1024;
+
+pub(crate) fn quoted(value: &Value) -> String {
+    quoted_up_to(value, QUOTED_CHARS)
+}
+
+/// As [`quoted`], for a sentence that lists several values.
+pub(super) fn quoted_up_to(value: &Value, max: usize) -> String {
+    let text = match value {
+        Value::Null => return String::new(),
+        Value::Bool(_) | Value::Number(_) => return ou_config::js::value_to_string(value),
+        Value::String(text) => {
+            let text = mask_sensitive_json_text_values(text);
+            redact_text(ou_config::js::utf16_prefix(&text, READ_CHARS))
+        }
+        value => redact_json(value).to_string(),
+    };
+    cut(&on_one_line(&text), max)
+}
+
+/// At most `max` UTF-16 units of a text, and a mark when there was more.
+pub(crate) fn cut(text: &str, max: usize) -> String {
+    let start = ou_config::js::utf16_prefix(text, max);
+    if start.len() == text.len() {
+        text.to_string()
+    } else {
+        format!("{start}…")
+    }
+}
+
+/// Every run of white space as one space, and none at the start and the end.
+pub(super) fn on_one_line(text: &str) -> String {
+    let is_space = |character: char| {
+        matches!(
+            character,
+            ' ' | '\n'
+                | '\r'
+                | '\t'
+                | '\u{000B}'
+                | '\u{000C}'
+                | '\u{00A0}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+    };
+    let words: Vec<&str> = text
+        .split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ")
+}

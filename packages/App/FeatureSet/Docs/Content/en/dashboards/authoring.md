@@ -39,11 +39,11 @@ The templates, by the category the picker lists them under:
 | --- | --- |
 | Monitoring & APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incident Response | Incident Dashboard, Alert Dashboard |
-| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recommended** holds Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard and Metrics Dashboard. A template is a starting point, not a link: once the dashboard is created, change it as you like. Nothing updates it from the template later.
 
-Each infrastructure template shows only its own kind of resource, through its variable's [Resource Type](/docs/dashboards/variables#telemetry-attribute): a Docker Swarm Dashboard in a project with no swarm stays empty, and says so, rather than showing the containers and logs of everything else.
+Each infrastructure template shows only its own kind of resource, through its variable's [Resource Type](/docs/dashboards/variables#telemetry-attribute): a Docker Swarm Dashboard in a project with no swarm stays empty, and says so, rather than showing the containers and logs of everything else. On the Active Directory Dashboard, the list of account, group and policy changes is the exception: it shows the security events of your whole project.
 
 ## Edit and save
 

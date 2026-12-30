@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **Le nom fait l'identité du service.** La comparaison ignore la casse : `Checkout-API` et `checkout-api` sont un seul service. Un nouveau `service.name` crée un nouveau service.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Les conteneurs se nomment eux-mêmes.** La télémétrie des agents Docker et Podman nomme un service d'après son conteneur quand elle n'a pas de `service.name`.
 - **Une clé d'ingestion peut nommer le service.** Les données OpenTelemetry envoyées avec une clé qui a un **Nom du service épinglé** sont rangées sous ce nom, quel que soit leur `service.name`. Voir [Clés d'ingestion](/docs/telemetry/ingestion-keys#verrouiller-une-clé-de-navigateur).
 - **Les navigateurs et les téléphones ne sont pas des services.** La télémétrie d'un navigateur ou d'une application mobile, et tout ce qui est envoyé avec une clé Navigateur ou Mobile, appartient plutôt à une [application RUM](/docs/rum/applications).
@@ -105,7 +106,7 @@ Des règles donnent leurs étiquettes et leurs propriétaires aux nouveaux servi
 Archivez un service que vous ne surveillez plus mais dont vous voulez garder l'historique. Un service archivé est masqué dans **Tous les services**, mais il continue de recevoir de la télémétrie. Archivez-le depuis sa page **Paramètres**, ou sélectionnez-en plusieurs dans la liste. Pour en rétablir un, ouvrez **Services → Avancé → Archivé**.
 
 > [!WARNING]
-> Supprimer un service supprime aussi ses source maps, ainsi que les règles de pipeline de métriques et les budgets de coût LLM définis pour lui. Si OneUptime reçoit encore sa télémétrie, le service est recréé, sans les étiquettes, les propriétaires et les paramètres que vous lui aviez donnés. Pour le retirer de la liste en gardant tout, archivez-le plutôt.
+> Supprimer un service supprime aussi ses source maps, ainsi que les règles de pipeline de métriques et les budgets de coût LLM définis pour lui. Si OneUptime reçoit encore sa télémétrie, le service est recréé, sans les étiquettes, les propriétaires et les paramètres que vous lui aviez donnés. Les [règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles) définies pour lui restent et masquent cette télémétrie comme avant. Pour le retirer de la liste en gardant tout, archivez-le plutôt.
 
 ## Dépannage
 

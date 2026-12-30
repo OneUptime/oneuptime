@@ -27,7 +27,9 @@ import {
   getProbesTooOldFor,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOld";
 import ProbeVersionElement, {
+  PROBE_MISSED_FEATURE_TEST_IDS,
   PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID,
+  PROBE_TOO_OLD_FOR_LDAP_ANSWER_TEST_ID,
   PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID,
   PROBE_UPDATE_DOCS_TEST_ID,
   PROBE_VERSION_TEST_ID,
@@ -35,14 +37,17 @@ import ProbeVersionElement, {
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import MonitorSecret from "../../../Models/DatabaseModels/MonitorSecret";
 import Probe from "../../../Models/DatabaseModels/Probe";
+import Hostname from "../../../Types/API/Hostname";
 import URL from "../../../Types/API/URL";
 import MonitorRequestBodyFormat from "../../../Types/Monitor/MonitorRequestBodyFormat";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import Port from "../../../Types/Port";
 import {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+  FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
 } from "../../../Types/Probe/ProbeCapability";
 import { ProbeFeature } from "../../../Types/Probe/ProbeReportedVersion";
@@ -58,12 +63,13 @@ import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 
 /*
  * A CUSTOM PROBE TOO OLD FOR WHAT A MONITOR'S STEPS NEED, SAID WHERE IT
- * MATTERS (OneUptime issues #9759, #10788).
+ * MATTERS (OneUptime issues #9759, #10788, #14359).
  *
  * A custom probe too old to make the code of a one-time code (TOTP)
- * secret, or to send an API step's request body that is a JSON array, a
- * single value or text, fails such a check, with a sentence saying to
- * update it. Before that happens:
+ * secret, to send an API step's request body that is a JSON array, a
+ * single value or text, or to ask for the LDAP answer that a Port step
+ * requires, fails such a check, with a sentence saying to update it. Before
+ * that happens:
  *
  *   - the monitor forms - where the steps are written, and where a
  *     monitor's probes are picked or listed - name, for each thing the
@@ -82,12 +88,14 @@ import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const MONITOR_ID: string = "a1a1a1a1-0000-4000-8000-0000000000a1";
 
-// Says no release: older than the first that says one, so too old for both.
+// Says no release: older than the first that says one, so too old for all.
 const OLD_PROBE_ID: string = "0d0d0d0d-0000-4000-8000-00000000000d";
 // The first release with one-time codes, which sends no array body yet.
 const CODES_PROBE_ID: string = "c0c0c0c0-0000-4000-8000-00000000000c";
-// The first release that sends any body: current for both.
+// The first release that sends any body, which asks for no LDAP answer yet.
 const CURRENT_PROBE_ID: string = "b0b0b0b0-0000-4000-8000-00000000000b";
+// The first release that asks for an LDAP answer: current for all.
+const LDAP_PROBE_ID: string = "f0f0f0f0-0000-4000-8000-00000000000f";
 const NEW_PROBE_ID: string = "e0e0e0e0-0000-4000-8000-00000000000e";
 const GLOBAL_PROBE_ID: string = "9a9a9a9a-0000-4000-8000-00000000009a";
 const OLD_GLOBAL_PROBE_ID: string = "9b9b9b9b-0000-4000-8000-00000000009b";
@@ -106,6 +114,8 @@ const CODES_HEADING: string =
   "These probes are too old to make one-time codes, so this monitor's check fails on them:";
 const BODY_HEADING: string =
   "These probes are too old to send a request body that is a JSON array, a single value or text, so this monitor's check fails on them:";
+const LDAP_HEADING: string =
+  "These probes are too old to ask for an LDAP answer, so this monitor's check fails on them:";
 // The image of the release this OneUptime runs, never the latest (#13061).
 const HOW_TO_UPDATE: string =
   "To update a probe, start it again with the image of the release this OneUptime runs.";
@@ -240,6 +250,41 @@ function scriptSteps(script: string): MonitorSteps {
   return steps;
 }
 
+// A Port monitor's steps. The last alone holds what is said of the LDAP answer.
+function portSteps(data: {
+  requireLdapAnswer?: boolean | undefined;
+  steps?: number | undefined;
+}): MonitorSteps {
+  const steps: MonitorSteps = new MonitorSteps();
+  steps.data = {
+    monitorStepsInstanceArray: [],
+    defaultMonitorStatusId: undefined,
+  };
+
+  for (let index: number = 0; index < (data.steps || 1); index++) {
+    const step: MonitorStep = new MonitorStep();
+    step.data = {
+      ...MonitorStep.getDefaultMonitorStep({
+        monitorType: MonitorType.Port,
+        defaultMonitorStatusId: ObjectID.generate(),
+        onlineMonitorStatusId: ObjectID.generate(),
+        offlineMonitorStatusId: ObjectID.generate(),
+        monitorName: "Directory",
+      } as never).data!,
+      monitorDestination: new Hostname("dc01.corp.example.com"),
+      monitorDestinationPort: new Port(389),
+    };
+
+    if (index === (data.steps || 1) - 1) {
+      step.data.requireLdapAnswer = data.requireLdapAnswer;
+    }
+
+    steps.data.monitorStepsInstanceArray.push(step);
+  }
+
+  return steps;
+}
+
 beforeAll(async () => {
   const resources: Record<string, { translation: Record<string, string> }> = {};
 
@@ -275,6 +320,12 @@ beforeEach(() => {
       id: CURRENT_PROBE_ID,
       name: "Edge probe",
       reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      lastAlive: CONNECTED_AT,
+    }),
+    probe({
+      id: LDAP_PROBE_ID,
+      name: "Head office probe",
+      reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
       lastAlive: CONNECTED_AT,
     }),
     probe({ id: NEW_PROBE_ID, name: "Probe never started" }),
@@ -639,6 +690,94 @@ describe("the monitor forms: a request body only a newer probe sends (#10788)", 
   });
 });
 
+describe("the monitor forms: a port whose directory has to answer (#14359)", () => {
+  test("name the picked probes too old to ask it, how to update one, and the docs", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={portSteps({ requireLdapAnswer: true })}
+        monitorType={MonitorType.Port}
+        probeIds={[
+          OLD_PROBE_ID,
+          CODES_PROBE_ID,
+          CURRENT_PROBE_ID,
+          LDAP_PROBE_ID,
+          NEW_PROBE_ID,
+        ]}
+      />,
+    );
+
+    // Never the one that asks, or one that has not connected yet.
+    expect(listedProbes(ProbeFeature.LdapAnswer)).toEqual([
+      "Office probe",
+      "Data centre probe",
+      "Edge probe",
+    ]);
+    expect(hasList(ProbeFeature.OneTimeCodes)).toBe(false);
+    expect(hasList(ProbeFeature.AnyRequestBody)).toBe(false);
+    expect(screen.getByText(LDAP_HEADING)).toBeInTheDocument();
+    expect(screen.getByText(HOW_TO_UPDATE)).toBeInTheDocument();
+    expect(
+      screen
+        .getByTestId(`${PROBES_TOO_OLD_WARNING_TEST_ID}-docs`)
+        .getAttribute("href"),
+    ).toContain(UPDATE_A_PROBE_DOCS_PATH);
+    // The steps alone tell: no secret is read.
+    expect(
+      listCalls.some((call: ListRead): boolean => {
+        return call.modelType === MonitorSecret;
+      }),
+    ).toBe(false);
+  });
+
+  test.each([
+    ["the step says nothing of it", MonitorType.Port, undefined],
+    ["the step does not require it", MonitorType.Port, false],
+    ["the monitor checks no port", MonitorType.Ping, true],
+  ])(
+    "say nothing, and read nothing, when %s",
+    async (
+      _when: string,
+      monitorType: MonitorType,
+      requireLdapAnswer: boolean | undefined,
+    ) => {
+      await draw(
+        <ProbesTooOldWarning
+          monitorSteps={portSteps({ requireLdapAnswer })}
+          monitorType={monitorType}
+          probeIds={[OLD_PROBE_ID, CURRENT_PROBE_ID]}
+        />,
+      );
+
+      expect(warning()).not.toBeInTheDocument();
+      expect(listCalls).toHaveLength(0);
+    },
+  );
+
+  test("read a step after the first, as the server reads every step", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={portSteps({ requireLdapAnswer: true, steps: 3 })}
+        monitorType={MonitorType.Port}
+        probeIds={[CURRENT_PROBE_ID, LDAP_PROBE_ID]}
+      />,
+    );
+
+    expect(listedProbes(ProbeFeature.LdapAnswer)).toEqual(["Edge probe"]);
+  });
+
+  test("say nothing when every probe that checks the monitor asks", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={portSteps({ requireLdapAnswer: true })}
+        monitorType={MonitorType.Port}
+        probeIds={[LDAP_PROBE_ID, NEW_PROBE_ID, UNREPORTED_GLOBAL_PROBE_ID]}
+      />,
+    );
+
+    expect(warning()).not.toBeInTheDocument();
+  });
+});
+
 describe("the monitor forms: a monitor that needs both", () => {
   test("one list for each need, each of its own probes, and one way to update them", async () => {
     await draw(
@@ -860,6 +999,27 @@ describe("what the steps need, read from the steps alone", () => {
   });
 });
 
+describe("what a Port monitor's steps need", () => {
+  test.each([
+    [true, [ProbeFeature.LdapAnswer]],
+    [false, []],
+    [undefined, []],
+  ])(
+    "with an LDAP answer required: %s",
+    (requireLdapAnswer: boolean | undefined, features: Array<ProbeFeature>) => {
+      const read: { monitorSteps: MonitorSteps; monitorType: MonitorType } = {
+        monitorSteps: portSteps({ requireLdapAnswer }),
+        monitorType: MonitorType.Port,
+      };
+
+      expect(getFeaturesStepsMayNeed(read)).toEqual(features);
+      expect(getNeededFeatures({ ...read, totpSecretNames: null })).toEqual(
+        features,
+      );
+    },
+  );
+});
+
 describe("getProbesTooOldFor", () => {
   test("keeps the order the ids give, each probe once, for custom and global probes alike (#13123)", () => {
     expect(
@@ -957,22 +1117,45 @@ describe("the probe's page", () => {
     await draw(
       <ProbeVersionElement
         probe={probe({
-          id: CURRENT_PROBE_ID,
-          name: "Edge probe",
-          reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+          id: LDAP_PROBE_ID,
+          name: "Head office probe",
+          reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
           lastAlive: CONNECTED_AT,
         })}
       />,
     );
 
     expect(screen.getByTestId(PROBE_VERSION_TEST_ID)).toHaveTextContent(
-      FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
+    );
+
+    for (const testId of Object.values(PROBE_MISSED_FEATURE_TEST_IDS)) {
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument();
+    }
+  });
+
+  test("says an 18.7.6 probe cannot ask for an LDAP answer, and nothing else", async () => {
+    await draw(
+      <ProbeVersionElement
+        probe={probe({
+          id: CURRENT_PROBE_ID,
+          name: "Edge probe",
+          reportedVersion: "18.7.6",
+          lastAlive: CONNECTED_AT,
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByTestId(PROBE_TOO_OLD_FOR_LDAP_ANSWER_TEST_ID),
+    ).toHaveTextContent(
+      "Too old to ask for an LDAP answer. Port monitors that need one fail their check on this probe until it is updated.",
     );
     expect(
-      screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
+      screen.queryByTestId(PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByTestId(PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID),
+      screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
     ).not.toBeInTheDocument();
   });
 
@@ -1131,7 +1314,7 @@ describe("the probe's page", () => {
     const currentGlobal: Probe = probe({
       id: GLOBAL_PROBE_ID,
       name: "Current global probe",
-      reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
       lastAlive: CONNECTED_AT,
       isGlobalProbe: true,
     });
@@ -1139,14 +1322,12 @@ describe("the probe's page", () => {
     await draw(<ProbeVersionElement probe={currentGlobal} />);
 
     expect(screen.getByTestId(PROBE_VERSION_TEST_ID)).toHaveTextContent(
-      FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
     );
-    expect(
-      screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByTestId(PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID),
-    ).not.toBeInTheDocument();
+
+    for (const testId of Object.values(PROBE_MISSED_FEATURE_TEST_IDS)) {
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument();
+    }
   });
 
   test("says it in the reader's language", async () => {
@@ -1171,6 +1352,7 @@ describe("the probe's page", () => {
     expect(text).not.toContain("Older than");
     expect(text).not.toContain("Too old to make one-time codes");
     expect(text).not.toContain("Too old to send a request body");
+    expect(text).not.toContain("Too old to ask for an LDAP answer");
   });
 });
 

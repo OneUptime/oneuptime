@@ -16,7 +16,7 @@
 
 एजेंट एक सिस्टम सेवा के रूप में चलता है। हर 30 सेकंड में यह एक रिपोर्ट इकट्ठा करता है और उसे मॉनिटर की सीक्रेट कुंजी से हस्ताक्षरित करके आपके OneUptime URL पर भेजता है। OneUptime इन आँकड़ों को मॉनिटर के मेट्रिक्स के रूप में सहेजता है और रिपोर्ट को मॉनिटर के मानदंडों से जाँचता है।
 
-चुप्पी की जाँच अलग से होती है। हर मिनट OneUptime उन सभी सर्वर / VM मॉनिटरों के **ऑनलाइन है** मानदंड का फिर से मूल्यांकन करता है जिन्होंने 3 मिनट या उससे अधिक समय से रिपोर्ट नहीं भेजी है, और जो सर्वर अपने मानदंड की अनुमति (डिफ़ॉल्ट रूप से 3 मिनट) से अधिक समय तक चुप रहता है, उसे ऑफ़लाइन माना जाता है। जिस मॉनिटर में **ऑनलाइन है** मानदंड नहीं है, उसे सिर्फ़ इसलिए ऑफ़लाइन चिह्नित नहीं किया जाता कि एजेंट चुप हो गया। इस चुप्पी में सिर्फ़ वही समय गिना जाता है जब OneUptime डेटा प्राप्त कर रहा था: जिस समय OneUptime खुद रीस्टार्ट, अपग्रेड हो रहा था या बकाया निपटा रहा था, वह नहीं गिना जाता, जैसा कि [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) में बताया गया है।
+चुप्पी की जाँच अलग से होती है। हर मिनट OneUptime उन सभी सर्वर / VM मॉनिटरों के **ऑनलाइन है** मानदंड का फिर से मूल्यांकन करता है जिन्होंने 3 मिनट या उससे अधिक समय से रिपोर्ट नहीं भेजी है, और जो सर्वर अपने मानदंड की अनुमति (डिफ़ॉल्ट रूप से 3 मिनट) से अधिक समय तक चुप रहता है, उसे ऑफ़लाइन माना जाता है। जिस मॉनिटर में **ऑनलाइन है** मानदंड नहीं है, उसे सिर्फ़ इसलिए ऑफ़लाइन चिह्नित नहीं किया जाता कि एजेंट चुप हो गया। इस दौरान दूसरे मानदंडों ने जो खोला है, वह खुला रहता है: भरी हुई डिस्क की घटना बाद की रिपोर्ट से सुलझती है, चुप्पी से नहीं। इस चुप्पी में सिर्फ़ वही समय गिना जाता है जब OneUptime डेटा प्राप्त कर रहा था: जिस समय OneUptime खुद रीस्टार्ट, अपग्रेड हो रहा था या बकाया निपटा रहा था, वह नहीं गिना जाता, जैसा कि [जब OneUptime डेटा प्राप्त नहीं कर रहा हो](/docs/monitor/when-oneuptime-is-not-receiving) में बताया गया है।
 
 ```mermaid title="Server / VM मॉनिटर को डेटा कैसे मिलता है"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - आपके प्रोजेक्ट में एक सर्वर / VM मॉनिटर।
 - मॉनिटर संपादित करने की अनुमति। सीक्रेट कुंजी और उसे शामिल करने वाले सेटअप कमांड सिर्फ़ उन्हीं लोगों को दिखते हैं जो मॉनिटर संपादित कर सकते हैं।
 - सर्वर पर root (Linux, macOS) या Administrator (Windows) अधिकार। एजेंट खुद को सिस्टम सेवा के रूप में इंस्टॉल करता है।
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - सर्वर से आपके OneUptime URL तक बाहर जाने वाला HTTPS, सीधे या किसी HTTP प्रॉक्सी के ज़रिए।
 
 ## एजेंट को कनेक्ट करें
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-शुरू होने पर एजेंट OneUptime से सीक्रेट कुंजी की जाँच करता है और तुरंत अपनी पहली रिपोर्ट भेजता है। जब तक वह OneUptime तक नहीं पहुँच पाता, कोशिश करता रहता है: 5 सेकंड बाद फिर, उसके बाद हर बार दोगुने समय बाद, ज़्यादा से ज़्यादा हर 5 मिनट पर।
+शुरू होने पर एजेंट OneUptime से सीक्रेट कुंजी की जाँच करता है और तुरंत अपनी पहली रिपोर्ट भेजता है। जब तक वह OneUptime तक नहीं पहुँच पाता, कोशिश करता रहता है: 5 सेकंड बाद फिर, उसके बाद हर बार दोगुने समय बाद, और आख़िर में लगभग हर मिनट पर।
 
 ### जाँचें कि यह रिपोर्ट कर रहा है
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## एजेंट संदर्भ
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### कमांड
 
@@ -209,6 +216,8 @@ oneuptime-infrastructure-agent start
 
 जो मान ऑपरेटिंग सिस्टम नहीं देता, वे छोड़ दिए जाते हैं, और रिपोर्ट में न मौजूद किसी मान पर बना मानदंड पूरा नहीं होता: छूटा हुआ मान 0 नहीं है। मॉनिटर का **मेट्रिक्स** टैब उपलब्धता, CPU, मेमोरी, डिस्क उपयोग और I/O, लोड औसत, स्वैप, नेटवर्क ट्रैफ़िक और त्रुटियाँ, कनेक्शन, अपटाइम और प्रक्रियाओं की संख्या के चार्ट दिखाता है।
 
+macOS पर किसी डिस्क के वॉल्यूम उसकी खाली जगह साझा करते हैं, इसलिए हर वॉल्यूम का उपयोग, जैसे `/` का, पूरी डिस्क का उपयोग होता है। वहाँ `df` केवल उसी एक वॉल्यूम की फ़ाइलों को इस्तेमाल हुई जगह में गिनता है।
+
 ## मॉनिटरिंग मानदंड
 
 मानदंड तय करते हैं कि मॉनिटर कब ऑनलाइन, धीमा या ऑफ़लाइन है, और कब वह अलर्ट या घटना खोलता है। मानदंड के हर फ़िल्टर में एक **फ़िल्टर प्रकार**, एक **फ़िल्टर शर्त** और ज़्यादातर प्रकारों के लिए एक मान होता है।
@@ -264,7 +273,7 @@ oneuptime-infrastructure-agent start
 
 :::details एजेंट रिपोर्ट नहीं कर रहा
 - जाँचें कि सेवा चल रही है: `sudo oneuptime-infrastructure-agent status`।
-- इसका लॉग पढ़ें: `sudo oneuptime-infrastructure-agent logs -n 50`। `Metrics successfully pushed to OneUptime server` वाली पंक्ति का मतलब है कि OneUptime को रिपोर्ट मिली, यह नहीं कि उसने उसे स्वीकार किया: OneUptime सीक्रेट कुंजी जाँचने से पहले जवाब देता है। मॉनिटर के **मेट्रिक्स** टैब में सर्वर के चार्ट दिखना बताता है कि रिपोर्ट स्वीकार की गईं।
+- इसका लॉग पढ़ें: `sudo oneuptime-infrastructure-agent logs -n 50`। `Metrics successfully pushed to OneUptime server` वाली पंक्ति का मतलब है कि OneUptime ने सीक्रेट कुंजी जाँचकर एक रिपोर्ट स्वीकार कर ली है। OneUptime के रिपोर्ट प्रोसेस करते ही मॉनिटर के **मेट्रिक्स** टैब में सर्वर के चार्ट दिखने लगते हैं।
 - एजेंट शुरू होते समय सीक्रेट कुंजी की जाँच करता है और अगर OneUptime उसे अस्वीकार करता है तो `Secret key is invalid` लॉग करके बंद हो जाता है। कुंजी की तुलना मॉनिटर के **सेटिंग्स** पेज पर **सर्वर मॉनिटर सीक्रेट कुंजी रीसेट करें** के नीचे दी गई कुंजी से करें। जब तक OneUptime तक नहीं पहुँचा जा सकता, एजेंट `The secret key could not be verified with OneUptime yet` लॉग करता है और फिर से कोशिश करता है।
 - सुनिश्चित करें कि सर्वर HTTPS पर आपके OneUptime URL तक पहुँच सकता है, और कोई फ़ायरवॉल बाहर जाने वाले कनेक्शन को रोक नहीं रहा।
 :::

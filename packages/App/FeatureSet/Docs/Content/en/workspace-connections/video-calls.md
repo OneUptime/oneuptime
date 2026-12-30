@@ -158,7 +158,7 @@ Reading a transcript is AI work like an investigation: it runs only while AI is 
 
 This section is about connecting a provider with your own app's service identity: a Zoom Server-to-Server OAuth app, a Google service account, a Microsoft Entra app registration. A service identity never depends on a person, so it keeps working whoever leaves. To connect by signing in instead, see [Connect in one click](#connect-in-one-click).
 
-Credentials are encrypted at rest and are never returned by the API. When you edit a connection, a credential left blank keeps the stored one.
+Credentials are encrypted at rest and are never returned by the API. When you edit a connection, a credential left blank keeps the stored one. A saved credential is only ever sent to the address it was entered for: changing the tenant or the account asks for it again.
 
 **Start test meeting** in the connection form, and **Test** on a connection's row, create a real meeting with the connection's settings and show its link. It is the one check that proves the credentials, the permission on the provider's side and the host all work together. Nothing is posted anywhere.
 

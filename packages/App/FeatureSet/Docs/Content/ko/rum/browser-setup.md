@@ -166,7 +166,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | --- | --- |
 | **허용된 출처** | 이 출처에서 온 요청만 받습니다. 각 출처에는 스킴과, 있다면 포트를 포함합니다. 호스트는 `*.` 와일드카드 하나로 시작할 수 있습니다. `https://*.example.com`은 `example.com`의 모든 하위 도메인에 해당하지만 `example.com` 자체는 포함하지 않습니다. |
 | **분당 요청 한도** | 키를 쓰는 모든 방문자가 함께 쓰는 하나의 상한입니다. 직접 정하지 않으면 분당 6000건입니다. |
-| **고정된 서비스 이름** | 키가 쓰는 모든 데이터에 `service.name`을 강제하므로, 복사본은 그 애플리케이션 하나에만 쓸 수 있습니다. |
+| **고정된 서비스 이름** | 키가 쓰는 모든 데이터에 `service.name`을 강제하므로, 복사본은 그 애플리케이션 하나에만 쓸 수 있습니다. 세션 리플레이와 제품 분석 이벤트는 레코더의 `appIdentifier`가 이 이름일 때만 받습니다. |
 | **만료 시각** | 이 날짜가 지나면 키가 더는 수락되지 않습니다. |
 | **활성화됨** | 끄면 유출된 키를 즉시 막을 수 있습니다. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-같은 `resource` 객체로 만드세요. 그러면 로그와 메트릭도 같은 애플리케이션 아래에 분류됩니다.
+같은 `resource` 객체로 만드세요. 그러면 로그와 메트릭도 같은 애플리케이션 아래에 분류됩니다. `temporalityPreference`를 쓰면 각 내보내기에 이전 내보내기 이후에 측정된 것만 담기므로 각 측정값이 한 번만 전송됩니다.
 
 로그 파이프라인은 코드가 기록한 레코드만 보냅니다. 알아 둘 만한 일이 일어나는 곳마다 레코드를 기록하세요.
 

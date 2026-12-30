@@ -4,7 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import vm from "vm";
-import { readFrontendEntryScriptFileName } from "../../Server/Utils/FrontendEntryScript";
+import { readFrontendEntryScriptFileName } from "../../../App/scripts/FrontendEntryScript";
 
 /*
  * Every frontend build names itself, so an open tab can tell that the server

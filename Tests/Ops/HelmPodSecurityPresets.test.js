@@ -602,7 +602,7 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
         "Job/oneuptime-altinity-clickhouse-operator-crd-install",
         "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template",
         "StatefulSet/oneuptime-clickhouse-keeper",
-        "StatefulSet/oneuptime-valkey-queue",
+        "StatefulSet/oneuptime-valkey",
       ]),
     );
     expect(names(podSpecsOf(highAvailability(preset, true)))).toEqual(

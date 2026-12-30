@@ -1,6 +1,6 @@
 # Google Workspace
 
-把 [Google Workspace](https://workspace.google.com) 的稽核日誌匯入 OneUptime 的安全性事件：登入以及 Google 對它們的標記、管理員的變更、獲得資料存取權的應用程式、單一登入、帳戶本身的安全性設定；如果你願意，還可以匯入在組織外部共用或在 Google 雲端硬碟中下載的檔案。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過一個以你的某位管理員身分行事的服務帳戶讀取它們，不會變更 Google Workspace 中的任何內容。
+把 [Google Workspace](https://workspace.google.com) 的稽核日誌匯入 OneUptime 的安全性事件：登入以及 Google 對它們的標記、管理員的變更、獲得資料存取權的應用程式、單一登入、帳戶本身的安全性設定；如果你願意，還可以匯入在組織外部共用或在 Google 雲端硬碟中下載的檔案。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過一個以你的某位管理員身分行事的服務帳戶讀取它們，除非你允許[劇本](/docs/telemetry/security-cases#圍堵)在那裡停用和登出使用者，否則不會變更 Google Workspace 中的任何內容。
 
 :::cards
 - [設定連線](#設定連線): 一個服務帳戶、全網域委派，以及連線的表單。

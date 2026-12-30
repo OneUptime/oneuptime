@@ -179,7 +179,7 @@ While a channel is off, nobody in the project can add a method on it: its card h
 
 ## Delete a method
 
-Click **Delete** on the method's row. Deleting a method deletes every on-call rule that uses it, so the dialog first counts those rules, and names any severity the delete would leave with no rule at all.
+Click **Delete** on the method's row. Deleting a method deletes every on-call rule that uses it, so the dialog first counts those rules, and names any severity the delete would leave with no rule at all. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Troubleshooting
 

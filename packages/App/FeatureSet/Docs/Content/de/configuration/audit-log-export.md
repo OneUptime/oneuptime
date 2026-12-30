@@ -53,7 +53,7 @@ Klicken Sie auf **Testdatei schreiben** oder **Testeintrag senden**. Ein Speiche
 Klicken Sie auf **Weiter**, geben Sie dem Export einen Namen und klicken Sie auf **Export starten**. Die ersten Einträge kommen innerhalb weniger Minuten an.
 :::
 
-Die Zeile des Exports zeigt, wie es um ihn steht: **Exportiert**, **Fehlerhaft**, **Pausiert**, **Wartet auf Einträge** oder **Wird gestartet**. **Test senden** sendet einen Test mit den gespeicherten Einstellungen, und **Bearbeiten** ändert sie: Eine Anmeldeinformation, die Sie leer lassen, behält die gespeicherte.
+Die Zeile des Exports zeigt, wie es um ihn steht: **Exportiert**, **Fehlerhaft**, **Pausiert**, **Wartet auf Einträge** oder **Wird gestartet**. **Test senden** sendet einen Test mit den gespeicherten Einstellungen, und **Bearbeiten** ändert sie: Eine Anmeldeinformation, die Sie leer lassen, behält die gespeicherte. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ## Ziele
 
@@ -90,6 +90,8 @@ Der Schlüssel braucht nur `s3:PutObject` auf dem Ordner:
   ]
 }
 ```
+
+Auch ein Bucket mit Object Lock und einer Standardaufbewahrung funktioniert: Allein mit der Berechtigung oben kann der Schlüssel von OneUptime eine Datei vor dem Ende dieser Aufbewahrung weder ändern noch entfernen. OneUptime löscht nie, was es exportiert hat. Wie lange die Dateien bleiben, bestimmen also die Aufbewahrung und die Lebenszyklusregeln des Buckets.
 
 ### S3-kompatibler Speicher
 

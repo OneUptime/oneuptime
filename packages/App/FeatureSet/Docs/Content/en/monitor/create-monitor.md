@@ -104,6 +104,8 @@ Every other type except Manual is created from the **Criteria** step.
 
 A monitor template, and the links that create a monitor elsewhere in OneUptime (on a metric chart, a network device or a detection rule), open **Create Monitor** with the type picked and the rest filled in. Click **Change** to pick a different type. A template's own form uses the same type picker: see [Monitor Templates](/docs/monitor/monitor-templates).
 
+To make another monitor like one you have, click **Duplicate** in the menu of its row on **Monitors**, or **Duplicate Monitor** on its **Settings** page. The copy has the original's settings, its dependencies and its probes, each on or off as there. It starts with monitoring off, so it doesn't alert twice for the same problem. Owners and the link to a template stay with the original, and so does its access to [monitor secrets](/docs/monitor/monitor-secrets): choose the copy too on each secret its checks use.
+
 Each monitor type has its own page with its settings, its default criteria and examples. Good places to go next:
 
 :::cards

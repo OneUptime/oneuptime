@@ -57,16 +57,15 @@ const envNameOf = (key) => {
 };
 
 describe("session replay's settings on Docker Compose and Kubernetes (#12877)", () => {
-  test("config.example.env lists the eight, the kill switch among them", () => {
+  // SESSION_REPLAY_INLINE_STAGING_MAX_BYTES and SESSION_REPLAY_WORKER_CONCURRENCY are retired: nothing reads them (#14400).
+  test("config.example.env lists the six, the kill switch among them", () => {
     expect(Object.keys(templateSettings()).sort()).toEqual([
       "SESSION_REPLAY_DEBUG",
       "SESSION_REPLAY_ENABLED_BY_DEFAULT",
       "SESSION_REPLAY_INGEST_ENABLED",
-      "SESSION_REPLAY_INLINE_STAGING_MAX_BYTES",
       "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
       "SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE",
       "SESSION_REPLAY_TRUSTED_GEO_HEADER",
-      "SESSION_REPLAY_WORKER_CONCURRENCY",
     ]);
   });
 

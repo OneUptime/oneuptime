@@ -246,13 +246,13 @@ curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
 :::
 
 > [!NOTE]
-> Apple은 MetricKit의 진단을 다음 실행 이후에 앱에 전달합니다. iOS 15 이상에서는 곧바로, 그 이전 버전에서는 하루에 한 번 전달하므로 크래시나 멈춤은 발생하고 몇 분 또는 하루 뒤에 도착할 수 있으며, 도착할 때 셉니다. iOS 앱의 개요에 나온 "지난 1시간 동안 크래시 0건"은 아직 좋은 소식이라고 할 수 없습니다. 진단에 붙는 세션은 그 진단을 보고한 세션이지, 진단된 문제로 끝난 세션이 아닙니다.
+> Apple은 MetricKit의 진단을 다음 실행 이후에 앱에 전달합니다. iOS 15 이상에서는 곧바로, 그 이전 버전에서는 하루에 한 번 전달하므로 크래시나 멈춤은 발생하고 몇 분 또는 하루 뒤에 도착할 수 있습니다. [예외 모니터](/docs/monitor/exceptions-monitor)는 하루보다 더 전에 발생한 것이 아니라면 도착할 때 세고, 경고는 언제 발생했는지 알려 줍니다. iOS 앱의 개요에 나온 "지난 1시간 동안 크래시 0건"은 아직 좋은 소식이라고 할 수 없습니다. 진단에 붙는 세션은 그 진단을 보고한 세션이지, 진단된 문제로 끝난 세션이 아닙니다.
 
 opentelemetry-swift는 앱이 시작될 때 스팬을 기록하지 않으므로, 앱이 직접 기록하기 전까지 **앱 시작**과 **콜드 스타트(p95)** 타일은 비어 있습니다. 기록할 스팬은 `AppStart`라는 이름에 `start.type`을 `cold`, `warm`, `hot` 중 하나로 설정한 스팬으로, 프로세스가 시작될 때부터 첫 화면이 준비될 때까지를 나타냅니다.
 
 ### KSCrash도 크래시를 보고할 때
 
-opentelemetry-swift는 KSCrash로도 크래시를 보고할 수 있습니다. KSCrash는 앱이 다음에 열릴 때 앱이 크래시한 시각과 함께 보고서를 `device.crash` 로그 레코드로 보냅니다. 둘 다 등록한 앱은 크래시마다 두 번 보고합니다. KSCrash는 다음 실행 때, MetricKit은 다음 실행 때 또는 최대 하루 뒤에 보고합니다. OneUptime은 이런 크래시를 한 번만 셉니다. 먼저 도착한 보고서가 발생이 되고, 두 번째 보고서는 같은 크래시의 증거로 같은 예외 안에서 그 옆에 보관되며, 어떤 타일, 차트, 모니터에서도 세지 않습니다. 예외의 **발생 내역**에서는 그 발생에 **두 번 보고됨**이 표시됩니다.
+opentelemetry-swift는 KSCrash로도 크래시를 보고할 수 있습니다. KSCrash는 앱이 다음에 열릴 때 앱이 크래시한 시각과 함께 보고서를 `device.crash` 로그 레코드로 보냅니다. 모니터는 크래시를 도착할 때 셉니다. 둘 다 등록한 앱은 크래시마다 두 번 보고합니다. KSCrash는 다음 실행 때, MetricKit은 다음 실행 때 또는 최대 하루 뒤에 보고합니다. OneUptime은 이런 크래시를 한 번만 셉니다. 먼저 도착한 보고서가 발생이 되고, 두 번째 보고서는 같은 크래시의 증거로 같은 예외 안에서 그 옆에 보관되며, 어떤 타일, 차트, 모니터에서도 세지 않습니다. 예외의 **발생 내역**에서는 그 발생에 **두 번 보고됨**이 표시됩니다.
 
 두 보고서는 다음이 모두 성립할 때만 하나의 크래시로 간주됩니다.
 
@@ -298,7 +298,7 @@ React Native 앱은 `@oneuptime/react-native-replay`로 세션을 녹화할 수 
 :::details 키 확인이 401을 돌려주거나 키가 거부됨
 `401`은 키가 알 수 없거나, 취소되었거나, 꺼져 있거나, 만료되었다는 뜻입니다. 모바일 키를 만들고 그 키로 앱을 다시 빌드하세요.
 
-Browser 키는 확인을 통과하지만, 모바일 앱에서 보내는 모든 내보내기가 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.`라는 `422`로 거부됩니다. **모바일** 키를 쓰세요. 모바일 키도 gRPC로 보내거나, 웹 페이지에서 보내거나, `appIdentifier`가 키의 **고정된 서비스 이름**이 아닌 세션 리플레이를 보내면 `422`로 거부됩니다. OTLP/HTTP로 내보내고, 리플레이 SDK에는 키의 고정된 이름을 주세요.
+Browser 키는 확인을 통과하지만, 모바일 앱에서 보내는 모든 내보내기가 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.`라는 `422`로 거부됩니다. **모바일** 키를 쓰세요. 모바일 키도 gRPC로 보내거나 웹 페이지에서 보내면 `422`로, `appIdentifier`가 키의 **고정된 서비스 이름**이 아닌 세션 리플레이를 보내면 `403`으로 거부됩니다. OTLP/HTTP로 내보내고, 리플레이 SDK에는 키의 고정된 이름을 주세요.
 :::
 
 :::details 앱이 실제 사용자 모니터링이 아니라 서비스에 나타남

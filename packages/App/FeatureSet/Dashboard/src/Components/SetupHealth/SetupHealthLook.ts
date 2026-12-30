@@ -122,6 +122,7 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.ScheduleHasNobodyOnCall]: IconProp.Calendar,
   [SetupHealthCheck.LowBalance]: IconProp.Billing,
   [SetupHealthCheck.MonitorNotChecked]: IconProp.AltGlobe,
+  [SetupHealthCheck.MonitorConditionWithoutQuery]: IconProp.AltGlobe,
   [SetupHealthCheck.MonitorOffForLong]: IconProp.AltGlobe,
   [SetupHealthCheck.StatusPageShowsNoMonitor]: IconProp.Window,
   [SetupHealthCheck.StatusPageDomainNotVerified]: IconProp.Link,
@@ -149,6 +150,7 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.DockerHostDisconnected]: IconProp.SquareStack,
   [SetupHealthCheck.CloudConnectionFailed]: IconProp.Cloud,
   [SetupHealthCheck.SecurityEventConnectionFailed]: IconProp.ShieldCheck,
+  [SetupHealthCheck.SecurityEventDestinationFailed]: IconProp.ShieldCheck,
   [SetupHealthCheck.DataConnectionFailed]: IconProp.Database,
   [SetupHealthCheck.AgentOutdated]: IconProp.ArrowPath,
   // What no monitor alerts on (#12553): the resource's own icon, as when it is disconnected.
@@ -157,12 +159,13 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.DockerHostNotWatched]: IconProp.SquareStack,
 };
 
-// What the server cannot send: an email, an SMS, a call.
+// What the server cannot send: an email, an SMS, a call, a push notification.
 const SERVER_CHANNEL_ICONS: Readonly<Record<WhoIsToldServerChannel, IconProp>> =
   {
     [WhoIsToldServerChannel.Email]: IconProp.Email,
     [WhoIsToldServerChannel.SMS]: IconProp.SMS,
     [WhoIsToldServerChannel.Call]: IconProp.Phone,
+    [WhoIsToldServerChannel.Push]: IconProp.Bell,
   };
 
 // A chat workspace by its own logo, as the side menus draw it.
@@ -218,6 +221,10 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.Team]: IconProp.Team,
   [SetupHealthRecordKind.IncidentOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.AlertOwnerRule]: IconProp.User,
+  [SetupHealthRecordKind.IncidentGroupingRule]: IconProp.Filter,
+  [SetupHealthRecordKind.AlertGroupingRule]: IconProp.Filter,
+  [SetupHealthRecordKind.IncidentEpisodeOwnerRule]: IconProp.User,
+  [SetupHealthRecordKind.AlertEpisodeOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.Probe]: IconProp.Signal,
   [SetupHealthRecordKind.Runner]: IconProp.CommandLine,
   [SetupHealthRecordKind.Host]: IconProp.CPUChip,
@@ -225,5 +232,6 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.DockerHost]: IconProp.SquareStack,
   [SetupHealthRecordKind.CloudConnection]: IconProp.Cloud,
   [SetupHealthRecordKind.SecurityEventConnection]: IconProp.ShieldCheck,
+  [SetupHealthRecordKind.SecurityEventDestination]: IconProp.ShieldCheck,
   [SetupHealthRecordKind.DataBiConnection]: IconProp.Database,
 };

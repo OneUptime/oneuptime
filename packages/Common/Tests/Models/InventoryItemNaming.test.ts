@@ -481,22 +481,27 @@ describe("the old name is gone from the source tree", () => {
     }
   });
 
-  test("the OTel extraction util is deliberately left alone", () => {
-    /*
-     * Not an oversight: it derives entities from an OTLP resource, which is
-     * the OpenTelemetry spec's concept and not this product's table.
-     */
-    expect(
-      fs.existsSync(
-        path.join(
-          REPO_ROOT,
-          "Common",
-          "Server",
-          "Utils",
-          "Telemetry",
-          "TelemetryEntity.ts",
-        ),
+  test("the OTel entity worker jobs stay under TelemetryEntity", () => {
+    const repoRoot: string = path.resolve(REPO_ROOT, "..");
+    const telemetryWorker: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "telemetry.rs",
       ),
-    ).toBe(true);
+      "utf8",
+    );
+
+    expect(telemetryWorker).toContain('"TelemetryEntity:PruneStaleEntities"');
+    expect(telemetryWorker).toContain(
+      '"TelemetryEntity:SyncInventoryEntities"',
+    );
+    expect(telemetryWorker).toContain(
+      '"TelemetryEntity:ComputeServiceDependencies"',
+    );
   });
 });

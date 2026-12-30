@@ -223,18 +223,20 @@ Aggiungete un filtro per ogni campo da controllare; ognuno può avere la propria
 
 | Nome | Che cos'è |
 | --- | --- |
-| `axios` | Un client HTTP basato sulle promise: chiamate `axios(...)`, oppure `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` e `create`. Le dimensioni di richieste e risposte sono limitate (10 MB ciascuna), i reindirizzamenti non vengono seguiti e il proxy di una sonda non viene usato. |
-| `crypto` | `createHash` e `createHmac` (chiamate `update()` una volta, poi `digest()`), `randomBytes`, `randomInt` e `randomUUID`. Non è il modulo `crypto` di Node.js: non ci sono cifrari né firme. |
+| `axios` | Un client HTTP basato sulle promise: chiamate `axios(...)`, oppure `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` e `create`. Tutte le richieste di un'esecuzione insieme sono limitate a 10 MB, e così tutte le sue risposte, i reindirizzamenti non vengono seguiti e il proxy di una sonda non viene usato. |
+| `crypto` | `createHash` e `createHmac` (chiamate `update()` per ogni parte, poi `digest()`), `randomBytes`, `randomInt` e `randomUUID`. Non è il modulo `crypto` di Node.js: non ci sono cifrari né firme. |
 | `http`, `https` | Solo la loro classe `Agent`, da passare ad `axios`: per esempio `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Non ci sono `request` né `get`. |
 | `console.log` | Registra dati per il debug. Esiste solo `console.log`; `console.error` e gli altri non esistono. |
 | `oneuptime.captureMetric` | Cattura una metrica personalizzata. Consultate [Metriche personalizzate](#metriche-personalizzate). |
 | `oneuptime.getTotpCode` | Genera il codice attuale di un segreto di tipo codice monouso: `await oneuptime.getTotpCode("NAME")`. Consultate [Usare i segreti del monitor](#usare-i-segreti-del-monitor). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Attendere all'interno dello script. Un'attesa non supera mai il tempo limite dello script. |
 
+Il linguaggio in sé è completo: tutto ciò che ha il JavaScript attuale, e `Intl` con tutte le lingue e tutti i fusi orari. Mancano di proposito `Temporal`, `WebAssembly`, `Atomics` e i moduli (`import`). `Intl.Segmenter` divide in parole i testi in cinese, giapponese, thailandese, lao, khmer e birmano con un proprio dizionario, quindi una parola rara può essere divisa in un punto diverso rispetto a un browser.
+
 ## Aspetti da considerare
 
 - **Tempo limite.** Uno script che dura più di 60 secondi viene fermato e il controllo fallisce con "Script execution timed out". Su una sonda self-hosted, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` modifica il limite.
-- **Memoria.** Ogni esecuzione ha la propria sandbox con un limite di memoria di 128 MB.
+- **Memoria.** Ogni esecuzione ha la propria sandbox con un limite di memoria di 128 MB. Un'esecuzione che ha bisogno di più di 2 MB prende il resto da quanto la sonda ha per tutti gli script, 512 MB. Quando altre esecuzioni la occupano, attende che finiscano, e l'attesa non conta nel suo tempo limite.
 - **Reindirizzamenti.** `axios` non li segue, quindi un URL che reindirizza fa fallire la richiesta. Usate l'URL finale.
 
 ## Risoluzione dei problemi

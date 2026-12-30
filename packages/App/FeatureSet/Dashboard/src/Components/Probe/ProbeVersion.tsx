@@ -56,6 +56,8 @@ export const PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID: string =
   "probe-too-old-for-one-time-codes";
 export const PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID: string =
   "probe-too-old-for-any-request-body";
+export const PROBE_TOO_OLD_FOR_LDAP_ANSWER_TEST_ID: string =
+  "probe-too-old-for-ldap-answer";
 export const PROBE_UPDATE_DOCS_TEST_ID: string = "probe-update-docs";
 export const PROBE_UPDATE_AVAILABLE_TEST_ID: string = "probe-update-available";
 
@@ -65,6 +67,7 @@ export const PROBE_MISSED_FEATURE_TEST_IDS: Readonly<
 > = {
   [ProbeFeature.OneTimeCodes]: PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID,
   [ProbeFeature.AnyRequestBody]: PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID,
+  [ProbeFeature.LdapAnswer]: PROBE_TOO_OLD_FOR_LDAP_ANSWER_TEST_ID,
 };
 
 /*
@@ -84,9 +87,10 @@ export const PROBE_MISSED_FEATURE_TEST_IDS: Readonly<
  * is older than the OneUptime it reports to, by that OneUptime's release
  * (ProbeReportedVersionUtil.getReleaseStatus), the image of that release to
  * start it from and the install script's update.sh (#12960), what it cannot
- * do until it is updated - a monitor that uses a one-time code secret, or
- * an API monitor whose body is an array, a single value or text, fails its
- * check on it (getMissedFeatures) - and the docs that say how to update it.
+ * do until it is updated - a monitor that uses a one-time code secret, an
+ * API monitor whose body is an array, a single value or text, or a Port
+ * monitor that requires an LDAP answer fails its check on it
+ * (getMissedFeatures) - and the docs that say how to update it.
  * A probe on a later release than this OneUptime says so, with the image
  * of OneUptime's release (#12960). A probe that is up to date, or whose
  * release cannot be told (including a global probe that reports none),

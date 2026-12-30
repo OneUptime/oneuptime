@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 在 `config.env` 中设置它们，然后运行 `npm start`。每个服务都有自己的开关，并且每个开关在 `config.example.env` 中都是 `true`，因此在开关设为 `false` 之前，服务不会发送任何内容。
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` 和 `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`，它运行运行手册和代码修复 |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`，即 OneUptime 前面的 nginx |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`，只有开发环境才运行它 |
 
 OneUptime 会自行在端点后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。没有标头时它不发送任何内容：把每个标头写成 `name=value`，多个标头之间用 `;` 分隔。对于不要求标头的收集器，例如 OpenTelemetry Collector、Datadog Agent 或 Prometheus，请把标头设为 `none`。启动时，如果 OneUptime 不发送任何内容，它会记录一条警告并说明原因。
 
@@ -106,7 +104,7 @@ OneUptime 会自行在端点后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs
 
 把它发送到 OneUptime Cloud 上的项目（以 `https://oneuptime.com/otlp` 作为端点），或者你自己的第二个安装上的项目。在该项目中创建一个服务器[摄取密钥](/docs/telemetry/ingestion-keys)，并以 `x-oneuptime-token=YOUR_INGESTION_KEY` 的形式发送它。对于此 OneUptime 上的项目，Admin Dashboard 的开关会为你创建项目及其密钥：请参阅[发送到此 OneUptime](#发送到此-oneuptime)。
 
-把指标时间性设为 `delta`：项目的图表会把每个步长内的数据点相加，因此只有使用增量，它们才能准确读出某个时间范围内的计数和百分位数。这些服务会显示在 **遥测** 下，各自使用自己的名称。可以在[指标浏览器](/docs/telemetry/metrics-explorer)中为任意指标绘制图表，或者用 [PromQL](/docs/telemetry/promql) 查询它，[下面的警报](#起步警报)中的名称可以原样使用。要接收通知，请创建一个监视 PromQL 表达式的[指标监视器](/docs/monitor/metrics-monitor)。
+把指标时间性设为 `delta`：项目的图表会把计数器在每个步长内的数据点相加，因此只有使用增量，它们才能数出某个时间范围内发生了多少次。这些服务会显示在 **遥测** 下，各自使用自己的名称。可以在[指标浏览器](/docs/telemetry/metrics-explorer)中为任意指标绘制图表，或者用 [PromQL](/docs/telemetry/promql) 查询它，[下面的警报](#起步警报)中的名称可以原样使用。要接收通知，请创建一个监视 PromQL 表达式的[指标监视器](/docs/monitor/metrics-monitor)。
 
 ### OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus 可以通过以下两种方式之一读取 OneUptime 的指标：
 - **由它抓取。** 每个 OneUptime 服务都在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的端口（在 Helm chart 中为 `metrics.prometheus`）上的 `/metrics` 处以 Prometheus 的格式提供其指标。chart 可以添加一个 ServiceMonitor、下面的警报和一个 Grafana 仪表板。这不需要 OTLP 端点。
 - **由 OneUptime 发送。** 使用 `--web.enable-otlp-receiver` 启动 Prometheus 3，并把 OneUptime 的端点设为 `http://prometheus:9090/api/v1/otlp`，标头设为 `none`，指标时间性留空。Prometheus 随后会把每个指标的单位加到其名称中，`http.server.request.duration` 会变成 `http_server_request_duration_milliseconds_bucket`，单位为 `1` 的仪表以 `_ratio` 结尾。它的 `job` 标签是服务的名称。下面的警报和仪表板读取的是抓取到的名称：要以这种方式读取，请在每个名称中加上单位。
 
-抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。
+抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 该端口从不公开。Helm chart 通过每个工作负载自己的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不会暴露它。Docker Compose 不会为它发布任何端口。
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 大多数安装都需要的七条警报，使用 Helm chart 的 PrometheusRule 所用的阈值。每个查询读取的都是抓取到的名称。对于命名空间 `oneuptime` 中名为 `oneuptime` 的 release，chart 会在每个选择器中加入 `namespace="oneuptime", job=~"oneuptime-.+-metrics"`，使它们只读取该 release 的 Pod。如果使用你自己的 Prometheus，请换成你的 OneUptime 抓取任务的选择器，例如 `job=~"oneuptime-.+"`。
 
 在 OneUptime 项目中，创建一个监视该表达式的[指标监视器](/docs/monitor/metrics-monitor)，去掉选择器，并把其中的比较移到 **何时发出警报** 中。
+
+OneUptime 项目中没有 `pod` 标签。表达式按它分组的地方，请改写为 `resource_k8s_pod_name`，在 Kubernetes 之外则写 `resource_host_name`，这样每个进程都会有自己的警报。
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
+此版本会记录所有这些指标，但表格上方的说明所排除的指标除外。
+
 ### HTTP 请求
 
-OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。
+OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ OneUptime 服务器应答的每个请求，以及它向其他服务器发出的�
 
 ### 后台任务和队列
 
-OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。
+OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通�
 | `worker.job.wait.duration` | 直方图 | `ms` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 每个任务在 worker 开始处理之前在队列中等待的时间 |
 | `worker.job.retry.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 一次尝试失败后重新开始的任务 |
 | `worker.job.stalled.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 在完成之前其 worker 停止续期锁的任务 |
-| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 Valkey 的连接断开 |
-| `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如在队列所用的 Valkey 不可用时被拒绝的任务 |
+| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 PostgreSQL 的连接断开 |
+| `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如 PostgreSQL 没有接受的任务 |
 | `queue.size` | 仪表 | `1` | `messaging.system`、`messaging.destination.name`、`state` | 当前每个队列中的任务，按 `state` 区分：`waiting`、`active`、`delayed`、`failed` 等 |
 
 ### 计划任务
@@ -397,9 +399,11 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 ### Valkey、缓存和锁
 
+`oneuptime.cache.rule_set.generation.count` 保持为空：Rust 服务器不会在它创建的事件和警报之间保留项目的规则，而是每次都重新读取，因此不会开始新一代规则。
+
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 计数器 | `1` | `redis.client` | 与 Valkey 的重新连接，按 `redis.client` 区分：`primary`；队列为 `bullmq`；在队列任务之外添加的任务为 `bullmq-fail-fast`，这些任务在队列所用的 Valkey 不可用时会被拒绝；排队的任务从单独的队列 Valkey 读取的数据则为 `job-data` |
+| `oneuptime.redis.reconnect.count` | 计数器 | `1` | `redis.client` | 与 Valkey 的重新连接。`redis.client` 始终为 `primary` |
 | `oneuptime.redis.connected` | 仪表 | `1` | `redis.client` | 客户端连接到 Valkey 时为 `1`，未连接时为 `0` |
 | `oneuptime.cache.request.count` | 计数器 | `1` | `cache.tier`、`outcome` | 缓存查找，按 `cache.tier` 和 `outcome` 区分：`hit`、`miss` 或 `error` |
 | `oneuptime.cache.eviction.count` | 计数器 | `1` | `cache.tier`、`reason` | 内存缓存丢弃或拒绝的条目，按 `reason` 区分 |
@@ -408,24 +412,18 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 | `oneuptime.semaphore.acquire.duration` | 直方图 | `ms` | `semaphore.kind`、`semaphore.namespace`、`outcome` | 每次尝试所用的时间 |
 | `oneuptime.semaphore.lock_lost.count` | 计数器 | `1` | `semaphore.kind`、`semaphore.namespace` | 在释放之前丢失的锁和许可 |
 
-### Node.js 进程
+### 进程
 
 每个 OneUptime 进程都会记录这些指标。在 Prometheus 格式中，`process.runtime.nodejs.eventloop.lag` 带有一个 `quantile` 标签，而不是它自己的属性：`mean`、`p99` 或 `max`。
 
+这些名称与 Node.js 版本中的名称相同，因此用它们制作的仪表板和警报可以继续使用。只有 Node.js 才有的指标不再记录：`process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration` 和 `process.runtime.nodejs.active_resources`。请改为对照容器的内存限制观察 `process.runtime.nodejs.memory.rss`。
+
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | 仪表 | `ms` | `quantile` | 自上次读取以来，事件循环执行到期任务的延迟：OneUptime 变慢时首先要看的数字 |
-| `process.runtime.nodejs.eventloop.utilization` | 仪表 | `1` | — | 自上次读取以来事件循环繁忙的时间比例，从 0 到 1 |
-| `process.runtime.nodejs.cpu.utilization` | 仪表 | `1` | — | 自上次读取以来进程使用的单个 CPU 核心的比例；使用多个核心时大于 1 |
-| `process.runtime.nodejs.memory.heap.used` | 仪表 | `By` | — | 正在使用的 JavaScript 堆 |
-| `process.runtime.nodejs.memory.heap.total` | 仪表 | `By` | — | 已分配的 JavaScript 堆 |
-| `process.runtime.nodejs.memory.heap.limit` | 仪表 | `By` | — | 进程最多可以使用的堆 |
-| `process.runtime.nodejs.memory.heap.utilization` | 仪表 | `1` | — | 正在使用的堆占该上限的比例，从 0 到 1 |
+| `process.runtime.nodejs.eventloop.lag` | 仪表 | `ms` | `quantile` | 最近一分钟内事件循环执行到期任务的延迟：OneUptime 变慢时首先要看的数字 |
+| `process.runtime.nodejs.eventloop.utilization` | 仪表 | `1` | — | 最近一分钟内事件循环繁忙的时间比例，从 0 到 1 |
+| `process.runtime.nodejs.cpu.utilization` | 仪表 | `1` | — | 最近一分钟内进程使用的单个 CPU 核心的比例；使用多个核心时大于 1 |
 | `process.runtime.nodejs.memory.rss` | 仪表 | `By` | — | 进程持有的全部内存 |
-| `process.runtime.nodejs.memory.external` | 仪表 | `By` | — | JavaScript 对象持有的堆外对象的内存 |
-| `process.runtime.nodejs.memory.array_buffers` | 仪表 | `By` | — | 缓冲区的内存，包括 Node.js 自己的缓冲区 |
-| `process.runtime.nodejs.gc.duration` | 直方图 | `ms` | `gc.type` | 每次垃圾回收让进程暂停的时间，按 `gc.type` 区分 |
-| `process.runtime.nodejs.active_resources` | 仪表 | `1` | — | 让进程保持运行的句柄和请求：套接字、定时器、文件 |
 | `process.runtime.nodejs.uptime` | 仪表 | `s` | — | 进程已运行的时间 |
 
 ### 健康检查、日志和故障
@@ -439,21 +437,20 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 | `status.live.failed` | 计数器 | `1` | — | 对 `/status/live` 表示未存活的应答 |
 | `status.dependency.check.count` | 计数器 | `1` | `dependency`、`outcome` | 对 `/status/database`、`/status/analytics-database` 和 `/status/global-cache` 的应答，按 `dependency` 和 `outcome` 区分 |
 | `oneuptime.log.count` | 计数器 | `1` | `severity` | OneUptime 记录的日志行，按 `severity` 区分 |
+| `oneuptime.log.dropped.count` | 计数器 | `1` | — | OneUptime 没有输出的日志行，因为其输出被读取的速度慢于它记录日志的速度 |
 | `oneuptime.fault.count` | 计数器 | `1` | `error.class`、`error.type` | OneUptime 遇到的错误，按 `error.class` 和 `error.type` 区分，包括未列入其问题列表的错误 |
-| `oneuptime.process.uncaught_exception.count` | 计数器 | `1` | `outcome` | 未被任何代码捕获的错误，按 `outcome` 区分：进程结束以便重启时为 `exit`，`EXIT_ON_UNCAUGHT_EXCEPTION=false` 或错误来自套接字时为 `kept_running`，进程已在停止时为 `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | 计数器 | `1` | — | 未被处理的 Promise 拒绝；除非 `EXIT_ON_UNHANDLED_REJECTION=true`，否则进程会继续运行 |
 | `otel.sdk.processor.log.processed` | 计数器 | `1` | `error.type` | 通过 OTLP 发送的日志行；对于丢失的日志行，`error.type` 为 `queue_full` 或 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | 仪表 | `1` | — | 等待发送的日志行 |
 | `otel.sdk.processor.log.queue.capacity` | 仪表 | `1` | — | 该队列在开始丢弃新日志行之前最多容纳的行数 |
 
 ### 遥测摄取
 
-OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。
+OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 是类型，例如 `logs` 或 `traces`，`telemetry.surface` 是数据的来源方式：OTLP、兼容端点或上传。解码后的大小是通过 HTTP 和 gRPC 收到的 OTLP 自身负载的大小。在被拒绝的内容中，计入的有：因密钥、预算或遥测队列而被拒绝的请求和批次，超出 OTLP 大小的请求和批次，MQTT 丢弃的消息，摄取关闭期间应答的请求，以及接收之后被 ClickHouse 拒绝的批次。等待写入的行是仍在内存中的行：写入磁盘上的 write-ahead log 之后，它们会计入等待中的字节数，直到写入 ClickHouse。`oneuptime.telemetry.body_store.operation.count`、`oneuptime.telemetry.body_store.operation.duration` 和 `oneuptime.telemetry.body_store.bytes` 保持为空：Rust 服务器在应答请求时就读取其负载，不会让任何负载在队列中等待。`oneuptime.telemetry.fanin.capacity_waiters` 也保持为空：缓冲区已满时，它会拒绝写入，而不是让写入等待。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 计数器 | `1` | `telemetry.signal`、`telemetry.surface`、`outcome`、`drop.reason` | 摄取请求，按 `outcome` 区分：`accepted`、`rejected` 或 `error` |
-| `telemetry.ingest.request.duration` | 直方图 | `ms` | `telemetry.signal`、`telemetry.surface`、`outcome` | 应答每个请求所用的时间 |
+| `telemetry.ingest.request.count` | 计数器 | `1` | `telemetry.signal`、`telemetry.surface`、`outcome`、`reason`、`reason.detail`、`drop.reason` | 摄取请求，按 `outcome` 区分：`accepted`、`rejected` 或 `error`。会话回放的分块在不应录制时还可以是 `refused`，在被接受之后丢弃时还可以是 `dropped`。`reason`、`reason.detail` 和 `drop.reason` 说明原因 |
+| `telemetry.ingest.request.duration` | 直方图 | `ms` | `telemetry.signal`、`telemetry.surface`、`outcome`、`reason`、`reason.detail` | 应答每个请求所用的时间 |
 | `telemetry.ingest.request.payload.size` | 直方图 | `By` | `telemetry.signal`、`telemetry.surface` | 每个请求到达时的正文大小，即解压之前的大小 |
 | `telemetry.ingest.bytes` | 计数器 | `By` | `telemetry.signal`、`telemetry.surface` | 收到的字节数，解压之前 |
 | `telemetry.ingest.decoded.bytes` | 计数器 | `By` | `telemetry.signal` | 解压并解码之后读取的字节数 |
@@ -484,9 +481,9 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `oneuptime.telemetry.body_store.operation.count` | 计数器 | `1` | `operation`、`outcome` | 在队列中等待期间被存储、读取和删除的负载，按 `operation` 和 `outcome` 区分 |
 | `oneuptime.telemetry.body_store.operation.duration` | 直方图 | `ms` | `operation` | 每次所用的时间 |
 | `oneuptime.telemetry.body_store.bytes` | 计数器 | `By` | `operation` | 存储和读取的字节数，按 `operation` 区分 |
-| `oneuptime.telemetry.decode_budget.wait.duration` | 直方图 | `ms` | — | 任务等待内存以解码其负载的时间 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | 直方图 | `ms` | — | 请求等待内存以解码其负载的时间 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | 仪表 | `By` | — | 正在解码的负载当前占用的内存 |
-| `oneuptime.telemetry.decode_budget.waiting` | 仪表 | `1` | — | 当前正在等待这部分内存的任务 |
+| `oneuptime.telemetry.decode_budget.waiting` | 仪表 | `1` | — | 当前正在等待这部分内存的请求 |
 | `oneuptime.security.address_vault.write.count` | 计数器 | `1` | `oneuptime.telemetry.signal`、`oneuptime.security.address_vault.outcome` | 被清理规则隐藏、但为安全事件保留的地址，按结果区分 |
 | `oneuptime.security.user_vault.write.count` | 计数器 | `1` | `oneuptime.telemetry.signal`、`oneuptime.security.user_vault.outcome` | 被清理规则隐藏、但为安全事件保留的用户，按结果区分 |
 
@@ -537,6 +534,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 每个 `notification.*` 指标统计的内容及其属性的取值，请参阅[通知投递指标](/docs/self-hosted/notification-delivery-metrics)。
 
+此版本会记录该表中的所有指标，但 `oneuptime.create_chain.unfinished_at_shutdown.count` 除外，它保持为空：Rust 服务器在响应一次创建之前，已经执行了该记录的规则，写入了其值班策略的运行记录，并把打开其频道的任务加入了队列。即使该服务器停止，这个任务也会运行，因此服务器停止时，创建所触发的任何操作都不会丢失。
+
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | 计数器 | `1` | `notification.trigger.type`、`notification.trigger.source`、`monitor.type` | 已创建且会通知相关人员的事件、警报和片段 |
@@ -546,7 +545,7 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `notification.send.lag` | 直方图 | `ms` | `notification.channel`、`notification.schedule`、`notification.trigger.type`、`notification.custom_channel.id`、`notification.custom_channel.name` | 稍后发送的通知在到期后多久到达其提供商 |
 | `notification.delivery.count` | 计数器 | `1` | `notification.channel`、`notification.provider`、`notification.provider.config`、`notification.on_call_page`、`outcome` | 提供商接受的通知最终结果如何，以提供商的报告为准 |
 | `notification.delivery.duration` | 直方图 | `ms` | `notification.channel`、`notification.provider`、`notification.provider.config`、`notification.on_call_page`、`outcome` | 每条通知在提供商接受后多久结束 |
-| `oneuptime.on_call.policy_start.failure.count` | 计数器 | `1` | `on_call.page.role` | 新的事件、警报或片段本应呼叫、但无法启动的值班策略，因此没有人被呼叫 |
+| `oneuptime.on_call.policy_start.failure.count` | 计数器 | `1` | `on_call.page.role`, `notification.trigger.type` | 新的事件、警报或片段本应呼叫、但无法启动的值班策略，因此没有人被呼叫 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 计数器 | `1` | `notification.trigger.type` | 服务器停止时其规则、呼叫和渠道仍在运行的事件、警报和片段 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 计数器 | `1` | `scheduled_maintenance.state_change` | 无法按时开始或结束的维护事件；每个都会重试 |
 | `oncall_shift_reminders` | 计数器 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 值班班次提醒和变更通知，按结果区分 |
@@ -556,6 +555,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 ### 实时更新
 
 人们打开的页面会通过实时更新跟踪它们所显示的记录。
+
+此版本会记录已连接的页面及其跟踪的内容、跟踪记录的请求、按传输方式区分的连接、已入队、已通知和已丢弃的变更，以及一次写入为了得知在它之前谁可以读取其记录而等待的时间。`oneuptime.realtime.cluster.rpc.duration` 和 `oneuptime.realtime.cluster.rpc.timeout.count` 保持为空：Rust 服务器不会查找在其他服务器上监听的页面。它把每个变更发送给所有服务器，再由每台服务器通知自己的页面。在可能使某人无法再读取某条记录的写入之前，它会询问所有服务器：它们自己的页面中谁可以读取该记录。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

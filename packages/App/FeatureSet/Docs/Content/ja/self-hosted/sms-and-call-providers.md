@@ -69,17 +69,17 @@ Admin Dashboard で **設定 > 通話とSMS** を開きます。
 
 ### プロジェクトごとの上書き
 
-各プロジェクトは、同じサーバー上の他プロジェクトに影響を与えずに独自の SMS または音声プロバイダーの認証情報を持ち込めます。**プロジェクト設定 > 通知 > 通知チャネル** を開き、プロバイダー設定を追加して、**用途** に **SMS のみ**、**通話のみ**、または **通話と SMS** を割り当てます。
+各プロジェクトは、同じサーバー上の他プロジェクトに影響を与えずに独自の SMS または音声プロバイダーの認証情報を持ち込めます。**プロジェクト設定 > 通知 > 通知チャネル** を開き、プロバイダー設定を追加して、**用途** に **SMS のみ**、**通話のみ**、または **通話と SMS** を割り当てます。保存された認証情報は、入力されたときのアドレスにのみ送信されます。アドレスを変更すると、もう一度入力を求められます。
 
 ## 環境変数と Helm による上書き
 
-認証情報を PostgreSQL ではなく Secrets に保存する GitOps、Terraform、Kubernetes のデプロイでは、`GLOBAL_SMS_PROVIDER` と `GLOBAL_CALL_PROVIDER` を個別に設定します。設定すると、Admin Dashboard にはアクティブなプロバイダーが環境設定によって管理されていることが表示されます。
+認証情報を PostgreSQL ではなく Secrets に保存する GitOps、Terraform、Kubernetes のデプロイでは、`GLOBAL_SMS_PROVIDER` と `GLOBAL_CALL_PROVIDER` を個別に設定します。どちらかが設定されている間、Admin Dashboard にはその変数が指定するプロバイダーと、その設定に問題があればその内容が表示されます。そこでは変更できません。変数を変更して OneUptime を再起動してください。
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | 該当なし | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Admin Dashboard は、サーバー自身のプロバイダーについてこれらの報告を読み取ります。プロバイダーが受け付けたにもかかわらず、1 時間以内に 3 つ以上の番号への SMS が 5 件配信されなかった場合、同じ番号からの SMS が配信されるまで、SMS が失敗中と表示されます。接続できなかった通話も同じように数えます。Twilio ではエラーコードも考慮されます。[配信とコールバックを別々にテストする](/docs/self-hosted/twilio-integration#4-配信とコールバックを別々にテストする) をご覧ください。
 
 ## 次のステップ
 

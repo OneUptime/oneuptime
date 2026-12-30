@@ -31,95 +31,11 @@ import BaseNotificationRule, {
   splitExistingChannelNames,
 } from "./BaseNotificationRule";
 import NotificationRuleEventType from "./EventType";
+import { NotificationRuleConditionCheckOn } from "./NotificationRuleConditionCheckOn";
+
+export { NotificationRuleConditionCheckOn };
+import { canRuleCreateChannel } from "./NotificationRuleOwnChannel";
 import IncidentNotificationRule from "./NotificationRuleTypes/IncidentNotificationRule";
-
-export enum NotificationRuleConditionCheckOn {
-  MonitorName = "Monitor Name",
-  IncidentTitle = "Incident Title",
-  IncidentDescription = "Incident Description",
-  IncidentSeverity = "Incident Severity",
-  IncidentState = "Incident State",
-  MonitorType = "Monitor Type",
-  MonitorStatus = "Monitor Status",
-  AlertTitle = "Alert Title",
-  AlertDescription = "Alert Description",
-  AlertSeverity = "Alert Severity",
-  AlertState = "Alert State",
-  AlertEpisodeTitle = "Alert Episode Title",
-  AlertEpisodeDescription = "Alert Episode Description",
-  AlertEpisodeSeverity = "Alert Episode Severity",
-  AlertEpisodeState = "Alert Episode State",
-  AlertEpisodeLabels = "Alert Episode Labels",
-  IncidentEpisodeTitle = "Incident Episode Title",
-  IncidentEpisodeDescription = "Incident Episode Description",
-  IncidentEpisodeSeverity = "Incident Episode Severity",
-  IncidentEpisodeState = "Incident Episode State",
-  IncidentEpisodeLabels = "Incident Episode Labels",
-  ScheduledMaintenanceTitle = "Scheduled Maintenance Title",
-  ScheduledMaintenanceDescription = "Scheduled Maintenance Description",
-  ScheduledMaintenanceState = "Scheduled Maintenance State",
-  IncidentLabels = "Incident Labels",
-  AlertLabels = "Alert Labels",
-  MonitorLabels = "Monitor Labels",
-  ScheduledMaintenanceLabels = "Scheduled Maintenance Labels",
-  Monitors = "Monitors", // like monitor contains in the incident or scheduled event.
-
-  // On Call Duty Policy
-  OnCallDutyPolicyName = "On Call Duty Policy Name",
-  OnCallDutyPolicyDescription = "On Call Duty Policy Description",
-  OnCallDutyPolicyLabels = "On Call Duty Policy Labels",
-  /*
-   * The policy itself, picked from the project's and stored by its id
-   * (#7554), as Monitors names monitors: a rule that names a policy keeps
-   * matching when the policy is renamed. The name and description
-   * conditions match words, for policies named alike.
-   */
-  OnCallDutyPolicies = "On-Call Policy",
-
-  // Security Case
-  SecurityCaseTitle = "Security Case Title",
-  SecurityCaseDescription = "Security Case Description",
-  SecurityCasePriority = "Security Case Priority",
-  SecurityCaseStatus = "Security Case Status",
-  SecurityCaseSource = "Security Case Source",
-  SecurityCaseLabels = "Security Case Labels",
-
-  // Security Hunt: the hunt whose scheduled run found events.
-  SecurityHuntName = "Security Hunt Name",
-
-  /*
-   * Service Level Objective: the SLO whose error budget policy moved - by
-   * its name, by the SLO itself, by its labels - and what moved
-   * (SloErrorBudgetPolicyChange); or, for a rule that picks them, how its
-   * status changed (SloStatusChange, #6596). Each change condition picks
-   * the kind of change a rule posts (SloRuleChanges).
-   */
-  SloName = "SLO Name",
-  Slos = "SLOs",
-  SloLabels = "SLO Labels",
-  SloErrorBudgetPolicyChange = "Error Budget Policy Change",
-  SloStatusChange = "SLO Status Change",
-
-  /*
-   * WHO OWNS THE RECORD (#7554, #7583): the people and teams on its list of
-   * owners, as they were added to it. The value is their ids, people's and
-   * teams' in one list, and a record matches "is any of" when one of its
-   * owner users or owner teams is picked. Owners are taken as recorded: a
-   * member of an owning team is not an owner by being in the team, so
-   * picking a person matches only what they own themselves. A record's
-   * owners are read when it is posted about, so one added later is matched
-   * from then on (an owner's arrival is posted, which checks the rules
-   * again: createChannelsForRulesThatNowMatch).
-   */
-  IncidentOwners = "Incident Owner",
-  AlertOwners = "Alert Owner",
-  IncidentEpisodeOwners = "Incident Episode Owner",
-  AlertEpisodeOwners = "Alert Episode Owner",
-  ScheduledMaintenanceOwners = "Scheduled Maintenance Owner",
-  MonitorOwners = "Monitor Owner",
-  OnCallDutyPolicyOwners = "On-Call Policy Owner",
-  SloOwners = "SLO Owner",
-}
 
 /*
  * What a record holds for each condition, by the field the condition checks:
@@ -267,9 +183,9 @@ export class NotificationRuleConditionUtil {
   }
 
   /*
-   * Where the rule posts: an event that can get a channel of its own needs
-   * at least one destination, and every destination picked needs what it
-   * posts to.
+   * Where the rule posts: at least one destination, and every destination
+   * picked needs what it posts to. The server asks for the same of a rule
+   * saved any other way (workspace_destinations.rs, #20598).
    */
   public static getDestinationValidationError(data: {
     notificationRule: IncidentNotificationRule | undefined;
@@ -279,94 +195,50 @@ export class NotificationRuleConditionUtil {
     const { eventType, workspaceType } = data;
     const notificationRule: Partial<IncidentNotificationRule> =
       data.notificationRule || {};
+    const workspaceDisplayName: string =
+      getWorkspaceTypeDisplayName(workspaceType);
+    const isTeams: boolean = workspaceType === WorkspaceType.MicrosoftTeams;
+    const canCreateChannel: boolean = canRuleCreateChannel(eventType);
 
     if (
-      eventType === NotificationRuleEventType.Incident ||
-      eventType === NotificationRuleEventType.Alert ||
-      eventType === NotificationRuleEventType.AlertEpisode ||
-      eventType === NotificationRuleEventType.IncidentEpisode ||
-      eventType === NotificationRuleEventType.ScheduledMaintenance
+      !(canCreateChannel && notificationRule.shouldCreateNewChannel) &&
+      !notificationRule.shouldPostToExistingChannel &&
+      !notificationRule.shouldPostToExistingChat
     ) {
-      // either create a channel, post to an existing channel, or post to a chat.
-
-      const workspaceDisplayName: string =
-        getWorkspaceTypeDisplayName(workspaceType);
-
-      if (
-        !notificationRule.shouldCreateNewChannel &&
-        !notificationRule.shouldPostToExistingChannel &&
-        !notificationRule.shouldPostToExistingChat
-      ) {
-        return workspaceType === WorkspaceType.MicrosoftTeams
-          ? `Please select a destination: create a ${workspaceDisplayName} channel, post to an existing ${workspaceDisplayName} channel, or post to an existing ${workspaceDisplayName} chat`
-          : `Please select a destination: create a ${workspaceDisplayName} channel or post to an existing ${workspaceDisplayName} channel`;
-      }
-
-      if (notificationRule.shouldPostToExistingChannel) {
-        const existingChannelError: string | null =
-          this.getExistingChannelValidationError({
-            notificationRule,
-            workspaceType,
-            workspaceDisplayName,
-          });
-
-        if (existingChannelError) {
-          return existingChannelError;
-        }
-      }
-
-      /*
-       * A channel the rule creates needs no name: it is named after its
-       * record (inc-42), and the rule's prefix, when it has one, goes in
-       * front (WorkspaceChannelName).
-       */
-    }
-
-    /*
-     * A security case, a hunt and an SLO have no channel of their own, so
-     * their rules post somewhere that exists: a channel, or (Microsoft
-     * Teams) a chat.
-     */
-    if (
-      eventType === NotificationRuleEventType.SecurityCase ||
-      eventType === NotificationRuleEventType.SecurityHunt ||
-      eventType === NotificationRuleEventType.ServiceLevelObjective
-    ) {
-      const workspaceDisplayName: string =
-        getWorkspaceTypeDisplayName(workspaceType);
-
-      if (
-        !notificationRule.shouldPostToExistingChannel &&
-        !notificationRule.shouldPostToExistingChat
-      ) {
-        return workspaceType === WorkspaceType.MicrosoftTeams
+      if (!canCreateChannel) {
+        return isTeams
           ? `Please select a destination: post to an existing ${workspaceDisplayName} channel or to an existing ${workspaceDisplayName} chat`
           : `Please select a destination: post to an existing ${workspaceDisplayName} channel`;
       }
 
-      if (notificationRule.shouldPostToExistingChannel) {
-        const existingChannelError: string | null =
-          this.getExistingChannelValidationError({
-            notificationRule,
-            workspaceType,
-            workspaceDisplayName,
-          });
+      return isTeams
+        ? `Please select a destination: create a ${workspaceDisplayName} channel, post to an existing ${workspaceDisplayName} channel, or post to an existing ${workspaceDisplayName} chat`
+        : `Please select a destination: create a ${workspaceDisplayName} channel or post to an existing ${workspaceDisplayName} channel`;
+    }
 
-        if (existingChannelError) {
-          return existingChannelError;
-        }
+    /*
+     * A channel the rule creates needs no name: it is named after its
+     * record (inc-42), and the rule's prefix, when it has one, goes in
+     * front (WorkspaceChannelName).
+     */
+    if (notificationRule.shouldPostToExistingChannel) {
+      const existingChannelError: string | null =
+        this.getExistingChannelValidationError({
+          notificationRule,
+          workspaceType,
+          workspaceDisplayName,
+        });
+
+      if (existingChannelError) {
+        return existingChannelError;
       }
     }
 
-    if (notificationRule.shouldPostToExistingChat) {
-      if (
-        !notificationRule.existingChatIds ||
-        notificationRule.existingChatIds.length === 0
-      ) {
-        const workspaceDisplayName: string =
-          getWorkspaceTypeDisplayName(workspaceType);
-        return `Please select at least one ${workspaceDisplayName} chat to post to. If no chats are listed, add the OneUptime app to a chat in ${workspaceDisplayName} first.`;
-      }
+    if (
+      notificationRule.shouldPostToExistingChat &&
+      !notificationRule.existingChatIds?.length
+    ) {
+      return `Please select at least one ${workspaceDisplayName} chat to post to. If no chats are listed, add the OneUptime app to a chat in ${workspaceDisplayName} first.`;
     }
 
     return null;

@@ -1,6 +1,6 @@
 # Hosts ohne Agent
 
-Überwachen Sie Linux- und BSD-Server, Windows-Server, SNMP-fähige Hosts und Appliances sowie Bare-Metal-BMCs, ohne Software auf dem Zielsystem zu installieren. Eine OneUptime-Sonde fragt jeden Host mit schreibgeschützten Befehlen ab und wandelt die erfassten Werte in dieselben OpenTelemetry-Metriken um, die der [OpenTelemetry Collector](/docs/telemetry/hosts) sendet. So funktionieren jede **Hosts**-Seite, jede Integritätsregel und jede Vorlage für den [Host-Monitor](/docs/monitor/host-monitor) genauso wie gewohnt.
+Überwachen Sie Linux-, FreeBSD-, OpenBSD- und Windows-Server, SNMP-fähige Hosts und Appliances sowie Bare-Metal-BMCs, ohne Software auf dem Zielsystem zu installieren. Eine OneUptime-Sonde fragt jeden Host mit schreibgeschützten Befehlen ab und wandelt die erfassten Werte in dieselben OpenTelemetry-Metriken um, die der [OpenTelemetry Collector](/docs/telemetry/hosts) sendet. So funktionieren jede **Hosts**-Seite, jede Integritätsregel und jede Vorlage für den [Host-Monitor](/docs/monitor/host-monitor) genauso wie gewohnt.
 
 :::cards
 - [Collector oder Sonde?](#collector-oder-sonde): Agentenlose Abfrage mit dem OpenTelemetry Collector vergleichen.
@@ -26,7 +26,7 @@ Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung f�
 | | OpenTelemetry Collector | Sonde (diese Seite) |
 | --- | --- | --- |
 | Software auf dem Host | `otelcol-contrib` und `opampsupervisor` | Keine |
-| CPU, Arbeitsspeicher, Datenträger, Netzwerk, Prozesse, Dienste | Enthalten | Enthalten (SSH, WinRM, SNMP) |
+| CPU, Arbeitsspeicher, Datenträger, Netzwerk, Prozesse, Dienste | Enthalten | Was [das Protokoll liest](#was-jedes-protokoll-liest) |
 | Bare-Metal-Hardware (Netzteile, Lüfter, Temperatur, RAID) | Nicht enthalten | Enthalten (Redfish BMC) |
 | Systemlogs, Windows-Ereignisprotokolle, kontinuierliche Profile | Enthalten | Nicht enthalten (jederzeit zum Collector wechseln) |
 | Netzwerkrichtung | Ausgehendes HTTPS von jedem Host | Eingehend von Ihrer Sonde zu jedem Host |
@@ -35,13 +35,29 @@ Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung f�
 
 Sie können jeden Host auf seiner Seite **Einstellungen** jederzeit zwischen **Agentenlos (Sonde)** und **OpenTelemetry Collector** umstellen und dabei seinen Verlauf, seine Monitore, Beschriftungen und Verantwortlichen behalten.
 
+### Was jedes Protokoll liest
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, Arbeitsspeicher, Swap, Laufzeit | Ja | Ja | Ja | Ja |
+| Lastdurchschnitt | Ja | Ja | Nein | Mit `UCD-SNMP-MIB` |
+| Speicherplatz der Dateisysteme | Ja | Ja | Ja | Ja |
+| Inodes der Dateisysteme | Ja | Ja | Nein | Nein |
+| Netzwerkverkehr | Ja | Ja | Ja | Ja |
+| Lesen und Schreiben auf Datenträgern | Ja | Ja | Ja | Nein |
+| Anzahl der Prozesse | Nach Zustand | Nach Zustand | Insgesamt | Insgesamt |
+| Top-Prozesse, sobald eingeschaltet | Ja | Ja | Ja | Nein |
+| Dienste | systemd-Units | Nein | Windows-Dienste | Nein |
+
+Redfish liest die Hardware eines Servers und nichts von seinem Betriebssystem. Bei SSH und WinRM steht im Ergebnis des Verbindungstests und auf der Seite **Einstellungen** des Hosts, was er nicht geliefert hat und warum.
+
 ## Bevor Sie beginnen
 
 - **Eine Sonde, die Ihre Hosts erreichen kann.** Nutzen Sie eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in Ihrem privaten Netzwerk. In OneUptime Cloud erhalten gemeinsam genutzte Sonden niemals Host-Zugangsdaten. In einer selbst gehosteten Installation können auch die eigenen Sonden Ihrer Instanz Daten erfassen.
 - **Schreibgeschützte Zugangsdaten für jedes Protokoll, das Sie nutzen möchten.** Erstellen Sie ein dediziertes Konto mit minimalen Rechten statt `root` oder einem Domänenadministrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Erstellen Sie einen dedizierten schreibgeschützten Benutzer ohne `sudo`, fügen Sie den öffentlichen Teil eines Ed25519-Schlüsselpaars zu seiner Datei `authorized_keys` hinzu und notieren Sie den SSH-Fingerabdruck des Hosts, damit Sie ihn bei der ersten Verbindung prüfen können:
 
 ```bash
@@ -52,18 +68,36 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Die Sonde führt ausschließlich schreibgeschützte Befehle aus, die `/proc`, `df`, `systemctl` und `ps` über TCP-Port `22` lesen.
+Unter FreeBSD und OpenBSD legen Sie den Benutzer als root mit den Befehlen des Systems an:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Über TCP-Port `22` führt die Sonde nur lesende Befehle aus und nie `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` und `head`. Sie liest Dateien in `/proc` sowie `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` und `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` und `cat`.
 
 @tab Windows (WinRM)
-Aktivieren Sie WinRM über HTTPS auf TCP-Port `5986` und erstellen Sie ein dediziertes lokales oder Active-Directory-Konto mit schreibgeschützten WMI- und Leistungsindikator-Berechtigungen (keine Mitgliedschaft in der lokalen Gruppe Administratoren erforderlich):
+Aktivieren Sie WinRM über HTTPS auf TCP-Port `5986` und erstellen Sie ein dediziertes lokales oder Active-Directory-Konto. Für CPU, Arbeitsspeicher, Datenträger, Netzwerk und Prozesse braucht es keine Administratorrechte:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Gewähren Sie dem Konto über `wmimgmt.msc` (oder per Gruppenrichtlinie in einer Domäne) die Rechte **Execute Methods**, **Enable Account** und **Remote Enable** für den WMI-Namespace `root\cimv2`. Bevorzugen Sie **WinRM NTLM** (NTLMv2 über HTTPS `5986`) gegenüber **WinRM Basic**.
+Gewähren Sie dem Konto über `wmimgmt.msc` (oder per Gruppenrichtlinie in einer Domäne) die Rechte **Enable Account** und **Remote Enable** für den WMI-Namespace `root\cimv2`. Auf einem Domänencontroller sind die beiden Gruppen Gruppen der Domäne: Fügen Sie das Konto dort mit `Add-ADGroupMember` hinzu. Bevorzugen Sie **WinRM NTLM** (NTLMv2 über HTTPS `5986`) gegenüber **WinRM Basic**.
+
+Windows-Dienste brauchen mehr. Über das Netzwerk listet Windows sie nur einem Administrator des Servers auf oder einem Konto, das [das Recht hat, sie aufzulisten und abzufragen](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Am besten nehmen Sie ein Domänenkonto: Über das Netzwerk hält Windows die Rechte eines lokalen Administrators zurück, solange `LocalAccountTokenFilterPolicy` nicht gesetzt ist. Wenn Sie auf Dienste verzichten, schalten Sie **Dienststatus erfassen** unter **Weitere Felder** aus, oder später auf der Seite **Einstellungen** des Hosts.
 
 @tab SNMP
 Konfigurieren Sie `snmpd` auf UDP-Port `161` mit einem schreibgeschützten SNMPv3-`authPriv`-Benutzer (SHA-256- oder SHA-512-Authentifizierung sowie AES-128- oder AES-256-Verschlüsselung). Verwenden Sie SNMPv2c-Community-Strings nur in isolierten Altsystem-Netzwerken:
@@ -93,11 +127,11 @@ Die Sonde ruft ausschließlich HTTP-`GET`-Endpunkte unter `/redfish/v1/` auf und
 
 ### Protokoll, Sonde und Profil wählen
 
-Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Erweitert**, um Port, TLS-Einstellung, Erfassungsintervall (1 bis 60 Minuten) oder Prozess- und Dienstoptionen anzupassen.
+Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Weitere Felder**, um Port, TLS-Einstellung oder Erfassungsintervall (1 bis 60 Minuten) anzupassen und festzulegen, was erfasst wird: **Dienststatus erfassen** ist eingeschaltet, und **Top-Prozesse erfassen** ist aus, bis Sie es einschalten.
 
 ### Verbindung testen und Fingerabdruck vertrauen
 
-Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme.
+Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme. Sie zeigt auch, was sie nicht lesen konnte und warum, etwa Dienste auf einem Host ohne systemd oder unter Windows ohne das Recht dazu.
 
 Bei SSH-Hosts sowie selbstsignierten WinRM-HTTPS- oder Redfish-Zertifikaten stoppt der erste Test vor dem Senden der Zugangsdaten (oder die Zertifikatsprüfung schlägt fehl) und zeigt den SHA-256-Fingerabdruck des Hosts an. Vergleichen Sie den Fingerabdruck mit dem Host und klicken Sie auf **Diesem Fingerabdruck vertrauen und erneut testen**.
 
@@ -142,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -155,18 +192,18 @@ resource "oneuptime_host" "web_prod_01" {
 
 Öffnen Sie die Seite **Einstellungen** eines beliebigen Hosts:
 
-- Klicken Sie bei einem agentenlosen Host auf **Zum Collector wechseln**, um den [OpenTelemetry Collector](/docs/telemetry/hosts) für Logs, Windows-Ereignisprotokolle oder kontinuierliches Profiling zu installieren. Sobald der Collector meldet, dedupliziert OneUptime die Metriken automatisch unter demselben Host-Datensatz.
+- Klicken Sie bei einem agentenlosen Host auf **Zum Collector wechseln** und führen Sie dann den Befehl von der Seite **Collector** des Hosts auf der Maschine aus. Er installiert den [OpenTelemetry Collector](/docs/telemetry/hosts) für Logs, Windows-Ereignisprotokolle oder kontinuierliches Profiling und sagt, welcher Host die Maschine ist (`--host-name`): Der Host behält seinen Verlauf, seine Monitore, Beschriftungen und Verantwortlichen, egal wie sich die Maschine selbst nennt.
 - Klicken Sie bei einem Collector-Host auf **Zu Agentenlos (Sonde) wechseln**, wählen Sie Protokoll, Sonde und Zugangsdatenprofil und stoppen Sie den Collector, sobald der erste Abruf der Sonde erfolgreich war.
 
 ## Referenz
 
 | Einstellung | Standard | Limit oder Hinweise |
 | --- | --- | --- |
-| Erfassen alle | 1 Minute | Ganze Minuten von 1 bis 60 |
+| Erfassen alle | 1 Minute | Ganze Minuten von 1 bis 60. Ein Host, der seltener als alle 5 Minuten gelesen wird, gilt erst als **Meldet nicht**, wenn zwei Messungen hintereinander fehlen, nicht schon nach 15 Minuten, und sein Monitor [Host Stopped Reporting](/docs/monitor/host-monitor) wartet ebenso lange. |
 | Gleichzeitige Erfassungen pro Sonde | 16 | Langsamere Erfassungen stauen sich nie auf |
 | Größter Bericht pro Erfassung | 16 MiB | Nutzen Sie für größere Hosts den OpenTelemetry Collector |
 | Timeouts für Verbindungstests | 90 Sekunden bis zum Start, 120 Sekunden Laufzeit | Bis zu 10 aktive Tests pro Projekt |
-| Erfasste Top-Prozesse | 25 | Konfigurierbar bis 100 |
+| Erfasste Top-Prozesse | Keine, bis Sie **Top-Prozesse erfassen** einschalten, dann 25 | 1 bis 100, mit `maxProcesses` in den `collectionOptions` des Hosts über die API oder Terraform |
 | CSV-Massenimport | 1 Stapel | Bis zu 250 Hosts pro Import |
 
 ## Fehlerbehebung
@@ -180,7 +217,7 @@ OneUptime pausiert Abfragen bei `AuthenticationFailed` automatisch, um Active-Di
 :::
 
 :::details Zugriff verweigert beim Lesen von Metriken oder Diensten
-Prüfen Sie, ob der Linux-Benutzer `/proc` lesen und `systemctl list-units` ausführen kann, ob das Windows-Konto den Gruppen `WinRMRemoteWMIUsers__` und `Performance Monitor Users` mit schreibgeschütztem Zugriff auf `root\cimv2` angehört oder ob der Redfish-Benutzer die Rolle **ReadOnly** besitzt.
+Prüfen Sie, ob der Linux-Benutzer `/proc` lesen und `systemctl list-units` ausführen kann, ob das Windows-Konto den Gruppen `Remote Management Users` und `Performance Monitor Users` mit schreibgeschütztem Zugriff auf `root\cimv2` angehört oder ob der Redfish-Benutzer die Rolle **ReadOnly** besitzt. Wird nur ein Teil verweigert, etwa Windows-Dienste, wird der Rest erfasst, und die Seite **Einstellungen** des Hosts listet auf, was fehlt und warum.
 :::
 
 :::details Host nicht erreichbar oder Verbindungs-Timeout
@@ -189,6 +226,10 @@ Vergewissern Sie sich, dass Ihre benutzerdefinierte Sonde den Ziel-Host über TC
 
 :::details Die Sonde hat den Verbindungstest nicht übernommen
 Prüfen Sie, ob Ihre ausgewählte benutzerdefinierte Sonde verbunden und auf ein OneUptime-Release aktualisiert ist, das agentenlose Host-Erfassung unterstützt. Ein Test läuft nach 90 Sekunden ab, wenn keine Sonde ihn übernimmt.
+:::
+
+:::details Ein Host steht nach dem Wechsel zum Collector zweimal in der Liste
+Der Collector wurde mit einem Befehl installiert, der nicht sagt, welcher Host die Maschine ist, etwa mit dem unter **Host hinzufügen**, und die Maschine nennt sich anders, als der Host in OneUptime heißt: zum Beispiel `web-prod-01` statt `web-prod-01.example.com`. Führen Sie den Befehl von der Seite **Collector** des ersten Hosts auf der Maschine aus und löschen Sie dann den zweiten Host. Bei einem von Hand eingerichteten Collector setzen Sie stattdessen `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` in seiner Umgebung; `NAME` ist der **Hostname (host.name)** auf der Seite **Einstellungen** des ersten Hosts.
 :::
 
 ## Nächste Schritte

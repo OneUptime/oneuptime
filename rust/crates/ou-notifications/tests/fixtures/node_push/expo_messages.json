@@ -1,0 +1,260 @@
+{
+  "token": "ExponentPushToken[fixture-device-1]",
+  "cases": [
+    {
+      "name": "android_page_with_actions",
+      "deviceType": "android",
+      "message": {
+        "title": "Incident #42: API down",
+        "body": "Acknowledge or escalate.",
+        "url": "https://oneuptime.test/dashboard/p/incidents/42",
+        "clickAction": "https://oneuptime.test/dashboard/p/incidents/42",
+        "categoryId": "ON_CALL_PAGE",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "projectId": "p-1",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        }
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Incident #42: API down",
+        "body": "Acknowledge or escalate.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "projectId": "p-1",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high",
+        "categoryId": "ON_CALL_PAGE"
+      }
+    },
+    {
+      "name": "ios_page_with_actions",
+      "deviceType": "ios",
+      "message": {
+        "title": "Incident #42: API down",
+        "body": "Acknowledge or escalate.",
+        "url": "https://oneuptime.test/dashboard/p/incidents/42",
+        "categoryId": "ON_CALL_OBSERVER_PAGE",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        }
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Incident #42: API down",
+        "body": "Acknowledge or escalate.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_OBSERVER_PAGE"
+      }
+    },
+    {
+      "name": "unknown_category_left_out",
+      "deviceType": "android",
+      "message": {
+        "title": "Hello",
+        "body": "World",
+        "categoryId": "SOMETHING_ELSE",
+        "data": {
+          "kind": "test"
+        }
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Hello",
+        "body": "World",
+        "data": {
+          "kind": "test"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high"
+      }
+    },
+    {
+      "name": "no_data_no_link",
+      "deviceType": "ios",
+      "message": {
+        "title": "Hello",
+        "body": "World"
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Hello",
+        "body": "World",
+        "data": {},
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default"
+      }
+    },
+    {
+      "name": "critical_android_klaxon",
+      "deviceType": "android",
+      "message": {
+        "title": "Critical: DB down",
+        "body": "Wake up.",
+        "isCriticalAlert": true,
+        "criticalAlertSound": "klaxon",
+        "criticalAlertVolume": 30,
+        "categoryId": "ON_CALL_PAGE",
+        "url": "https://oneuptime.test/i/1",
+        "data": {
+          "url": "https://oneuptime.test/i/1"
+        }
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Critical: DB down",
+        "body": "Wake up.",
+        "data": {
+          "url": "https://oneuptime.test/i/1"
+        },
+        "sound": {
+          "critical": true,
+          "name": "oneuptime_klaxon.wav",
+          "volume": 0.3
+        },
+        "priority": "high",
+        "channelId": "oncall_critical_klaxon",
+        "interruptionLevel": "critical",
+        "categoryId": "ON_CALL_PAGE"
+      }
+    },
+    {
+      "name": "critical_ios_unknown_sound",
+      "deviceType": "ios",
+      "message": {
+        "title": "Critical",
+        "body": "Wake up.",
+        "isCriticalAlert": true,
+        "criticalAlertSound": "trumpet",
+        "criticalAlertVolume": 33.4
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Critical",
+        "body": "Wake up.",
+        "data": {},
+        "sound": {
+          "critical": true,
+          "name": "default",
+          "volume": 0.33
+        },
+        "priority": "high",
+        "channelId": "default",
+        "interruptionLevel": "critical"
+      }
+    },
+    {
+      "name": "critical_volume_below_bounds",
+      "deviceType": "android",
+      "message": {
+        "title": "Critical",
+        "body": "Quiet.",
+        "isCriticalAlert": true,
+        "criticalAlertSound": "siren",
+        "criticalAlertVolume": 2
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Critical",
+        "body": "Quiet.",
+        "data": {},
+        "sound": {
+          "critical": true,
+          "name": "oneuptime_siren.wav",
+          "volume": 0.1
+        },
+        "priority": "high",
+        "channelId": "oncall_critical_siren",
+        "interruptionLevel": "critical"
+      }
+    },
+    {
+      "name": "critical_without_volume",
+      "deviceType": "android",
+      "message": {
+        "title": "Critical",
+        "body": "Full.",
+        "isCriticalAlert": true,
+        "criticalAlertSound": "rising"
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Critical",
+        "body": "Full.",
+        "data": {},
+        "sound": {
+          "critical": true,
+          "name": "oneuptime_rising.wav",
+          "volume": 1
+        },
+        "priority": "high",
+        "channelId": "oncall_critical_rising",
+        "interruptionLevel": "critical"
+      }
+    },
+    {
+      "name": "long_texts_fitted",
+      "deviceType": "android",
+      "message": {
+        "title": "Incident: Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of t",
+        "body": "Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. ",
+        "url": "https://oneuptime.test/i/2",
+        "data": {
+          "incidentTitle": "Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Dis",
+          "url": "https://oneuptime.test/i/2",
+          "path": "/dashboard/i/2"
+        }
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Incident: Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on…",
+        "body": "Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the clus… (truncated — see OneUptime for the full text)",
+        "data": {
+          "incidentTitle": "Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node of the cluster. Disk usage above threshold on every node…",
+          "url": "https://oneuptime.test/i/2",
+          "path": "/dashboard/i/2"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high"
+      }
+    },
+    {
+      "name": "link_without_data",
+      "deviceType": "android",
+      "message": {
+        "title": "Hi",
+        "body": "There",
+        "url": "https://oneuptime.test/x"
+      },
+      "expo": {
+        "to": "ExponentPushToken[fixture-device-1]",
+        "title": "Hi",
+        "body": "There",
+        "data": {
+          "url": "https://oneuptime.test/x"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high"
+      }
+    }
+  ]
+}

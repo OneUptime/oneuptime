@@ -62,6 +62,7 @@ Disse destinationer er omfattet, fordi målet er en URL, som et godkendt medlem 
 - Projektets webhook-notifikationer (hændelser, advarsler, monitorer, vagt, planlagt vedligeholdelse, hændelser på statussider)
 - **Bruger-webhooks** til vagt
 - Webhook-abonnenter på statussider, som dit team tilføjer, fra dashboardet, med en API-nøgle eller af en arbejdsgang
+- Form **On Submit** webhooks
 
 **Ikke** omfattet, og det bliver de aldrig: **webhook-abonnenter, der tilmelder sig på en statusside**. Enhver besøgende på en offentlig statusside kan tilmelde en, så at løsne den destination ville lade alle på internettet få din server til at POSTe ind i dit private netværk. Deres webhooks når kun offentlige adresser, også efter at nogen på dit team har redigeret en af dem. Det kan ikke konfigureres.
 
@@ -99,7 +100,7 @@ Poster i tilladelseslisten kan adskilles med kommaer, mellemrum eller linjeskift
 - en IPv4- eller IPv6-adresse – `10.20.30.40`, `fd00::1`
 - en CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Et skema, en port, en sti eller brugeroplysninger i en post fjernes, så det virker at indsætte den webhook-URL, du allerede har.
+Et skema, en port, en sti eller brugeroplysninger i en post fjernes, så det virker at indsætte den webhook-URL, du allerede har. En post, der hverken er et værtsnavn eller en adresse, såsom `10.0.0.256`, tillader intet: serveren nævner den i sin log, når den starter.
 
 Et værtsnavn, der er nævnt i tilladelseslisten, stoles på **uden DNS-tjek** – det er netop meningen med at nævne det, da det forventes at blive slået op til noget, som blokeringslisten ville afvise. En adressepost sammenlignes med den bogstavelige værdi i URL'en og med hver adresse, DNS returnerer for den.
 
@@ -168,6 +169,8 @@ På Docker Compose tager appen og den globale Runner dem, og det gør workeren, 
 
 OneUptimes egne tjenester nås altid direkte, uanset hvad `NO_PROXY` siger, så du skal ikke angive dem der. Det er de værter, som `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` og `TELEMETRY_WRITER_URL` nævner, og hver Kubernetes-Service: et navn, der ender på `.svc` eller på `.svc.cluster.local` (`.svc.` og din klynges domæne, når den har et andet). Denne maskine (`localhost`, `127.0.0.1` og `::1`) nås også direkte, medmindre proxyen kører på den. Angiv dine andre interne værter i `NO_PROXY`, for eksempel et API, som en webhook eller et HTTP-trin i en runbook kalder.
 
+Selve proxyen kan nås over TLS: dens URL begynder så med `https://`. OneUptime kontrollerer også certifikatet hos sådan en proxy. **Tillad selvsignerede certifikater** og et trins **CA-certifikat** handler om den server, en forespørgsel går til, aldrig om proxyen. Hvis din egen certifikatudsteder har underskrevet proxyens certifikat, så lad OneUptime stole på den udsteder, som næste afsnit beskriver.
+
 Du kan se, hvad serveren bruger, ved at åbne supportpakken i Admin Dashboard. Dens `outboundProxy` nævner proxyen ved vært og port, aldrig ved dens brugernavn eller adgangskode, og angiver de værter, der nås direkte, uanset hvad `NO_PROXY` siger.
 
 Du kan se, hvad der slipper igennem, ved at åbne **Netværk og domæner** under **OneUptime-tilstand** i Admin Dashboard og vælge **Kør igen**. Kortet **Udgående** forbinder til hver tjeneste, dine indstillinger bruger, på samme måde som OneUptimes egne forespørgsler, og siger for hver, om forbindelsen gik direkte eller gennem proxyen, og hvad der stoppede den: et navn, der ikke kan slås op, en firewall, der afviser eller dropper forbindelsen, proxyen, der afviser tunnelen (`407`, når den ikke tog imod brugernavnet og adgangskoden), eller et certifikat underskrevet af en udsteder, som serveren ikke stoler på.
@@ -223,14 +226,14 @@ De medfølgende sonder er **globale sonder**: De registrerer sig med instansens 
 
 Der er én undtagelse. En sonde, der registrerer sig med `REGISTER_PROBE_KEY` og har `BILLING_ENABLED=true` i sit eget miljø – en global sonde i det hostede produkt med åben tilmelding, hvor alle kan oprette sig, og alle projekter deler de globale sonder – forbliver kun offentlig, selv med kontakten slået til, og logger ved opstart en advarsel om, at den ser bort fra den. De sonder, der følger med Docker Compose og Helm-chartet, får automatisk instansens `BILLING_ENABLED`; giv den til enhver anden `REGISTER_PROBE_KEY`-sonde, du kører for en sådan instans. En sonde kan ikke på anden måde vide, at den er global, så en global sonde, der er oprettet i Admin-dashboard og køres med `PROBE_ID` og `PROBE_KEY`, respekterer kontakten som en privat: Slå den ikke til dér, hvis projekter ikke må dele den sondes netværk. En privat sonde respekterer kontakten på enhver instans.
 
-Hver sonde logger ved opstart sin gældende politik for private netværk: om overvågning af private netværk er slået til eller fra, og hvorfor. En værdi, der ses bort fra, og en global sonde, som kontakten åbner for alle projekter, logges som advarsler på ethvert `LOG_LEVEL`. Den almindelige linje til eller fra og JSON'en "Probe environment", der registrerer den samme beslutning under `privateNetworkMonitors`, logges ved `LOG_LEVEL=INFO`, standarden for Docker Compose og Helm-chartet. En Docker Compose-installation, der er lavet før den standard, kører måske stadig med `LOG_LEVEL=ERROR`, som ikke udskriver dem: sæt `LOG_LEVEL=INFO` for at se dem dér. Tjek den log først, når en monitor på en sonde, du lige har ændret, stadig afvises.
+Hver sonde logger ved opstart sin gældende politik for private netværk: om overvågning af private netværk er slået til eller fra, og hvorfor. En værdi, der ses bort fra, og en global sonde, som kontakten åbner for alle projekter, logges som advarsler på ethvert `LOG_LEVEL`. Den almindelige linje til eller fra og JSON'en `Settings of this probe`, der registrerer den samme beslutning under `allowPrivateNetworkMonitors`, logges ved `LOG_LEVEL=INFO`, standarden for Docker Compose og Helm-chartet. En Docker Compose-installation, der er lavet før den standard, kører måske stadig med `LOG_LEVEL=ERROR`, som ikke udskriver dem: sæt `LOG_LEVEL=INFO` for at se dem dér. Tjek den log først, når en monitor på en sonde, du lige har ændret, stadig afvises.
 
 At slå den til åbner **ikke** loopback, link-local eller cloud-metadata-endpointet. De forbliver afvist på alle sonder, hvilket betyder mest for sonder, der kører i et netværk, som monitorens forfatter ikke ejer.
 
 > [!WARNING]
 > Lad den være slået fra på sonder, du driver på vegne af andre.
 
-Bag en udgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde sine monitorers HTTP-anmodninger gennem den, bortset fra de værter, dens `NO_PROXY` nævner, og en proxy uden for dit netværk kan som regel ikke nå en privat adresse. Angiv de værter i sondens `NO_PROXY`, som du angiver dem for serveren: ved navn, ved et suffiks som `.corp.example` eller ved et adresseområde som `10.0.0.0/8`. Et område matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det. Alle monitorer på sonden læser listen på samme måde: se [Forbind gennem en proxy](/docs/probe/custom-probe#forbind-gennem-en-proxy).
+Bag en udgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde sine monitorers HTTP-anmodninger gennem den, bortset fra de værter, dens `NO_PROXY` nævner, og en proxy uden for dit netværk kan som regel ikke nå en privat adresse. Angiv de værter i sondens `NO_PROXY`, som du angiver dem for serveren: ved navn, ved et suffiks som `.corp.example` eller ved et adresseområde som `10.0.0.0/8`. Et område matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det. Alle monitorer på sonden læser listen på samme måde: se [Forbind gennem en proxy](/docs/probe/custom-probe#forbind-gennem-en-proxy). Custom Code-monitorers anmodninger sendes direkte, uden om proxyen.
 
 ## Bekræft, at det virker
 

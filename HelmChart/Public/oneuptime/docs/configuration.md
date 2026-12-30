@@ -439,7 +439,7 @@ empty and see [Use your own certificate](#use-your-own-certificate).
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
 | `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true` or your own certificate (`ssl.certificate.existingSecret`), and on `nginx.ports.otlpGrpc`. `false` turns it off there: OTLP over gRPC to the gateway stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
 | `nginx.sslProtocols`         | TLS protocol versions accepted by the gateway on HTTPS ports (`TLSv1.2 TLSv1.3` or `TLSv1.3`). Deprecated protocols (TLS 1.0/1.1, SSLv3) are never enabled. | `"TLSv1.2 TLSv1.3"` |
-| `nginx.sslEcdhCurve`         | OpenSSL TLS key-exchange group list (`ssl_ecdh_curve`) offered by the gateway. Prioritizes post-quantum hybrid ML-KEM groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) ahead of classical ECDHE fallback. | `"X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"` |
+| `nginx.sslEcdhCurve`         | OpenSSL TLS key-exchange group list (`ssl_ecdh_curve`) offered by the gateway. Prioritizes post-quantum hybrid ML-KEM groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) ahead of classical ECDHE fallback. The gateway leaves out a group the OpenSSL its nginx links does not know, such as the ML-KEM groups before OpenSSL 3.5, and names it in its log; it offers `auto` when it knows none. | `"X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"` |
 | `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
@@ -740,19 +740,24 @@ a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
 app, the Services that serve it, around the gateway. A Gateway may refuse one
 of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the
 older, and that can be the HTTPRoute people reach OneUptime through. So the
-GRPCRoute needs a name of its own, pointed at your Gateway (exporters then
-send to `https://otlp.example.com`):
+GRPCRoute needs a listener of its own. Add one to your Gateway, such as this one
+on OTLP's port 4317, with the certificate for `host`:
 
 ```yaml
-gatewayApi:
-  grpcRoute:
-    enabled: true
-    hostnames:
-      - otlp.example.com
+- name: otlp-grpc
+  protocol: HTTPS
+  port: 4317
+  hostname: oneuptime.example.com
+  tls:
+    certificateRefs:
+      - name: oneuptime-tls
+  allowedRoutes:
+    namespaces:
+      from: All
 ```
 
-or a listener of its own, such as one on port 4317, with the HTTPRoute's
-listener named too (exporters then send to `https://oneuptime.example.com:4317`):
+and name the listener of each route in your values (exporters then send to
+`https://oneuptime.example.com:4317`):
 
 ```yaml
 gatewayApi:
@@ -767,6 +772,12 @@ gatewayApi:
         namespace: envoy-gateway-system
         sectionName: otlp-grpc
 ```
+
+Or give it a name of its own in `gatewayApi.grpcRoute.hostnames`, such as
+`otlp.example.com` (exporters then send to `https://otlp.example.com`). Your
+Gateway then needs a listener that takes that name, with a certificate that
+does not hold `host` as well: Envoy Gateway turns HTTP/2 off, which gRPC needs,
+for listeners of one port whose certificates share a name.
 
 `helm install` stops, and says why, on a GRPCRoute that could share a name and
 a listener with one of the HTTPRoutes.
@@ -962,11 +973,12 @@ visits load them from the gateway, also while the app restarts. They have a
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization (the gateway's: CPU alone) against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
-| `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
-| `autoscaling.targetMemoryUtilizationPercentage` | Target memory utilization percentage.                                                        | `80`    |
+| `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization, as a percentage of what the pods request. May be over 100.             | `80`    |
+| `autoscaling.targetMemoryUtilizationPercentage` | Target memory utilization, as a percentage of what the pods request. May be over 100; `0` scales on CPU alone. Not for the gateway: see [Scaling the gateway on memory](#scaling-the-gateway-on-memory). | `80`    |
+| `<service>.autoscaling`                         | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/criticalWorker/nginx/home/ingest/probes.&lt;key&gt;. | `{}` (inherit) |
 | `podDisruptionBudget.enabled`                   | Create a PodDisruptionBudget for each stateless deployment (app, worker, nginx, home, probes, pgbouncer) to cap voluntary disruptions during node drains / upgrades. | `false` |
 | `podDisruptionBudget.minAvailable`              | Minimum pods that must stay available. Integer or percentage (e.g. `"50%"`). Takes precedence over `maxUnavailable`. Leave empty to use `maxUnavailable`. | `""` |
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
@@ -975,14 +987,35 @@ visits load them from the gateway, also while the app restarts. They have a
 | `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, critical worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
 | `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker, the critical worker and the probes do not wait. | `10` |
 
+### Scaling the gateway on memory
+
+The gateway (`nginx`) scales on CPU alone. nginx starts a worker per core of
+its node, about 7 MiB each, so what a pod holds depends on its node more than
+on its visitors: 128 MiB at rest on 16 cores, which is all it requests, and
+243 MiB on 32 cores. More pods do not change that.
+
+To scale it at an amount of memory too, set the percentage of the request that
+this is: a target may be over 100. The gateway requests 128Mi, so 256Mi is 200:
+
+```yaml
+nginx:
+  autoscaling:
+    targetCPUUtilizationPercentage: 85
+    targetMemoryUtilizationPercentage: 200
+```
+
+Choose an amount well above what the gateway holds at rest on your largest
+node. A `scale` profile from `medium` up requests more for it, and the
+percentage is then of that.
+
 ## Resources
 
 Without a `scale` profile, each service whose `resources` you leave empty
-requests the CPU and memory below, and each Node.js service and ClamAV gets a
-memory limit. So every pod is Burstable: the scheduler reserves room for it,
-the kubelet does not evict it first when a node runs short of memory, and the
-cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
-which would throttle the one thread that serves each Node.js process. A
+requests the CPU and memory below, and each but PostgreSQL and ClickHouse
+gets a memory limit. So every pod is Burstable: the scheduler reserves room
+for it, the kubelet does not evict it first when a node runs short of memory,
+and the cluster autoscaler adds a node when one is full. Nothing gets a CPU
+limit, which would throttle a service just when it is busiest. A
 `scale` profile sets its own resources instead, but for ClamAV's and the test
 server's, which no profile sizes: they keep these.
 
@@ -991,6 +1024,7 @@ server's, which no profile sizes: they keep these.
 | App | `app.resources` | 500m, 1Gi | 4Gi |
 | Ingress gateway (nginx) | `nginx.resources` | 100m, 128Mi | 2Gi |
 | Each probe | `probes.<key>.resources` | 100m, 256Mi | 4Gi |
+| Each probe's browser runner | `probes.<key>.browserRunner.resources` | 100m, 256Mi | 4Gi |
 | Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
 | Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
 | Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
@@ -1004,12 +1038,15 @@ server's, which no profile sizes: they keep these.
 | ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
 | Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
 
-Each Node.js service sizes its heap to three quarters of its memory limit
+OneUptime's services run Rust, which has no heap to size: a service's
+memory limit caps what it uses. The test server runs Node.js, which sizes its
+heap to three quarters of the memory limit
 ([Example: the Node.js heap](#example-the-nodejs-heap)). The app's 4Gi is
-about five times what it was measured to use with 100 monitors, and a probe's
-4Gi holds two synthetic checks at once. nginx starts a worker per core of its
-node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
-cores.
+about five times what the Node.js app it replaced was measured to use with
+100 monitors. A probe's synthetic monitors run in its browser runner, a
+container beside the probe whose 4Gi holds two checks at once. nginx starts a
+worker per core of its node, 243 MiB in all at rest on 32 cores, so its 2Gi
+holds a node of about 240 cores.
 
 ClamAV keeps its signatures in memory: 952 MiB measured with
 `clamav/clamav:1.4`. After each update it loads the new ones while the old
@@ -1070,25 +1107,27 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.holdResultsWhenOffline`             | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`). Unset leaves the probe's own default (`true`); set to `false` to report every failed check as it is. Checks of private addresses and Test Monitor runs are reported either way, and an air-gapped probe that never reached the internet reports every check. | `nil` (probe default `true`) |
 | `probes.<key>.sendRecentLogs`                     | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins (`PROBE_SEND_RECENT_LOGS`), for OneUptime Health > Global Probes to show. Unset leaves the probe's own default (`true`); set to `false` to keep them in the probe's own log. | `nil` (probe default `true`) |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
-| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and a probe's with no profile and nothing set in its `resources`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
-| `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the Probe's memory limit leaves less for the checks that run at once; the Probe warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the browser runner runs as many at once as fit its own memory limit (`browserRunner.resources`) after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and with no profile and nothing set), four from 7Gi (`large`'s and `petabyte`'s have 8Gi). With no memory limit, 4. The browser runner logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the browser runner's memory limit leaves less for the checks that run at once; it warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxDiskBytes` | Writable disk ceiling for each isolated execution, including browser profiles, caches, IndexedDB, and OPFS. | `268435456` |
 | `probes.<key>.syntheticMonitorTempStorageSizeLimit` | Pod-level `emptyDir` ceiling for `/tmp`, providing a backstop across all concurrent synthetic executions. Increase this when raising concurrency or the per-run disk ceiling. | `2Gi` |
 | `probes.<key>.syntheticMonitorChromiumSandboxEnabled` | Require Chromium's OS sandbox. Enable only after installing a Playwright-compatible Localhost seccomp profile on every Probe node; launch fails closed when the sandbox is unavailable. | `false` |
+| `probes.<key>.browserRunner.enabled` | Run a browser runner beside the probe in each of its pods. It holds the browsers of the probe's synthetic monitors: with `false`, the probe cannot check them. | `true` |
+| `probes.<key>.browserRunner.port` | Port the browser runner listens on, on the pod's loopback address only. | `4100` |
+| `probes.<key>.browserRunner.resources` | The browser runner's resources (limits, requests). Its memory limit decides how many synthetic checks run at once: one in 2Gi, two in 4Gi, four from 7Gi. Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit, or the `scale` profile's; a higher memory limit in `probes.<key>.resources` then counts here too, because the browsers ran in the probe's container up to 18.7.6. | `nil` |
+| `probes.<key>.browserRunner.containerSecurityContext` | Laid over the chart-wide `containerSecurityContext`, or over `platform.preset`'s, for the browser runner. | `nil` |
 | `probes.<key>.customCodeMonitorScriptTimeoutInMs` | Timeout for custom code monitor scripts.                              | `60000` |
 | `probes.<key>.proxy.httpProxyUrl`                 | HTTP proxy URL for HTTP requests made by the probe (optional).        | `nil`   |
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
 | `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional). A probe that sets none of these three takes the chart's [outbound proxy](#behind-an-outbound-proxy), when one is set. | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
-| `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
+| `probes.<key>.resources`                          | The probe container's resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). Its synthetic monitors' browsers have `browserRunner.resources`. | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
 | `probes.<key>.dnsPolicy`                          | Per-probe `dnsPolicy` override. Unset by default — inherits the chart-wide `dnsPolicy`. | `nil` (inherits chart-wide) |
 
-Synthetic executions always run in short-lived processes and browser workers.
-The image's default root Probe supervisor additionally assigns each execution a
-unique, low-privilege UID. An explicit non-root Probe override remains supported,
-but workers then share the Probe UID and lose that extra UID boundary;
-`platform.preset` runs the Probe that way (see [Pod Security](#pod-security)). The stock
+Synthetic executions always run in short-lived processes and browser workers, in
+a container of their own beside the probe's. That container runs as user `65532`
+without any capability, so the workers share one user. The stock
 `RuntimeDefault` seccomp profile keeps the chart portable but blocks the
 user-namespace calls both browsers' additional OS sandbox layer requires:
 Chromium's sandbox must then stay disabled, and Firefox falls back to its
@@ -1102,7 +1141,7 @@ content process (`Sandbox: chroot: EPERM`) and the Chromium zygote
 (`Check failed: sys_chroot`), so every synthetic check fails. No capability is
 needed for either call, and adding `SYS_CHROOT` does not help when the
 profile omits `chroot`.
-Do not use `packages/Probe/seccomp_profile.json` verbatim here: it contains
+Do not use `packages/BrowserRunner/seccomp_profile.json` verbatim here: it contains
 Moby-specific conditional fields for Docker Compose rather than Kubernetes CRI.
 
 ```yaml
@@ -1164,14 +1203,14 @@ every boot.
 
 | Parameter                            | Description                                                                          | Default |
 |--------------------------------------|--------------------------------------------------------------------------------------|---------|
-| `incidents.disableAutomaticCreation` | Disable automatic incident creation (useful during emergencies / alert overload).    | `false` |
-| `alerts.disableAutomaticCreation`    | Disable automatic alert creation (useful during emergencies / alert overload).       | `false` |
+| `incidents.disableAutomaticCreation` | Stop the incidents OneUptime opens by itself (useful during emergencies / alert overload): those of monitors, SLOs, alert rules, detection rules, threat intelligence feeds and Data Security. Open ones are still resolved, and incidents that a person, the API, a workflow or a step of a security playbook opens are not stopped. Once it is `false` again, whatever still holds opens its incident at its next check. | `false` |
+| `alerts.disableAutomaticCreation`    | Stop the alerts OneUptime opens by itself (useful during emergencies / alert overload): those of monitors, SLOs, network sites, detection rules, threat intelligence feeds, Data Security, cloud and OpenStack budgets, commitments and required tags. Open ones are still resolved, and alerts that a person, the API or a workflow opens, and those of the Admin Dashboard's **Alert Destinations**, are not stopped. Once it is `false` again, whatever still holds opens its alert at its next check. | `false` |
 
 ## Queue dashboard
 
 | Parameter                | Description                                                                                                        | Default |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------|---------|
-| `queueDashboard.enabled` | Mount the BullMQ (Bull Board) queue inspector UI at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
+| `queueDashboard.enabled` | Mount the queue inspector, a page of the background jobs in PostgreSQL, at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
 | `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty. Kept in the Secret `<release>-integrations`, which the pods read. | `nil`   |
 | `queueDashboard.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.secretKey` (empty: `secret`). Takes the place of `secret`. See [Integration credentials](#integration-credentials). | `nil`   |
 
@@ -1187,7 +1226,7 @@ On a cluster that enforces Pod Security, set `platform.preset` (see
 | `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. Empty runs the pods as before. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides. Keeps the root supervisor able to drop worker UIDs while applying `allowPrivilegeEscalation: false`, reduced capabilities, and `RuntimeDefault` seccomp. Not used under `platform.preset`. | see `values.yaml` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and a few capabilities. The probe runs as its image's user, `65532`, and uses two of them: `NET_RAW` to ping and to capture packets, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
 | `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |
@@ -1233,8 +1272,9 @@ files they already have:
 
 | Pods | User and group |
 |------|----------------|
-| OneUptime's services, the probe, the migrate Job, the `helm test` pod | `1000` (`node`) |
-| The chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
+| OneUptime's services, the migrate Job, the `helm test` pod | `1000` (`node`) |
+| The probe, with its browser runner | `65532` (`nonroot`) |
+| The global Runner, and the chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
 | nginx | `101` |
 | PostgreSQL | `999` (`70` for an `alpine` image) |
 | ClickHouse and ClickHouse Keeper | `101` |
@@ -1250,12 +1290,14 @@ of your own.
 
 What changes under a preset:
 
-- **The probe** runs as user `1000`, without the capabilities its root
-  supervisor adds (`probeContainerSecurityContext` is not used). Its synthetic
-  workers then share its user, and ping uses unprivileged ICMP sockets, which
-  the pod's `net.ipv4.ping_group_range` sysctl opens to it (a safe sysctl, which
-  every level allows). Where ICMP still fails, the Admin Dashboard's
-  OneUptime Health shows that the probe cannot ping.
+- **The probe** runs without any capability (`probeContainerSecurityContext` is
+  not used). It still pings, and still opens ports below 1024: two sysctls of its
+  pod, `net.ipv4.ping_group_range` and `net.ipv4.ip_unprivileged_port_start`, let
+  its user do both. They are safe sysctls, which every level allows, the second
+  one from Kubernetes 1.24. The probe cannot capture packets, and network
+  discovery starts one `ping` for each address, which costs it more CPU. Where
+  ICMP still fails, the Admin Dashboard's OneUptime Health shows that the probe
+  cannot ping.
 - **The global Runner** runs each step as the Runner's own user: switching users
   needs the `SETUID` and `SETGID` capabilities. The Runner's log says so.
 - **ClamAV** starts with its image's entrypoint for a user other than root,
@@ -1308,10 +1350,10 @@ cloudnative-pg:
     runAsGroup: null
 ```
 
-**Keeping the probe's root supervisor on OpenShift.** The root supervisor gives
-each synthetic execution a user of its own. To keep it under
-`platform.preset: openshift`, give the probe a service account with an SCC that
-allows root and those capabilities, and nothing else:
+**Giving the probe its capabilities on OpenShift.** Under
+`platform.preset: openshift` the probe pings without them. To let it capture
+packets and scan large networks with less CPU as well, give it a service account
+with an SCC that allows its user and its two capabilities, and nothing else:
 
 ```yaml
 apiVersion: security.openshift.io/v1
@@ -1327,9 +1369,10 @@ allowHostPID: false
 allowHostPorts: false
 readOnlyRootFilesystem: false
 requiredDropCapabilities: ["ALL"]
-allowedCapabilities: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+allowedCapabilities: ["NET_BIND_SERVICE", "NET_RAW"]
 runAsUser:
-  type: RunAsAny
+  type: MustRunAs
+  uid: 65532
 seLinuxContext:
   type: MustRunAs
 fsGroup:
@@ -1353,11 +1396,10 @@ probes:
   one:
     serviceAccountName: oneuptime-probe
     podSecurityContext:
-      runAsNonRoot: false
-      runAsUser: 0
+      runAsUser: 65532
     containerSecurityContext:
       capabilities:
-        add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+        add: ["NET_BIND_SERVICE", "NET_RAW"]
 ```
 
 ### Spreading replicas across nodes
@@ -1456,8 +1498,9 @@ each of them rather than chart-wide. The chart's own test,
 
 `extraEnv` entries are appended after the variables the chart sets itself, so
 Kubernetes — which applies the last entry for a repeated name — uses yours. Of
-`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`, `HTTP_PROXY`
-and `NO_PROXY`, the chart then writes no entry of its own, so the pod has one.
+`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`,
+`HTTP_PROXY`, `NO_PROXY` and `POSTGRES_VOLUME_SIZE_BYTES`, the chart then writes
+no entry of its own, so the pod has one.
 A `LOG_LEVEL` there, the way to give one service its own level before
 `<service>.logLevel`, still wins over `logLevel` and the service's own; the
 notes and **OneUptime Health** name the pods where it does, and moving the level
@@ -1474,8 +1517,8 @@ The cache variables are a trap of their own: since 13.0.0 the app reads
 `VALKEY_*` and only falls back to `REDIS_*`, so an `extraEnv` entry named
 `REDIS_HOST` still wins the `REDIS_HOST` slot and is then **ignored**, because
 the chart also sets `VALKEY_HOST` to its own cache. Override `VALKEY_HOST`,
-`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME`,
-`VALKEY_IP_FAMILY` and `VALKEY_TLS_*` instead — or, better, use the
+`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME` and
+`VALKEY_TLS_*` instead — or, better, use the
 `externalValkey:` block, which is the supported way to point at a cache this
 chart does not run. `helm install` warns about chart-wide `REDIS_*` entries it
 finds; it cannot see per-service ones.
@@ -1503,10 +1546,11 @@ over the one `ssl.trustedCaBundle` adds. They also reach the pods that
 `ssl.trustedCaBundle` leaves out, which do not run OneUptime's code:
 pgbouncer and vLLM.
 
-OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
-mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
-monitors, an internal container registry, an OIDC provider with a private
-issuer.
+OneUptime's services, Rust and Node.js alike, add the certificates
+`NODE_EXTRA_CA_CERTS` names to the public ones they trust (#14233), so
+pointing it at a mounted bundle is enough for every outbound TLS call —
+webhooks, SMTP, custom monitors, an internal container registry, an OIDC
+provider with a private issuer.
 
 Put the bundle in a ConfigMap first:
 
@@ -1539,9 +1583,10 @@ steps or AI code fixes need the CA too, set the same three under
 `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` and
 `globalRunner.extraEnv`.
 
-`NODE_EXTRA_CA_CERTS` covers Node.js, which is every outbound call OneUptime's
-own code makes. As they start, the probes also give the file it names to the
-browsers of synthetic monitors. The browser of the e2e cron does not read it.
+`NODE_EXTRA_CA_CERTS` covers every outbound call OneUptime's own code makes,
+in its Rust and its Node.js services alike (#14233). As they start, the
+probes also give the file it names to the browsers of synthetic monitors. The
+browser of the e2e cron does not read it.
 
 Confirm what an upgrade would actually change before you run it:
 
@@ -1551,79 +1596,61 @@ helm template my-oneuptime oneuptime/oneuptime -f values.yaml | grep -c NODE_EXT
 
 ### Example: the Node.js heap
 
-Every Node.js service (app, worker, every probe, home, telemetry-writer, the
-nginx pod's sidecar, test-server, the global Runner and the migrate Job) sizes
-its heap to its container's memory limit when it starts: three quarters of
-`<service>.resources.limits.memory`, at least 256 MB and at most 8096 MB, and
-8096 MB when the container has no limit. The quarter left is for the memory
-Node.js uses outside its heap. So to give a service more heap, raise its memory
-limit, and the heap follows. Without a `scale` profile, each but home and
-test-server has a limit by default: see [Resources](#resources).
+The test server runs Node.js, which sizes its heap to the container's memory
+limit when it starts: three quarters of `testServer.resources.limits.memory`,
+at least 256 MB and at most 8096 MB, and 8096 MB when the container has no
+limit. The quarter left is for the memory Node.js uses outside its heap. So
+to give it more heap, raise its memory limit, and the heap follows: see
+[Resources](#resources) for its default.
 
-To choose the heap yourself, set `--max-old-space-size` (in MB) in the
-service's `NODE_OPTIONS`. It comes after the one the service derives from its
-limit, and Node.js takes the last one, so yours wins:
+To choose the heap yourself, set `--max-old-space-size` (in MB) in its
+`NODE_OPTIONS`. It comes after the one it derives from its limit, and Node.js
+takes the last one, so yours wins:
 
 ```yaml
-app:
+testServer:
   resources:
     limits:
-      memory: 4Gi
+      memory: 2Gi
   extraEnv:
     - name: NODE_OPTIONS
-      value: --max-old-space-size=2048
+      value: --max-old-space-size=1024
 ```
 
-The probe and Runner images set `NODE_OPTIONS=--use-openssl-ca` themselves (so
-Node.js trusts the system's certificate store), and a `NODE_OPTIONS` you set
-replaces it: keep it in your value for them, as in
-`--use-openssl-ca --max-old-space-size=2048`.
+The app, worker, critical worker, ingest, telemetry writer, migrate Job,
+home, nginx's certificate sidecar, probes and global Runner run Rust, which
+has no heap to size: the memory limit caps what each uses, and
+`NODE_OPTIONS` does not change it. The chart no longer has the
+`<service>.nodeMaxHeapMb` values that sized their Node.js heaps: one your
+values still set does nothing, and the install notes name it.
 
 ### Example: libuv's threadpool
 
-Node.js does part of a server's work on libuv's threadpool, off its event loop:
-it inflates gzip and deflate request bodies (telemetry ingest), derives the
-scrypt key of every password sign-in, reads files and looks up DNS names. The
-services the App image runs (app, worker, ingest and telemetry-writer) and the
-probes size that pool when they start: twice the CPUs the container may use, at
-least 4 and at most 64 threads. The CPUs it may use are those of its CPU limit
-(`<service>.resources.limits.cpu`, `probes.<name>.resources.limits.cpu`), and
-the node's when it has no limit. Each pod logs the size it chose:
+`UV_THREADPOOL_SIZE` sized Node.js's libuv threadpool in the services the App
+image runs (app, worker, ingest and telemetry-writer) and in the probes. They
+run Rust now, which has no libuv threadpool, so it does nothing for them, and
+an `extraEnv` entry that sets it can go.
 
-```text
-libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
-```
-
-However big the pool, a pod derives at most four sign-ins' keys at once, and
-at most half the pool, so a burst of sign-ins leaves threads for everything
-else.
-
-A probe looks host names up on that pool for its Port and SSL Certificate
-checks, for HTTP checks whose host the DNS resolver's direct queries do not
-find (search domains, the hosts file), and for its own connections to
-OneUptime. A lookup holds its thread until the resolver answers or gives up,
-and lookups may take at most half of the pool: with Node.js's 4 threads, two
-lookups that a slow or unreachable resolver kept waiting held up every other
-lookup until they ended.
-
-To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
-`extraEnv`, or in the probe's:
+Each Rust service runs its work on as many threads as the whole CPUs it may
+use: those of its CPU limit (`<service>.resources.limits.cpu`,
+`probes.<name>.resources.limits.cpu`), rounded down and at least one, and the
+node's when it has no limit. To choose the number yourself, set
+`TOKIO_WORKER_THREADS` in the service's `extraEnv`, or in the probe's:
 
 ```yaml
 app:
   extraEnv:
-    - name: UV_THREADPOOL_SIZE
-      value: "32"
+    - name: TOKIO_WORKER_THREADS
+      value: "8"
 probes:
   one:
     extraEnv:
-      - name: UV_THREADPOOL_SIZE
-        value: "16"
+      - name: TOKIO_WORKER_THREADS
+        value: "4"
 ```
 
-A value that is not a number of threads (`0`, `abc`) is replaced with the
-size for the CPUs, and the pod's log says so. The Runner image keeps Node.js's
-4 threads: it runs one job at a time unless you raise its concurrency.
+It takes a whole number above 0: any other value stops the service as it
+starts.
 
 ## Migration Job annotations
 
@@ -1853,9 +1880,7 @@ Also:
   `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
   a row waits for one, paired with `worker.telemetryFanInMaxBatchBytes` (32 MiB)
   and `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
-  memory under wide rows. Session replay chunks use their own row cap,
-  `worker.telemetryFanInMaxBatchRowsSessionReplay` (`2000`), because each row
-  carries a decompressed rrweb payload. With very large rows, such as log bodies
+  memory under wide rows. With very large rows, such as log bodies
   of several KB, lower `telemetryFanInMaxBatchRows` or
   `telemetryFanInMaxBatchBytes`, so a batch sent to the writer tier stays well
   under its 50 MB request limit. The same keys exist under `app:` and
@@ -1877,6 +1902,62 @@ Also:
   ClickHouse crash before it, loses that buffer. The chart shipped `false`
   before OneUptime 18.1.0, so a values file copied from it then may still hold
   it; OneUptime Health warns while it does.
+
+## Telemetry's write-ahead log
+
+Every pod that takes telemetry (`app`, `ingest`, `worker`, `criticalWorker` and
+`telemetryWriter`) writes it to a log on a disk before it answers, and deletes
+it there once ClickHouse has stored it. So it loses none while ClickHouse is
+away, and a pod that stops then hands what its log still holds to another.
+
+By default the log lies on a volume on the node's disk (`telemetryWal.volume: disk`), so a container that restarts goes on with its log. It is written all the time. On a small or slow disk that can hold up everything else on the node, the kubelet and other pods' probes among it. `telemetryWal` chooses where each of these pods keeps its log:
+
+| `telemetryWal.volume` | Where the log lies | What to know |
+|---|---|---|
+| `disk` | On a volume on the node's disk (`emptyDir`), for as long as the pod lives. | Default. A container that restarts goes on with its log. The node's disk is written as before. |
+| `""` | In the container, on its node's disk. | A container that restarts begins an empty log: what the last one had accepted and ClickHouse had not stored is gone. |
+| `memory` | On a volume in the node's memory (`emptyDir` with `medium: Memory`). | The log writes to no disk. What it holds counts towards the pod's memory limit, which has to be at least 1Gi above `telemetryWal.size`. |
+| `claim` | On a volume of `telemetryWal.storageClass` for each pod, made with the pod and deleted with it. | For a faster class than the nodes' own disks. A new pod waits for its volume. Needs Kubernetes 1.23 or later. |
+
+| Parameter | Description | Default |
+|---|---|---|
+| `telemetryWal.volume` | `disk`, `memory`, `claim` or `""`, as above. | `disk` |
+| `telemetryWal.size` | The size of each pod's volume. The log takes up to four times the service's `telemetryFanInMaxPendingBytes`, 512 MiB by default, and 96 MiB beside it. The chart refuses a volume it does not fit in. | `1Gi` |
+| `telemetryWal.storageClass` | The StorageClass of a claim. Empty: `global.storageClass`, or the cluster's default. `-`: none. | `""` |
+
+For example, on a class with SSDs:
+
+```yaml
+telemetryWal:
+  volume: claim
+  size: 10Gi
+  storageClass: premium-rwo
+```
+
+- Many clouds allow a volume more writes a second the larger it is, so a claim
+  can need more than the log takes.
+- With `claim`, the pods get `fsGroup: 1000`, the group of OneUptime's image, so
+  that it can write to a new volume. An `fsGroup` in their
+  `podSecurityContext` takes its place, and with `platform.preset: openshift`
+  OpenShift gives the pod one.
+- With `disk` or `memory`, `kubectl drain` needs `--delete-emptydir-data` for a
+  node with such a pod, as it does for the ingress gateway's. With `disk`, the
+  cluster autoscaler keeps such a node unless it runs with
+  `--skip-nodes-with-local-storage=false`.
+- In a container whose file system is read-only
+  (`containerSecurityContext.readOnlyRootFilesystem: true`), keep one of the
+  three volume kinds (`disk`, the default, `memory`, or `claim`). If you set
+  `telemetryWal.volume` to `""` without mounting a volume of your own, the log
+  stays in memory with room for 24 MiB.
+- For a volume of another kind, leave `telemetryWal.volume` empty, mount yours
+  with `extraVolumes` and `extraVolumeMounts`, and name its directory as
+  `TELEMETRY_WAL_DIR` in `extraEnv`: see
+  [Extra environment variables and volumes](#extra-environment-variables-and-volumes).
+
+Two pods of a service on one node write to its disk twice as much.
+`deployment.spreadReplicasAcrossNodes`, on by default, keeps them on different
+nodes where it can: see
+[Spreading replicas across nodes](#spreading-replicas-across-nodes).
 
 ## Session replay
 
@@ -1905,15 +1986,12 @@ for what each setting does.
 | `sessionReplay.maxChunksPerProjectPerMinute` | Chunks one project may upload in a minute. Past it, uploads are answered `429` with a `Retry-After`. | `20000` |
 | `sessionReplay.debug`                        | Make every recorder this server serves print its decisions to the browser console. Turn it on, collect one reload, and turn it off. | `false` |
 | `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
-| `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
-| `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
 
-To tune how many session replay chunks the fan-in writer puts in one ClickHouse
-insert (`TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY`, default `2000`), set
-`app.telemetryFanInMaxBatchRowsSessionReplay`,
-`worker.telemetryFanInMaxBatchRowsSessionReplay`, and
-`telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` — see
-[Sizing ClickHouse inserts](#sizing-clickhouse-inserts).
+OneUptime stores each session replay chunk while it answers the upload, so
+`sessionReplay.inlineStagingMaxBytes`, `sessionReplay.workerConcurrency` and
+the fan-in writer's `telemetryFanInMaxBatchRowsSessionReplay` set nothing any
+more: the chart's notes and OneUptime Health name each one your values still
+set to a value of your own.
 
 ## Private network access
 
@@ -2066,7 +2144,8 @@ Then run `helm upgrade`. The chart mounts the certificates, read-only, in
 every pod that runs OneUptime's code: the app, worker, telemetry writer,
 ingest, nginx, home, the test server, the migrate Job, the
 `ENCRYPTION_SECRET` rotation Job, the e2e cron, the global Runner and the
-probes. It points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your
+probes. It points `NODE_EXTRA_CA_CERTS` at them, which the Rust and the
+Node.js services alike read (#14233), so each pod trusts your
 certificate authorities besides the public ones: for email, single sign-on,
 webhooks, AI providers, Let's Encrypt or your own ACME server (see
 [Order certificates from another ACME server, or over DNS](#order-certificates-from-another-acme-server-or-over-dns)),
@@ -2853,7 +2932,7 @@ from; the notification metrics are described in
 | `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. For a collector that asks for no header, such as an OpenTelemetry Collector, the Datadog Agent's or Prometheus's OTLP receiver, set it to `none` to send without one. | `nil` |
 | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, under `existingSecret.headersKey` (empty: `headers`), so the token they carry is not in the values Helm stores either. Takes the place of `headers`, which are otherwise kept in the Secret `<release>-integrations`, in no pod spec. | `nil` |
 | `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
-| `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER`, set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
+| `openTelemetryExporter.tracesSampleRatio` | The share of its own requests, jobs and cron runs whose traces are sent, from `0` to `1` (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`). Empty sends them all. A trace is sent whole or not at all, decided alike in every pod; a job is traced when the request that queued it was, and OneUptime AI's own calls are always sent. Lower it on a busy installation to spend less CPU and memory on tracing; errors are still logged and counted. `OTEL_TRACES_SAMPLER` (and `OTEL_TRACES_SAMPLER_ARG`), set with `extraEnv`, replaces both ratios. | `nil` (`1`) |
 | `openTelemetryExporter.ingestTracesSampleRatio` | The share of telemetry ingest requests (OTLP, logs, the compatible endpoints, uploads, probe collections) whose traces are sent, from `0` to `1` (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`). Empty sends one in ten: they are most of the requests, and all alike. | `nil` (`0.1`) |
 | `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
 | `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |

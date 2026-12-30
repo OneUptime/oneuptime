@@ -17,6 +17,7 @@ import {
   ADMIN_DASHBOARD_FIX_WORDS,
   EPISODE_WORDS,
   FALLBACK_CHANNELS_NOTE,
+  HIDDEN_OWNERS,
   LABEL_RULES_NOTE,
   OWNER_NOT_EMAILED_WORDS,
   PRIVATE_WORDS,
@@ -32,6 +33,8 @@ import {
   getGroupingRuleSentence,
   getLaterLevelHeading,
   getMaintenanceWindowText,
+  getNothingStopsSentence,
+  getNotifiesInsteadSentence,
   getOwnerMatchSentence,
   getOwnerNotEmailedFixLink,
   getOwnerNotEmailedSentences,
@@ -73,6 +76,7 @@ import {
   WhoIsToldWorkflow,
   WhoIsToldWorkspaceRule,
   getWhoIsToldEpisodePolicies,
+  isWhoIsToldLeftToEpisode,
 } from "Common/Types/Monitor/WhoIsTold";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -473,12 +477,136 @@ const PolicyBlock: FunctionComponent<{ policy: WhoIsToldPolicy }> = (props: {
 function ownersText(owners: WhoIsToldOwners, translator: Translator): string {
   const names: Array<string> = [...owners.userNames, ...owners.teamNames];
 
+  // Owners the reader can't see are told too (#20117): never "Nobody" then.
+  if (owners.hasHiddenOwners) {
+    const hidden: string =
+      names.length > 0 ? HIDDEN_OWNERS.afterNames : HIDDEN_OWNERS.alone;
+
+    names.push(translator.translateText(hidden) || hidden);
+  }
+
   if (names.length > 0) {
     return formatList(names, translator);
   }
 
   return translator.translateText("Nobody") || "Nobody";
 }
+
+/*
+ * Whom the Created email of what opens reaches. An owner the page reaches
+ * first is not emailed as an owner too (#8860): said under whom the email
+ * reaches, so "Nobody" there never reads as nobody being told.
+ */
+const EmailsRow: FunctionComponent<{
+  owners: WhoIsToldOwners;
+  testId?: string | undefined;
+}> = (props: {
+  owners: WhoIsToldOwners;
+  testId?: string | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const pagedOwnersLine: string | null = getPagedOwnersSentence(
+    props.owners,
+    translator,
+  );
+
+  return (
+    <ChainRow
+      label={translator.translateText("Emails") || "Emails"}
+      testId={props.testId}
+    >
+      <span dir="auto">{ownersText(props.owners, translator)}</span>
+      {pagedOwnersLine ? (
+        <p
+          className="mt-0.5 text-xs text-gray-500"
+          data-testid="who-is-told-paged-owners"
+        >
+          {pagedOwnersLine}
+        </p>
+      ) : (
+        <></>
+      )}
+    </ChainRow>
+  );
+};
+
+// The chat notification rules that post what opens, a line each with where.
+const ChatChannelsRow: FunctionComponent<{
+  rules: Array<WhoIsToldWorkspaceRule> | undefined;
+  testId: string;
+}> = (props: {
+  rules: Array<WhoIsToldWorkspaceRule> | undefined;
+  testId: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (!props.rules || props.rules.length === 0) {
+    return <></>;
+  }
+
+  return (
+    <ChainRow
+      label={translator.translateText("Chat channels") || "Chat channels"}
+      testId={props.testId}
+    >
+      <ul className="space-y-0.5">
+        {props.rules.map((rule: WhoIsToldWorkspaceRule): ReactElement => {
+          return (
+            <li key={rule.id}>
+              <IsolatedLine
+                as="span"
+                text={getWorkspaceRuleText(rule, translator)}
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </ChainRow>
+  );
+};
+
+/*
+ * The status pages an incident shows on, or its episode (#20123): one
+ * wrapping line, each page with the group it shows the monitor through named
+ * after it (#7214). One that would show there but for being private says so.
+ */
+const StatusPagesRow: FunctionComponent<{
+  shown: Pick<WhoIsToldEpisode, "statusPages" | "isPrivateOffStatusPages">;
+  testId: string;
+}> = (props: {
+  shown: Pick<WhoIsToldEpisode, "statusPages" | "isPrivateOffStatusPages">;
+  testId: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const pages: Array<WhoIsToldStatusPage> = props.shown.statusPages || [];
+
+  if (pages.length === 0 && !props.shown.isPrivateOffStatusPages) {
+    return <></>;
+  }
+
+  return (
+    <ChainRow
+      label={translator.translateText("Status pages") || ""}
+      testId={props.testId}
+    >
+      {pages.length > 0 ? (
+        <IsolatedLine
+          as="span"
+          text={formatList(
+            pages.map((page: WhoIsToldStatusPage): string => {
+              return getStatusPageText(page, translator);
+            }),
+            translator,
+          )}
+        />
+      ) : (
+        <span className="text-gray-600">
+          {translator.translateText(PRIVATE_WORDS.offStatusPages)}
+        </span>
+      )}
+    </ChainRow>
+  );
+};
 
 // Rules or status pages by name; one the reader can't see, as hiddenName says.
 function namesText(data: {
@@ -519,26 +647,93 @@ const SentenceLines: FunctionComponent<{
 };
 
 /*
- * WHOM THE EPISODE PAGES (#12124), under the grouping rule that opens it,
+ * WHOM THE EPISODE TELLS (#12124), under the grouping rule that opens it,
  * as the incident an alert incident rule declares sits under the alert:
- * the label rules whose labels change which episode on-call rules match
- * it, the rules that match, and the policies it pages - the rule's own and
- * theirs - with who each reaches right now. Shown only when it pages:
- * a grouping rule that only groups adds nothing to whom the record tells.
+ * whom its own Created email reaches and the owner rules that add them
+ * (#19183), the label rules whose labels change which episode on-call rules
+ * match it, the rules that match, the policies it pages - the rule's own
+ * and theirs - with who each reaches right now, the status pages an incident
+ * episode shows on (#20123) and the chats that post it. One that pages
+ * nobody has no policy row: that is no gap while the record pages for itself.
  */
-const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
+const EpisodeBlock: FunctionComponent<{
   episode: WhoIsToldEpisode;
+  // Of the records its rule groups.
+  kind: OnCallTestPageRecordKind;
+}> = (props: {
+  episode: WhoIsToldEpisode;
+  kind: OnCallTestPageRecordKind;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const episode: WhoIsToldEpisode = props.episode;
   const hiddenRuleName: string =
     translator.translateText("A rule you can't see") || "";
 
+  /*
+   * A private episode the reader won't be able to see once it exists
+   * (#20484), told as a private record is: that it opens, and that it is
+   * private - nothing of whom it tells.
+   */
+  if (episode.isHidden) {
+    return (
+      <div
+        className="ms-3 border-s-2 border-gray-100 ps-3"
+        data-testid="who-is-told-episode"
+        data-hidden="true"
+      >
+        <ChainRow label={translator.translateText("Opens") || "Opens"}>
+          <span>
+            {translator.translateTemplate(
+              OPENS_CHAIN_LINES.episode,
+              {
+                severity: getWhoIsToldSeverityValue({
+                  kind: props.kind,
+                  severityName: episode.severityName || "",
+                }),
+              },
+              { setsValuesApart: true },
+            )}
+          </span>
+        </ChainRow>
+        <ChainRow
+          label={translator.translateText("Private") || "Private"}
+          testId="who-is-told-episode-private"
+        >
+          <SentenceLines lines={getPrivateSentences(episode, translator)} />
+        </ChainRow>
+      </div>
+    );
+  }
+
   return (
     <div
       className="ms-3 border-s-2 border-gray-100 ps-3"
       data-testid="who-is-told-episode"
     >
+      {episode.owners ? (
+        <EmailsRow
+          owners={episode.owners}
+          testId="who-is-told-episode-emails"
+        />
+      ) : (
+        <></>
+      )}
+      {episode.ownerRules && episode.ownerRules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("Owner Rules") || "Owner Rules"}
+          testId="who-is-told-episode-owner-rules"
+        >
+          <span dir="auto">
+            {namesText({
+              items: episode.ownerRules,
+              hiddenName: hiddenRuleName,
+              translator: translator,
+            })}
+          </span>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
       {episode.labelRules && episode.labelRules.length > 0 ? (
         <ChainRow
           label={translator.translateText("Label Rules") || "Label Rules"}
@@ -574,24 +769,39 @@ const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
       ) : (
         <></>
       )}
-      <ChainRow
-        label={translator.translateText("On-call policy") || "On-call policy"}
-        testId="who-is-told-episode-policies"
-      >
-        <div className="space-y-2">
-          {episode.policies.map((policy: WhoIsToldPolicy): ReactElement => {
-            return <PolicyBlock key={policy.id} policy={policy} />;
-          })}
-        </div>
-      </ChainRow>
+      {episode.policies.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("On-call policy") || "On-call policy"}
+          testId="who-is-told-episode-policies"
+        >
+          <div className="space-y-2">
+            {episode.policies.map((policy: WhoIsToldPolicy): ReactElement => {
+              return <PolicyBlock key={policy.id} policy={policy} />;
+            })}
+          </div>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      <StatusPagesRow
+        shown={episode}
+        testId="who-is-told-episode-status-pages"
+      />
+      <ChatChannelsRow
+        rules={episode.workspaceRules}
+        testId="who-is-told-episode-workspace-rules"
+      />
     </div>
   );
 };
 
 /*
- * The grouping rule that groups it (#7214), and - when the episode it
- * opens pages - whom that pages, under it (#12124): how many matching
- * records it waits for first, then the episode's own rows.
+ * The grouping rule that groups it (#7214), and whom the episode it opens
+ * tells, under it (#12124): how many matching records it waits for first,
+ * then the episode's own rows. A rule that notifies on the episode instead
+ * of each alert says what the alerts no longer tell themselves (#18921).
+ * An older server says of an episode only whom it pages, and a newer one
+ * nothing of whom one tells that the reader can't see (#20484).
  */
 const GroupingRuleRows: FunctionComponent<{
   rule: WhoIsToldGroupingRule;
@@ -599,10 +809,20 @@ const GroupingRuleRows: FunctionComponent<{
   const translator: Translator = useTranslator();
   const rule: WhoIsToldGroupingRule = props.rule;
   const episode: WhoIsToldEpisode | undefined =
-    rule.episode && rule.episode.policies.length > 0 ? rule.episode : undefined;
-  const opensLine: string | null = episode
-    ? getEpisodeOpensSentence(rule, translator)
-    : null;
+    rule.episode &&
+    (rule.episode.isHidden ||
+      rule.episode.owners ||
+      rule.episode.policies.length > 0)
+      ? rule.episode
+      : undefined;
+  const notifiesInsteadLine: string | null = getNotifiesInsteadSentence(
+    rule,
+    translator,
+  );
+  const opensLine: string | null =
+    episode || notifiesInsteadLine
+      ? getEpisodeOpensSentence(rule, translator)
+      : null;
 
   return (
     <>
@@ -621,8 +841,18 @@ const GroupingRuleRows: FunctionComponent<{
         ) : (
           <></>
         )}
+        {notifiesInsteadLine ? (
+          <p
+            className="mt-0.5 text-xs text-gray-500"
+            data-testid="who-is-told-episode-notifies-instead"
+          >
+            {notifiesInsteadLine}
+          </p>
+        ) : (
+          <></>
+        )}
       </ChainRow>
-      {episode ? <EpisodeBlock episode={episode} /> : <></>}
+      {episode ? <EpisodeBlock episode={episode} kind={rule.kind} /> : <></>}
     </>
   );
 };
@@ -637,11 +867,11 @@ const EventBlock: FunctionComponent<{
   const translator: Translator = useTranslator();
   const event: WhoIsToldEvent = props.event;
   const isAlert: boolean = event.kind === OnCallTestPageRecordKind.Alert;
-  // Owners the page reaches first, whom the Created email leaves out (#8860).
-  const pagedOwnersLine: string | null = getPagedOwnersSentence(
-    event.owners,
-    translator,
-  );
+  /*
+   * An alert left to its episode emails no owners and asks no on-call rule
+   * (#18921): its grouping rule's row says so, in place of these two.
+   */
+  const tellsItself: boolean = !isWhoIsToldLeftToEpisode(event);
   const hiddenRuleName: string =
     translator.translateText("A rule you can't see") || "";
 
@@ -715,24 +945,7 @@ const EventBlock: FunctionComponent<{
       data-kind={event.kind}
     >
       {opensRow}
-      <ChainRow label={translator.translateText("Emails") || "Emails"}>
-        <span dir="auto">{ownersText(event.owners, translator)}</span>
-        {/*
-         * An owner the page reaches first is not emailed as an owner too
-         * (#8860): said under whom the email reaches, so "Nobody" there
-         * never reads as nobody being told.
-         */}
-        {pagedOwnersLine ? (
-          <p
-            className="mt-0.5 text-xs text-gray-500"
-            data-testid="who-is-told-paged-owners"
-          >
-            {pagedOwnersLine}
-          </p>
-        ) : (
-          <></>
-        )}
-      </ChainRow>
+      {tellsItself ? <EmailsRow owners={event.owners} /> : <></>}
       {event.ownerRules.length > 0 ? (
         <ChainRow
           label={translator.translateText("Owner Rules") || "Owner Rules"}
@@ -773,42 +986,46 @@ const EventBlock: FunctionComponent<{
       ) : (
         <></>
       )}
-      <ChainRow
-        label={translator.translateText("On-call rules") || "On-call rules"}
-        testId="who-is-told-rules"
-      >
-        <>
-          {event.rules.length > 0
-            ? namesText({
-                items: event.rules,
-                hiddenName: hiddenRuleName,
-                translator: translator,
-              })
-            : translator.translateText("None match") || ""}
-          {/*
-           * An Alert Owner rule matches on who owns the alert (#9407):
-           * which owner made it match, a line each, as the label rules'
-           * note says why theirs did.
-           */}
-          {(event.ownerMatches || []).map(
-            (match: WhoIsToldOwnerMatch): ReactElement => {
-              return (
-                <IsolatedLine
-                  key={`owner-match-${match.ruleId}`}
-                  as="p"
-                  text={getOwnerMatchSentence({
-                    match: match,
-                    rules: event.rules,
-                    translator: translator,
-                  })}
-                  className="mt-0.5 text-xs text-gray-500"
-                  dataTestId="who-is-told-owner-match"
-                />
-              );
-            },
-          )}
-        </>
-      </ChainRow>
+      {tellsItself ? (
+        <ChainRow
+          label={translator.translateText("On-call rules") || "On-call rules"}
+          testId="who-is-told-rules"
+        >
+          <>
+            {event.rules.length > 0
+              ? namesText({
+                  items: event.rules,
+                  hiddenName: hiddenRuleName,
+                  translator: translator,
+                })
+              : translator.translateText("None match") || ""}
+            {/*
+             * An Alert Owner rule matches on who owns the alert (#9407):
+             * which owner made it match, a line each, as the label rules'
+             * note says why theirs did.
+             */}
+            {(event.ownerMatches || []).map(
+              (match: WhoIsToldOwnerMatch): ReactElement => {
+                return (
+                  <IsolatedLine
+                    key={`owner-match-${match.ruleId}`}
+                    as="p"
+                    text={getOwnerMatchSentence({
+                      match: match,
+                      rules: event.rules,
+                      translator: translator,
+                    })}
+                    className="mt-0.5 text-xs text-gray-500"
+                    dataTestId="who-is-told-owner-match"
+                  />
+                );
+              },
+            )}
+          </>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
       <ChainRow label={policyLabel}>
         {event.policies.length > 0 ? (
           <div className="space-y-2">
@@ -828,6 +1045,13 @@ const EventBlock: FunctionComponent<{
           >
             {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwn)}
           </span>
+        ) : event.groupingRule?.episode?.isHidden ? (
+          <span
+            className="text-gray-600"
+            data-testid="who-is-told-episode-may-page"
+          >
+            {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwnHidden)}
+          </span>
         ) : (
           <span className="text-amber-700">
             {translator.translateText("None: nobody is paged")}
@@ -843,60 +1067,11 @@ const EventBlock: FunctionComponent<{
       ) : (
         <></>
       )}
-      {event.statusPages.length > 0 ? (
-        <ChainRow
-          label={translator.translateText("Status pages") || ""}
-          testId="who-is-told-status-pages"
-        >
-          {/*
-           * One wrapping line, each page with the group it shows the
-           * monitor through named after it (#7214).
-           */}
-          <IsolatedLine
-            as="span"
-            text={formatList(
-              event.statusPages.map((page: WhoIsToldStatusPage): string => {
-                return getStatusPageText(page, translator);
-              }),
-              translator,
-            )}
-          />
-        </ChainRow>
-      ) : event.isPrivateOffStatusPages ? (
-        <ChainRow
-          label={translator.translateText("Status pages") || ""}
-          testId="who-is-told-status-pages"
-        >
-          <span className="text-gray-600">
-            {translator.translateText(PRIVATE_WORDS.offStatusPages)}
-          </span>
-        </ChainRow>
-      ) : (
-        <></>
-      )}
-      {event.workspaceRules && event.workspaceRules.length > 0 ? (
-        <ChainRow
-          label={translator.translateText("Chat channels") || "Chat channels"}
-          testId="who-is-told-workspace-rules"
-        >
-          <ul className="space-y-0.5">
-            {event.workspaceRules.map(
-              (rule: WhoIsToldWorkspaceRule): ReactElement => {
-                return (
-                  <li key={rule.id}>
-                    <IsolatedLine
-                      as="span"
-                      text={getWorkspaceRuleText(rule, translator)}
-                    />
-                  </li>
-                );
-              },
-            )}
-          </ul>
-        </ChainRow>
-      ) : (
-        <></>
-      )}
+      <StatusPagesRow shown={event} testId="who-is-told-status-pages" />
+      <ChatChannelsRow
+        rules={event.workspaceRules}
+        testId="who-is-told-workspace-rules"
+      />
       {/*
        * The incident an alert incident rule declares from it (#7216), told
        * as any incident is, under the alert.
@@ -970,32 +1145,10 @@ const Chain: FunctionComponent<{ result: WhoIsToldResult }> = (props: {
             ) : (
               <></>
             )}
-            {item.statusWorkspaceRules &&
-            item.statusWorkspaceRules.length > 0 ? (
-              <ChainRow
-                label={
-                  translator.translateText("Chat channels") || "Chat channels"
-                }
-                testId="who-is-told-status-workspace-rules"
-              >
-                <ul className="space-y-0.5">
-                  {item.statusWorkspaceRules.map(
-                    (rule: WhoIsToldWorkspaceRule): ReactElement => {
-                      return (
-                        <li key={rule.id}>
-                          <IsolatedLine
-                            as="span"
-                            text={getWorkspaceRuleText(rule, translator)}
-                          />
-                        </li>
-                      );
-                    },
-                  )}
-                </ul>
-              </ChainRow>
-            ) : (
-              <></>
-            )}
+            <ChatChannelsRow
+              rules={item.statusWorkspaceRules}
+              testId="who-is-told-status-workspace-rules"
+            />
             {item.events.map(
               (event: WhoIsToldEvent, index: number): ReactElement => {
                 // The word is marked where the reader first meets it.
@@ -1547,7 +1700,7 @@ const MonitorWhoIsToldCard: FunctionComponent<ComponentProps> = (
             data-testid="who-is-told-no-breaks"
           >
             <Icon icon={IconProp.CheckCircle} className="h-4 w-4 shrink-0" />
-            <span>{translator.translateText("Nothing stops the chain.")}</span>
+            <span>{getNothingStopsSentence(result, translator)}</span>
           </div>
         )}
 

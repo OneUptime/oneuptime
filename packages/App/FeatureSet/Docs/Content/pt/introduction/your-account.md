@@ -77,9 +77,11 @@ Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem quatro
 3. Clique em **Atualizar Senha**.
 :::
 
-Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de redefinição ou de acesso já enviado deixa de funcionar.
+Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de redefinição ou de acesso já enviado deixa de funcionar. Ela também cancela uma alteração do seu endereço cujo link ainda não foi aberto: se a alteração era sua, faça-a de novo.
 
 Toda página que define uma senha pede o mesmo: o cadastro, o link de redefinição de **Esqueceu a senha?**, esta página e **Definir senha** de um administrador do servidor. Uma senha definida antes desta regra continua funcionando até você trocá-la.
+
+Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova.
 
 ### Adicionar uma chave de acesso
 
@@ -159,7 +161,7 @@ Algumas alterações pedem primeiro que você confirme que é você, mesmo que j
 - desativar a autenticação de dois fatores;
 - excluir sua conta.
 
-A janela **Confirme que é você** pede sua senha e, enquanto a autenticação de dois fatores estiver ativada, sua segunda etapa: um código do seu app autenticador, sua chave de segurança ou um dos seus códigos de backup. Com uma chave de acesso, clique em **Usar uma chave de acesso**. Se você entra apenas com login único, Google ou Microsoft, clique em **Entrar novamente**: o OneUptime faz seu provedor de identidade pedir que você entre de novo e depois traz você de volta à página. Em seguida, a alteração é feita. Se você entra apenas com o Vercel, que não pode confirmar que é você, escolha em vez disso **Entrar de outra forma** e entre com um link enviado para o seu e-mail.
+A janela **Confirme que é você** pede sua senha e, enquanto a autenticação de dois fatores estiver ativada, sua segunda etapa: um código do seu app autenticador, sua chave de segurança ou um dos seus códigos de backup. Cada código de um app autenticador funciona uma única vez: se você acabou de entrar com um, espere o próximo. Com uma chave de acesso, clique em **Usar uma chave de acesso**. Se você entra apenas com login único, Google ou Microsoft, clique em **Entrar novamente**: o OneUptime faz seu provedor de identidade pedir que você entre de novo e depois traz você de volta à página. Em seguida, a alteração é feita. Se você entra apenas com o Vercel, que não pode confirmar que é você, escolha em vez disso **Entrar de outra forma** e entre com um link enviado para o seu e-mail.
 
 Depois que você confirma, não é perguntado de novo por 10 minutos nesse navegador. Cinco tentativas erradas encerram a sessão desse navegador, mas nunca bloqueiam sua conta: entre novamente e tente outra vez. O OneUptime envia um e-mail quando isso acontece, e sempre que um código de backup confirma que é você.
 
@@ -229,8 +231,12 @@ O seu endereço só muda quando você abre o link que o OneUptime enviou para o 
 O OneUptime envia um e-mail para o endereço que a sua conta tinha sempre que esse endereço muda: quando você abre o link enviado a um novo endereço, quando um administrador do servidor o altera ou quando o provedor de identidade da sua organização o altera. Se foi você quem fez a alteração, não há nada a fazer. Se não foi, alguém que conseguia entrar na sua conta a mudou para um endereço próprio: a partir do seu endereço antigo, fale com o administrador do seu servidor ou, no OneUptime Cloud, com support@oneuptime.com, que podem voltar o endereço. O e-mail mostra só uma parte do novo endereço e não tem nenhum link para desfazer a alteração: um link assim funcionaria para qualquer pessoa que leia a sua caixa de correio antiga.
 :::
 
+:::details Recebi um e-mail sobre um novo acesso
+Quando alguém entra só com a sua senha, de um dispositivo ou de um país de onde a sua conta não foi usada recentemente, o OneUptime avisa você por e-mail quando foi, de onde e em qual dispositivo. Se foi você, com um celular novo ou em viagem, não há nada a fazer. Se não foi, outra pessoa sabe a sua senha: redefina-a com o botão do e-mail, o que desconecta todos os dispositivos da sua conta. Depois abra **Segurança → Autenticação de dois fatores** e adicione uma segunda etapa, para que a sua senha sozinha não abra mais a sua conta. Um login que pediu mais do que a sua senha, como uma segunda etapa, uma chave de acesso, um link enviado por e-mail ou o login único, não envia esse e-mail.
+:::
+
 :::details Perdi meu app autenticador
-Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta.
+Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo).
 :::
 
 :::details O login pede que eu espere antes de tentar outro código

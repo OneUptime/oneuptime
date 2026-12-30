@@ -29,12 +29,50 @@ import ObjectID from "../../../Types/ObjectID";
 import { PillTone } from "../../../UI/Components/Pill/PillTone";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 import { getGlobalTranslator } from "../../../UI/Utils/TranslateTemplate";
-import {
-  CANCELLED_MESSAGE,
-  DEVICE_SILENT_WHILE_COLLECTING_MESSAGE,
-  DEVICE_SILENT_WHILE_REQUESTED_MESSAGE,
-  NOBODY_ALLOWED_MESSAGE,
-} from "../../../Utils/Host/AndroidAgentLogSessions";
+
+const RUST_MODEL_HOOKS_HOST_LOG_SESSIONS: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-model-hooks/src/host_log_sessions.rs",
+  ),
+  "utf8",
+);
+const RUST_DOMAIN_CORE_HOST_LOG_SESSIONS: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-domain-core/src/infra_hooks/host_log_sessions.rs",
+  ),
+  "utf8",
+);
+
+function rustConstStr(source: string, name: string): string {
+  const match: RegExpMatchArray | null = source.match(
+    new RegExp(`const ${name}:\\s*&str\\s*=\\s*"([^"]+)";`),
+  );
+
+  if (!match) {
+    throw new Error(`Missing Rust constant ${name}`);
+  }
+
+  return match[1] as string;
+}
+
+const CANCELLED_MESSAGE: string = rustConstStr(
+  RUST_DOMAIN_CORE_HOST_LOG_SESSIONS,
+  "CANCELLED_MESSAGE",
+);
+const DEVICE_SILENT_WHILE_COLLECTING_MESSAGE: string = rustConstStr(
+  RUST_MODEL_HOOKS_HOST_LOG_SESSIONS,
+  "DEVICE_SILENT_WHILE_COLLECTING_MESSAGE",
+);
+const DEVICE_SILENT_WHILE_REQUESTED_MESSAGE: string = rustConstStr(
+  RUST_MODEL_HOOKS_HOST_LOG_SESSIONS,
+  "DEVICE_SILENT_WHILE_REQUESTED_MESSAGE",
+);
+const NOBODY_ALLOWED_MESSAGE: string = rustConstStr(
+  RUST_MODEL_HOOKS_HOST_LOG_SESSIONS,
+  "NOBODY_ALLOWED_MESSAGE",
+);
 
 /*
  * Issue #9806 on an Android device's Logs page: its log sessions - every

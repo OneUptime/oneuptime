@@ -53,17 +53,17 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 | [Huntress](/docs/integrations/huntress) | इनबाउंड | Huntress घटना रिपोर्ट पर ऑन-कॉल को पेज करता है, और रिपोर्ट बंद होने पर घटना सुलझाता है। |
 | [Google SecOps](/docs/integrations/google-secops) | दोनों | Google SecOps डिटेक्शन और संकेतकों को सुरक्षा इवेंट में लाता है, और OneUptime जो पाता है उसे Google SecOps को भेजता है। |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | दोनों | Microsoft Sentinel घटनाओं को सुरक्षा इवेंट में लाता है, और OneUptime जो पाता है उसे Microsoft Sentinel को भेजता है। |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | इनबाउंड | Microsoft Defender XDR अलर्ट को सुरक्षा इवेंट में लाता है। |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | इनबाउंड | CrowdStrike Falcon अलर्ट को सुरक्षा इवेंट में लाता है। |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | दोनों | Microsoft Defender XDR अलर्ट को सुरक्षा इवेंट में लाता है, और आपकी ब्लॉकलिस्ट के डोमेन, पते और फ़ाइलें Defender में ब्लॉक करता है। |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | दोनों | CrowdStrike Falcon अलर्ट को सुरक्षा इवेंट में लाता है, और आपकी ब्लॉकलिस्ट की फ़ाइलें CrowdStrike में ब्लॉक करता है। |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | दोनों | Splunk notable event को सुरक्षा इवेंट में लाता है, और OneUptime जो पाता है उसे Splunk को भेजता है। |
 | [Elastic Security](/docs/integrations/elastic-security) | दोनों | Elastic Security डिटेक्शन अलर्ट को सुरक्षा इवेंट में लाता है, और OneUptime जो पाता है उसे Elastic Security को भेजता है। |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | इनबाउंड | AWS Security Hub फ़ाइंडिंग को सुरक्षा इवेंट में लाता है। |
-| [Okta System Log](/docs/integrations/okta) | इनबाउंड | Okta साइन-इन, खाते के बदलाव और खतरे के डिटेक्शन को सुरक्षा इवेंट में लाता है। |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | इनबाउंड | Microsoft Entra ID साइन-इन और डायरेक्टरी बदलाव, और Microsoft 365 ऑडिट लॉग को सुरक्षा इवेंट में लाता है। |
-| [Google Workspace](/docs/integrations/google-workspace) | इनबाउंड | Google Workspace साइन-इन, एडमिन बदलाव और Google के अपने डिटेक्शन को सुरक्षा इवेंट में लाता है। |
-| [Cloudflare](/docs/integrations/cloudflare) | इनबाउंड | Cloudflare के फ़ायरवॉल ने जो ब्लॉक किया, चुनौती दी और लॉग किया, उसे आपके ऐप तक पहुँचे अनुरोधों के बगल में सुरक्षा इवेंट में लाता है। |
-| [CrowdSec](/docs/integrations/crowdsec) | इनबाउंड | CrowdSec के अलर्ट को सुरक्षा इवेंट में लाता है, और आपके ब्लॉक किए गए पतों को CrowdSec में बैन करता है। |
-| [NeuVector](/docs/integrations/neuvector) | इनबाउंड | NeuVector के कंटेनर रनटाइम अलर्ट और CVE स्कैन रिपोर्ट को सुरक्षा इवेंट में लाता है, और प्लेबुक से प्रभावित कंटेनरों को क्वारंटीन करता है। |
+| [Okta System Log](/docs/integrations/okta) | दोनों | Okta साइन-इन, खाते के बदलाव और खतरे के डिटेक्शन को सुरक्षा इवेंट में लाता है, और प्लेबुक से Okta में उपयोगकर्ताओं को निलंबित करता है। |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | दोनों | Microsoft Entra ID साइन-इन और डायरेक्टरी बदलाव, और Microsoft 365 ऑडिट लॉग को सुरक्षा इवेंट में लाता है, और प्लेबुक से Microsoft Entra ID में उपयोगकर्ताओं को निलंबित करता है। |
+| [Google Workspace](/docs/integrations/google-workspace) | दोनों | Google Workspace साइन-इन, एडमिन बदलाव और Google के अपने डिटेक्शन को सुरक्षा इवेंट में लाता है, और प्लेबुक से Google Workspace में उपयोगकर्ताओं को निलंबित करता है। |
+| [Cloudflare](/docs/integrations/cloudflare) | दोनों | Cloudflare के फ़ायरवॉल ने जो ब्लॉक किया, चुनौती दी और लॉग किया, उसे आपके ऐप तक पहुँचे अनुरोधों के बगल में सुरक्षा इवेंट में लाता है, और आपकी ब्लॉकलिस्ट के पते Cloudflare में ब्लॉक करता है। |
+| [CrowdSec](/docs/integrations/crowdsec) | दोनों | CrowdSec के अलर्ट को सुरक्षा इवेंट में लाता है, और आपके ब्लॉक किए गए पतों को CrowdSec में बैन करता है। |
+| [NeuVector](/docs/integrations/neuvector) | दोनों | NeuVector के कंटेनर रनटाइम अलर्ट और CVE स्कैन रिपोर्ट को सुरक्षा इवेंट में लाता है, और प्लेबुक से प्रभावित कंटेनरों को क्वारंटीन करता है। |
 
 ### टिकटिंग और IT सर्विस मैनेजमेंट
 

@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,7 +19,6 @@ import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Part of the SIEM, so it reads and is administered through the Security
@@ -77,9 +74,6 @@ const updatePermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/detection-rule"))
-@Entity({
-  name: "DetectionRule",
-})
 @TableMetadata({
   tableName: "DetectionRule",
   singularName: "Detection Rule",
@@ -113,18 +107,6 @@ export default class DetectionRule extends BaseModel {
     title: "Project",
     description: "Relation to the project this detection rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,18 +114,12 @@ export default class DetectionRule extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this detection rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -169,11 +145,6 @@ export default class DetectionRule extends BaseModel {
     title: "Name",
     description: "Friendly name for this detection rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -187,11 +158,6 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Description of what this detection rule looks for.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -207,10 +173,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "The Sigma rule to evaluate, in YAML. detection selections and condition are compiled to a ClickHouse query over security events.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public sigmaRuleYaml?: string = undefined;
 
   @ColumnAccessControl({
@@ -218,7 +180,6 @@ export default class DetectionRule extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -227,11 +188,6 @@ export default class DetectionRule extends BaseModel {
     description: "Whether this detection rule is evaluated.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -249,11 +205,6 @@ export default class DetectionRule extends BaseModel {
       "How often this rule is evaluated, in minutes. The evaluation window covers the time since the previous evaluation.",
     defaultValue: 1,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public evaluationIntervalInMinutes?: number = undefined;
 
@@ -281,11 +232,6 @@ export default class DetectionRule extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isRealTime?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -300,11 +246,6 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     description:
       "Optional security-event field (e.g. principalHost, principalUser) to group matches by. One alert is opened per distinct value; empty groups all matches into one alert.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public groupByField?: string = undefined;
 
@@ -329,11 +270,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "Optional security-event field (e.g. principalUser, principalIp) whose distinct values are counted instead of raw matching events. The match count threshold then applies to that distinct count. Empty values are not counted. Names that are not typed event columns are looked up in the event's attributes map.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public distinctCountField?: string = undefined;
 
   @ColumnAccessControl({
@@ -356,11 +292,6 @@ export default class DetectionRule extends BaseModel {
      */
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
-  })
   public matchCountThreshold?: number = undefined;
 
   @ColumnAccessControl({
@@ -376,11 +307,6 @@ export default class DetectionRule extends BaseModel {
     description: "Whether matches open OneUptime alerts.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldCreateAlert?: boolean = undefined;
 
@@ -398,11 +324,6 @@ export default class DetectionRule extends BaseModel {
       "Whether matches also write a Detection Finding security event back into the events table.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldWriteDetectionFinding?: boolean = undefined;
 
@@ -434,11 +355,6 @@ export default class DetectionRule extends BaseModel {
      */
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public shouldCreateIncident?: boolean = undefined;
 
   /*
@@ -463,11 +379,6 @@ export default class DetectionRule extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldCreateCase?: boolean = undefined;
 
   /*
@@ -490,10 +401,6 @@ export default class DetectionRule extends BaseModel {
     title: "Risk Points",
     description:
       "What a match adds to the risk of the user, host or address it is about, from 0 to 100. Empty: by the rule's level.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public riskScore?: number = undefined;
 
@@ -519,10 +426,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "What to do when the rule fires: up to 10 steps, each { id, phase, text }, where phase is Confirm, Contain or Fix. A case's Response Plan shows them ahead of its general steps.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public responseSteps?: JSONArray = undefined;
 
   @ColumnAccessControl({
@@ -538,18 +441,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "Severity of alerts opened by this rule. Defaults from the Sigma rule's level, mapped onto this project's severities, when unset.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -561,11 +452,6 @@ export default class DetectionRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Alert Severity ID",
     description: "ID of the alert severity for alerts opened by this rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -582,18 +468,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "Severity of incidents opened by this rule. Defaults from the Sigma rule's level, mapped onto this project's incident severities, when unset.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -606,11 +480,6 @@ export default class DetectionRule extends BaseModel {
     title: "Incident Severity ID",
     description:
       "ID of the incident severity for incidents opened by this rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -631,10 +500,6 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     description:
       "When the detection engine last evaluated this rule. Null means it has never run.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastEvaluatedAt?: Date = undefined;
 
@@ -658,10 +523,6 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     description:
       "While the detection engine records what a run found: the end of the events that run judged. Null when no run is recording.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public evaluatingUntil?: Date = undefined;
 
@@ -687,10 +548,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "When the rule's last scheduled run failed. Null when its last run worked.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastFailedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -706,10 +563,6 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     description:
       "When this rule most recently matched security events. Null means it has never matched.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastMatchAt?: Date = undefined;
 
@@ -734,10 +587,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "The most recent evaluation error, if any. Cleared on the next successful evaluation.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastError?: string = undefined;
 
   /*
@@ -760,10 +609,6 @@ export default class DetectionRule extends BaseModel {
     description:
       "When OneUptime added this rule on its own: a new recommended rule, added on upgrade to a project that had every other recommended rule on. Empty for a rule a person, an API key or a workflow added.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public addedByOneUptimeAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -778,17 +623,6 @@ export default class DetectionRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this detection rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -800,11 +634,6 @@ export default class DetectionRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this detection rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -1,3 +1,4 @@
+import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -12,6 +13,7 @@ import NotWildcard from "../../../Types/BaseDatabase/NotWildcard";
 import Search from "../../../Types/BaseDatabase/Search";
 import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import {
+  SearchQueryValue,
   SearchToken,
   SearchTokenType,
   SearchValueOperator,
@@ -20,6 +22,7 @@ import {
   buildSearchTokenValue,
   compileAttributeChipValues,
   describeSearchValue,
+  joinAttributeConditions,
   parseSearchQuery,
   parseSearchValue,
   predicateToQueryValue,
@@ -449,9 +452,123 @@ describe("compileAttributeChipValues", () => {
     expect((value as Array<unknown>)[1]).toBeInstanceOf(GreaterThan);
   });
 
+  test("a plain value joins unlike operators as one of them", () => {
+    /*
+     * The server reads a list as "all of these" only when each entry is an
+     * operator. A bare text among them made the whole list one odd text,
+     * which no row holds.
+     */
+    expect(compileAttributeChipValues(["503", ">=500"])).toStrictEqual([
+      new EqualTo("503"),
+      new GreaterThanOrEqual(500),
+    ]);
+  });
+
+  test("the values chosen stay any one of them beside another operator", () => {
+    // Each was a condition of its own, and no row is both a and b.
+    expect(compileAttributeChipValues(["a", ">10", "b"])).toStrictEqual([
+      new Includes(["a", "b"]),
+      new GreaterThan(10),
+    ]);
+    expect(compileAttributeChipValues(["a*", "b", "~c"])).toStrictEqual([
+      new Wildcard(["a*", "b"]),
+      new Search("c"),
+    ]);
+  });
+
+  test("a value in brackets is a condition of its own", () => {
+    expect(compileAttributeChipValues(["(a*)", "(*z)"])).toStrictEqual([
+      new Wildcard(["a*"]),
+      new Wildcard(["*z"]),
+    ]);
+    expect(compileAttributeChipValues(["(a OR b)", "a*", "b*"])).toStrictEqual([
+      new Wildcard(["a*", "b*"]),
+      new Includes(["a", "b"]),
+    ]);
+    expect(compileAttributeChipValues(["(a OR b)"])).toStrictEqual(
+      new Includes(["a", "b"]),
+    );
+  });
+
   test("no values means no filter", () => {
     expect(compileAttributeChipValues([])).toBeUndefined();
     expect(compileAttributeChipValues([""])).toBeUndefined();
+  });
+});
+
+describe("joinAttributeConditions - every condition on one attribute applies", () => {
+  test("two halves of a range are a list of two operators", () => {
+    expect(
+      joinAttributeConditions(
+        new GreaterThanOrEqual(500),
+        new LessThanOrEqual(599),
+      ),
+    ).toStrictEqual([new GreaterThanOrEqual(500), new LessThanOrEqual(599)]);
+  });
+
+  test("a list takes one more condition", () => {
+    expect(
+      joinAttributeConditions(
+        [new Wildcard("a*"), new Wildcard("*z")],
+        new NotEqual("abcz"),
+      ),
+    ).toStrictEqual([
+      new Wildcard("a*"),
+      new Wildcard("*z"),
+      new NotEqual("abcz"),
+    ]);
+  });
+
+  test("a plain value alone stays one, and beside another condition is an operator", () => {
+    expect(joinAttributeConditions("503", undefined)).toBe("503");
+    expect(joinAttributeConditions("503", new NotNull())).toStrictEqual([
+      new EqualTo("503"),
+      new NotNull(),
+    ]);
+    // Two values one attribute cannot have at once: no row matches.
+    expect(joinAttributeConditions("a", "b")).toStrictEqual([
+      new EqualTo("a"),
+      new EqualTo("b"),
+    ]);
+  });
+
+  test("a value a page pinned as a number is the text it is stored as", () => {
+    expect(joinAttributeConditions(500, new NotNull())).toStrictEqual([
+      new EqualTo("500"),
+      new NotNull(),
+    ]);
+  });
+
+  test("the same condition twice is one condition", () => {
+    expect(joinAttributeConditions("a", new EqualTo("a"))).toBe("a");
+    expect(
+      joinAttributeConditions(new Search("x"), new Search("x")),
+    ).toStrictEqual(new Search("x"));
+  });
+
+  test("a value left out that the others rule out already is not repeated", () => {
+    expect(joinAttributeConditions("web-01", new NotEqual("web-02"))).toBe(
+      "web-01",
+    );
+    expect(
+      joinAttributeConditions(
+        new IncludesNone(["c", "d"]),
+        new Includes(["a", "b"]),
+      ),
+    ).toStrictEqual(new Includes(["a", "b"]));
+  });
+
+  test("a value left out of the kept ones, or of a range, still applies", () => {
+    expect(
+      joinAttributeConditions(new Includes(["a", "b"]), new NotEqual("b")),
+    ).toStrictEqual([new Includes(["a", "b"]), new NotEqual("b")]);
+    expect(
+      joinAttributeConditions(new GreaterThanOrEqual(500), new NotEqual("503")),
+    ).toStrictEqual([new GreaterThanOrEqual(500), new NotEqual("503")]);
+  });
+
+  test("nothing joined is no filter", () => {
+    expect(joinAttributeConditions(undefined, undefined)).toBeUndefined();
   });
 });
 
@@ -581,6 +698,49 @@ describe("queryValueToChipValues - saved views round-trip", () => {
     expect(
       queryValueToChipValues([new Wildcard("a*"), new Search("b")]),
     ).toEqual(["a*", "~b"]);
+  });
+
+  test.each([
+    [
+      "two patterns",
+      [new Wildcard(["a*"]), new Wildcard(["*z"])],
+      ["(a*)", "(*z)"],
+    ],
+    [
+      "values and a pattern",
+      [new Includes(["a", "b c"]), new Wildcard(["b*"])],
+      ['(a OR "b c")', "(b*)"],
+    ],
+    [
+      "two values",
+      [new EqualTo("web-01"), new EqualTo("web-02")],
+      ["(web-01)", "(web-02)"],
+    ],
+    [
+      "values and a range",
+      [new Includes(["a", "b"]), new GreaterThan(10)],
+      ["a", "b", ">10"],
+    ],
+  ] as Array<[string, Array<SearchQueryValue>, Array<string>]>)(
+    "%s that all have to match come back as chips that all have to",
+    (
+      _name: string,
+      conditions: Array<SearchQueryValue>,
+      chips: Array<string>,
+    ) => {
+      /*
+       * The chips of a saved view were read as "any of these", so the first
+       * chip changed on it widened what it showed.
+       */
+      expect(queryValueToChipValues(conditions)).toEqual(chips);
+      expect(compileAttributeChipValues(chips)).toStrictEqual(conditions);
+    },
+  );
+
+  test("a plain value beside a range comes back as the value", () => {
+    expect(
+      queryValueToChipValues([new EqualTo("a b"), new GreaterThan(10)]),
+    ).toEqual(['"a b"', ">10"]);
   });
 
   test("nothing is dropped or invented for an empty value", () => {

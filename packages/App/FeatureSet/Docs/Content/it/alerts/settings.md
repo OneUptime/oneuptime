@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Che cosa riceve"]
         direction LR
-        label["Regole<br/>etichette"] --> oncall["Regole di<br/>reperibilità"]
+        label["Regole<br/>etichette"] --> oncall["Regole di<br/>reperibilità"] --> grouping["Regole di<br/>raggruppamento"]
     end
     subgraph page["Che cosa avvia"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Dopo"]
         direction LR
-        grouping["Regole di<br/>raggruppamento"] --> reminder["Regole di<br/>promemoria"]
+        reminder["Regole di<br/>promemoria"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Le regole differiscono nel modo in cui si risolvono più corrispondenze:
 
 **Regole di reperibilità**, **Regole del proprietario**, **Regole etichette** e **Regole di privacy** hanno due schede: **Regole degli avvisi**, per gli avvisi, ed **Regole degli episodi**, che agiscono allo stesso modo su ogni nuovo episodio di avviso. Una nuova regola parte abilitata; disattivate **Abilitato** nel suo modulo di modifica per sospenderla, e l'elenco mostra un **Abilitato** verde o un **Disabilitato** grigio per ogni regola.
 
-La maggior parte delle regole agisce sugli avvisi e sugli episodi creati dopo il salvataggio. Per applicare una regola del proprietario, delle etichette o di privacy a quelli che avete già, usate **Esegui ora**: vedere [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now). Le regole di promemoria sono l'eccezione: salvarne una ricalcola ogni avviso aperto.
+La maggior parte delle regole agisce sugli avvisi e sugli episodi creati dopo il salvataggio. Per applicare una regola del proprietario, delle etichette o di privacy a quelli che avete già, usate **Esegui ora**: vedere [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now). Le regole di promemoria sono l'eccezione: salvarne una ricalcola ogni avviso aperto. Se ne cambiate solo il nome o la descrizione, i prossimi promemoria restano come sono.
 
 ### Condizioni
 
@@ -153,21 +153,21 @@ I proprietari ricevono ogni promemoria come **Promemoria avviso**, attivo via e-
 
 ### Modelli di note
 
-**Avvisi → Impostazioni → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Modello di nota per avvisi** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
+**Avvisi → Impostazioni → Modelli e campi → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Modello di nota per avvisi** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
 
 ### Campi personalizzati
 
-**Avvisi → Impostazioni → Campi personalizzati** aggiunge i vostri campi a ogni avviso, come un livello del cliente o un riferimento a un ticket. Compilateli nella pagina **Campi personalizzati** di un avviso, o tramite l'API come `customFields`. Un campo può copiare il suo valore da un campo personalizzato del monitor invece di essere digitato: vedere [Campi copiati da un monitor](/docs/incidents/settings#campi-copiati-da-un-monitor), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Campi personalizzati** aggiunge i vostri campi a ogni avviso, come un livello del cliente o un riferimento a un ticket. Compilateli nella pagina **Campi personalizzati** di un avviso, o tramite l'API come `customFields`. Un campo può copiare il suo valore da un campo personalizzato del monitor invece di essere digitato: vedere [Campi copiati da un monitor](/docs/incidents/settings#campi-copiati-da-un-monitor), che funziona allo stesso modo per gli avvisi.
 
 ### Misurazioni
 
-**Avvisi → Impostazioni → Misurazioni** misura quanto tempo richiedono le cose su ogni avviso. Scegliete **Tempo di riconoscimento** o **Tempo di risoluzione**, o due momenti vostri, come quando **L'avviso viene creato** e quando entra in uno stato che scegliete. Ogni misurazione è mostrata nella pagina dell'avviso e riportata nei grafici come `oneuptime.alert.measurement.<key>`. Vedere [Misurazioni](/docs/incidents/settings#misurazioni), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Misurazioni** misura quanto tempo richiedono le cose su ogni avviso. Scegliete **Tempo di riconoscimento** o **Tempo di risoluzione**, o due momenti vostri, come quando **L'avviso viene creato** e quando entra in uno stato che scegliete. Ogni misurazione è mostrata nella pagina dell'avviso e riportata nei grafici come `oneuptime.alert.measurement.<key>`. Vedere [Misurazioni](/docs/incidents/settings#misurazioni), che funziona allo stesso modo per gli avvisi.
 
 La misurazione **Tempo di riconoscimento dopo la chiamata** conta da **Qualcuno viene chiamato per la prima volta**, quando una policy di reperibilità o una chiamata diretta ha chiamato per la prima volta qualcuno per l'avviso, anziché da quando è stato creato: a un avviso scattato di notte e per cui qualcuno viene chiamato al mattino la notte non viene addebitata. Un avviso per cui nessuno è stato chiamato non ha alcun valore. Vedere [Tempo di riconoscimento dopo la chiamata](/docs/incidents/settings#tempo-di-riconoscimento-dopo-la-chiamata).
 
 ### Appartenenza agli episodi
 
-**Avvisi → Impostazioni → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Modelli e campi → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
 
 ### Numerazione
 

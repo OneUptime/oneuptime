@@ -91,7 +91,7 @@ sequenceDiagram
 
 ### 嚴重性
 
-Huntress 會給每份事件報告三種嚴重性之一。觸發器的 **事件嚴重程度 ID** 是報告建立事件時使用的事件嚴重性：由對應設定選擇，否則依**事件 → 設定 → 事件嚴重性**中列出的事件嚴重性順序決定：
+Huntress 會給每份事件報告三種嚴重性之一。觸發器的 **事件嚴重程度 ID** 是報告建立事件時使用的事件嚴重性：由對應設定選擇，否則依**事件 → 設定 → 狀態與嚴重程度 → 事件嚴重性**中列出的事件嚴重性順序決定：
 
 | Huntress 嚴重性 | Huntress 的意思 | 設定 | 設定為空時的事件嚴重性 |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Huntress 會給每份事件報告三種嚴重性之一。觸發器的 **事件�
 
 | 值 | 內容 |
 | --- | --- |
-| **事件** | `created`、`comment-added` 或 `closed`。已經關閉或駁回的報告，無論由哪個事件帶來，都是 `closed`。 |
+| **事件** | `created`、`comment-added` 或 `closed`。無論報告處於什麼狀態，評論都是 `comment-added`。已經關閉或駁回的報告的其他事件都是 `closed`。 |
 | **報告 ID** | 報告在 Huntress 中的編號。 |
 | **嚴重程度** | `critical`、`high` 或 `low`。 |
 | **狀態** | 報告在 Huntress 中的狀態，例如 `sent`、`closed` 或 `dismissed`。 |
@@ -174,7 +174,7 @@ Huntress 與你的 OneUptime 伺服器時鐘相差超過五分鐘，或者該請
 :::
 
 :::details 沒有建立事件
-開啟工作流程的執行記錄，以及該報告的那次執行。如果 **來自其他工具的事件** 以 `This project has no incident severities to put the incident at.` 失敗，請在**事件 → 設定 → 事件嚴重性**中新增一個。
+開啟工作流程的執行記錄，以及該報告的那次執行。如果 **來自其他工具的事件** 以 `This project has no incident severities to put the incident at.` 失敗，請在**事件 → 設定 → 狀態與嚴重程度 → 事件嚴重性**中新增一個。
 :::
 
 :::details 沒有呼叫任何人

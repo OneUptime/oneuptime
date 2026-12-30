@@ -53,7 +53,7 @@ Cliquez sur **Écrire un fichier de test** ou **Envoyer une entrée de test**. U
 Cliquez sur **Suivant**, nommez l'export, puis cliquez sur **Démarrer l'export**. Les premières entrées arrivent en quelques minutes.
 :::
 
-La ligne de l'export montre où il en est : **Export en cours**, **En échec**, **En pause**, **En attente d'entrées** ou **Démarrage**. **Envoyer un test** envoie un test avec les réglages enregistrés, et **Modifier** les change : un identifiant laissé vide garde celui qui est enregistré.
+La ligne de l'export montre où il en est : **Export en cours**, **En échec**, **En pause**, **En attente d'entrées** ou **Démarrage**. **Envoyer un test** envoie un test avec les réglages enregistrés, et **Modifier** les change : un identifiant laissé vide garde celui qui est enregistré. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ## Destinations
 
@@ -90,6 +90,8 @@ La clé n'a besoin que de `s3:PutObject` sur le dossier :
   ]
 }
 ```
+
+Un bucket avec Object Lock et une rétention par défaut convient aussi : avec la seule permission ci-dessus, la clé de OneUptime ne peut ni modifier ni retirer un fichier avant la fin de cette rétention. OneUptime ne supprime jamais ce qu'il a exporté : la durée de conservation des fichiers dépend donc de la rétention et des règles de cycle de vie du bucket.
 
 ### Stockage compatible S3
 

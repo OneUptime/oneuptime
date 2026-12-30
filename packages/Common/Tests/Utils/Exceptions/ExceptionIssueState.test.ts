@@ -1,7 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
 import {
-  applyAssignmentChange,
-  applyManualResolutionChange,
   ExceptionIssueBadge,
   getExceptionIssueBadges,
   isExceptionNew,
@@ -10,9 +8,8 @@ import {
 } from "../../../Utils/Exceptions/ExceptionIssueState";
 
 /*
- * Where an exception stands at a glance - Regressed, New, Unhandled - and
- * what resolving or reopening it by hand writes besides the switch. The
- * list, the exception's page and the API read one definition.
+ * Where an exception stands at a glance: Regressed, New, Unhandled. The list
+ * and the exception's page read one definition.
  */
 
 const NOW: Date = new Date("2026-10-30T12:00:00.000Z");
@@ -123,138 +120,5 @@ describe("the badges, in the order they show", () => {
         NOW,
       ),
     ).toEqual([ExceptionIssueBadge.Unhandled]);
-  });
-});
-
-/*
- * The state transitions a person makes. Resolving or reopening clears the
- * Regressed mark (a manual reopen is never a regression); a resolve keeps a
- * release to wait out only when it names one; every reopen and every plain
- * resolve clears the release, so a later plain resolve never inherits one.
- */
-describe("what resolving or reopening by hand writes", () => {
-  function written(data: Record<string, unknown>): Record<string, unknown> {
-    const copy: Record<string, unknown> = { ...data };
-    applyManualResolutionChange(copy);
-    return copy;
-  }
-
-  test("a plain resolve clears the Regressed mark and any release", () => {
-    expect(written({ isResolved: true })).toEqual({
-      isResolved: true,
-      regressedAt: null,
-      resolvedInReleaseAfter: null,
-    });
-  });
-
-  test("Resolve in next release keeps its release, trimmed", () => {
-    expect(
-      written({ isResolved: true, resolvedInReleaseAfter: "  v1.4.0 " }),
-    ).toEqual({
-      isResolved: true,
-      regressedAt: null,
-      resolvedInReleaseAfter: "v1.4.0",
-    });
-  });
-
-  test("a blank release is a plain resolve", () => {
-    expect(
-      written({ isResolved: true, resolvedInReleaseAfter: "   " }),
-    ).toEqual({
-      isResolved: true,
-      regressedAt: null,
-      resolvedInReleaseAfter: null,
-    });
-    expect(written({ isResolved: true, resolvedInReleaseAfter: 42 })).toEqual({
-      isResolved: true,
-      regressedAt: null,
-      resolvedInReleaseAfter: null,
-    });
-  });
-
-  test("a reopen clears both, whatever release it names", () => {
-    expect(
-      written({ isResolved: false, resolvedInReleaseAfter: "v1.4.0" }),
-    ).toEqual({
-      isResolved: false,
-      regressedAt: null,
-      resolvedInReleaseAfter: null,
-    });
-  });
-
-  test("a write that names a regression time keeps it: a fix that did not hold reopens as Regressed", () => {
-    const at: Date = hoursAgo(0);
-
-    expect(written({ isResolved: false, regressedAt: at })).toEqual({
-      isResolved: false,
-      regressedAt: at,
-      resolvedInReleaseAfter: null,
-    });
-  });
-
-  test("the switch as a form sends it, a string, is read the same", () => {
-    expect(
-      written({ isResolved: "true", resolvedInReleaseAfter: "v2" }),
-    ).toEqual({
-      isResolved: "true",
-      regressedAt: null,
-      resolvedInReleaseAfter: "v2",
-    });
-    expect(written({ isResolved: "false" })).toEqual({
-      isResolved: "false",
-      regressedAt: null,
-      resolvedInReleaseAfter: null,
-    });
-  });
-
-  test("a write that does not turn the switch leaves the mark alone and only tidies a release", () => {
-    expect(written({ isArchived: true })).toEqual({ isArchived: true });
-    expect(written({ resolvedInReleaseAfter: " v3 " })).toEqual({
-      resolvedInReleaseAfter: "v3",
-    });
-    expect(written({ resolvedInReleaseAfter: "" })).toEqual({
-      resolvedInReleaseAfter: null,
-    });
-  });
-});
-
-/*
- * One assignee: a person or a team. Naming one clears the other, so the
- * list's Assigned to me and the exception's header always agree.
- */
-describe("what assigning writes", () => {
-  function assigned(data: Record<string, unknown>): Record<string, unknown> {
-    const copy: Record<string, unknown> = { ...data };
-    applyAssignmentChange(copy);
-    return copy;
-  }
-
-  test("a person clears the team", () => {
-    expect(assigned({ assignToUserId: "u-1" })).toEqual({
-      assignToUserId: "u-1",
-      assignToTeamId: null,
-    });
-  });
-
-  test("a team clears the person", () => {
-    expect(assigned({ assignToTeamId: "t-1" })).toEqual({
-      assignToUserId: null,
-      assignToTeamId: "t-1",
-    });
-  });
-
-  test("unassigning one leaves the other as it is", () => {
-    expect(assigned({ assignToUserId: null })).toEqual({
-      assignToUserId: null,
-    });
-    expect(assigned({ assignToTeamId: "" })).toEqual({ assignToTeamId: "" });
-  });
-
-  test("a write naming both, or neither, is kept as written", () => {
-    expect(assigned({ assignToUserId: "u-1", assignToTeamId: "t-1" })).toEqual({
-      assignToUserId: "u-1",
-      assignToTeamId: "t-1",
-    });
-    expect(assigned({ isResolved: true })).toEqual({ isResolved: true });
   });
 });

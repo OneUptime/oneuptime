@@ -42,7 +42,7 @@ Lorsqu'une politique d'astreinte alerte quelqu'un et que sa règle d'astreinte u
 
 Les personnes voient le canal sous **Paramètres utilisateur**, puis **Méthodes de notification**, puis **Canaux personnalisés**, avec un bouton **Envoyer un test**, et le choisissent dans leurs règles d'astreinte sous le nom `Custom Channel: CorpoApp`. Elles n'ont rien à configurer : votre service apprend à qui chaque alerte est destinée.
 
-Pour arrêter les envois sans modifier les règles de qui que ce soit, choisissez **Désactiver** dans le menu ⋯ du canal, ou modifiez le canal et désactivez **Activé** ; **Activer** dans le même menu le réactive. Les alertes qui lui auraient été envoyées sont enregistrées dans le journal d'astreinte comme non envoyées. Supprimer un canal supprime toutes les règles d'astreinte qui l'utilisent.
+Pour arrêter les envois sans modifier les règles de qui que ce soit, choisissez **Désactiver** dans le menu ⋯ du canal, ou modifiez le canal et désactivez **Activé** ; **Activer** dans le même menu le réactive. Les alertes qui lui auraient été envoyées sont enregistrées dans le journal d'astreinte comme non envoyées. Quand vous l'activez de nouveau, les personnes qui ont rejoint un projet pendant qu'il était désactivé reçoivent le canal, si **Page everyone through this channel** est activé ; les règles de tous les autres restent telles quelles. Supprimer un canal supprime toutes les règles d'astreinte qui l'utilisent.
 
 ## Ce que reçoit votre service
 

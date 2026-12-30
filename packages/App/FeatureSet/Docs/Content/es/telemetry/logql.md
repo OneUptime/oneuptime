@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Qué cubre LogQL
 
-- **Consultas de registros**: selectores de flujo con `=`, `!=`, `=~` y `!~`; filtros de línea `|=`, `!=`, `|~` y `!~`, con `or`; los analizadores `json` y `logfmt`; filtros de etiquetas sobre texto, números, duraciones y tamaños, con `and`, `or` y `__error__`; `line_format` con `{{.label}}`; `drop`, `keep` y `decolorize`.
+- **Consultas de registros**: selectores de flujo con `=`, `!=`, `=~` y `!~`; filtros de línea `|=`, `!=`, `|~` y `!~`, con `or`; los analizadores `json` y `logfmt`; filtros de etiquetas sobre texto, números, duraciones y tamaños, con `and`, `or` y `__error__`; `line_format` con `{{.label}}` y `{{__line__}}`; `drop`, `keep` y `decolorize`.
 - **Consultas de métricas**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` y `absent_over_time`; sobre una etiqueta tomada con `unwrap` (con `duration()` o `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` y `quantile_over_time`; y `offset`.
 - **Alrededor de ellas**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` y `bottomk`, con `by` o `without`; aritmética, comparaciones (con `bool`), `and`, `or` y `unless`, con `on`, `ignoring`, `group_left` y `group_right`; `sort`, `sort_desc`, `label_replace` y `vector()`.
 
-Los analizadores `pattern`, `regexp` y `unpack`, `label_format`, `json` con campos con nombre, los filtros `ip()` y las plantillas de `line_format` más allá de `{{.label}}` aún no están disponibles. Una consulta que use uno se rechaza con un mensaje que lo nombra.
+Los analizadores `pattern`, `regexp` y `unpack`, `label_format`, `json` y `logfmt` con campos con nombre o con flags, `drop` y `keep` con un valor, los filtros `ip()` y las plantillas de `line_format` más allá de `{{.label}}` y `{{__line__}}` aún no están disponibles. Una consulta que use uno se rechaza con un mensaje que lo nombra.
 
 ## La API
 
@@ -122,6 +122,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Registros que lee una consulta de registros, cuando los filtros tras sus analizadores descartan algunos | 20 000 |
 | Registros que lee por sí misma una consulta de métricas, cuando ClickHouse no puede contarlos | 100 000 |
 | Series con las que responde una consulta de métricas | 500 |
+| Etiquetas o valores que puede contener una lista | 10 000 |
+| Registros con los que se forma una lista de etiquetas, valores o series, primero los más recientes | 10 000 000 o 2 GB |
 | Puntos en una serie de una consulta de rango | 11 000 |
 | Registros que devuelve una lectura | 64 MB |
 | Tiempo que puede tardar una lectura | 30 segundos |

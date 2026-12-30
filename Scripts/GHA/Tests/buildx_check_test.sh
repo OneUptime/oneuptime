@@ -159,6 +159,18 @@ assert_eq 2 "$(grep -c -- '--target enterprise' "$DOCKER_LOG")" "passes --target
 assert_contains "$(sed -n 2p "$DOCKER_LOG")" "--build-context public.ecr.aws/docker/library/node:26-alpine3.24=docker-image://docker.io/library/node:26-alpine3.24" "substitutes a tag-only reference under its exact name"
 assert_not_contains "$(sed -n 2p "$DOCKER_LOG")" "base=docker-image" "never treats an earlier stage's name as an image"
 
+# --- Global ARG-referenced ECR base image (rust/Dockerfile.runner's shape). ---
+new_docker_stub ecr-quota
+dockerfile="$(write_dockerfile Dockerfile \
+	'ARG NODE_IMAGE=public.ecr.aws/docker/library/node:26-bookworm-slim' \
+	'FROM ${NODE_IMAGE} AS runtime' \
+	'RUN echo hi')"
+status=0
+output="$(bash "$SCRIPT" "$dockerfile" 2>&1)" || status=$?
+assert_eq 0 "$status" "recovers when the ECR base image is referenced through a global ARG"
+assert_eq 2 "$(check_count)" "checks an ARG-referenced Dockerfile twice on ECR quota"
+assert_contains "$(sed -n 2p "$DOCKER_LOG")" "--build-context public.ecr.aws/docker/library/node:26-bookworm-slim=docker-image://docker.io/library/node:26-bookworm-slim" "expands the global ARG default to build the --build-context substitution"
+
 # --- A Dockerfile BuildKit rejects fails at once. ---
 new_docker_stub rejected
 dockerfile="$(scanner_dockerfile)"

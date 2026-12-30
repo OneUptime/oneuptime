@@ -637,6 +637,114 @@ else
   esac
 fi
 
+# Whether the nginx in the image takes NGINX_SSL_ECDH_CURVE (#13985).
+#
+# OpenSSL refuses a whole group list for one group it does not know, and
+# nginx then does not start: "SSL_CTX_set1_curves_list(...) failed". The
+# default list's ML-KEM groups need OpenSSL 3.5, which an nginx linked
+# against an older one (Iron Bank's nginx-alpine, say) does not have, and an
+# operator's own list can hold a typo. So the list is first tried on this
+# nginx: `nginx -t` on a config of its own whose one server answers no TLS
+# handshake (ssl_reject_handshake), so it needs no certificate. Taken, it
+# stays as it is. Refused, each of its groups is tried alone, and the
+# ingress keeps those nginx takes, in their order, and says which it left
+# out - or offers "auto", OpenSSL's own choice, when it takes none. When
+# nginx cannot be asked - none on PATH, no folder for the config, or
+# prime256v1 refused too, which every OpenSSL with TLS knows - the list
+# stays as it is.
+nginx_takes_ecdh_curve() {
+  cat > "${ecdh_curve_probe_directory}/nginx.conf" <<PROBE
+error_log stderr;
+events {}
+http {
+    server {
+        listen 127.0.0.1:443 ssl;
+        ssl_reject_handshake on;
+        ssl_ecdh_curve $1;
+    }
+}
+PROBE
+  nginx -t -q -e stderr -p "${ecdh_curve_probe_directory}/" -c "${ecdh_curve_probe_directory}/nginx.conf" >/dev/null 2>&1
+}
+
+if command -v nginx >/dev/null 2>&1 &&
+  ecdh_curve_probe_directory=$(mktemp -d "${TMPDIR:-/tmp}/oneuptime-ecdh-curve.XXXXXX" 2>/dev/null); then
+  if ! nginx_takes_ecdh_curve "${NGINX_SSL_ECDH_CURVE}" && nginx_takes_ecdh_curve prime256v1; then
+    ecdh_curve_taken=""
+    ecdh_curve_left_out=""
+    ecdh_curve_left_out_count=0
+    # Its groups, split at each ":", and at each "/" of OpenSSL 3.5's tuples.
+    ecdh_curve_rest="${NGINX_SSL_ECDH_CURVE}:"
+    while [ -n "${ecdh_curve_rest}" ]; do
+      ecdh_curve_group="${ecdh_curve_rest%%[/:]*}"
+      ecdh_curve_rest="${ecdh_curve_rest#*[/:]}"
+      if [ -z "${ecdh_curve_group}" ]; then
+        continue
+      fi
+      if nginx_takes_ecdh_curve "${ecdh_curve_group}"; then
+        ecdh_curve_taken="${ecdh_curve_taken:+${ecdh_curve_taken}:}${ecdh_curve_group}"
+      else
+        ecdh_curve_left_out="${ecdh_curve_left_out:+${ecdh_curve_left_out}, }${ecdh_curve_group}"
+        ecdh_curve_left_out_count=$((ecdh_curve_left_out_count + 1))
+      fi
+    done
+    if [ -n "${ecdh_curve_taken}" ]; then
+      ecdh_curve_them="them"
+      if [ "${ecdh_curve_left_out_count}" -eq 1 ]; then
+        ecdh_curve_them="it"
+      fi
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", and the OpenSSL this nginx links does not know ${ecdh_curve_left_out}, so the ingress leaves ${ecdh_curve_them} out and offers \"${ecdh_curve_taken}\"." >&2
+    else
+      ecdh_curve_taken="auto"
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", and the OpenSSL this nginx links knows none of its groups, so the ingress offers \"auto\", OpenSSL's own choice." >&2
+    fi
+    export NGINX_SSL_ECDH_CURVE="${ecdh_curve_taken}"
+  fi
+  rm -rf "${ecdh_curve_probe_directory}" || true
+fi
+
+# How long nginx caches DNS answers for upstream hosts (e.g. `app`).
+# Defaults to 30s (used by Kubernetes where ClusterIP Services stay fixed).
+# Docker Compose sets 5s so nginx follows a recreated `app` container to its
+# new bridge IP within 5 seconds instead of timing out against the old IP for
+# up to 30 seconds. Accepts whole nginx duration tokens (e.g. 5s, 30s, 1m);
+# malformed values fall back to 30s with a warning so nginx always starts.
+DEFAULT_NGINX_RESOLVER_VALID="30s"
+nginx_resolver_valid_trimmed=$(printf '%s' "${NGINX_RESOLVER_VALID}" | tr -d '[:space:]')
+if [ -z "${nginx_resolver_valid_trimmed}" ]; then
+  export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+else
+  case "${nginx_resolver_valid_trimmed}" in
+    *[!0-9smhd]*)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+    *[smhd])
+      nginx_resolver_valid_amount="${nginx_resolver_valid_trimmed%?}"
+      case "${nginx_resolver_valid_amount}" in
+        "" | *[!0-9]*)
+          echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+          export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          ;;
+        *)
+          nginx_resolver_valid_unit="${nginx_resolver_valid_trimmed#${nginx_resolver_valid_amount}}"
+          nginx_resolver_valid_amount=$(printf '%s' "${nginx_resolver_valid_amount}" | sed 's/^0*\([0-9]\)/\1/')
+          if [ "${#nginx_resolver_valid_amount}" -le 6 ] && [ "${nginx_resolver_valid_amount}" -ge 1 ]; then
+            export NGINX_RESOLVER_VALID="${nginx_resolver_valid_amount}${nginx_resolver_valid_unit}"
+          else
+            echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+            export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          fi
+          ;;
+      esac
+      ;;
+    *)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+  esac
+fi
+
 auto_envsubst
 
 exit 0

@@ -23,7 +23,7 @@ import TwilioCallbacksUtil, {
   readTwilioCallbackReason,
 } from "../../../Types/InstallationHealth/TwilioCallbacks";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 
 /*

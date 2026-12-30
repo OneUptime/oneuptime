@@ -104,7 +104,7 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Mattermost: "a product name",
   // A channel notifications are delivered by, beside the three above (#13453).
   Matrix: "a product name",
-  // Where outage notifications go (Settings > Email, ServerAlertDestinationsCard).
+  // Where outage notifications go (OneUptime Health, ServerAlertDestinationsCard).
   PagerDuty: "a product name",
   Opsgenie: "a product name",
   EU: "a PagerDuty or Opsgenie region's code, as those services name it",
@@ -118,7 +118,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   US: "a Mailgun region's code, as Mailgun names it",
   "Client Credentials":
     "the OAuth 2.0 grant's name, as the identity providers' consoles write it",
-  "test@example.com": "an example address, typed over",
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",
@@ -567,6 +566,8 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   // Settings > Help and Support's link field (#10864-#10866).
   "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
+  // A license's other contacts (#13779): example addresses, typed over.
+  "it@acme.com, ops@acme.com": "an example list of addresses, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
   OneUptime: "the product's name, the product name field's example",
   'SELECT * FROM "User" ORDER BY "createdAt" DESC LIMIT 50;':

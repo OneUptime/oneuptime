@@ -123,10 +123,10 @@ Una variabile per cui il primo avviso non ha un valore, o che non è in questo e
 
 Un episodio attraversa i vostri stati di avviso, lo stesso elenco usato dagli avvisi, e ha i propri proprietari, note, causa principale e note di rimedio.
 
-- **La sua gravità sale con i suoi avvisi.** Parte con la gravità del suo primo avviso, e prende quella di qualsiasi avviso più grave che vi entra, dove «più grave» significa più in alto in **Avvisi → Impostazioni → Gravità avviso**.
+- **La sua gravità sale con i suoi avvisi.** Parte con la gravità del suo primo avviso, e prende quella di qualsiasi avviso più grave che vi entra, dove «più grave» significa più in alto in **Avvisi → Impostazioni → Stati e gravità → Gravità avviso**.
 - **Il suo stato sposta i suoi avvisi.** Riconoscete o risolvete un episodio, o portatelo in uno stato vostro, e ogni avviso al suo interno si sposta con lui, tranne un avviso già in quello stato o oltre. Lo spostamento di ogni avviso resta nella sua cronologia e nel suo feed. In Slack e Microsoft Teams, il cambio di stato dell'episodio stesso dice quanti dei suoi avvisi si sono spostati con lui: un messaggio, non uno per avviso. Un avviso con un canale tutto suo viene informato del suo spostamento anche lì, come quando si sposta da solo. Un canale in cui pubblicano le vostre regole degli avvisi e che non viene informato dell'episodio viene informato una volta degli avvisi che ha spostato, in un solo messaggio che li nomina.
 - **Si risolve da solo** quando ogni avviso al suo interno è risolto. **Attendi prima di risolvere un episodio** lo tiene prima aperto per quei minuti, nel caso un avviso ritorni. Si riconosce anche da solo quando ogni avviso al suo interno è riconosciuto o risolto, fermando le sue policy di reperibilità.
-- **Può riaprirsi.** Con **Riapri gli episodi risolti di recente** attivo, un avviso corrispondente che arriva nei minuti successivi alla risoluzione dell'episodio lo riapre, invece di aprirne un altro. È l'unico passo indietro lungo l'elenco degli stati, e non riapre gli avvisi dell'episodio.
+- **Può riaprirsi.** Con **Riapri gli episodi risolti di recente** attivo, un avviso corrispondente che arriva nei minuti successivi alla risoluzione dell'episodio lo riapre, invece di aprirne un altro. È l'unico passo indietro lungo l'elenco degli stati, e non riapre gli avvisi dell'episodio. Le sue policy di reperibilità vengono allora eseguite di nuovo, come per un nuovo episodio, a meno che non stia oscillando.
 - **Gli avvisi che si aggiungono vengono annunciati insieme.** Gli avvisi che una regola di raggruppamento aggiunge all'episodio nei 10 secondi dopo l'arrivo di uno di essi sono nominati in un'unica voce del suo feed, datata al momento in cui è arrivato il primo, e quella voce viene pubblicata una sola volta nel canale Slack o Microsoft Teams dell'episodio. Una tempesta di mille avvisi è un messaggio, non mille. Gli avvisi che aggiungete voi, o tramite l'API o un flusso di lavoro, vengono pubblicati man mano che li aggiungete.
 - **Le sue chiamate vengono prima.** Le regole e le chiamate di reperibilità di un nuovo episodio vengono eseguite subito, sul server che lo ha aperto. I suoi canali Slack e Microsoft Teams e il suo messaggio **Episodio creato** vengono eseguiti dopo, in un job in background, e ogni worker esegue un numero fisso di questi job alla volta (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 per impostazione predefinita): in una tempesta di avvisi aspettano il loro turno in coda, e le chiamate di reperibilità non vi aspettano mai. Un episodio risolto prima che il suo job venga eseguito non riceve un canale proprio; il suo messaggio **Episodio creato** arriva comunque ai canali indicati dalle vostre regole. Se quel server si ferma a metà (un deploy o un crash), il job subentra circa un minuto dopo. Esegue ogni passo non terminato, e una policy che ha già chiamato non chiama di nuovo.
 
@@ -135,18 +135,18 @@ Un episodio attraversa i vostri stati di avviso, lo stesso elenco usato dagli av
 
 ## Chi chiama un episodio
 
-Le policy di reperibilità proprie di un avviso vengono eseguite quando viene creato, prima del raggruppamento, che entri o meno in un episodio. Un episodio aggiunge le sue:
+Un nuovo avviso viene prima raggruppato. Le policy di reperibilità proprie dell'avviso vengono eseguite subito dopo, che entri o meno in un episodio. Un episodio aggiunge le sue:
 
 ```mermaid title="Un avviso che apre un episodio chiama due volte; uno che vi entra, una volta"
 flowchart TB
-    alert["Nuovo avviso"] --> own["Le policy proprie<br/>dell'avviso partono"]
-    own --> grouped{"Raggruppamento"}
-    grouped -->|"Apre un episodio"| ep["Partono anche le<br/>policy dell'episodio"]
-    grouped -->|"Entra in un episodio"| none["Non parte altro"]
+    alert["Nuovo avviso"] --> grouped{"Raggruppamento"}
+    grouped -->|"Apre un episodio"| ep["Le policy<br/>dell'episodio partono"]
+    grouped -->|"Entra in un episodio"| own["Le policy proprie<br/>dell'avviso partono"]
+    ep --> own
 ```
 
 - **Un nuovo episodio** esegue le **Policy di reperibilità** della regola, più quelle di qualsiasi regola corrispondente nella scheda **Regole degli episodi** di **Avvisi → Regole → Regole di reperibilità**.
-- **Un avviso che entra in un episodio aperto** esegue solo le proprie policy. Quelle dell'episodio non vengono eseguite di nuovo.
+- **Un avviso che entra in un episodio aperto** esegue solo le proprie policy. Quelle dell'episodio non vengono eseguite di nuovo. Con **Notifica sull'episodio invece di ogni avviso** attivo, né esso né l'avviso che ha aperto l'episodio eseguono le proprie policy: chiama solo l'episodio.
 - **Un avviso che attende altri avvisi** esegue anch'esso solo le proprie policy. Quando **Attendi altri avvisi** è attivo e le policy della regola sono le uniche che chiamano, un avviso isolato non chiama nessuno finché non ce ne sono abbastanza in corso.
 - **Rispondere alla chiamata di un episodio** riconosce l'episodio, e con esso ogni avviso al suo interno.
 

@@ -50,15 +50,17 @@
  * whenever their bytes changed: the caller reloads nginx then. One that does
  * not pass is not copied, so nginx keeps serving what it has - the pair it
  * was given before, or the ingress's temporary certificate - and the caller
- * says why in the ingress's log. run.sh copies it once before nginx starts
- * (`node HostCertificate.js --install`); the certificate sidecar every
- * minute after that (CertificateFetch.js, or the database sidecar's
- * Jobs/WriteServerCertToDisk.ts). `node HostCertificate.js --check` prints a
- * line for each finding, LEVEL|ID|MESSAGE|FIX, which diagnose.sh reports.
+ * says why in the ingress's log. The ingress image does this with the Rust
+ * port of this file (rust/crates/ou-ingress/src/host_certificate.rs): run.sh
+ * copies the pair once before nginx starts (`oneuptime-ingress
+ * host-certificate --install`), and the certificate sidecar every minute
+ * after that. `--check` prints a line for each finding, LEVEL|ID|MESSAGE|FIX,
+ * which diagnose.sh reports; in a gateway image from before the port, it
+ * runs `node HostCertificate.js --check`, that image's copy of this file.
  *
- * Plain Node.js with nothing of Common, as CertificateFetch.js, and no
- * syntax newer than Node.js 12, as npm start's scripts. It never logs what
- * either file holds.
+ * This copy is what npm start requires (Scripts/Install/OwnCertificate.js):
+ * plain Node.js with nothing of Common, and no syntax newer than Node.js 12,
+ * as npm start's scripts. It never logs what either file holds.
  */
 
 const crypto = require("crypto");

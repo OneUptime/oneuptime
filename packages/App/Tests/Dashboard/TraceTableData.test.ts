@@ -357,6 +357,16 @@ describe("TraceTableData: the table's order", () => {
     }
   });
 
+  // The widget names the services; the server knows them by ID only (#18126).
+  test("a service's group column is never sent", () => {
+    for (const key of ["primaryEntityId", "serviceId", " primaryEntityId "]) {
+      expect(isTraceTableGroupSortable(key)).toBe(false);
+      expect(
+        requestWithSort({ column: "group", direction: ASC }, key)["tableSort"],
+      ).toBeUndefined();
+    }
+  });
+
   test("a table with no dimension has no group column to sort", () => {
     expect(isTraceTableGroupSortable(undefined)).toBe(false);
     expect(isTraceTableGroupSortable("   ")).toBe(false);

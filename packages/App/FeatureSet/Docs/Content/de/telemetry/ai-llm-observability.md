@@ -347,7 +347,7 @@ OneUptime liest die OpenTelemetry-GenAI-Konventionen und die Schreibweisen von O
 | Abschlussgrund | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | Fehler | `error.type` |
 
-Ein Span zählt als KI-Aufruf, wenn er einen dieser Werte trägt oder irgendein Attribut, das mit `gen_ai.`, `llm.` oder `traceloop.` beginnt. Gesamt-Tokens sind Eingabe plus Ausgabe, wenn keine Summe gemeldet wird. Die Schlüssel `gen_ai.usage.total_tokens` und `gen_ai.usage.cost` gehören nicht zu den Konventionen, die keinen von beiden definieren; OneUptime liest sie, weil gängige Instrumentierungen sie senden.
+Ein Span zählt als KI-Aufruf, wenn er mit einem dieser Schlüssel einen Anbieter, ein Modell, eine Operation, einen Agenten oder ein Tool nennt oder irgendein Attribut trägt, das mit `gen_ai.`, `llm.`, `openinference.` oder `traceloop.` beginnt. Eine `session.id` oder ein `error.type` allein macht ihn nicht dazu, denn gewöhnliche Spans tragen sie auch. Gesamt-Tokens sind Eingabe plus Ausgabe, wenn keine Summe gemeldet wird. Die Schlüssel `gen_ai.usage.total_tokens` und `gen_ai.usage.cost` gehören nicht zu den Konventionen, die keinen von beiden definieren; OneUptime liest sie, weil gängige Instrumentierungen sie senden.
 
 Der Anbieter wird unter dem Namen der Konventionen gespeichert, in welcher Schreibweise er auch ankommt: `az.ai.openai` und `azure_openai` als `azure.ai.openai`, `az.ai.inference` als `azure.ai.inference`, `OpenAI` als `openai`. Ein Aufruf, den ein OpenAI-SDK `openai` nennt, aber an einen Endpunkt von Azure OpenAI oder Microsoft Foundry sendet, erkannt an seiner `server.address` oder an `gen_ai.openai.api_base` von OpenLLMetry, wird als `azure.ai.openai` gespeichert. **Aufrufe** zeigt den Anbieter mit Namen, und der Aufruf eines Azure-Deployments zeigt das angefragte Deployment und darunter das Modell, das ihn bedient hat und bepreist.
 
@@ -366,6 +366,8 @@ Die Unterhaltungsansicht liest die Nachrichten eines Aufrufs aus, in dieser Reih
 - den Nachrichten-Arrays in `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value` und `output.value`.
 
 Hält der Span eines Aufrufs keinen Prompt oder keine Antwort, wird das aus den Log-Einträgen gelesen, die die Trace- und Span-ID des Aufrufs tragen: dieselben Ereignisse, über das Log-Signal gesendet, benannt im Attribut `event.name` des Eintrags oder in seinem Feld für den Ereignisnamen. Ein Eintrag mit der ID des Traces, aber ohne Span-ID gehört zum einzigen Modellaufruf des Traces oder zu dem Aufruf, während dessen er gesendet wurde, und bleibt außen vor, wenn das nicht genau ein Aufruf ist. Was der Span aufzeichnet, hat Vorrang, sodass ein auf beide Arten aufgezeichneter Aufruf jede Nachricht einmal zeigt.
+
+Nachrichten des Modells in `gen_ai.output.messages`, die nicht sagen, warum sie endeten, sind Teile einer Antwort und erscheinen als eine. Hat ein Client einen Prompt oder eine Antwort abgeschnitten, wie Gemini CLI nach 10.000 Zeichen, zeigt die Unterhaltung die Nachrichten vor dem Schnitt und sagt, dass der Rest fehlt.
 
 ## Fehlerbehebung
 

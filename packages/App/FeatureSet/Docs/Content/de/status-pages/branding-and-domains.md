@@ -1,12 +1,12 @@
 # Statusseiten – Branding & Domains
 
-Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Branding** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, ihre DNS-Einträge hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
+Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Darstellung** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, ihre DNS-Einträge hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
 
 > [!TIP]
 > Neu hier? Folgen Sie zuerst der Anleitung: [Eine Statusseite veröffentlichen](/docs/guides/status-page).
 
 :::cards
-- [Die Seite Branding](#die-seite-branding): Logo, Design, Titel, Favicon, Links, Fußzeile, Farben und Sprachen.
+- [Die Seite Darstellung](#die-seite-darstellung): Logo, Design, Titel, Favicon, Links, Fußzeile, Farben und Sprachen.
 - [Eigenes HTML, CSS und JavaScript](#eigenes-html-css-und-javascript): Alles, was die eingebauten Einstellungen nicht abdecken.
 - [Eigene Domains](#eigene-domains): Ihr eigener Hostname, mit einem kostenlosen Zertifikat.
 - [Die Spalte Status](#die-spalte-status-der-domain-lesen): Wo jede Domain auf ihrem Weg zu HTTPS steht.
@@ -14,21 +14,21 @@ Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie
 
 ## Wo jede Branding-Einstellung liegt
 
-Öffnen Sie eine Statusseite: Der Abschnitt **Branding** ihres Seitenmenüs hat drei Einträge:
+Öffnen Sie eine Statusseite: Der Abschnitt **Branding** ihres Seitenmenüs hat zwei Seiten, die erste mit zwei Tabs:
 
 | Seite | Was Sie dort festlegen |
 | ---- | ------------------ |
-| **Branding** | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Header-Links, der Einleitungstext, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: der Seitentitel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
+| **Darstellung** (auf dem Tab **Visuelles Branding**) | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Header-Links, der Einleitungstext, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: der Seitentitel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
+| **Darstellung** (auf dem Tab **HTML, CSS und JavaScript**) | Header-HTML, Footer-HTML, eigenes CSS, eigenes JavaScript. |
 | **Benutzerdefinierte Domains** | Ihre eigene Domain, ihr DNS-Eintrag und ihr kostenloses SSL-Zertifikat. |
-| **HTML, CSS und JavaScript** | Header-HTML, Footer-HTML, eigenes CSS, eigenes JavaScript. |
 
 Drei Dinge, die nach Branding aussehen, liegen stattdessen unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen** (`{id}/settings`), weil sie bestimmen, was die Seite zeigt, und nicht, wie sie aussieht: der Gesamtprozentsatz der Verfügbarkeit, welche Monitorstatus gegen die Verfügbarkeit zählen, und die Zeile „Powered by OneUptime“. Die ersten beiden sind Zeilen der Karte **Was Ihre Statusseite zeigt** dort, und die Zeile hat direkt darunter eine eigene Karte, eingeklappt unter **Weitere Einstellungen**.
 
-Das Branding war früher auf getrennte Bildschirme **Wesentliches Branding**, **Kopfzeile**, **Fußzeile**, **Übersichtsseite** und **Sprachen** verteilt. Ihre alten Adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` und `{id}/languages`) öffnen jetzt die Seite **Branding**, sodass alte Lesezeichen und Links weiter funktionieren.
+Das Branding war früher auf getrennte Bildschirme **Wesentliches Branding**, **Kopfzeile**, **Fußzeile**, **Übersichtsseite** und **Sprachen** verteilt. Ihre alten Adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` und `{id}/languages`) öffnen jetzt die Seite **Darstellung**, sodass alte Lesezeichen und Links weiter funktionieren.
 
-## Die Seite Branding
+## Die Seite Darstellung
 
-**Statusseiten → Ihre Seite → Branding → Branding** (`{id}/branding`). Jede Karte speichert für sich. Nach dem Logo und dem Design folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Einleitungstext oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt: der Titel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung.
+**Statusseiten → Ihre Seite → Branding → Darstellung** (auf dem Tab **Visuelles Branding**, `{id}/branding`). Jede Karte speichert für sich. Nach dem Logo und dem Design folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Einleitungstext oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt: der Titel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung.
 
 ### Logo und Titelbild
 
@@ -145,7 +145,7 @@ Sie waren früher zwei eigene Karten, **Gesamtprozentsatz der Verfügbarkeit** u
 
 ## Eigenes HTML, CSS und JavaScript
 
-**Statusseiten → Ihre Seite → Branding → HTML, CSS und JavaScript** (`{id}/custom-code`) hat vier Karten, jede für sich bearbeitet und in einer Spalte der Statusseite gespeichert:
+**Statusseiten → Ihre Seite → Branding → Darstellung** (auf dem Tab **HTML, CSS und JavaScript**, `{id}/custom-code`) hat vier Karten, jede für sich bearbeitet und in einer Spalte der Statusseite gespeichert:
 
 | Karte | Spalte | Was sie enthält |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Sie waren früher zwei eigene Karten, **Gesamtprozentsatz der Verfügbarkeit** u
 
 In OneUptime Cloud braucht das Hinzufügen oder Ändern eines davon den Tarif **Growth**. Leeren funktioniert in jedem Tarif, sodass eigener Code, den eine Testphase hinzugefügt hat, immer entfernt werden kann.
 
-**Es gibt keine Auswahl für eine Markenfarbe.** Neben dem **Design**, das die Seite hell oder dunkel macht, sind die einzigen eingebauten Farbeinstellungen überhaupt **Standard-Balkenfarbe** und die Balkenfarbenregeln des Verlaufsdiagramms unter **Weitere Einstellungen** auf der Seite **Branding**. Schriften, Hintergrundfarben, Akzentfarben und Layoutanpassungen gehen alle über **Benutzerdefiniertes CSS**. Wenn Sie ein Feld „Markenfarbe“ gesucht haben, ist das die Antwort: Es gibt keines, und dieses Feld ist der Weg dazu.
+**Es gibt keine Auswahl für eine Markenfarbe.** Neben dem **Design**, das die Seite hell oder dunkel macht, sind die einzigen eingebauten Farbeinstellungen überhaupt **Standard-Balkenfarbe** und die Balkenfarbenregeln des Verlaufsdiagramms unter **Weitere Einstellungen** auf der Seite **Darstellung**. Schriften, Hintergrundfarben, Akzentfarben und Layoutanpassungen gehen alle über **Benutzerdefiniertes CSS**. Wenn Sie ein Feld „Markenfarbe“ gesucht haben, ist das die Antwort: Es gibt keines, und dieses Feld ist der Weg dazu.
 
 **Eigener Code im dunklen Design.** Ihr eigenes CSS und HTML gilt in beiden Designs. Solange die Seite dunkel ist, hat ihr `<html>`-Element die Klasse `dark`; eine CSS-Regel, die mit `html.dark` beginnt, gestaltet also nur das dunkle Design: `html.dark .my-banner { background: #1e293b; }`. Eine Regel ohne das gilt in beiden; eine Hintergrund- oder Textfarbe, die Sie für die helle Seite setzen, bleibt also auch auf der dunklen: Prüfen Sie Ihr eigenes CSS in beiden Designs. Hat die Seite eigenes CSS oder eigenes HTML im Header oder in der Fußzeile, sagt die Karte **Design** das unter ihren Möglichkeiten.
 

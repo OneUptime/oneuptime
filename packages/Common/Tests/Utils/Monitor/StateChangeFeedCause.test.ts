@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import {
   createTranslator,
   translatableTerm,
@@ -41,8 +39,6 @@ import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
  * the service writes it, and held to the service's source below.
  */
 
-const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../../..");
-
 const ENGLISH: Translator = createTranslator((): string | undefined => {
   return undefined;
 }, "en");
@@ -65,57 +61,40 @@ function plain(text: string): string {
 }
 
 interface FeedCauseWriter {
-  // The timeline service that posts the change, and how it writes its details.
+  // The timeline writer shape and how it formats its details.
   writer: string;
-  file: string;
-  source: string;
   write: (rootCause: string) => string;
 }
 
 const WRITERS: ReadonlyArray<FeedCauseWriter> = [
   {
-    // One incident's change and incidents moved together word it alike (getStateChangeFeedText).
-    writer: "IncidentStateTimelineService",
-    file: "packages/Common/Server/Services/IncidentStateTimelineService.ts",
-    source: "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(data.rootCause)}`",
+    writer: "IncidentStateTimeline",
     write: (rootCause: string): string => {
       return mdText`**Cause:**
 ${FeedMarkdown.asMarkdown(rootCause)}`.toString();
     },
   },
   {
-    // One alert's change and alerts moved together word it alike (getStateChangeFeedText).
-    writer: "AlertStateTimelineService",
-    file: "packages/Common/Server/Services/AlertStateTimelineService.ts",
-    source: "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(data.rootCause)}`",
+    writer: "AlertStateTimeline",
     write: (rootCause: string): string => {
       return mdText`**Cause:**
 ${FeedMarkdown.asMarkdown(rootCause)}`.toString();
     },
   },
   {
-    writer: "IncidentEpisodeStateTimelineService",
-    file: "packages/Common/Server/Services/IncidentEpisodeStateTimelineService.ts",
-    source:
-      "mdText`**Cause:** \\n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`",
+    writer: "IncidentEpisodeStateTimeline",
     write: (rootCause: string): string => {
       return mdText`**Cause:** \n${FeedMarkdown.asMarkdown(rootCause)}`.toString();
     },
   },
   {
-    writer: "AlertEpisodeStateTimelineService",
-    file: "packages/Common/Server/Services/AlertEpisodeStateTimelineService.ts",
-    source:
-      "mdText`**Cause:** \\n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`",
+    writer: "AlertEpisodeStateTimeline",
     write: (rootCause: string): string => {
       return mdText`**Cause:** \n${FeedMarkdown.asMarkdown(rootCause)}`.toString();
     },
   },
   {
-    writer: "MonitorStatusTimelineService",
-    file: "packages/Common/Server/Services/MonitorStatusTimelineService.ts",
-    source:
-      "mdText`**Cause:**\n    ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`",
+    writer: "MonitorStatusTimeline",
     write: (rootCause: string): string => {
       return mdText`**Cause:**
     ${FeedMarkdown.asMarkdown(rootCause)}`.toString();
@@ -190,19 +169,6 @@ describe("what each timeline service writes into a state change's feed entry", (
         "**Created because the following criteria was met**:\n\n**Criteria Name**: Website is down";
 
       expect(readStateChangeFeedCause(writer.write(criteria))).toBe(criteria);
-    },
-  );
-
-  test.each(
-    WRITERS.map((writer: FeedCauseWriter): [string, string, string] => {
-      return [writer.writer, writer.file, writer.source];
-    }),
-  )(
-    "%s still writes its details so (%s)",
-    (_name: string, file: string, source: string) => {
-      expect(
-        fs.readFileSync(path.join(REPOSITORY_ROOT, file), "utf8"),
-      ).toContain(source);
     },
   );
 });

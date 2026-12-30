@@ -80,24 +80,17 @@ const BROWSER_JOBS = [
   "test.browser-recorder.yaml test",
   "test.ee.yaml enterprise-ui",
   "test.mobile-app.yaml expo-web-export",
-  "test.probe.yaml test",
   "test.yaml lighthouse",
 ];
 
 // The jobs that install their browsers, and why they do not use the image.
-const INSTALLING_JOBS = {
-  // Its suite also runs Chromium and Firefox under strace and compiles a
-  // shim with gcc, both from apt; as the runner's user in the image it
-  // could not install them. What apt fetches for it comes from the Actions
-  // cache (Tests/Ops/ProbeAptCache).
-  "test.probe.yaml test": "strace and gcc from apt",
-};
+const INSTALLING_JOBS = {};
 
 // The lockfiles that pin Playwright, and the package each one names it by.
 const LOCKFILES = {
+  "packages/BrowserRunner/package-lock.json": "node_modules/playwright",
   "packages/E2E/package-lock.json": "node_modules/@playwright/test",
   "packages/MobileApp/package-lock.json": "node_modules/@playwright/test",
-  "packages/Probe/package-lock.json": "node_modules/playwright",
 };
 
 function readWorkflows() {
@@ -121,10 +114,23 @@ function allJobs() {
   const jobs = [];
   for (const { file, workflow } of readWorkflows()) {
     for (const [id, job] of Object.entries(workflow.jobs || {})) {
-      jobs.push({ key: `${file} ${id}`, job, steps: job.steps || [] });
+      jobs.push({
+        file,
+        id,
+        key: `${file} ${id}`,
+        job,
+        steps: job.steps || [],
+      });
     }
   }
   return jobs;
+}
+
+function needsOf(job) {
+  if (!job.needs) {
+    return [];
+  }
+  return Array.isArray(job.needs) ? job.needs.map(String) : [String(job.needs)];
 }
 
 function imageOf(job) {
@@ -463,6 +469,67 @@ describe("browser jobs run in the Playwright image", () => {
       );
     },
   );
+
+  /*
+   * A host job that builds native binaries (e.g. Rust servers) and uploads
+   * them to a `-noble` Playwright container job must run on Ubuntu 24.04
+   * (`ubuntu-24.04`), never floating `ubuntu-latest`: once `ubuntu-latest`
+   * moves past 24.04 (such as 26.04 with glibc 2.43), host-linked binaries
+   * fail to start inside the Ubuntu 24.04 (glibc 2.39) container. Any
+   * `Swatinem/rust-cache` step in that host job also keys on `ubuntu-24.04`
+   * so it does not restore artifacts compiled on a newer runner.
+   */
+  test("every host job that builds artifacts for a -noble Playwright container pins ubuntu-24.04", () => {
+    const byKey = new Map(
+      jobs.map((entry) => {
+        return [entry.key, entry];
+      }),
+    );
+    const hostBuilders = [];
+    for (const imageJob of imageJobs) {
+      for (const depId of needsOf(imageJob.job)) {
+        const upstream = byKey.get(`${imageJob.file} ${depId}`);
+        if (!upstream || imageOf(upstream.job)) {
+          continue;
+        }
+        const uploadsArtifacts = upstream.steps.some((step) => {
+          return /^actions\/upload-artifact@/.test(String(step.uses || ""));
+        });
+        if (uploadsArtifacts) {
+          hostBuilders.push(upstream);
+        }
+      }
+    }
+
+    expect(
+      hostBuilders.map((entry) => {
+        return entry.key;
+      }),
+    ).toContain("test.yaml build-lighthouse-servers");
+
+    for (const upstream of hostBuilders) {
+      expect({
+        job: upstream.key,
+        runsOn: upstream.job["runs-on"],
+      }).toEqual({
+        job: upstream.key,
+        runsOn: "ubuntu-24.04",
+      });
+
+      const rustCaches = upstream.steps.filter((step) => {
+        return /^Swatinem\/rust-cache@/.test(String(step.uses || ""));
+      });
+      for (const cacheStep of rustCaches) {
+        expect({
+          job: upstream.key,
+          cacheKey: String((cacheStep.with || {}).key || ""),
+        }).toEqual({
+          job: upstream.key,
+          cacheKey: expect.stringContaining("ubuntu-24.04"),
+        });
+      }
+    }
+  });
 });
 
 describe("every job in the image has the runner's fonts", () => {

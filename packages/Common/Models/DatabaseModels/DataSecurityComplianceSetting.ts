@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,14 +17,12 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import {
   ALL_COMPLIANCE_SETTING_FRAMEWORKS,
   ComplianceSettingFramework,
 } from "../../Types/DataSecurity/ComplianceSettingFramework";
 import { DataStoreResourceKind } from "../../Types/DataSecurity/DataStoreResource";
 import { KUBERNETES_COMPLIANCE_OBJECT_KINDS } from "../../Types/Kubernetes/Compliance/KubernetesComplianceFramework";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What one resource turned off of a compliance framework (#9555): the whole
@@ -149,9 +146,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-compliance-setting"))
-@Entity({
-  name: "DataSecurityComplianceSetting",
-})
 @TableMetadata({
   tableName: "DataSecurityComplianceSetting",
   singularName: "Compliance Setting",
@@ -167,7 +161,6 @@ const createOnlyColumnAccess: {
   delete: deletePermissions,
 })
 // A resource's settings, read together on its Compliance page.
-@Index(["projectId", "resourceType", "resourceId"])
 export default class DataSecurityComplianceSetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -177,18 +170,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Project",
     description: "Relation to the project this compliance setting belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -198,11 +179,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this compliance setting belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -215,11 +191,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Resource Type",
     description: "The kind of resource that turned the framework off.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public resourceType?: DataStoreResourceKind = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -229,11 +200,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Resource ID",
     description: "The resource that turned the framework off.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resourceId?: ObjectID = undefined;
 
@@ -247,11 +213,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     description:
       "The compliance framework this setting changes for the resource. The Kubernetes frameworks are a Kubernetes cluster's only.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public framework?: ComplianceSettingFramework = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -262,11 +223,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Requirement",
     description:
       "One requirement of the framework, as Data Security names it (for example Art. 32 or CC6.1). Empty for the whole framework.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public requirement?: string = undefined;
 
@@ -284,11 +240,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Namespace",
     description:
       "For a Kubernetes cluster's PSS Baseline, PSS Restricted or CIS Kubernetes setting, the one namespace it is for. Empty for the whole resource.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public namespace?: string = undefined;
 
@@ -309,11 +260,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     description:
       "For an accepted Kubernetes finding, the kind of the object it is accepted for: Deployment, DaemonSet, CronJob, ClusterRoleBinding and the others. Empty for a framework, a control or a namespace.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public objectKind?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -324,11 +270,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Object Name",
     description:
       "For an accepted Kubernetes finding, the name of the object it is accepted for, as Kubernetes names it. Empty for a framework, a control or a namespace.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public objectName?: string = undefined;
 
@@ -346,11 +287,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     description:
       "For an accepted Kubernetes finding, when it fails again. Empty: it stays accepted until revoked.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public expiresAt?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -364,11 +300,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -379,11 +310,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Note",
     description:
       "Why it does not apply to the resource, or why the Kubernetes finding is accepted.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public note?: string = undefined;
 
@@ -403,17 +329,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     description:
       "Relation to the user who last turned the framework or requirement off for the resource, or accepted the finding.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "turnedOffByUserId" })
   public turnedOffByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -422,11 +337,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Turned Off By User ID",
     description:
       "ID of the user who last turned the framework or requirement off for the resource, or accepted the finding. Empty while it applies, or when an API key turned it off.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public turnedOffByUserId?: ObjectID = undefined;
 
@@ -438,11 +348,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     description:
       "When the framework or requirement was last turned off for the resource, or the finding accepted. Empty while it applies.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public turnedOffAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -453,17 +358,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this compliance setting.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -471,11 +365,6 @@ export default class DataSecurityComplianceSetting extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this compliance setting.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

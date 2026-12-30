@@ -48,7 +48,7 @@ The list of servers says how each one is doing: **Connected**, **Can't connect**
 | **Custom headers** | The headers you enter, with every request | A name and a value per header, such as `X-API-Key`. At most 10. |
 | **OAuth client credentials** | A token it asks your identity provider for, as a bearer token, asking again before it expires | **Token URL**, **Client ID** and **Client Secret**, on a step of their own; **Scope** and **Audience** under **More fields** |
 
-The token, the header values and the client secret are stored encrypted and never shown again, not even to the people who saved them. An edit starts them empty; leave one empty to keep what is stored. The server's page shows the names of the headers it sends, never their values. Changing **Authentication** removes the secrets the old way of signing in used.
+The token, the header values and the client secret are stored encrypted and never shown again, not even to the people who saved them. An edit starts them empty; leave one empty to keep what is stored. The server's page shows the names of the headers it sends, never their values. Changing **Authentication** removes the secrets the old way of signing in used. A saved credential is only ever sent to the address it was entered for: changing the URL or the token URL asks for it again.
 
 Never put a token or a password in the **URL**: everyone who can read the server reads its address, and a user name or password in it is refused.
 
@@ -133,7 +133,7 @@ Each AI rule can name the MCP servers OneUptime AI may use for what it matches. 
 - **None picked** — all of the project's servers that are on.
 - **Some picked** — only those. On an AI rule that fixes without asking, naming its servers is also what lets OneUptime AI make their changes without asking.
 
-When several rules that investigate match, OneUptime AI may use every server any of them allows; if the rules cannot be read, the investigation uses no MCP server at all. An investigation someone starts on an incident or alert that no rule matches may use all of them. Each matching rule that fixes works out its own fix through its servers, and the rules that name none share one fix through all of them.
+When several rules that investigate match, OneUptime AI may use every server any of them allows; if the rules cannot be read, the investigation uses no MCP server at all. An investigation someone starts on an incident or alert that no rule matches may use all of them. Each matching rule that fixes works out its own fix through its servers, and the rules that name none share one fix through all of them. A fix through the AI agent on a cluster or host may read through every server that a matching rule that fixes with OneUptime AI allows.
 
 ## Safety
 

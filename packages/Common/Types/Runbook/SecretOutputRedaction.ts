@@ -20,7 +20,11 @@
  *     client-key-data). A program that prints one line of a key, or the
  *     token alone, prints part of the secret, not the whole value. An
  *     address (http://, https://) is not a secret and is left alone, so an
- *     error that names the API server still says which one.
+ *     error that names the API server still says which one;
+ *   - for a secret kept as JSON - a single-line JSON kubeconfig, a service
+ *     account key file - each string leaf inside it, treated the same way
+ *     (line by line when it holds line breaks, or as a long one-word or
+ *     assigned value otherwise).
  *
  * A value shorter than MIN_REDACTED_SECRET_LENGTH is not looked for: every
  * output holds two or three characters somewhere, and replacing them would
@@ -105,6 +109,76 @@ function getAssignedWord(line: string): string {
   return withoutQuotes(line.slice(at + 1).trim());
 }
 
+const MAX_JSON_DEPTH: number = 32;
+
+function addSecretPieceCandidate(piece: string, pieces: Set<string>): void {
+  if (
+    piece.length >= MIN_REDACTED_SECRET_PIECE_LENGTH &&
+    isOneWord(piece) &&
+    !isAddress(piece)
+  ) {
+    pieces.add(piece);
+  }
+}
+
+function addSecretLinePieces(text: string, pieces: Set<string>): void {
+  for (const rawLine of text.split("\n")) {
+    const line: string = rawLine.trim();
+
+    if (isAddress(line)) {
+      continue;
+    }
+
+    addSecretPieceCandidate(line, pieces);
+    addSecretPieceCandidate(getAssignedWord(line), pieces);
+  }
+}
+
+function addJsonStringPieces(
+  value: unknown,
+  depth: number,
+  pieces: Set<string>,
+): void {
+  if (depth > MAX_JSON_DEPTH || value === null || value === undefined) {
+    return;
+  }
+
+  if (typeof value === "string") {
+    const trimmed: string = value.trim();
+
+    if (isAddress(trimmed)) {
+      return;
+    }
+
+    if (trimmed.indexOf("\n") !== -1) {
+      if (trimmed.length >= MIN_REDACTED_SECRET_PIECE_LENGTH) {
+        pieces.add(trimmed);
+      }
+
+      addSecretLinePieces(trimmed, pieces);
+    } else {
+      addSecretPieceCandidate(trimmed, pieces);
+      addSecretPieceCandidate(getAssignedWord(trimmed), pieces);
+    }
+
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      addJsonStringPieces(item, depth + 1, pieces);
+    }
+
+    return;
+  }
+
+  if (typeof value === "object") {
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      addJsonStringPieces(entry, depth + 1, pieces);
+    }
+  }
+}
+
 // The pieces of one secret to look for, longest first.
 export function getSecretPieces(value: string): Array<string> {
   if (typeof value !== "string") {
@@ -118,28 +192,20 @@ export function getSecretPieces(value: string): Array<string> {
     pieces.add(whole);
   }
 
-  if (whole.indexOf("\n") !== -1) {
-    for (const rawLine of whole.split("\n")) {
-      const line: string = rawLine.trim();
+  let parsedJson: boolean = false;
 
-      if (
-        line.length >= MIN_REDACTED_SECRET_PIECE_LENGTH &&
-        isOneWord(line) &&
-        !isAddress(line)
-      ) {
-        pieces.add(line);
-      }
-
-      const word: string = getAssignedWord(line);
-
-      if (
-        word.length >= MIN_REDACTED_SECRET_PIECE_LENGTH &&
-        isOneWord(word) &&
-        !isAddress(word)
-      ) {
-        pieces.add(word);
-      }
+  if (whole.startsWith("{") || whole.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(whole);
+      addJsonStringPieces(parsed, 0, pieces);
+      parsedJson = true;
+    } catch {
+      // Not valid JSON; fall back to line-based extraction below.
     }
+  }
+
+  if (!parsedJson && whole.indexOf("\n") !== -1) {
+    addSecretLinePieces(whole, pieces);
   }
 
   return [...pieces];

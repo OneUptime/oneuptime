@@ -1,29 +1,29 @@
 name: Ask AI Eval
 
-# The Ask AI eval (npm run ask-ai-eval, Docs/ai/evals.md, #7246, #7066):
-# Ask AI's own chat turn - today's prompt, tools and limits - asked by a
-# real model what people ask it, each answer graded:
+# The Ask AI eval (npm run ask-ai-eval, Docs/ai/evals.md, #7246, #7066): Ask
+# AI's own chat turn - today's prompt, tools and limits - asked by a real model
+# what people ask it, each answer graded:
 #
-#   - setup: each request of AskAiSetupRequests.ts passes when the plan
-#     proposed for one approval card is the request's;
-#   - how-do-i: each question of AskAiHowDoIQuestions.ts passes when the
-#     answer cites the docs page that answers it and ends with the Go to
-#     button for its page, or says the docs do not cover it.
+#   - setup: a setup request passes when the plan proposed for one approval
+#     card is the request's;
+#   - how-do-i: a question passes when the answer cites the docs page that
+#     answers it and ends with the Go to button for its page, or says the docs
+#     do not cover it.
 #
 # It runs by hand only (Run workflow): it spends real model credits, a few
 # calls a question, and it is how a change to Ask AI's prompt or tools is
-# measured, or a model compared, before it ships. Not on pull requests, so
-# a fork's pull request never reaches the key.
+# measured, or a model compared, before it ships.
 #
-# The model's key is the repository secret AI_EVAL_LLM_API_KEY, the one the
-# AI Benchmark uses, which a maintainer sets (Settings, Secrets and
-# variables, Actions). Without it the job says so in its summary and
-# passes: nothing runs, nothing is spent. The script refuses a key given as
-# an argument, so it travels in the environment only.
+# The model's key is the repository secret AI_EVAL_LLM_API_KEY, the one the AI
+# Benchmark uses, which a maintainer sets (Settings, Secrets and variables,
+# Actions). Without it the Eval job is skipped, the run's summary says so in
+# one line, and nothing is red: nothing ran, nothing was spent, and nothing was
+# measured. The program refuses a key given as an argument, so it travels in
+# the environment only.
 #
-# Results: the report goes to the job's summary - ready to post on an issue
-# - and every answer and grade to the ask-ai-eval-results artifact (kept 30
-# days). The job fails when fewer cases pass than the threshold asks.
+# Results: the report goes to the run's summary - ready to post on an issue -
+# and every answer and grade to the ask-ai-eval-results artifact (kept 30
+# days). The job fails when fewer cases pass than it was asked for.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,23 +49,18 @@ on:
         required: false
         default: "0"
 
-# Read-only: the job checks out the code, asks the model and uploads the
-# results as an artifact, nothing more.
+# Read-only: it checks out the code, asks the model and uploads the results as
+# an artifact, nothing more.
 permissions:
   contents: read
 
 jobs:
-  eval:
-    name: Eval
+  key:
+    name: Model key
     runs-on: ubuntu-latest
-    # 74 cases of a few model calls each, one after another.
-    timeout-minutes: 120
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-      # The model under test, pinned so one run can be compared with the
-      # next: the current Claude Opus, as the AI Benchmark runs.
-      ASK_AI_EVAL_LLM_TYPE: Anthropic
-      ASK_AI_EVAL_MODEL: claude-opus-5-5
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.key.outputs.present }}
     steps:
       - name: Check for the model's key
         id: key
@@ -79,57 +74,45 @@ jobs:
 
           echo "present=false" >> "$GITHUB_OUTPUT"
 
-          {
-            echo "## Ask AI eval: skipped"
-            echo
-            echo "Nothing was run and no model was called: the repository secret AI_EVAL_LLM_API_KEY is not set. A maintainer sets it to a key for the model below (Settings, Secrets and variables, Actions)."
-            echo
-            echo "It would run ${ASK_AI_EVAL_LLM_TYPE} ${ASK_AI_EVAL_MODEL}. To run it yourself, see Docs/ai/evals.md."
-          } >> "$GITHUB_STEP_SUMMARY"
+          skipped="Skipped: the repository secret AI_EVAL_LLM_API_KEY is not set, so no model was called and no answer was measured (Docs/ai/evals.md)."
+          echo "$skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Ask AI Eval::${skipped}"
 
-          echo "::notice title=Ask AI eval skipped::Nothing was run: the repository secret AI_EVAL_LLM_API_KEY is not set."
-
+  eval:
+    name: Eval
+    needs: key
+    if: needs.key.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    # Half an hour to build the program, then some hundred cases of a few model
+    # calls each, one after another.
+    timeout-minutes: 240
+    env:
+      # The model under test, pinned so one run can be compared with the next,
+      # and the same as the AI Benchmark's.
+      EVAL_LLM_TYPE: Anthropic
+      EVAL_MODEL: claude-opus-5-5
+    steps:
+      # Its docs, too: the eval answers from the docs in this repository.
       - name: Checkout code
-        if: steps.key.outputs.present == 'true'
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        if: steps.key.outputs.present == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
+      - name: Build the eval
+        uses: ./.github/actions/ai-eval
 
-      - name: Install Common dependencies
-        if: steps.key.outputs.present == 'true'
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Common
-
-      # The eval runs from the App, which serves the docs it reads.
-      - name: Install App dependencies
-        if: steps.key.outputs.present == 'true'
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/App
-
-      # The inputs reach the command through the environment, never pasted
-      # into the script; the eval refuses a suite, a case or a repeat it
+      # What was asked for reaches the program through the environment, never
+      # pasted into the script; the eval refuses a suite, a case or a repeat it
       # does not know before it calls the model.
       - name: Run the eval
-        if: steps.key.outputs.present == 'true'
-        working-directory: packages/App
         env:
           AI_EVAL_LLM_API_KEY: ${{ secrets.AI_EVAL_LLM_API_KEY }}
-          SUITE: ${{ inputs.suite || '' }}
-          CASES: ${{ inputs.cases || '' }}
+          SUITE: ${{ inputs.suite }}
+          CASES: ${{ inputs.cases }}
           REPEAT: ${{ inputs.repeat || '1' }}
           FAIL_UNDER: ${{ inputs.fail_under || '0' }}
-          INIT_CWD: ${{ github.workspace }}
         run: |
-          node --require ts-node/register/transpile-only scripts/ask-ai-eval.ts \
-            --llm-type="$ASK_AI_EVAL_LLM_TYPE" \
-            --model="$ASK_AI_EVAL_MODEL" \
+          rust/target/debug/oneuptime-ai-eval ask-ai \
+            --llm-type="$EVAL_LLM_TYPE" \
+            --model="$EVAL_MODEL" \
             --suite="$SUITE" \
             --case="$CASES" \
             --repeat="$REPEAT" \
@@ -137,7 +120,7 @@ jobs:
             --report-markdown="$GITHUB_STEP_SUMMARY"
 
       - name: Keep every answer and grade
-        if: always() && steps.key.outputs.present == 'true'
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ask-ai-eval-results

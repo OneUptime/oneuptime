@@ -69,17 +69,17 @@ Utilisez **Envoyer un SMS de test** et **Passer un appel de test** sur la page p
 
 ### Surcharges par projet
 
-Les projets peuvent utiliser leurs propres identifiants de fournisseur SMS ou vocal sans affecter les autres projets du même serveur. Ouvrez **Paramètres du projet > Notifications > Canaux de notification**, ajoutez une configuration de fournisseur et définissez **Utiliser pour** sur **SMS uniquement**, **Appels uniquement** ou **Appels et SMS**.
+Les projets peuvent utiliser leurs propres identifiants de fournisseur SMS ou vocal sans affecter les autres projets du même serveur. Ouvrez **Paramètres du projet > Notifications > Canaux de notification**, ajoutez une configuration de fournisseur et définissez **Utiliser pour** sur **SMS uniquement**, **Appels uniquement** ou **Appels et SMS**. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ## Surcharges par variables d'environnement et Helm
 
-Pour les déploiements GitOps, Terraform ou Kubernetes qui stockent les identifiants dans des Secrets plutôt que dans PostgreSQL, définissez `GLOBAL_SMS_PROVIDER` et `GLOBAL_CALL_PROVIDER` indépendamment. Lorsqu'ils sont définis, l'Admin Dashboard affiche le fournisseur actif comme géré par la configuration d'environnement.
+Pour les déploiements GitOps, Terraform ou Kubernetes qui stockent les identifiants dans des Secrets plutôt que dans PostgreSQL, définissez `GLOBAL_SMS_PROVIDER` et `GLOBAL_CALL_PROVIDER` indépendamment. Tant que l'une de ces variables est définie, l'Admin Dashboard affiche le fournisseur qu'elle indique et ce qui ne va pas dans ses paramètres. Il ne s'y modifie pas : modifiez la variable et redémarrez OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Les fournisseurs cloud et locaux renvoient de manière asynchrone le statut de l
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicable | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+L'Admin Dashboard lit ces rapports pour le fournisseur propre au serveur. Quand cinq SMS en moins d'une heure, vers trois numéros ou plus, n'ont pas été livrés alors que le fournisseur les avait acceptés, il indique que les SMS échouent, jusqu'à ce qu'un SMS du même numéro soit livré. Les appels qui n'ont pas pu être établis comptent de la même façon. Pour Twilio, le code d'erreur compte aussi : voir [Tester séparément la livraison et les callbacks](/docs/self-hosted/twilio-integration#4-tester-séparément-la-livraison-et-les-callbacks).
 
 ## Étapes suivantes
 

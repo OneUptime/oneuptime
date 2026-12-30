@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"tillbaka till den första"| alice
 ```
 
-**Vilka turas om?** är valfritt. Lämnar du det tomt börjar schemat utan lager: det sätter ingen på jour förrän du lägger till ett lager på dess sida **Lager**. Frågan ställs bara till dem som får lägga till lager.
+**Vilka turas om?** är valfritt. Lämnar du det tomt börjar schemat utan lager: det sätter ingen på jour förrän du lägger till ett lager på dess sida **Lager**. Den sidan öppnas med **Layer 1** redo att fyllas i, och inget sparas förrän du klickar på **Spara ändringar**. Frågan ställs bara till dem som får lägga till lager.
 
 Allt annat finns under **Fler fält**, hopfällt tills du öppnar det:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Fält | Vad det anger |
 | --- | --- |
 | **Lagernamn** | Vad lagret täcker, till exempel "Primär vardagar". |
-| **Rotationen börjar** | Det datum och den tid då lagrets rotation börjar. |
-| **Rotera varje** | Hur ofta jouren går över till nästa person i lagret. |
-| **Tid för första överlämning** | Den första överlämningen till nästa person, vid eller efter starten. Senare överlämningar följer varje rotationsintervall. |
-| **Begränsningar** | De tider lagret har jour (**Aktiva tider**): **Inga begränsningar**, **Specifika tider på dygnet** eller **Specifika tider i veckan**, i schemats tidszon. Utanför dem tar lägre lager över. |
+| **Kadens** | Hur länge varje tur varar: **Dagligen**, **Veckovis** eller **Anpassad**, som anges under **Rotera varje**. |
+| **Överlämningsdag och -tid** | När varje tur går över till nästa person: en dag och en tid för turer som räknas i veckor, annars bara **Överlämningstid**. |
+| **Aktiva tider** | De tider lagret har jour, i schemats tidszon: **24/7**, **Kontorstid (mån–fre, 9:00–17:00)**, **Vardagskvällar och helger**, **Endast vardagar** eller **Anpassad**, för **Specifika tider på dygnet** eller **Specifika tider i veckan**. Utanför dem tar lägre lager över. |
 | **Helgdagar** | En helgdagskalender vars helgdagar lagret är ledigt på, eller **Ingen: har jour även på helgdagar**. Se [Helgdagar](#helgdagar). |
+| **Gäller från** | Under **Fler fält**: när den första personen i lagret går på jour. |
 
 Ett fönster under **Specifika tider i veckan** löper från dagen och tiden under **Från:** till dagen och tiden under **Till:**, och dagarna det visar är dagarna det har jour. Ett fönster vars tider infaller på andra dagar än dem det sparades med, till exempel ett som skrivits via API:et med tiderna daterade på andra dagar, eller ett som sparades innan schemats tidszon ändrades, är markerat med **Aktiva tider att kontrollera** på sitt lager och visar under sig vilka dagar det sparades som. Det har fortfarande jour de visade dagarna, och **Spara ändringar** håller det kvar där: välj de dagar du menar innan du sparar.
 
@@ -91,7 +91,7 @@ För att ändra vilket lager som kommer först använder du pilarna på ett lage
 
 Om någon annan ändrade lagren efter att du öppnade sidan sparas inte dina ändringar över deras. Listen säger det, och **Läs in lager igen** visar lagren som de är nu, så att du kan göra dina ändringar igen. Ett lager som läggs till med **Lägg till lager**, och en ändring av ett lagers inställningar, väntar också på **Spara ändringar**.
 
-Varje person behåller en färg överallt, så att du kan följa personen med en blick: i varje lager, i det slutliga schemat och dess åsidosättningar och på **Tidslinje för jourscheman**.
+Varje person har en egen färg, så att du kan följa personen med en blick: i varje lager, i det slutliga schemat och dess åsidosättningar och på **Tidslinje för jourscheman**. I ett schema med upp till åtta personer har inga två samma färg, och när du lägger till någon ändras aldrig de andras färg.
 
 ## När någon är borta
 
@@ -158,7 +158,7 @@ Jourscheman är resursen `/api/on-call-duty-policy-schedule`; deras lager och pe
 - Helgdagskalendrar är resursen `/api/holiday-calendar`, och deras helgdagar resursen `/api/holiday`: en helgdags `startsOn` och `endsOn` är datum som `2026-12-25`, och en kalenders `calendarUrl`, dess iCal-länk, kan skrivas men läses aldrig tillbaka. Ett lagers `holidayCalendarId` är kalendern vars helgdagar det är ledigt på; `null` ger det jour på helgdagar igen.
 - Ett schemas `coversOnlyActiveHours`, `false` om det inte anges, är `true` när någon bara ska ha jour under lagrens aktiva tider. `rosterOffHoursUntil` är skrivskyddat: medan schemat är utanför jourtid anger det när dess jourtid börjar.
 - Ett lagers `restrictionTimes`, dess aktiva tider, anger typen under `restrictionType`: `None` (jour dygnet runt), `Daily` eller `Weekly`. `restictionType`, den äldre stavningen utan det andra "r", läses också, och varje svar har typen under båda, så att en klient eller en Terraform-konfiguration skriven med någon av dem fortsätter att fungera; lagret sparas med `restrictionType`. `restictionType` i svar är inaktuell: svar har den fram till den första huvudversionen som släpps den 1 juni 2027 eller senare, och skrivningar kommer alltid att läsa den. Skriv `restrictionType`.
-- Ett `Weekly`-fönster, `{"startDay", "startTime", "endDay", "endTime"}`, har jour de dagar det nämner: dess `startTime` och `endTime` måste infalla på dess `startDay` och `endDay` i schemats tidszon. Ett fönster vars tid infaller på en annan dag avvisas med en `400` som nämner fönstret, dagen tiden infaller på och en tid på den nämnda dagen att skicka i stället. En dag som utelämnas är dagen tiden infaller på. Ett fönster som skickas tillbaka exakt som lagret har det bedöms inte på nytt, så en klient som läser ett lager och skriver tillbaka det avvisas inte för det. I ett schema utan tidszon, vars tider läses i serverns, avvisas en tid bara när den inte infaller på sin dag i någon tidszon.
+- Ett `Weekly`-fönster, `{"startDay", "startTime", "endDay", "endTime"}`, har jour de dagar det nämner: dess `startTime` och `endTime` måste infalla på dess `startDay` och `endDay` i schemats tidszon. Ett fönster vars tid infaller på en annan dag avvisas med en `400` som nämner fönstret, dagen tiden infaller på och en tid på den nämnda dagen att skicka i stället. En dag som utelämnas är dagen tiden infaller på. Ett fönster som skickas tillbaka exakt som lagret har det bedöms inte på nytt, så en klient som läser ett lager och skriver tillbaka det avvisas inte för det. I ett schema utan tidszon, vars tider läses i UTC, avvisas en tid bara när den inte infaller på sin dag i någon tidszon.
 - En uppgradering av OneUptime flyttar varje sparat fönster vars tider infaller på andra dagar än dem det nämner, och inte på de dagarna i någon tidszon, till dagarna det nämner, vid samma tid på dygnet, och räknar på nytt ut vem som har jour. Ett fönster vars tider infaller på dess dagar i en annan tidszon, som de kan för ett fönster som satts i en annan zon eller sparats innan schemats tidszon ändrades, lämnas orört, så att det larmar som förut, och markeras med **Aktiva tider att kontrollera**.
 - Ändras ett schemas `timezone` från en zon till en annan flyttas dess lagers `startsAt`, `handOffTime` och `restrictionTimes` över till den nya zonens klocka: var och en visar där samma datum, dag och tid på dygnet som förut. Får ett schema sin första tidszon, eller tas den bort, behålls tidpunkterna som de är.
 - En skrivning som skulle ge ett lager jour vid ingen tidpunkt avvisas med en `400` som nämner nyckeln: en typ som saknas, är okänd eller skiljer sig mellan de två stavningarna (en uppdatering tar den som avviker från lagrets nuvarande typ); ett `Daily`-fönster vars `startTime` och `endTime` inte är datum och tider (`"09:00"` ensamt avvisas); en `Weekly`-begränsning utan `weeklyRestrictionTimes`; eller ett fönster som öppnar och stänger vid samma tid. En `rotation` vars `intervalType` inte är `Hour`, `Day`, `Week`, `Month` eller `Year` avvisas på samma sätt.

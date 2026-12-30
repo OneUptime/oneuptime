@@ -69,17 +69,17 @@ flowchart TB
 
 ### بازنویسی در سطح هر پروژه
 
-پروژه‌ها می‌توانند اعتبارنامه‌های ارائه‌دهنده پیامک یا تماس صوتی خود را بدون تأثیرگذاری بر سایر پروژه‌های روی همان سرور تنظیم کنند. به **تنظیمات پروژه** > **اعلان‌ها** > **کانال‌های اعلان** بروید، یک پیکربندی ارائه‌دهنده اضافه کنید و **کاربرد** را روی **فقط پیامک**، **فقط تماس** یا **تماس و پیامک** قرار دهید.
+پروژه‌ها می‌توانند اعتبارنامه‌های ارائه‌دهنده پیامک یا تماس صوتی خود را بدون تأثیرگذاری بر سایر پروژه‌های روی همان سرور تنظیم کنند. به **تنظیمات پروژه** > **اعلان‌ها** > **کانال‌های اعلان** بروید، یک پیکربندی ارائه‌دهنده اضافه کنید و **کاربرد** را روی **فقط پیامک**، **فقط تماس** یا **تماس و پیامک** قرار دهید. اعتبارنامه ذخیره‌شده فقط به آدرسی فرستاده می‌شود که برای آن وارد شده است: با تغییر آدرس، دوباره خواسته می‌شود.
 
 ## بازنویسی با متغیرهای محیطی و Helm
 
-برای استقرارهای GitOps، Terraform یا Kubernetes که اعتبارنامه‌ها را به‌جای PostgreSQL در Secretها ذخیره می‌کنند، متغیرهای `GLOBAL_SMS_PROVIDER` و `GLOBAL_CALL_PROVIDER` را به‌طور مستقل تنظیم کنید. هنگام تنظیم، Admin Dashboard ارائه‌دهنده فعال را به‌عنوان مدیریت‌شده از طریق پیکربندی محیطی نمایش می‌دهد.
+برای استقرارهای GitOps، Terraform یا Kubernetes که اعتبارنامه‌ها را به‌جای PostgreSQL در Secretها ذخیره می‌کنند، متغیرهای `GLOBAL_SMS_PROVIDER` و `GLOBAL_CALL_PROVIDER` را به‌طور مستقل تنظیم کنید. تا زمانی که یکی از آن‌ها تنظیم شده باشد، Admin Dashboard ارائه‌دهنده‌ای را که آن متغیر نام می‌برد و هر اشکالی در تنظیمات آن را نشان می‌دهد. ارائه‌دهنده آنجا تغییر نمی‌کند: متغیر را تغییر دهید و OneUptime را دوباره راه‌اندازی کنید.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | درگاه صوتی SIP | کاربرد ندارد | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+داشبورد مدیریت این گزارش‌ها را برای ارائه‌دهندهٔ خود سرور می‌خواند. وقتی در یک ساعت پنج پیامک به سه شماره یا بیشتر تحویل نشوند، با اینکه ارائه‌دهنده آن‌ها را پذیرفته است، می‌گوید پیامک ناموفق است، تا وقتی پیامکی از همان شماره تحویل شود. تماس‌هایی که برقرار نشدند هم به همین شکل حساب می‌شوند. برای Twilio کد خطا هم به حساب می‌آید: [تحویل و فراخوان‌های بازگشتی را جداگانه آزمایش کنید](/docs/self-hosted/twilio-integration#۴-تحویل-و-فراخوانهای-بازگشتی-را-جداگانه-آزمایش-کنید) را ببینید.
 
 ## گام‌های بعدی
 

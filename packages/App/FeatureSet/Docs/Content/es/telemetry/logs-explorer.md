@@ -112,7 +112,7 @@ Las vistas guardadas pertenecen al proyecto, así que todos en él ven las misma
 
 ## Representar sus registros en gráficos
 
-Cambie la lista a **Analítica** para representar los registros en gráficos en lugar de leerlos. Elija una serie temporal, una lista de los primeros o una tabla, y lo que mide: cada registro contado, los valores únicos de un campo, o la suma, el promedio, la mediana, el P90, el P95, el P99, el mínimo o el máximo de un atributo numérico, como el P95 de `duration_ms`. Agrupe por gravedad, servicio, traza, span o cualquier atributo, y luego por un segundo campo. Una lista de los primeros o una tabla muestra los 5, 10, 25 o 50 primeros grupos.
+Cambie la lista a **Analítica** para representar los registros en gráficos en lugar de leerlos. Elija una serie temporal, una lista de los primeros o una tabla, y lo que mide: cada registro contado, los valores únicos de un campo, o la suma, el promedio, la mediana, el P90, el P95, el P99, el mínimo o el máximo de un atributo numérico, como el P95 de `duration_ms`. Agrupe por gravedad, servicio, traza, span o cualquier atributo. Una serie temporal o una tabla se puede agrupar además por un segundo campo. Una lista de los primeros o una tabla muestra los 5, 10, 25 o 50 primeros grupos.
 
 Un atributo numérico solo se lee donde su valor es un número: un entero o un decimal, con o sin signo, en notación científica o no, como `42`, `-7`, `3.14` o `1e3`. Un registro sin el atributo, o con cualquier otra cosa en él, como `12ms` o `n/a`, se deja fuera en lugar de leerse como 0. Un percentil se calcula a partir de hasta 8.192 valores por punto, de modo que un punto con más registros tiene una estimación cercana en lugar del valor exacto.
 
@@ -137,7 +137,7 @@ Seleccione un error principal para ver qué ocurría a su alrededor: cuándo pas
 
 ## Encontrar y corregir con IA registros de error, faltantes o ruidosos
 
-Cada hora OneUptime revisa los registros de la última hora de cada servicio en busca de errores que registra una y otra vez, fallos que no registra y líneas que inundan sus registros, y anota lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada hora OneUptime revisa los registros de la última hora de cada servicio en busca de errores que registra una y otra vez, fallos que no registra y líneas que inundan sus registros, y anota lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno que persiste y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 OneUptime anota tres tipos de hallazgo:
 
@@ -146,6 +146,8 @@ OneUptime anota tres tipos de hallazgo:
 | **Registro de error** | Un servicio registró un mismo mensaje en Error o Fatal 20 veces o más en la hora, un mensaje con palabras propias y sin excepción. Un mensaje registrado con una excepción, o con un seguimiento de pila dentro, se sigue en [Excepciones](/docs/telemetry/exceptions) en su lugar. | Corrige por qué se registra el error, o lo registra en el nivel que le corresponde. |
 | **Registro faltante** | Al menos 20 spans de una operación fallaron en la hora, el 5 % o más de ellos, mientras al menos 100 registros del servicio llevan un ID de traza, y ninguna de las 20 solicitudes fallidas más recientes de la operación escribió una línea de registro. O un servicio envió 500 registros o más y 100 spans o más en la hora, y menos del 1 % de sus registros llevan un ID de traza. | Registra el fallo donde ocurre, o hace que los registros del servicio lleven el ID de traza. |
 | **Registro ruidoso** | Un mensaje registrado por debajo de Error es el 25 % o más de las líneas de un servicio en la hora, unas 10.000 líneas o más. | Registra la línea menos: en Debug, una vez por lote o nunca. |
+
+Cada hora, OneUptime lee a fondo hasta tres servicios por cada tipo de problema: tres con registros de error, tres con fallos, tres cuyos registros no llevan un ID de traza y tres con muchos registros. En cada uno mira los dos errores más frecuentes y las dos operaciones que más fallan. Si más servicios tienen un problema, las horas siguientes continúan con los que llevan más tiempo sin leerse, y un servicio que aún no se ha leído va primero.
 
 Un hallazgo guarda un mensaje como su patrón: las partes que cambian de una línea a otra, como números e ID, se enmascaran. La pull request se pide con ese patrón, nunca con una línea tal como se registró, y a la IA de OneUptime se le indica que nunca registre secretos ni datos personales, ni copie líneas de registro en la pull request.
 
@@ -159,7 +161,7 @@ La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC)
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus registros y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza cada problema en tus registros y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -167,7 +169,7 @@ Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus registr
 | **Investigar** | **De inmediato**, o **Solo si sigue encontrándose tras una espera**: un problema que desaparece durante la espera no se analiza. |
 | **Corrección** | **No corregir**, **Preguntar antes de corregir** o **Corregir sin preguntar**. Preguntar primero deja la pull request en manos de una persona: el hallazgo ofrece **Corregir con IA**. |
 
-En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto.
+En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto. Su **Contexto de IA** contiene [notas sobre lo que coincide con ella](/docs/ai/ai-context#las-notas-propias-de-una-regla-de-ia), que OneUptime AI lee después de las del proyecto.
 
 ### Ver lo que hizo
 

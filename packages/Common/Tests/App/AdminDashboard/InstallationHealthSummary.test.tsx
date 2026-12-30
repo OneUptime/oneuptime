@@ -113,6 +113,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+  INSTALLATION_HEALTH_CLICKHOUSE_INSERTS_KEPT_WORDS,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
@@ -143,8 +144,6 @@ import {
   TELEMETRY_LOST_WORDS,
 } from "../../../Types/InstallationHealth/ReceivingHistory";
 import {
-  TELEMETRY_REFUSED_BATCHES,
-  TELEMETRY_REFUSED_LIMIT,
   TELEMETRY_REFUSED_MORE_PROJECTS,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
 } from "../../../Types/InstallationHealth/TelemetryRefusals";
@@ -604,6 +603,35 @@ describe("the card", () => {
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 
+  test("a healthy server that runs without Valkey says so too, and the tiles know that it has none", async () => {
+    const told: Array<InstallationHealthFindingsState> = [];
+    respond({
+      findings: [],
+      checked: ["postgres", "clickhouse"],
+      unchecked: [],
+      valkey: { configured: false, reachable: false },
+      version: {},
+      checkedAt: EARLIER,
+    });
+
+    await renderIn(
+      "en",
+      <InstallationHealthSummary
+        onFindings={(state: InstallationHealthFindingsState): void => {
+          told.push(state);
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("installation-health-all-right"),
+    ).toHaveTextContent("Everything looks right.");
+    expect(told[told.length - 1]).toMatchObject({
+      kind: "answer",
+      isWithoutValkey: true,
+    });
+  });
+
   test("worst first, each with its words and its fix", async () => {
     respond(answerOf(busyFacts()));
 
@@ -633,7 +661,7 @@ describe("the card", () => {
     expect(
       within(rows[0]!).getByTestId("installation-health-finding-words"),
     ).toHaveTextContent(
-      "Valkey does not answer, so background jobs and live updates stop.",
+      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
     );
     expect(rows[0]).toHaveTextContent(
       "Check that Valkey is running, and read its log for the reason.",
@@ -2337,6 +2365,7 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
   ...Object.values(INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX),
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES.other,
+  INSTALLATION_HEALTH_CLICKHOUSE_INSERTS_KEPT_WORDS,
   INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
   INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES.other,
   INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
@@ -2404,12 +2433,6 @@ const CARD_WORDS: Array<string> = [
   NOT_RECEIVING_TIMES.other,
   // The telemetry OneUptime refuses now, and why (#12764).
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
-  ...Object.values(TELEMETRY_REFUSED_BATCHES).map(
-    (words: { one: string; other: string }): string => {
-      return words.other;
-    },
-  ),
-  TELEMETRY_REFUSED_LIMIT.other,
   TELEMETRY_REFUSED_MORE_PROJECTS.other,
   // Whether the clocks OneUptime compares agree (#12781).
   CLOCK_SKEW_BEHIND_WORDS,

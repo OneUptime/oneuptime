@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Er siden<br/>offentlig?"}
     IP -->|"Nei"| E403["403: IP-adresse<br/>blokkert"]
-    P -->|"Nei"| S{"Logget inn, eller<br/>låst opp med<br/>passordet?"}
+    P -->|"Nei"| S{"Logget inn, passord<br/>eller API-nøkkel?"}
     P -->|"Ja"| OK["200 med JSON"]
     S -->|"Ja"| OK
     S -->|"Nei"| E401["401: ikke<br/>autentisert"]
 ```
 
-En privat side svarer bare en nettleser som har logget inn på den eller låst den opp med passordet: API-et leser den samme økten som siden. Bruk en offentlig side til et skript. Se [Å begrense hvem som kan se siden](/docs/status-pages/index#å-begrense-hvem-som-kan-se-siden).
+En privat side svarer en nettleser som har logget inn på den eller låst den opp med passordet, eller en server-side forespørsel med en prosjekt-API-nøkkel i `ApiKey`-headeren. Se [Å begrense hvem som kan se siden](/docs/status-pages/index#å-begrense-hvem-som-kan-se-siden).
 
 En velformet ID som ingen statusside har, går samme vei som en privat side og får svaret `401`. Svarer en offentlig side med `401`, så sjekk ID-en.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Før du begynner
 
@@ -65,12 +76,12 @@ Der en sti nedenfor sier `{statusPageIdOrDomain}`, kan du sende ID-en til siden 
 Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din viser** (se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden)):
 
 - En liste som er slått av, avviser endepunktet sitt, for eksempel med `Incidents are not enabled on this status page.`
-- Hver liste går så langt tilbake som innstillingen **Vis de siste … dagene** (14 som standard). Hendelseslisten tar i tillegg med alle hendelser som ikke er løst ennå, og listen over planlagt vedlikehold alle hendelser som kommer eller pågår.
-- Etter ID returneres en hendelse, episode, vedlikeholdshendelse eller kunngjøring uansett hvor gammel den er, så en lenke til en eldre fortsetter å virke. En som siden ikke viser i det hele tatt, for eksempel en hendelse på en monitor som ikke er på siden, kommer tilbake som en tom liste, og en episode som `404`.
+- Hver liste går så langt tilbake som innstillingen **Vis de siste … dagene** (14 som standard). Hendelseslisten tar i tillegg med alle hendelser som ikke er løst ennå, episodelisten alle episoder som ikke er løst ennå, og listen over planlagt vedlikehold alle hendelser som kommer eller pågår.
+- Etter ID returneres en hendelse, episode, vedlikeholdshendelse eller kunngjøring uansett hvor gammel den er, så en lenke til en eldre fortsetter å virke. En som siden ikke viser i det hele tatt, for eksempel en hendelse på en monitor som ikke er på siden, kommer tilbake som en tom liste, og det gjør også en episode som er privat eller skjult på statussider. En episode der ingen av hendelsene er på siden, får svaret `404`.
 
 **Hvilke hendelser en side returnerer.** Hendelsesendepunktet returnerer hendelsene på sidens monitorer, minus dem som er begrenset til andre statussider, og minus alle hendelser som ikke er begrenset til denne siden hvis siden bare viser hendelser som er begrenset til den (se [Én statusside per målgruppe](/docs/status-pages/one-status-page-per-audience)). Hvilke sider en hendelse er begrenset til, er aldri en del av svaret.
 
-**Hvordan en side organiserer hendelsene sine.** Oversikten og listene over hendelser og episoder oppgir sidens visningsmodus i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, eller `None` i oversikten for en side som verken viser hendelser eller episoder. Så lenge siden viser både hendelser og episoder, har hver episode i `episodes` og `activeEpisodes` også `incidents`: hendelsene i den som siden viser, nyeste først, hver med `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` og `monitors`. En hendelse som hentes etter ID, har da `partOfEpisodes`: hver episode den er en del av, med `_id` og `title`. Når siden grupperer etter episode, med **Vis hendelser gruppert etter episode** på, tegner siden en episode som ett kort og utelater hendelsene i den fra hendelseskortene, og en episode uten noen av hendelsene siden viser, utelates fra listene; `incidents` og `activeIncidents` inneholder fortsatt alle hendelser siden viser, så en leser som ignorerer episoder, ikke går glipp av noen. Overalt der en hendelse eller en episode oppgir `monitors`, er det bare sidens egne. Når **Vis relaterte hendelser på episoder** er av, utelates `incidents` (ingen enkelthendelsestitler sendes på episoden); mens **Vis hendelser gruppert etter episode** er på, har hver episode i stedet `incidentIds` slik at lesere fortsatt kan folde disse hendelsene inn i episodekortet.
+**Hvordan en side organiserer hendelsene sine.** Oversikten og listene over hendelser og episoder oppgir sidens visningsmodus i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, eller `None` i oversikten for en side som verken viser hendelser eller episoder. Så lenge siden viser både hendelser og episoder, og **Vis relaterte hendelser på episoder** er på, har hver episode i `episodes` og `activeEpisodes` også `incidents`: hendelsene i den som siden viser, nyeste først, hver med `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` og `monitors`. En hendelse som hentes etter ID, har da `partOfEpisodes`: hver episode den er en del av, med `_id` og `title`. Når siden grupperer etter episode, med **Vis hendelser gruppert etter episode** på, tegner siden en episode som ett kort og utelater hendelsene i den fra hendelseskortene, og en episode uten noen av hendelsene siden viser, utelates fra listene; `incidents` og `activeIncidents` inneholder fortsatt alle hendelser siden viser, så en leser som ignorerer episoder, ikke går glipp av noen. Overalt der en hendelse eller en episode oppgir `monitors`, er det bare sidens egne. Når **Vis relaterte hendelser på episoder** er av, utelates `incidents` (ingen enkelthendelsestitler sendes på episoden); mens **Vis hendelser gruppert etter episode** er på, har hver episode i stedet `incidentIds` slik at lesere fortsatt kan folde disse hendelsene inn i episodekortet.
 
 ## Les oversikten
 
@@ -407,10 +418,12 @@ En feil svarer med en statuskode og JSON-innhold som forteller hvorfor:
 
 | Status | Når |
 | ------ | ---- |
-| `400` | Requesten ber om noe siden ikke viser, for eksempel en liste som er slått av, eller oppetidsintervallet er lengre enn 90 dager eller slutter før det begynner. |
-| `401` | Siden er privat, og requesten har verken en innlogget økt eller passordet til den. En velformet ID som ingen statusside har, får også svaret `401`. |
+| `400` | Requesten ber om noe siden ikke viser, for eksempel en liste som er slått av, oppetidsintervallet er lengre enn 90 dager eller slutter før det begynner, eller `ApiKey`-headeren er ugyldig, utløpt eller deaktivert. |
+| `401` | Siden er privat, og requesten har verken en innlogget økt, et passord eller en `ApiKey`-header til den. En velformet ID som ingen statusside har, får også svaret `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | IP-tillatelseslisten til siden inneholder ikke adressen til den som kaller. |
-| `404` | ID-en er ikke velformet, ingen verifisert egendefinert domene passer, eller siden er arkivert. En episode som siden ikke viser, får også svaret `404`. |
+| `404` | ID-en er ikke velformet, ingen verifisert egendefinert domene passer, siden er arkivert, eller `ApiKey`-headeren tilhører et annet prosjekt. En episode der ingen av hendelsene er på siden, får også svaret `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andre måter å lese en statusside på
 

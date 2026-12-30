@@ -47,7 +47,7 @@ This page covers what each edition includes, how to run the Enterprise Edition, 
 | IP allowlists for status pages, public dashboards and forms | No | Yes | Scale plan and above |
 | Status page access controls: how long readers of a private status page stay signed in, and who can subscribe | No | Yes | Scale plan and above |
 | Hiding "Powered by OneUptime" on status pages | No | Yes | Scale plan and above |
-| Admin **Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster and telemetry ingestion | No | Yes | Not applicable |
+| Admin **OneUptime Health** dashboards: instance overview, background queues, PostgreSQL, Valkey, ClickHouse cluster and telemetry ingestion | No | Yes | Not applicable |
 | Admin **Query Console** | No | Yes | Not available |
 | PostgreSQL and Valkey (Redis) health alerts | No | Yes | Not applicable |
 | [Backups](/docs/installation/backups) of PostgreSQL and ClickHouse to storage you own, on a schedule, with restore | No | Yes | Not applicable |
@@ -123,6 +123,14 @@ The license is managed on **Admin Dashboard > Settings > License**, where master
 
 OneUptime Enterprise bought on AWS Marketplace, Microsoft Marketplace or Google Cloud Marketplace needs no license key: the marketplace subscription licenses it, and bills each user by the hour. See [Cloud Marketplaces](/docs/installation/cloud-marketplaces).
 
+### Your license page
+
+When OneUptime issues your license, it emails each of the license's contacts a link to the license's page. There you see the license, its users and the installs that use it, copy or download the license key, create offline license tokens, and follow the steps to apply the license.
+
+Each link is for the person it was sent to and works for 14 days. To get a new one, open [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) and enter your email address: a link is sent only to a contact on a license. To add or remove a contact, write to [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Before the license expires, OneUptime emails its contacts and the master admins of the installs that sync with it: weeks ahead, then 14 days, 7 days and 1 day before. If it expires, they hear on the day, a week before the grace period ends and when it ends. Each reminder is sent once. They also hear, at most once a week, when your installs have more users than the license allows, and when the license is renewed: an install activated online picks up the renewal by itself, and an air-gapped install needs a new offline license token.
+
 ### Online activation (license key)
 
 :::steps
@@ -140,7 +148,7 @@ An install with no route to the internet can use a **signed license token** inst
 
 :::steps
 1. Sign in as a master admin, open **Admin Dashboard > Settings > License**, switch to offline activation and note the **instance ID**.
-2. Ask OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) for an offline license token for that instance ID.
+2. Create an offline license token for that instance ID on [your license page](#your-license-page), or ask OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) for one.
 3. Paste the token into the token field and activate it.
 :::
 
@@ -228,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Valid license** | Every enterprise feature works. New users cannot be added beyond the licensed number of seats. Existing users are never removed. |
 | **Trial or grace period** (the first 14 days of an unlicensed install, or 30 days after a license expires), or an install that holds a license whose expiry was never recorded | Every enterprise feature works, and the edition label shows a warning. During the grace period after an expiry, the seat limit still applies. An install holding a license with no recorded expiry runs the same 14-day trial as an unlicensed install, and the seat limit is not enforced, because the license record it holds is already incomplete. |
-| **After the trial or grace period** (expired, missing or invalid license, or a license that does not include the feature) | SCIM provisioning, audit logging and retention overrides **stop** (see below). Enterprise configuration becomes **read-only**: you can view and delete it, but not create or change it. One change always works, so you can respond to an incident: replacing a SCIM bearer token. The SCIM settings pages offer it while everything else is read-only: **Reset Bearer Token** on a SCIM configuration, which shows the new token once. Through the API, send `bearerToken` on its own (at least 32 characters). Audit logging cannot be turned on or widened. The enterprise Health dashboards and the Query Console are locked. The seat limit is no longer enforced. |
+| **After the trial or grace period** (expired, missing or invalid license, or a license that does not include the feature) | SCIM provisioning, audit logging and retention overrides **stop** (see below). Enterprise configuration becomes **read-only**: you can view and delete it, but not create or change it. One change always works, so you can respond to an incident: replacing a SCIM bearer token. The SCIM settings pages offer it while everything else is read-only: **Reset Bearer Token** on a SCIM configuration, which shows the new token once. Through the API, send `bearerToken` on its own (at least 32 characters). Audit logging cannot be turned on or widened. The enterprise OneUptime Health dashboards and the Query Console are locked. The seat limit is no longer enforced. |
 
 What stops when a license lapses:
 
@@ -236,14 +244,15 @@ What stops when a license lapses:
 - **Audit logging stops recording.** Audit logs recorded so far are kept.
 - **Retention overrides stop applying.** New telemetry is kept for the project's default retention. Telemetry already stored keeps the retention it was written with. You can still clear an override through the API, but not set one.
 - **Status pages show Powered by OneUptime again.** A page that hides the line shows it until a license is activated. The setting is kept.
-- **Scheduled backups stop.** No new backup is made. Backups already made stay at their destination, and you can still restore and delete them.
+- **Scheduled backups and restore drills stop.** No new backup is made. Backups already made stay at their destination, and you can still restore and delete them.
 - **Custom channels stop.** No page or notification is sent to a custom channel, and none is offered in on-call rules. The channels and the rules that use them are kept, and you can still delete a channel.
+- **PostgreSQL and Valkey health alerts stop.** They are no longer emailed to the master admins. The enterprise OneUptime Health dashboards and the Query Console are locked.
 - **Help and Support returns to OneUptime's defaults.** Every link and message shows OneUptime's default until a license is activated. Your saved settings are kept.
 
 What does **not** stop:
 
 - **Single sign-on.** SAML and OIDC sign-in for projects, private status pages, the whole instance (global SSO) and the mobile apps, and "Require SSO to sign in", are part of every edition. A lapsed license changes none of it, and single sign-on configuration stays editable.
-- **Core monitoring is never affected**: monitors, alerts, incidents, on-call, status pages and telemetry all keep working.
+- **Core monitoring is never affected**: monitors, alerts, incidents, on-call, status pages and telemetry all keep working. People are still paged by email, text message, call, push notification and chat.
 - **Master admins can always sign in with their password.**
 - **Custom roles, IP allowlists and status page access controls keep applying.** You can remove them, but not create or change them.
 - **Session lengths keep applying.** You can remove them, but not set or change them.
@@ -267,7 +276,7 @@ Your configuration stays in the database. Switching back to the Enterprise image
 - **Session lengths stop.** Every sign-in lasts as it does on the Community Edition. The lengths stay in the database and apply again when you switch back.
 - **Help and Support returns to OneUptime's defaults.** Your saved settings stay in the database and apply again when you switch back.
 - **Enterprise settings pages show an upgrade prompt.** Through the API you can still read and delete enterprise configuration and reset a SCIM bearer token, but not create or change anything else. Audit logging cannot be turned on.
-- **The enterprise Health dashboards, the Query Console, and the PostgreSQL and Valkey health alerts stop.** ClickHouse capacity monitoring and pruning, migration status and the support bundle keep working.
+- **The enterprise OneUptime Health dashboards, the Query Console, and the PostgreSQL and Valkey health alerts stop.** ClickHouse capacity monitoring and pruning, migration status and the support bundle keep working.
 
 > [!CAUTION]
 > **Before you switch an install whose identity provider deprovisions users through SCIM to the Community image, review who has access.** Without SCIM, the people you remove at your identity provider keep their OneUptime accounts, and unless "Require SSO to sign in" applies to them, anyone who can still reach such an account's email inbox can set a password and sign in. Remove those users first.

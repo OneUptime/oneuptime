@@ -37,7 +37,7 @@ flowchart TB
 
 ## 开始之前
 
-- **项目所有者或项目管理员。** 只有他们可以连接、测试和编辑云账户。
+- **项目所有者、项目管理员或云管理员。** 只有他们可以连接、测试和编辑云账户。
 - **你的云的终端**（AWS CloudShell、Azure Cloud Shell 或 Google Cloud Shell），并以可以创建 IAM 角色或用户、应用注册或服务账号的身份登录。
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-除非你在 **订阅** 中列出一些订阅，否则 OneUptime 会读取该应用可以读取的每个订阅，最多 50 个。应用的机密会在到期日停止工作：从到期前 30 天起，每次读取都会对此发出提醒。再次运行该命令并粘贴它的输出，即可为它换一个新的机密。
+除非你在 **订阅** 中列出一些订阅，否则 OneUptime 会读取该应用可以读取的每个订阅，最多 50 个。应用的机密会在到期日停止工作：从到期前 30 天起，每次读取都会对此发出提醒。再次运行该命令并粘贴它的输出，即可为它换一个新的机密。已保存的凭据只会发送到输入它时所针对的地址：更改租户或其所属的云时会要求再次输入。
 
 OneUptime 会列出每个订阅中它读取指标的每种类型的资源，并附上它们的标签、区域和资源组，还会列出每个虚拟网络的子网以及每个网络安全组及其规则。它还会记录它们之间的连接：每个虚拟机、网络接口和规模集所在的子网和虚拟网络，以及在其接口和子网上保护它的网络安全组、每个负载均衡器和应用程序网关把流量发往何处，以及每个 AKS 集群的网络和节点规模集。**Monitoring Reader** 可以读取所有这些内容，因此无需再授予其他权限。
 
@@ -322,7 +322,7 @@ aws iam create-access-key --user-name OneUptimeReadOnly
 | 读取间隔 | 10 分钟 | 5 分钟 | 5 分钟 |
 | 已删除的资源 | 完整列表中不再有它时归档 | 完整列表中不再有它时归档 | 完整列表中不再有它时归档 |
 
-每次读取都会从上一次停止的地方继续，因此每个数据点和每项变更只写入一次。在安全事件中开启 **云审计日志** 后，同样的读取也会把账户的审计日志保存为 [安全事件](/docs/telemetry/security-events#读取云账户的审计日志)。新连接的首次读取会在一分钟内开始，指标回溯一小时，变更回溯 2 小时；暂停之后，一次读取最多回溯 6 小时。只上报指标、且不在任何列表中的资源，会在 7 天没有指标后归档。成本每天读取两次，减少支出的方法和承诺每天读取一次。
+每次读取都会从上一次停止的地方继续，因此每个数据点和每项变更只写入一次。在安全事件中开启 **云审计日志** 后，同样的读取也会把账户的审计日志保存为 [安全事件](/docs/telemetry/security-events#读取云账户的审计日志)。新连接的首次读取会在一分钟内开始，指标回溯一小时，变更回溯 2 小时；暂停之后，一次读取对大多数指标最多回溯 6 小时，对变更最多回溯 24 小时。只上报指标、且不在任何列表中的资源，会在 7 天没有指标后归档。 When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. 成本每天读取两次，减少支出的方法和承诺每天读取一次。
 
 OneUptime 发出的调用会按你的云的价格计入你的云账户。列出资源、读取变更和健康事件、读取减少支出的方法以及读取 Azure 的成本都不收费；读取指标收费，读取 AWS 和 Google Cloud 的成本也收费。测试会估算它找到的内容的费用，降低读取频率可以减少费用：在 **更多字段** 中修改 **指标读取间隔**。
 

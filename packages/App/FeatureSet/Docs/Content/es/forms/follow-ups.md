@@ -27,9 +27,11 @@ Un registro creado por un envío muestra una tarjeta **Seguimientos**: el formul
 ## Quién puede abrir una solicitud
 
 - **En un formulario que cualquiera puede abrir**, quien tenga el enlace de una persona. Trátalo como una contraseña.
-- **En un formulario que pide a sus visitantes iniciar sesión**, solo una persona con la sesión iniciada cuya dirección siga la solicitud: un enlace por sí solo no basta. También tiene **Mis solicitudes**, todas las solicitudes del formulario que sigue.
+- **En un formulario que pide a sus visitantes iniciar sesión**, solo una persona con la sesión iniciada cuya dirección siga la solicitud: un enlace por sí solo no basta. También tiene **Mis solicitudes**, todas las solicitudes del formulario que sigue. Si son más de 100, la lista muestra las más recientes y lo indica.
 
-Una solicitud está sujeta a las protecciones del propio formulario: el formulario debe aceptar envíos, estar en un plan que incluya formularios y abrirse desde dentro de su lista de IP permitidas. Mientras el proyecto esté por debajo de ese plan, nadie que la siga recibe un correo cuando cambia su estado.
+Una solicitud está sujeta a las protecciones del propio formulario: el formulario debe estar en un plan que incluya formularios y abrirse desde dentro de su lista de IP permitidas. Mientras el proyecto esté por debajo de ese plan, nadie que la siga recibe un correo cuando cambia su estado.
+
+Desactivar **Acepta envíos** cierra el formulario solo a las solicitudes nuevas. Quienes siguen una solicitud que ya recibió pueden seguir abriéndola, responder y dejar de seguirla, y siguen recibiendo correos. Desactiva los **Seguimientos** para cerrar también esas solicitudes.
 
 ## Próximos pasos
 

@@ -29,7 +29,7 @@ Klik på **Opret Runbook**, angiv et **Navn** og eventuelt en **Beskrivelse** af
 
 ### Tilføj trin
 
-Under **Kom i gang med din runbook** vælger du typen af det første trin; under det sidste trin tilbyder **Tilføj endnu et trin** de samme syv typer. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**. Når runbooket har et trin, tilføjer **Tilføj trin** øverst på kortet et Manual-trin.
+Under **Kom i gang med din runbook** vælger du typen af det første trin. Når runbooket har et trin, åbner **Tilføj trin** under det sidste trin de samme syv typer, hver med, hvad den gør: vælg en for at tilføje den til sidst. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**.
 
 ### Sæt trinnene i rækkefølge
 
@@ -74,7 +74,7 @@ Brug det til det, kun et menneske kan kontrollere eller gøre: "Bekræft i load 
 
 ### JavaScript
 
-Et stykke JavaScript, der kører i en `isolated-vm`-sandkasse på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
+Et stykke JavaScript, der kører i JavaScript-sandkassen på en [runbook-agent](/docs/runbooks/agents), ikke på OneUptime Worker: på en af dine egne, eller på en [global Runner](/docs/runbooks/agents#globale-runnere), når trinnet ikke vælger nogen.
 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Et bash-script, der køres med `bash -c <script>` på en [runbook-agent](/docs/r
 | **Timeout for kørsel** | Hvor længe Runneren lader scriptet køre, før den dræber det med `SIGKILL`. Hæv den for trin, der med god grund tager minutter. | 30 sekunder |
 | **Timeout for overtagelse** | Hvor længe Workeren venter på, at Runneren overtager jobbet. | 2 minutter |
 
-Scriptet kører i Runnerens container med de værktøjer, dens image leveres med, f.eks. `curl`, `wget` og `ssh`-klienten, og med netværksadgangen fra den vært, det kører på. For eksempel for at kontrollere en tjeneste, som kun dit netværk kan nå:
+Scriptet kører i Runnerens container med netværksadgangen fra den vært, det kører på. For eksempel for at kontrollere en tjeneste, som kun dit netværk kan nå:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Et trin kører som imagets bruger `node` (UID 1000), hvis hjemmemappe er `/home/node`: montér de nøgler og den kubeconfig, dine trin bruger, på `/home/node/.ssh` og `/home/node/.kube`, så den bruger kan læse dem. Imaget har Debians grundlæggende kommandoer samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` og `xz`.
 
 Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en agent under **Runbooks → Runbook-agenter**, før du regner med et Bash-trin.
 

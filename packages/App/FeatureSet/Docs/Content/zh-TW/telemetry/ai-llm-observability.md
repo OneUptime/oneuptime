@@ -347,7 +347,7 @@ OneUptime 會讀取 OpenTelemetry GenAI 慣例，以及 OpenLLMetry、OpenInfere
 | 結束原因 | `gen_ai.response.finish_reasons`、`gen_ai.response.finish_reason`、`llm.response.finish_reason`、`ai.response.finishReason` |
 | 錯誤 | `error.type` |
 
-當 span 帶有其中任一個值，或任何以 `gen_ai.`、`llm.` 或 `traceloop.` 開頭的屬性時，就算是一次 AI 呼叫。沒有回報總數時，總 token 為輸入加輸出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 這兩個鍵不屬於慣例，慣例對兩者都沒有定義；OneUptime 讀取它們是因為常見的檢測會傳送它們。
+當 span 以其中一個鍵寫明了提供者、模型、作業、代理程式或工具，或帶有任何以 `gen_ai.`、`llm.`、`openinference.` 或 `traceloop.` 開頭的屬性時，就算是一次 AI 呼叫。只有 `session.id` 或 `error.type` 並不算，因為一般的 span 也帶有它們。沒有回報總數時，總 token 為輸入加輸出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 這兩個鍵不屬於慣例，慣例對兩者都沒有定義；OneUptime 讀取它們是因為常見的檢測會傳送它們。
 
 提供者會以慣例中的名稱儲存，無論傳來的是哪種寫法：`az.ai.openai` 和 `azure_openai` 存為 `azure.ai.openai`，`az.ai.inference` 存為 `azure.ai.inference`，`OpenAI` 存為 `openai`。OpenAI SDK 命名為 `openai`、但送往 Azure OpenAI 或 Microsoft Foundry 端點的呼叫，會依其 `server.address` 或 OpenLLMetry 的 `gen_ai.openai.api_base` 存為 `azure.ai.openai`。 **呼叫** 會以名稱顯示提供者，Azure 部署的呼叫會顯示它要求的部署，並在下方顯示處理該呼叫並為其計價的模型。
 
@@ -366,6 +366,8 @@ OneUptime 會讀取 OpenTelemetry GenAI 慣例，以及 OpenLLMetry、OpenInfere
 - `gen_ai.prompt`、`gen_ai.completion`、`ai.prompt.messages`、`ai.response.text`、`input.value` 和 `output.value` 中的訊息陣列。
 
 當呼叫的 span 中沒有提示或沒有回答時，會從帶有該呼叫的追蹤 ID 和 span ID 的日誌記錄中讀取：同樣的事件，透過日誌訊號傳送，名稱位於記錄的 `event.name` 屬性或其事件名稱欄位中。帶有追蹤 ID 但沒有 span ID 的記錄歸入該追蹤唯一的模型呼叫，或歸入傳送它時正在進行的呼叫；如果這不是唯一一次呼叫，則不予採用。span 記錄的內容優先，因此兩種方式都記錄了的呼叫，每則訊息只顯示一次。
+
+`gen_ai.output.messages` 中沒有說明為何結束的模型訊息，是同一則回答的片段，會顯示為一則回答。當用戶端截斷了提示或回答時（例如 Gemini CLI 會在 10,000 個字元之後截斷），對話會顯示截斷之前的訊息，並說明其餘內容缺失。
 
 ## 疑難排解
 

@@ -74,7 +74,7 @@ Koppla ditt Matrix-användar-ID för att köra botkommandon (`!ack`, `!resolve`,
 
 ### Öppna länken i dina direktmeddelanden i Matrix
 
-OneUptime skapar eller återanvänder ett rum för direktmeddelanden med dig och skickar en verifieringslänk. Öppna länken i samma webbläsare inom 15 minuter.
+OneUptime bjuder in dig till ett rum för direktmeddelanden och skickar en verifieringslänk där, varje länk i ett nytt rum. Öppna länken i samma webbläsare inom 15 minuter.
 :::
 
 Varje verifieringslänk kan bara användas en gång, är bunden till den webbläsarsession som begärde den och upphör att gälla efter 15 minuter. Ingen kan koppla någon annans Matrix-konto utan att kontrollera både OneUptime-sessionen och Matrix-kontot.
@@ -85,6 +85,7 @@ Matrix-aviseringsregler fungerar i alla sju produkter under **Arbetsyta** > **Ma
 
 - **Befintliga rum**: ange rumsnamn, rumsalias (`#ops:matrix.internal.gov`) eller kanoniska rums-ID:n (`!roomid:matrix.internal.gov`) separerade med komma.
 - **Automatiska incidentrum**: OneUptime skapar ett Matrix-rum per incident, larm, episod eller underhållshändelse med projektets standardinställning för rumsynlighet (som standard privat, endast inbjudan), bjuder in deltagare som har kopplat sina Matrix-konton och lägger till en knapp **Öppna i Matrix** samt ett medlemskort **Matrix-rum** på postens sida.
+- **Rumsämnen**: ett rum som OneUptime skapar för en incident, ett larm, en episod eller en underhållshändelse säger i sitt ämne hur posten ligger till och ändras när den gör det, som en Slack-kanals ämne gör: se [Kanalämnen](/docs/workspace-connections/slack#kanalämnen). Om du vill lämna ämnet åt människor slår du av **Håll kanalens ämne uppdaterat** under **Fler fält** i regelns steg **Mål**.
 - **Formaterade meddelanden**: OneUptime skickar varje uppdatering med både `body` i ren text och rensad `org.matrix.custom.html` i `formatted_body`, och neutraliserar `@room` i citerade incidenttitlar eller -beskrivningar så att obetrodd text aldrig aviserar ett helt rum.
 
 ## Botkommandon och Appservice

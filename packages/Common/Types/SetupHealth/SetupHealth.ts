@@ -26,6 +26,7 @@ import {
   WhoIsToldResult,
   WhoIsToldServerChannel,
   getWhoIsToldBreaksForReader,
+  getWhoIsToldOwnersNotReached,
   getWhoIsToldPagedPolicies,
   hasWhoIsToldHiddenEvent,
 } from "../Monitor/WhoIsTold";
@@ -129,6 +130,8 @@ export enum SetupHealthCheck {
   ScheduleHasNobodyOnCall = "schedule_has_nobody_on_call",
   LowBalance = "low_balance",
   MonitorNotChecked = "monitor_not_checked",
+  // A condition of a monitor names a query it does not have (#20119).
+  MonitorConditionWithoutQuery = "monitor_condition_without_query",
   MonitorOffForLong = "monitor_off_for_long",
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
@@ -164,6 +167,8 @@ export enum SetupHealthCheck {
   DockerHostDisconnected = "docker_host_disconnected",
   CloudConnectionFailed = "cloud_connection_failed",
   SecurityEventConnectionFailed = "security_event_connection_failed",
+  // A SIEM that security events are sent to does not get them all (#18737).
+  SecurityEventDestinationFailed = "security_event_destination_failed",
   DataConnectionFailed = "data_connection_failed",
   AgentOutdated = "agent_outdated",
   /*
@@ -203,6 +208,7 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ScheduleHasNobodyOnCall,
   SetupHealthCheck.LowBalance,
   SetupHealthCheck.MonitorNotChecked,
+  SetupHealthCheck.MonitorConditionWithoutQuery,
   SetupHealthCheck.ProbeDisconnected,
   SetupHealthCheck.RunnerDisconnected,
   SetupHealthCheck.HostDisconnected,
@@ -210,6 +216,7 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.DockerHostDisconnected,
   SetupHealthCheck.CloudConnectionFailed,
   SetupHealthCheck.SecurityEventConnectionFailed,
+  SetupHealthCheck.SecurityEventDestinationFailed,
   SetupHealthCheck.DataConnectionFailed,
   SetupHealthCheck.StatusPageShowsNoMonitor,
   SetupHealthCheck.StatusPageDomainNotVerified,
@@ -263,6 +270,14 @@ export enum SetupHealthRecordKind {
   // An owner rule that adds someone no Created email reaches (#9371).
   IncidentOwnerRule = "IncidentOwnerRule",
   AlertOwnerRule = "AlertOwnerRule",
+  /*
+   * A rule that gives an episode an owner no Created email reaches (#20122):
+   * the grouping rule that opens it, or an owner rule for episodes.
+   */
+  IncidentGroupingRule = "IncidentGroupingRule",
+  AlertGroupingRule = "AlertGroupingRule",
+  IncidentEpisodeOwnerRule = "IncidentEpisodeOwnerRule",
+  AlertEpisodeOwnerRule = "AlertEpisodeOwnerRule",
   // Fleet runtimes and connections (#11670).
   Probe = "Probe",
   Runner = "Runner",
@@ -271,6 +286,7 @@ export enum SetupHealthRecordKind {
   DockerHost = "DockerHost",
   CloudConnection = "CloudConnection",
   SecurityEventConnection = "SecurityEventConnection",
+  SecurityEventDestination = "SecurityEventDestination",
   DataBiConnection = "DataBiConnection",
 }
 
@@ -288,6 +304,8 @@ export enum SetupHealthFix {
   CreateMonitor = "CreateMonitor",
   IncidentOnCallRules = "IncidentOnCallRules",
   AlertOnCallRules = "AlertOnCallRules",
+  IncidentGroupingRules = "IncidentGroupingRules",
+  AlertGroupingRules = "AlertGroupingRules",
   // No on-call policy yet: the on-call guided setup makes the first (#7369).
   OnCallGuidedSetup = "OnCallGuidedSetup",
   OnCallPolicy = "OnCallPolicy",
@@ -322,12 +340,15 @@ export enum SetupHealthFix {
   /*
    * Where an owner no Created email reaches is put right (#9371), as the
    * When this goes down card links it: a team's members, the network
-   * device's owners, the incident or alert owner rules.
+   * device's owners, the incident or alert owner rules, and those for
+   * episodes (#20122).
    */
   TeamMembers = "TeamMembers",
   NetworkDeviceOwners = "NetworkDeviceOwners",
   IncidentOwnerRules = "IncidentOwnerRules",
   AlertOwnerRules = "AlertOwnerRules",
+  IncidentEpisodeOwnerRules = "IncidentEpisodeOwnerRules",
+  AlertEpisodeOwnerRules = "AlertEpisodeOwnerRules",
   // Fleet runtimes and connections (#11670).
   ProbeOverview = "ProbeOverview",
   RunnerOverview = "RunnerOverview",
@@ -352,6 +373,8 @@ export enum SetupHealthResponderReason {
   NotAMember = "not_a_member",
   InvitationNotAccepted = "invitation_not_accepted",
   NoVerifiedMethod = "no_verified_method",
+  // Their verified methods are all on channels that are switched off (#18293).
+  ChannelsOff = "channels_off",
   // The last pages sent to every method a page would use were not delivered (#12946).
   PagesNotDelivered = "pages_not_delivered",
   NoRuleNoFallback = "no_rule_no_fallback",
@@ -363,6 +386,7 @@ export const SETUP_HEALTH_RESPONDER_REASON_ORDER: ReadonlyArray<SetupHealthRespo
     SetupHealthResponderReason.NotAMember,
     SetupHealthResponderReason.InvitationNotAccepted,
     SetupHealthResponderReason.NoVerifiedMethod,
+    SetupHealthResponderReason.ChannelsOff,
     SetupHealthResponderReason.PagesNotDelivered,
     SetupHealthResponderReason.NoRuleNoFallback,
     SetupHealthResponderReason.OptedOut,
@@ -403,7 +427,7 @@ export enum SetupHealthCertificateReason {
 /*
  * Why a custom domain's free certificate is about to stop working
  * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
- * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * found and emailed the project's owners of.
  * Its renewal has failed for a day with under three weeks left, or its
  * CNAME record no longer points here while the certificate still serves.
  */
@@ -422,7 +446,10 @@ export enum SetupHealthCertificateEndingReason {
  *   - somebody who isn't a member of the project, or a team of another
  *     project, named in a monitor's criteria (Open Criteria), owning the
  *     network device a monitor watches (Open Network Device), or added by
- *     an owner rule (Open Owner Rules).
+ *     an owner rule (Open Owner Rules);
+ *   - the same of an episode's owners (#20122): named in the Episode Owners
+ *     of the grouping rule that opens it (Open Grouping Rules), or added by
+ *     an owner rule for episodes (Open Owner Rules).
  *
  * The values are kept in dismissals (getSetupHealthDismissalId), so they
  * are never renamed.
@@ -435,6 +462,10 @@ export enum SetupHealthOwnerSubject {
   NetworkDeviceTeamOfAnotherProject = "network_device_team_of_another_project",
   OwnerRuleNotInProject = "owner_rule_not_in_project",
   OwnerRuleTeamOfAnotherProject = "owner_rule_team_of_another_project",
+  GroupingRuleNotInProject = "grouping_rule_not_in_project",
+  GroupingRuleTeamOfAnotherProject = "grouping_rule_team_of_another_project",
+  EpisodeOwnerRuleNotInProject = "episode_owner_rule_not_in_project",
+  EpisodeOwnerRuleTeamOfAnotherProject = "episode_owner_rule_team_of_another_project",
 }
 
 // Which records an incident or an alert has the on-call rules of.
@@ -442,6 +473,12 @@ export enum SetupHealthEventKind {
   Incident = "incident",
   Alert = "alert",
 }
+
+/*
+ * The subject of a monitor whose alerts page nobody once they are in an
+ * episode (#18921), beside that of the alerts it opens outside one.
+ */
+const SETUP_HEALTH_EPISODE_SUBJECT: string = "alert_episode";
 
 export interface SetupHealthFinding {
   /*
@@ -507,6 +544,7 @@ export interface SetupHealthFinding {
 export const SETUP_HEALTH_WORDS: Readonly<{
   monitorTellsNobody: string;
   monitorPagesNobody: Readonly<Record<SetupHealthEventKind, string>>;
+  monitorEpisodePagesNobody: string;
   monitorAlertsPageNobody: string;
   policyHasNoEscalationRules: string;
   policyReachesNobody: string;
@@ -524,6 +562,7 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   scheduleHasNobodyOnCall: Readonly<Record<SetupHealthScheduleReason, string>>;
   lowBalance: string;
   monitorNotChecked: Readonly<Record<SetupHealthMonitorReason, string>>;
+  monitorConditionWithoutQuery: string;
   monitorOffForLong: string;
   statusPageShowsNoMonitor: string;
   statusPageDomainNotVerified: string;
@@ -556,6 +595,7 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   dockerHostDisconnected: string;
   cloudConnectionFailed: string;
   securityEventConnectionFailed: string;
+  securityEventDestinationFailed: string;
   dataConnectionFailed: string;
   agentOutdated: string;
   hostNotWatched: string;
@@ -573,6 +613,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "Nobody is paged when {{monitor}} goes down: no on-call rule matches its alerts.",
     ),
   },
+  monitorEpisodePagesNobody: translationKey(
+    "Nobody is paged for the alerts of {{monitor}} once they are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+  ),
   monitorAlertsPageNobody: translationKey(
     "Nobody is paged for the alerts of {{monitor}}: only incidents have on-call rules.",
   ),
@@ -598,11 +641,14 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthResponderReason.NoVerifiedMethod]: translationKey(
       "{{name}} has no verified notification method, so pages don't reach them.",
     ),
+    [SetupHealthResponderReason.ChannelsOff]: translationKey(
+      "{{name}} can be reached only by channels that are switched off, so pages don't reach them.",
+    ),
     [SetupHealthResponderReason.PagesNotDelivered]: translationKey(
       "The last pages sent to {{name}} were not delivered, so pages don't reach them.",
     ),
     [SetupHealthResponderReason.NoRuleNoFallback]: translationKey(
-      "{{name}} has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
+      "{{name}} has no on-call rule that works for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
     ),
     [SetupHealthResponderReason.OptedOut]: translationKey(
       "{{name}} opted out of some pages an on-call policy sends them.",
@@ -626,6 +672,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [WhoIsToldServerChannel.Call]: translationKey(
       "This server can't make phone calls yet, so call pages are not sent.",
+    ),
+    [WhoIsToldServerChannel.Push]: translationKey(
+      "Push notifications are turned off on this server, so push pages are not sent.",
     ),
   },
   /*
@@ -673,6 +722,19 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthOwnerSubject.OwnerRuleTeamOfAnotherProject]: translationKey(
       "Owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
     ),
+    [SetupHealthOwnerSubject.GroupingRuleNotInProject]: translationKey(
+      "Grouping rule {{rule}} names someone who isn't a member of this project as an episode owner, so they aren't emailed.",
+    ),
+    [SetupHealthOwnerSubject.GroupingRuleTeamOfAnotherProject]: translationKey(
+      "Grouping rule {{rule}} names a team of another project as an episode owner, so nobody is emailed through it.",
+    ),
+    [SetupHealthOwnerSubject.EpisodeOwnerRuleNotInProject]: translationKey(
+      "Episode owner rule {{rule}} adds someone who isn't a member of this project as an owner, so they aren't emailed.",
+    ),
+    [SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject]:
+      translationKey(
+        "Episode owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
+      ),
   },
   policyNotRun: translationKey(
     "On-call policy {{policy}} pages nobody: no on-call rule and no monitor runs it.",
@@ -702,6 +764,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "{{monitor}} is not checked right now: every probe it uses is disconnected.",
     ),
   },
+  monitorConditionWithoutQuery: translationKey(
+    '{{monitor}} has no query or formula "{{name}}", which its criteria "{{criteria}}" compares. It is judged by "{{judgedBy}}" instead.',
+  ),
   monitorOffForLong: translationKey(
     "{{monitor}} has been turned off for more than 30 days.",
   ),
@@ -811,6 +876,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   ),
   securityEventConnectionFailed: translationKey(
     "Security connection {{connection}} failed its last sync.",
+  ),
+  securityEventDestinationFailed: translationKey(
+    "SIEM destination {{connection}} does not get every security event.",
   ),
   dataConnectionFailed: translationKey(
     "Data connection {{connection}} failed its last sync.",
@@ -982,6 +1050,7 @@ export interface SetupHealthMonitorWatch {
 export type SetupHealthConnectionRecordKind =
   | SetupHealthRecordKind.CloudConnection
   | SetupHealthRecordKind.SecurityEventConnection
+  | SetupHealthRecordKind.SecurityEventDestination
   | SetupHealthRecordKind.DataBiConnection;
 
 export interface SetupHealthConnectionFact {
@@ -1056,6 +1125,16 @@ export interface SetupHealthBalanceFact {
   lowBalanceInUSDCents: number;
 }
 
+// A condition that names a query or formula its monitor does not have.
+export interface SetupHealthConditionWithoutQuery {
+  // The name of its criteria.
+  criteria: string;
+  // What it names.
+  name: string;
+  // The query it is judged by instead.
+  judgedBy: string;
+}
+
 export interface SetupHealthMonitorFact {
   id: string;
   name: string;
@@ -1069,6 +1148,8 @@ export interface SetupHealthMonitorFact {
   areAllProbesDisconnected: boolean;
   // A Logs, Metrics, Traces or Exceptions monitor (MonitorTypeHelper.isTelemetryMonitor).
   isTelemetryMonitor: boolean;
+  // The first condition that names a query or formula it does not have.
+  conditionWithoutQuery?: SetupHealthConditionWithoutQuery | null | undefined;
   /*
    * The hosts, clusters or Docker hosts a Host, Kubernetes or Docker
    * monitor watches, a step at a time (#12553). Empty or left out for any
@@ -1421,12 +1502,64 @@ function getOwnerSubject(
       return isPerson
         ? SetupHealthOwnerSubject.OwnerRuleNotInProject
         : SetupHealthOwnerSubject.OwnerRuleTeamOfAnotherProject;
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      return isPerson
+        ? SetupHealthOwnerSubject.GroupingRuleNotInProject
+        : SetupHealthOwnerSubject.GroupingRuleTeamOfAnotherProject;
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      return isPerson
+        ? SetupHealthOwnerSubject.EpisodeOwnerRuleNotInProject
+        : SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject;
     default:
       return isPerson
         ? SetupHealthOwnerSubject.CriteriaNotInProject
         : SetupHealthOwnerSubject.CriteriaTeamOfAnotherProject;
   }
 }
+
+// A rule that names owners, as a finding's record and the page that changes it.
+interface NamingRule {
+  kind: SetupHealthRecordKind;
+  fix: SetupHealthFix;
+}
+
+// The rules that name owners, for an incident or its episode, and for an alert.
+const NAMING_RULES: Readonly<
+  Partial<
+    Record<WhoIsToldOwnerAddedBy, { incident: NamingRule; alert: NamingRule }>
+  >
+> = {
+  [WhoIsToldOwnerAddedBy.OwnerRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentOwnerRule,
+      fix: SetupHealthFix.IncidentOwnerRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertOwnerRule,
+      fix: SetupHealthFix.AlertOwnerRules,
+    },
+  },
+  [WhoIsToldOwnerAddedBy.GroupingRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentGroupingRule,
+      fix: SetupHealthFix.IncidentGroupingRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertGroupingRule,
+      fix: SetupHealthFix.AlertGroupingRules,
+    },
+  },
+  [WhoIsToldOwnerAddedBy.EpisodeOwnerRule]: {
+    incident: {
+      kind: SetupHealthRecordKind.IncidentEpisodeOwnerRule,
+      fix: SetupHealthFix.IncidentEpisodeOwnerRules,
+    },
+    alert: {
+      kind: SetupHealthRecordKind.AlertEpisodeOwnerRule,
+      fix: SetupHealthFix.AlertEpisodeOwnerRules,
+    },
+  },
+};
 
 /*
  * ONE OWNER NO CREATED EMAIL REACHES, AS A FINDING (#9371), about the
@@ -1438,12 +1571,13 @@ function getOwnerSubject(
  *   - named in a monitor's criteria, or owning the network device a
  *     monitor watches: that monitor, with its criteria or the device's
  *     owners as its fix;
- *   - added by an owner rule: the rule, with the incident's or alert's
- *     owner rules as its fix, affecting the monitors whose records it
- *     adds them to.
+ *   - named by a rule - an owner rule, or for an episode the grouping rule
+ *     that opens it or an owner rule for episodes (#20122): the rule, with
+ *     the page of its kind of rules as its fix, affecting the monitors
+ *     whose records it gives them to.
  *
  * Null for an owner the card links no page for: a device's owner with no
- * device, an owner rule's with no rule.
+ * device, a rule's with no rule.
  */
 function getOwnerNotEmailedFinding(data: {
   chain: WhoIsToldResult;
@@ -1473,28 +1607,27 @@ function getOwnerNotEmailedFinding(data: {
     });
   }
 
-  if (owner.addedBy === WhoIsToldOwnerAddedBy.OwnerRule) {
+  const namingRule: NamingRule | undefined =
+    NAMING_RULES[owner.addedBy]?.[
+      event.kind === OnCallTestPageRecordKind.Alert ? "alert" : "incident"
+    ];
+
+  if (namingRule) {
     if (!owner.rule?.id) {
       return null;
     }
-
-    const isAlert: boolean = event.kind === OnCallTestPageRecordKind.Alert;
 
     return makeSetupHealthFinding({
       check: SetupHealthCheck.OwnerNotEmailed,
       level: SetupHealthLevel.WorthFixing,
       record: {
-        kind: isAlert
-          ? SetupHealthRecordKind.AlertOwnerRule
-          : SetupHealthRecordKind.IncidentOwnerRule,
+        kind: namingRule.kind,
         id: owner.rule.id,
         name: owner.rule.name,
       },
       subject: subject,
       related: [monitor],
-      fix: isAlert
-        ? SetupHealthFix.AlertOwnerRules
-        : SetupHealthFix.IncidentOwnerRules,
+      fix: namingRule.fix,
       words: words,
       values: { rule: owner.rule.name },
     });
@@ -1531,7 +1664,7 @@ function getOwnerNotEmailedFinding(data: {
 
 /*
  * THE OWNERS NO CREATED EMAIL REACHES (#9371): every owner the chains'
- * incidents and alerts name that their Created email can't reach
+ * incidents, alerts and episodes name that their Created email can't reach
  * (WhoIsToldOwners.notReached, the card's "Owners who aren't emailed"),
  * each as a finding about what puts it right. Worth fixing, not a page
  * that won't arrive: the email still goes out, to the owners it reaches or
@@ -1546,7 +1679,7 @@ export function getOwnerNotEmailedFindings(
 
   for (const chain of facts.chains) {
     for (const event of getVisibleEvents(chain)) {
-      for (const owner of event.owners.notReached || []) {
+      for (const owner of getWhoIsToldOwnersNotReached(event)) {
         const finding: SetupHealthFinding | null = getOwnerNotEmailedFinding({
           chain: chain,
           event: event,
@@ -1694,6 +1827,16 @@ function getBreakFinding(data: {
         values: data.values,
       });
     }
+    case WhoIsToldBreakKind.EpisodePagesNobody:
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.MonitorPagesNobody,
+        level: SetupHealthLevel.WorthFixing,
+        record: data.monitor,
+        subject: SETUP_HEALTH_EPISODE_SUBJECT,
+        fix: SetupHealthFix.AlertGroupingRules,
+        words: SETUP_HEALTH_WORDS.monitorEpisodePagesNobody,
+        values: data.values,
+      });
     case WhoIsToldBreakKind.OnlyIncidentsHaveRules:
       return makeSetupHealthFinding({
         check: SetupHealthCheck.MonitorAlertsPageNobody,
@@ -2224,6 +2367,42 @@ export function getMonitorNotCheckedFindings(
         fixRecordId: monitor.id,
         words: SETUP_HEALTH_WORDS.monitorNotChecked[reason],
         values: { monitor: monitor.name },
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A monitor with a condition that names a query or formula it does not have
+ * (#20119): it was deleted while the condition still compared it. The first
+ * query is compared with a number that was meant for another.
+ */
+export function getMonitorConditionWithoutQueryFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const monitor of facts.monitors) {
+    if (monitor.isTurnedOff || !monitor.conditionWithoutQuery) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.MonitorConditionWithoutQuery,
+        level: SetupHealthLevel.WorthFixing,
+        record: monitorFactRecord(monitor),
+        fix: SetupHealthFix.MonitorCriteria,
+        fixRecordId: monitor.id,
+        words: SETUP_HEALTH_WORDS.monitorConditionWithoutQuery,
+        values: {
+          monitor: monitor.name,
+          name: monitor.conditionWithoutQuery.name,
+          criteria: monitor.conditionWithoutQuery.criteria,
+          judgedBy: monitor.conditionWithoutQuery.judgedBy,
+        },
       }),
     );
   }
@@ -3309,6 +3488,19 @@ export function getFleetFindings(
           values: { connection: connection.name },
         }),
       );
+    } else if (
+      connection.kind === SetupHealthRecordKind.SecurityEventDestination
+    ) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.SecurityEventDestinationFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.SecurityEventConnections,
+          words: SETUP_HEALTH_WORDS.securityEventDestinationFailed,
+          values: { connection: connection.name },
+        }),
+      );
     } else if (connection.kind === SetupHealthRecordKind.DataBiConnection) {
       findings.push(
         makeSetupHealthFinding({
@@ -3490,6 +3682,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getScheduleFindings,
   getLowBalanceFindings,
   getMonitorNotCheckedFindings,
+  getMonitorConditionWithoutQueryFindings,
   getMonitorOffForLongFindings,
   getStatusPageFindings,
   getStatusPageDomainFindings,
@@ -3743,12 +3936,16 @@ export interface SetupHealthReadable {
   // The caller may read the project's on-call policies (and so Readiness).
   canReadResponders: boolean;
   /*
-   * The teams and owner rules an owner no Created email reaches is about
-   * (#9371): none when not said.
+   * The teams and rules an owner no Created email reaches is about (#9371,
+   * #20122): none when not said.
    */
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  incidentGroupingRuleIds?: ReadonlySet<string> | undefined;
+  alertGroupingRuleIds?: ReadonlySet<string> | undefined;
+  incidentEpisodeOwnerRuleIds?: ReadonlySet<string> | undefined;
+  alertEpisodeOwnerRuleIds?: ReadonlySet<string> | undefined;
   // A project's own Twilio configs and mail servers (#12937): none when not said.
   projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
   projectSmtpConfigIds?: ReadonlySet<string> | undefined;
@@ -3775,6 +3972,7 @@ export interface SetupHealthReadable {
   dockerHostIds?: ReadonlySet<string> | undefined;
   cloudConnectionIds?: ReadonlySet<string> | undefined;
   securityEventConnectionIds?: ReadonlySet<string> | undefined;
+  securityEventDestinationIds?: ReadonlySet<string> | undefined;
   dataBiConnectionIds?: ReadonlySet<string> | undefined;
 }
 
@@ -3820,6 +4018,14 @@ function isRecordReadable(
       return Boolean(readable.incidentOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.AlertOwnerRule:
       return Boolean(readable.alertOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.IncidentGroupingRule:
+      return Boolean(readable.incidentGroupingRuleIds?.has(record.id));
+    case SetupHealthRecordKind.AlertGroupingRule:
+      return Boolean(readable.alertGroupingRuleIds?.has(record.id));
+    case SetupHealthRecordKind.IncidentEpisodeOwnerRule:
+      return Boolean(readable.incidentEpisodeOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.AlertEpisodeOwnerRule:
+      return Boolean(readable.alertEpisodeOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.Probe:
       return Boolean(readable.probeIds?.has(record.id));
     case SetupHealthRecordKind.Runner:
@@ -3834,6 +4040,8 @@ function isRecordReadable(
       return Boolean(readable.cloudConnectionIds?.has(record.id));
     case SetupHealthRecordKind.SecurityEventConnection:
       return Boolean(readable.securityEventConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.SecurityEventDestination:
+      return Boolean(readable.securityEventDestinationIds?.has(record.id));
     case SetupHealthRecordKind.DataBiConnection:
       return Boolean(readable.dataBiConnectionIds?.has(record.id));
   }

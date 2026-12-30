@@ -1,3 +1,4 @@
+import Includes from "Common/Types/BaseDatabase/Includes";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -5,7 +6,9 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import RecordsById from "Common/UI/Utils/RecordsById";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import User from "Common/Models/DatabaseModels/User";
 
 export interface ProjectUserResult {
   userId: string;
@@ -17,6 +20,89 @@ export default class ProjectUser {
   // How many team memberships one read lists, and the most pages read.
   public static readonly MEMBERSHIPS_PAGE_SIZE: number = LIMIT_PER_PROJECT;
   public static readonly MAX_MEMBERSHIP_PAGES: number = 100;
+
+  /*
+   * How many people one read by id asks for: their memberships, however
+   * many teams each is in, always fit in the read's page.
+   */
+  public static readonly USERS_BY_ID_PAGE_SIZE: number = 100;
+
+  /**
+   * The project's people of these ids, each once, with their name, email and
+   * picture - the people a record names by id: a monitor's criteria's owners
+   * and incident roles, who approved a runbook's step (#13790).
+   *
+   * Read through their team memberships in the project, never from the User
+   * model: a User is readable only by that user, so a list of users by id
+   * that names anyone else is refused whole for all but a master admin ("You
+   * do not have permission to access another user's User"), and the page
+   * that asked showed that instead of what it was about. TeamMember is the
+   * project-scoped link to User every member of the project may list
+   * (Permission.ProjectUser), and it reads only the project's own people:
+   * an id of anyone else - who left the project, or was never in it - names
+   * nobody, and is left out.
+   *
+   * A page of ids at a time (USERS_BY_ID_PAGE_SIZE), and ids that are not
+   * ids are left out (RecordsById.getValuesToRead): the server refuses a
+   * whole read for one malformed id.
+   */
+  public static async readProjectUsersByIds(data: {
+    projectId: ObjectID;
+    userIds: Iterable<string | ObjectID>;
+  }): Promise<Array<User>> {
+    const users: Map<string, User> = new Map<string, User>();
+    const ids: Array<string> = RecordsById.getValuesToRead({
+      ids: data.userIds,
+    });
+
+    for (
+      let start: number = 0;
+      start < ids.length;
+      start += ProjectUser.USERS_BY_ID_PAGE_SIZE
+    ) {
+      const page: Array<string> = ids.slice(
+        start,
+        start + ProjectUser.USERS_BY_ID_PAGE_SIZE,
+      );
+
+      const result: ListResult<TeamMember> = await ModelAPI.getList<TeamMember>(
+        {
+          modelType: TeamMember,
+          query: {
+            projectId: data.projectId,
+            userId: new Includes(
+              page.map((id: string): ObjectID => {
+                return new ObjectID(id);
+              }),
+            ),
+          } as Query<TeamMember>,
+          select: {
+            _id: true,
+            user: {
+              _id: true,
+              name: true,
+              email: true,
+              profilePictureId: true,
+            },
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          sort: {},
+        },
+      );
+
+      for (const member of result.data) {
+        const user: User | undefined = member.user;
+        const id: string = user?._id?.toString().toLowerCase() || "";
+
+        if (user && id && !users.has(id)) {
+          users.set(id, user);
+        }
+      }
+    }
+
+    return Array.from(users.values());
+  }
 
   /**
    * Search the project's users by name or email, server-side. Safe to call on

@@ -4,7 +4,12 @@ import MonitorStep from "./MonitorStep";
 import MonitorCriteria from "./MonitorCriteria";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import FilterCondition from "../Filter/FilterCondition";
-import { CheckOn, EvaluateOverTimeType, FilterType } from "./CriteriaFilter";
+import {
+  CheckOn,
+  EvaluateOverTimeType,
+  FilterType,
+  NoDataPolicy,
+} from "./CriteriaFilter";
 import MonitorType from "./MonitorType";
 import RollingTime from "../RollingTime/RollingTime";
 import MetricsAggregationType from "../Metrics/MetricsAggregationType";
@@ -161,6 +166,12 @@ interface CriteriaArgs {
   metricAggregationType?: EvaluateOverTimeType | undefined;
   // The Healthy criteria's description, when the generic sentence does not fit.
   healthyDescription?: string | undefined;
+  /*
+   * No-data policy on the Healthy criteria only. Sparse event/budget series
+   * that emit nothing when count/usage is 0 need TreatAsZero on Healthy so the
+   * monitor transitions back Online once the breaching points leave the window.
+   */
+  healthyOnNoDataPolicy?: NoDataPolicy | undefined;
 }
 
 function buildCriteria(data: CriteriaArgs): MonitorCriteria {
@@ -230,6 +241,9 @@ function buildCriteria(data: CriteriaArgs): MonitorCriteria {
               metricAggregationType: metricAggregationType,
               metricAlias: data.metricAlias,
               thresholdUnit: data.thresholdUnit,
+              ...(data.healthyOnNoDataPolicy
+                ? { onNoDataPolicy: data.healthyOnNoDataPolicy }
+                : {}),
             }
           : undefined,
       },
@@ -1359,6 +1373,13 @@ function buildSessionReplayBudgetTemplate(
           incidentTitle: `[RUM] ${data.incidentHeadline} - ${args.monitorName}`,
           incidentDescription: data.getIncidentDescription(args.monitorName),
           healthyDescription: `Session replay budget use for ${args.monitorName} is below the alert threshold.`,
+          /*
+           * SessionReplayBudgetMetrics posts nothing when usedBytes is 0 (for
+           * example after the 00:00 UTC daily/monthly reset or after recording
+           * is narrowed/paused). Treat an empty window as 0% on Healthy so the
+           * monitor returns Online once the previous day's readings age out.
+           */
+          healthyOnNoDataPolicy: NoDataPolicy.TreatAsZero,
         }),
       );
 
@@ -1557,6 +1578,13 @@ export function buildRumCustomSignalTemplate(
           incidentTitle: `[RUM] Sessions hit "${signal.name}" - ${args.monitorName}`,
           incidentDescription: `${threshold} or more recorded sessions of ${args.monitorName} hit your signal "${signal.name}" in the last 15 minutes. Watch them from the signal's See sessions, on the application's Frustration Signals page, or filter its session list by Signal of your own.`,
           healthyDescription: `Fewer than ${threshold} recorded sessions of ${args.monitorName} hit the signal "${signal.name}" in the last 15 minutes.`,
+          /*
+           * SessionReplaySignalMetrics only writes datapoints when sessions
+           * actually hit the signal. Treat an empty window as 0 sessions on
+           * Healthy so the monitor transitions back Online once the signal
+           * stops firing.
+           */
+          healthyOnNoDataPolicy: NoDataPolicy.TreatAsZero,
         }),
       );
 

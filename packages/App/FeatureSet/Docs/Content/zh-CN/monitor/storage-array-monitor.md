@@ -185,11 +185,11 @@ OneUptime 提供 122 个模板——12 个用于 FlashArray，8 个用于 FlashB
 | Capacity Above 90% | 容量 | 严重 | `powerstore_cap_physical_used_percent`，按 `appliance_id` 取 Max，过去 15 分钟 | > 90 — 某台专用设备即将拒绝写入；≤ 81 时恢复 |
 | High Read Latency | 性能 | 警告 | `powerstore_perf_avg_read_latency`，按 `appliance_id` 取 Avg，过去 15 分钟 | > 5000 µs (5 ms)；≤ 4500 时恢复 |
 | High Write Latency | 性能 | 警告 | `powerstore_perf_avg_write_latency`，按 `appliance_id` 取 Avg，过去 15 分钟 | > 5000 µs (5 ms)；≤ 4500 时恢复 |
-| Drive Failed | 硬件 | 严重 | `powerstore_hardware_Drive_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个驱动器发生故障或被移除；≥ 1 时恢复 |
+| Drive Failed | 硬件 | 严重 | `powerstore_hardware_drive_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个驱动器发生故障或被移除；≥ 1 时恢复 |
 | Node Unhealthy | 硬件 | 严重 | `powerstore_hardware_node_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个节点不是 Healthy；≥ 1 时恢复 |
-| Power Supply Unhealthy | 硬件 | 警告 | `powerstore_hardware_Power_Supply_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电源发生故障或断电；≥ 1 时恢复 |
-| Fan Unhealthy | 硬件 | 警告 | `powerstore_hardware_Fan_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个风扇发生故障；≥ 1 时恢复 |
-| Battery Unhealthy | 硬件 | 警告 | `powerstore_hardware_Battery_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电池备份模块出现故障；≥ 1 时恢复 |
+| Power Supply Unhealthy | 硬件 | 警告 | `powerstore_hardware_power_supply_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电源发生故障或断电；≥ 1 时恢复 |
+| Fan Unhealthy | 硬件 | 警告 | `powerstore_hardware_fan_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个风扇发生故障；≥ 1 时恢复 |
+| Battery Unhealthy | 硬件 | 警告 | `powerstore_hardware_battery_state`，按 `name` 取 Min，过去 10 分钟 | < 1 — 某个电池备份模块出现故障；≥ 1 时恢复 |
 | Drive Wearing Out | 硬件 | 警告 | `powerstore_wear_metrics_by_drive`，按 `name` 取 Min，过去 15 分钟 | < 10 — 某个驱动器剩余的耐久度不足 10%；≥ 11 时恢复 |
 | NAS Server Not Started | 文件系统 | 警告 | `powerstore_nas_server_operational_status`，按 `name` 取 Max，过去 10 分钟 | < 1 — 某个 NAS 服务器已停止或已降级；≥ 1 时恢复 |
 | Volume Not Ready | 阵列健康状况 | 警告 | `powerstore_volume_state`，按 `name` 取 Max，过去 15 分钟 | < 1 — 某个卷处于离线状态；≥ 1 时恢复 |
@@ -212,7 +212,7 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | 模板 | 类别 | 严重程度 | 监视内容 | 触发条件 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 可用性 | 严重 | `netapp_cluster_new_status`，Count，过去 10 分钟 | 整个窗口内都没有数据 — 代理或 Harvest 已停止，或者集群不再响应 Harvest；再次收到数据时恢复 |
-| Cluster Not Healthy | 阵列健康状况 | 警告 | `netapp_cluster_new_status`，Max，过去 10 分钟 | < 1 — ONTAP 报告集群不健康；≥ 1 时恢复 |
+| Cluster Not Healthy | 阵列健康状况 | 警告 | `netapp_cluster_new_status`，Min，过去 10 分钟 | < 1 — ONTAP 报告集群不健康；≥ 1 时恢复 |
 | System Health Alert | 阵列健康状况 | 警告 | `netapp_health_support_alerts`，按 `name` 取 Max，过去 5 分钟 | > 0 — ONTAP 的系统健康监视器发出了警报(缺少通往磁盘架的路径、节点连接问题)。每个警报一个事件；ONTAP 清除它时恢复 |
 | Emergency EMS Event | 阵列健康状况 | 严重 | `netapp_ems_events` 过滤到 `severity=emergency`，按 `message` 取 Max，过去 1 小时，任一读数 | > 0 — ONTAP 记录了一个紧急级 EMS 事件。每种 EMS 事件各一个事件；一小时内没有再出现同类事件时恢复 |
 | Alert EMS Event | 阵列健康状况 | 严重 | `netapp_ems_events` 过滤到 `severity=alert`，按 `message` 取 Max，过去 1 小时，任一读数 | > 0 — ONTAP 记录了一个警报级 EMS 事件(风扇故障)；一小时内没有再出现同类事件时恢复 |
@@ -225,22 +225,22 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | High Read Latency | 性能 | 警告 | `netapp_cluster_read_latency`，Avg，过去 15 分钟 | > 10000 µs (10 ms)；≤ 9000 时恢复 |
 | High Write Latency | 性能 | 警告 | `netapp_cluster_write_latency`，Avg，过去 15 分钟 | > 10000 µs (10 ms)；≤ 9000 时恢复 |
 | Volume Latency Above 20 ms | 性能 | 警告 | `netapp_volume_read_latency`，按 `volume` 和 `svm` 取 Avg，过去 15 分钟 | > 20000 µs；≤ 18000 时恢复 |
-| Node Not Healthy | 硬件 | 严重 | `netapp_node_new_status`，按 `node` 取 Max，过去 10 分钟 | < 1 — ONTAP 报告节点不健康；≥ 1 时恢复 |
+| Node Not Healthy | 硬件 | 严重 | `netapp_node_new_status`，按 `node` 取 Min，过去 10 分钟 | < 1 — ONTAP 报告节点不健康；≥ 1 时恢复 |
 | Takeover Not Possible | 硬件 | 严重 | `netapp_health_ha_alerts`，按 `node` 取 Max，过去 5 分钟 | > 0 — 某个节点无法接管其 HA 配对节点，因此一旦发生故障，该配对节点的存储就会离线；能够再次接管时恢复 |
 | Disk Failed | 硬件 | 严重 | `netapp_health_disk_alerts` 过滤到 `container_type=broken`，按 `disk` 取 Max，过去 5 分钟 | > 0 — 某个磁盘已损坏；更换后恢复 |
 | Shelf Fault | 硬件 | 严重 | `netapp_health_shelf_alerts` 过滤到 `severity=error`，按 `shelf` 取 Max，过去 5 分钟 | > 0 — ONTAP 报告某个磁盘架出现错误(电源、模块、路径)；ONTAP 清除它时恢复 |
 | Node Fan Failed | 硬件 | 警告 | `netapp_node_failed_fan`，按 `node` 取 Max，过去 10 分钟 | > 0 个故障风扇；≤ 0 时恢复 |
 | Node Power Supply Failed | 硬件 | 严重 | `netapp_node_failed_power`，按 `node` 取 Max，过去 10 分钟 | > 0 个故障电源；≤ 0 时恢复 |
-| Shelf Power Supply Failed | 硬件 | 严重 | `netapp_shelf_psu_status`，按 `shelf` 取 Max，过去 10 分钟 | < 1 — 某个磁盘架的电源不正常；≥ 1 时恢复 |
-| Shelf Fan Failed | 硬件 | 警告 | `netapp_shelf_fan_status`，按 `shelf` 取 Max，过去 10 分钟 | < 1 — 某个磁盘架的风扇不正常；≥ 1 时恢复 |
+| Shelf Power Supply Failed | 硬件 | 严重 | `netapp_shelf_psu_status`，按 `shelf` 取 Min，过去 10 分钟 | < 1 — 某个磁盘架的电源不正常；≥ 1 时恢复 |
+| Shelf Fan Failed | 硬件 | 警告 | `netapp_shelf_fan_status`，按 `shelf` 取 Min，过去 10 分钟 | < 1 — 某个磁盘架的风扇不正常；≥ 1 时恢复 |
 | Ethernet Port Down | 硬件 | 警告 | `netapp_health_network_ethernet_port_alerts`，按 `port` 和 `node` 取 Max，过去 5 分钟 | > 0 — 某个已启用的以太网端口已断开；其链路恢复正常时恢复 |
 | FC Port Link Failures | 硬件 | 警告 | `netapp_fcp_link_failure`，按 `port` 和 `node` 取 Max，过去 15 分钟 | > 0 — 某个光纤通道端口的链路在窗口内发生故障；≤ 0 时恢复 |
 | SnapMirror Behind Schedule | 复制 | 警告 | `netapp_snapmirror_lag_time` 除以 `netapp_snapmirror_schedule_seconds`，按 `destination_location` 取 Max，过去 15 分钟 | > 1.5 — 某个关系落后超过一个半计划间隔(每小时一次的计划为 90 分钟)；≤ 1.35 时恢复 |
 | SnapMirror Relationship Unhealthy | 复制 | 严重 | `netapp_snapmirror_labels` 过滤到 `healthy=false`，按 `destination_location` 取 Max，过去 5 分钟 | > 0 — ONTAP 报告该关系不健康，原因在其 `unhealthy_reason` 标签中；ONTAP 报告其健康时恢复 |
 | SnapMirror Lag Above 1 Day | 复制 | 警告 | `netapp_snapmirror_lag_time`，按 `destination_location` 取 Max，过去 15 分钟 | > 86400 s，无论其计划如何；≤ 77760 时恢复 |
-| Aggregate Offline | 可用性 | 严重 | `netapp_aggr_new_status`，按 `aggr` 取 Max，过去 10 分钟 | < 1 — 某个聚合不在线，因此其所有卷都无法访问；≥ 1 时恢复 |
-| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，按 `volume` 和 `svm` 取 Max，过去 10 分钟 | < 1 — 某个卷不在线；≥ 1 时恢复 |
-| LUN Offline | 可用性 | 严重 | `netapp_lun_new_status`，按 `lun`、`volume` 和 `svm` 取 Max，过去 10 分钟 | < 1 — 某个 LUN 不在线，其主机已失去该磁盘；≥ 1 时恢复 |
+| Aggregate Offline | 可用性 | 严重 | `netapp_aggr_new_status`，按 `aggr` 取 Min，过去 10 分钟 | < 1 — 某个聚合不在线，因此其所有卷都无法访问；≥ 1 时恢复 |
+| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，按 `volume` 和 `svm` 取 Min，过去 10 分钟 | < 1 — 某个卷不在线；≥ 1 时恢复 |
+| LUN Offline | 可用性 | 严重 | `netapp_lun_new_status`，按 `lun`、`volume` 和 `svm` 取 Min，过去 10 分钟 | < 1 — 某个 LUN 不在线，其主机已失去该磁盘；≥ 1 时恢复 |
 | SVM Stopped | 可用性 | 警告 | `netapp_svm_labels` 过滤到 `state=stopped` 和 `type=data`，按 `svm` 取 Max，过去 10 分钟 | > 0 — 某个数据 SVM 已停止；再次运行时恢复。ONTAP 留给自己使用的 SVM 从不被监视 |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`，Max，过去 15 分钟 | > 80，包括为虚拟热备预留的空间；≤ 72 时恢复 |
 | Capacity Above 90% | 容量 | 严重 | `powerscale_ifs_used_percent`，Max，过去 5 分钟 | > 90 — 集群即将拒绝写入；≤ 81 时恢复 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 15 分钟 | > 90，相对其硬限制，没有硬限制时相对其软限制。每个配额一个事件；≤ 81 时恢复 |
-| Quota Full | 容量 | 严重 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 5 分钟 | ≥ 100 — 在硬限制下，配额路径下的写入会失败。每个配额一个事件；< 90 时恢复 |
+| Quota Full | 容量 | 严重 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 15 分钟 | ≥ 100 — 在硬限制下，配额路径下的写入会失败。每个配额一个事件；< 90 时恢复 |
 | High Protocol Latency | 性能 | 警告 | `powerscale_protocol_latency_microseconds`，按 `protocol` 取 Max，过去 10 分钟 | > 20000 µs (20 ms)，在最慢的节点上。每个协议一个事件；≤ 18000 时恢复 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powerstore_volume_state` | — | PowerStore | `count` | 卷为 Ready 时为 1，为 Initializing、Offline 或正在销毁时为 0。按 name 分组，找出主机无法访问的卷。 |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | 主机看到的每个卷的大小，以字节为单位。 |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | 主机写入每个卷的数据，以字节为单位，为重复数据删除和压缩之前的值。 |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | 每个卷的平均读取延迟，以微秒为单位。按 volume_id 分组（它包含卷的名称），找出慢的卷。 |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | 每个卷的平均写入延迟，以微秒为单位。 |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | 每个卷每秒的读取操作数。 |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | 每个卷每秒的写入操作数。 |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒从每个卷读取的字节数。 |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒写入每个卷的字节数。 |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | 每个卷的平均读取延迟，以微秒为单位。按 volume_id 分组（它包含卷的名称），找出慢的卷。 |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | 每个卷的平均写入延迟，以微秒为单位。 |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | 每个卷每秒的读取操作数。 |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | 每个卷每秒的写入操作数。 |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 每秒从每个卷读取的字节数。 |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 每秒写入每个卷的字节数。 |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | 为每个卷组中各卷预配的容量，以字节为单位。按 name 分组。 |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | 主机写入每个卷组中各卷的数据，以字节为单位，为重复数据删除和压缩之前的值。 |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均读取延迟，以微秒为单位。按 volume_group_id 分组，它包含卷组的名称。 |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均写入延迟，以微秒为单位。 |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | 每个卷组中各卷每秒的读写操作数。 |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均读取延迟，以微秒为单位。按 volume_group_id 分组，它包含卷组的名称。 |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | 每个卷组中各卷的平均写入延迟，以微秒为单位。 |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | 每个卷组中各卷每秒的读写操作数。 |
 | `netapp_svm_new_status` | — | ONTAP | — | SVM 正在运行时为 1——按 `svm` 分组 |
 | `netapp_svm_labels` | `state=stopped`、`type=data` | ONTAP | — | 每个已停止的数据 SVM 一个序列 |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | 每个卷空间中已使用的比例，以 `volume show` 的报告为准——按 `volume` 和 `svm` 分组 |
@@ -624,22 +624,22 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | 每个以太网和光纤通道接口上的每秒错误数——持续出错通常意味着线缆、光模块或交换机端口有问题 |
 | `purefb_hardware_health` | — | FlashBlade | — | 每个硬件组件(刀片、交换模块、电源、风扇……)的健康状况：1 = 健康，2 = 未使用，0 = 不健康。按 `name` 取最小值 |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 专用设备的节点为 Healthy 时为 1，处于其他任何状态时为 0，状态由其 state 标签给出（Failed、Disconnected、Initializing...）。按 name 和 appliance_id 分组。 |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 驱动器为 Healthy 时为 1，发生故障、被移除或未就绪时为 0。按 name 分组，每个驱动器触发一个事件。 |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 驱动器为 Healthy 时为 1，发生故障、被移除或未就绪时为 0。按 name 分组，每个驱动器触发一个事件。 |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | 每个驱动器剩余的写入耐久度比例，以百分比表示。接近 0 的驱动器已接近寿命终点：请计划更换。 |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 节点的风扇模块为 Healthy 时为 1，发生故障或被移除时为 0。 |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 节点的电源为 Healthy 时为 1，发生故障、失去输入电源或断开连接时为 0。 |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 节点的电池备份模块为 Healthy 时为 1，出现故障或断开连接时为 0。 |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 节点的风扇模块为 Healthy 时为 1，发生故障或被移除时为 0。 |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 节点的电源为 Healthy 时为 1，发生故障、失去输入电源或断开连接时为 0。 |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 节点的电池备份模块为 Healthy 时为 1，出现故障或断开连接时为 0。 |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 光纤通道端口链路启动时为 1，断开时为 0；未连接任何线缆的端口始终处于断开状态。按 fc_port_id 分组，它包含端口的名称。 |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 以太网端口链路启动时为 1，断开时为 0。按 eth_port_id 分组，它包含端口的名称。 |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的读取的平均延迟，以微秒为单位。 |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的写入的平均延迟，以微秒为单位。 |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | 每秒经过每个光纤通道端口的读写操作数。 |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒经过每个光纤通道端口读取和写入的字节数。 |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒收到的 CRC 无效的帧数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒的链路故障数。出现任何一次都值得检查该端口的线缆、光模块和交换机。 |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒接收的字节数。 |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒发送的字节数。 |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每个以太网端口每秒收到的带 CRC 错误的数据包数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的读取的平均延迟，以微秒为单位。 |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | 经过每个光纤通道端口的写入的平均延迟，以微秒为单位。 |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | 每秒经过每个光纤通道端口的读写操作数。 |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 每秒经过每个光纤通道端口读取和写入的字节数。 |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒收到的 CRC 无效的帧数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 每个光纤通道端口每秒的链路故障数。出现任何一次都值得检查该端口的线缆、光模块和交换机。 |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒接收的字节数。 |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 每个以太网端口每秒发送的字节数。 |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 每个以太网端口每秒收到的带 CRC 错误的数据包数。持续出现错误通常意味着线缆、光模块或交换机端口有问题。 |
 | `netapp_node_new_status` | — | ONTAP | — | ONTAP 报告节点健康时为 1——按 `node` 分组 |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | 每个节点处理器的繁忙程度 |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | 每个节点的故障风扇 |
@@ -707,16 +707,16 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | 每个文件系统占用的物理空间 |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | 每个文件系统预配大小中仍然空闲的比例，从 0 到 1——接近 0 时它即将用满配额 |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | NAS 服务器为 Started 时为 1，为 Stopped、Starting、Stopping、已故障转移或 Degraded（在没有备份节点的情况下运行）时为 0。按 name 分组。 |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的读取的平均延迟，以微秒为单位。按 nas_id 分组，它包含服务器的名称。 |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的写入的平均延迟，以微秒为单位。 |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | 每个 NAS 服务器每秒处理的读写操作数。 |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的读取的平均延迟，以微秒为单位。按 nas_id 分组，它包含服务器的名称。 |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | 每个 NAS 服务器处理的写入的平均延迟，以微秒为单位。 |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | 每个 NAS 服务器每秒处理的读写操作数。 |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | 每个文件系统大小的使用比例，以百分比表示：逻辑已用除以预配大小。按 name 分组。 |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | 客户端看到的每个文件系统的大小，以字节为单位。 |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | 客户端写入每个文件系统的数据，以字节为单位。 |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | 从每个文件系统读取的平均延迟，以微秒为单位。按 name 分组。 |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | 写入每个文件系统的平均延迟，以微秒为单位。 |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的读取操作数。 |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的写入操作数。 |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | 从每个文件系统读取的平均延迟，以微秒为单位。按 name 分组。 |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | 写入每个文件系统的平均延迟，以微秒为单位。 |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的读取操作数。 |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 每个文件系统每秒的写入操作数。 |
 
 ### 存储桶
 
@@ -759,7 +759,7 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | 2 | 检查 _监视器名称_ 是否在线 | 第一个查询有数据 | 把监视器标记为 **运行正常**。 |
 
 > [!IMPORTANT]
-> 值为 `0` 也是数据，因此经常为零的指标（例如重启次数或错误数）不会让监视器离线。要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持原有状态，未解决的事件也保持打开：沉默不等于恢复。OneUptime 自身未接收数据的时间从不算作无数据：窗口包含这段时间的检查会改为等待，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
+> 值为 `0` 也是数据，因此经常为零的指标（例如重启次数或错误数）不会让监视器离线。要针对某个值警报，请从模板开始，或添加带阈值的条件。当完全没有数据到达且没有任何条件匹配时，监视器保持原有状态，未解决的事件也保持打开：沉默不等于恢复。单个资源在其他资源仍上报时变得沉默也是如此，直到它重新上报、被归档或已沉默 24 小时。OneUptime 自身未接收数据的时间从不算作无数据：窗口包含这段时间的检查会改为等待，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` 是阵列的 `storage.array.name`——即代理启动时使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。它决定表单显示哪个目录和哪些模板，以及卷过滤器或硬件过滤器读取哪个标签。
+`arrayIdentifier` 是阵列的 `storage.array.name`——即代理启动时使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powermax`、`dell.powerscale`、`netapp.ontap`、`hpe.3par` 或 `hpe.nimble`。它决定表单显示哪个目录和哪些模板，以及卷过滤器或硬件过滤器读取哪个标签。
 
 ## 故障排查
 

@@ -27,7 +27,7 @@ flowchart TB
 
 - **Une application par app.** Son identité est le `service.name` que votre SDK signale, et OneUptime crée l'application à son premier lot de télémétrie.
 - **Jamais comptée deux fois.** La télémétrie client n'appartient qu'à son application RUM ; elle n'apparaît pas aussi comme service backend.
-- **La relecture de session est une couche séparée et facultative.** Elle a son propre extrait de code et ses propres réglages de confidentialité : voir [Relecture de session](/docs/telemetry/session-replay).
+- **La relecture de session est une couche séparée et facultative.** Elle a son propre extrait de code et ses propres réglages de confidentialité : voir [Relecture de session](/docs/telemetry/session-replay). Sur OneUptime Cloud, elle et l'[Analyse produit](/docs/rum/product-analytics) demandent le forfait Growth.
 
 ## Où la trouver
 
@@ -36,7 +36,7 @@ Ouvrez **Produits → Ressources → Surveillance des utilisateurs réels**. **T
 - **Paramètres** : **Règles de propriétaire**, **Règles d'étiquettes** et l'interrupteur **Relecture de session** de tout le projet.
 - **Avancé** : **Archivé**, les applications que vous avez archivées.
 
-Le menu latéral d'une application regroupe ses pages ainsi ; **Développeurs** et **Avancé** sont repliés au départ :
+Le menu latéral d'une application regroupe ses pages ainsi. Seules **Basique** et **Observabilité** sont ouvertes au départ. Toutes les autres sections sont repliées au départ, et une section s'ouvre d'elle-même dès que vous êtes sur l'une de ses pages :
 
 | Section | Pages |
 | --- | --- |
@@ -52,9 +52,10 @@ Le menu latéral d'une application regroupe ses pages ainsi ; **Développeurs** 
 La plupart des questions du type « mon application n'apparaît pas » se terminent ici. Tout ce qu'envoie une clé **Navigateur** est du RUM navigateur, et tout ce qu'envoie une clé **Mobile** est du RUM mobile, quoi que dise sa ressource. Avec toute autre clé, OneUptime décide, pour chaque lot de télémétrie à son arrivée, à partir de ses **attributs de ressource** :
 
 1. Un lot dont la ressource porte `browser.platform`, `browser.language` ou un `browser.brands` non vide est du RUM **navigateur**.
-2. Sinon, un lot avec `device.id` ou `device.model.identifier` est du RUM **mobile**.
-3. Sinon, un lot avec `device.manufacturer` et sans identité d'hôte (`host.name`, `host.id` ou `k8s.node.name`) est aussi du RUM **mobile**.
-4. Tout le reste est un service backend.
+2. Sinon, un lot avec `iot.fleet.name` vient d'un appareil de cette [flotte IoT](/docs/telemetry/iot-devices), et non d'une application mobile, quels que soient ses autres attributs.
+3. Sinon, un lot avec `device.id` ou `device.model.identifier` est du RUM **mobile**.
+4. Sinon, un lot avec `device.manufacturer` et sans identité d'hôte (`host.name`, `host.id` ou `k8s.node.name`) est aussi du RUM **mobile**.
+5. Tout le reste est un service backend.
 
 Les SDK backend ne définissent jamais `browser.*`, `device.id` ni `device.model.identifier` : ce sont donc des signaux nets. `device.manufacturer` est l'exception : l'inventaire d'un hôte s'en sert aussi pour indiquer le fabricant d'une machine, il ne compte donc que sur une ressource sans identité d'hôte. Voir [Attributs d'inventaire](/docs/telemetry/host-otel-collector#attributs-dinventaire-ip-mac-numéro-de-série-fabricant-modèle-firmware).
 

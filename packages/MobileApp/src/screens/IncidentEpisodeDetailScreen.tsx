@@ -160,10 +160,12 @@ export default function IncidentEpisodeDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useIncidentEpisodeNotes(projectId, episodeId);
-  const { data: members, refetch: refetchMembers } = useIncidentEpisodeMembers(
-    projectId,
-    episodeId,
-  );
+  const {
+    data: members,
+    isError: membersError,
+    error: membersFailure,
+    refetch: refetchMembers,
+  } = useIncidentEpisodeMembers(projectId, episodeId);
   const { data: publicNotes, refetch: refetchPublicNotes } =
     useIncidentEpisodePublicNotes(projectId, episodeId);
 
@@ -988,6 +990,14 @@ export default function IncidentEpisodeDetailScreen({
         <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
+      ) : null}
+      {membersError ? (
+        <QueryErrorNotice
+          message="Could not load the incidents of this episode."
+          retryLabel="Retry incidents"
+          onRetry={refetchMembers}
+          error={membersFailure}
+        />
       ) : null}
       <EpisodeMembersSection
         title="Member Incidents"

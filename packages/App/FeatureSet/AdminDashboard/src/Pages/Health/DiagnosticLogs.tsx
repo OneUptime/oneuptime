@@ -442,6 +442,10 @@ const DiagnosticLogs: FunctionComponent = (): ReactElement => {
   const renderRedis: () => ReactElement = (): ReactElement => {
     const section: JSONObject = (data?.["redis"] || {}) as JSONObject;
 
+    if (section["configured"] === false) {
+      return <EmptyNote text="This OneUptime runs without Valkey." />;
+    }
+
     if (!section["connected"]) {
       return <EmptyNote text="Valkey is not reachable from this instance." />;
     }

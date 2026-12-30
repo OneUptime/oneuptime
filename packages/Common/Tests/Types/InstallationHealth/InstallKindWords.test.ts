@@ -145,6 +145,35 @@ const ENVIRONMENT_SETTING: RegExp = /^[A-Z][A-Z0-9_]*(=.*)?$/;
 
 const ENGLISH: Translator = createTranslator(undefined, "en");
 
+// A probe whose browser runner does not answer (#16934).
+const WITHOUT_A_BROWSER: ProbeFleetDiagnosticsSummary = {
+  probes: [
+    {
+      probeId: "33333333-3333-4333-8333-333333333333",
+      probeName: "Probe-1",
+      replicas: [
+        parseProbeReplicaDiagnostics({
+          instanceId: "a",
+          hostname: "a",
+          reportedAt: "2026-12-03T12:00:00.000Z",
+          playwrightReady: false,
+          playwrightError: "The browser runner did not answer.",
+        })!,
+      ],
+      evaluation: {
+        replicaCount: 1,
+        healthyReplicaCount: 0,
+        unhealthyReplicaCount: 1,
+        issues: [],
+        issueCountsByKind: { [ProbeReplicaIssueKind.PlaywrightNotReady]: 1 },
+      },
+    },
+  ],
+  totalReplicaCount: 1,
+  unhealthyReplicaCount: 1,
+  issueCountsByKind: { [ProbeReplicaIssueKind.PlaywrightNotReady]: 1 },
+};
+
 function facts(
   overrides: Partial<InstallationHealthFacts> = {},
 ): InstallationHealthFacts {
@@ -173,13 +202,14 @@ function facts(
         walBytes: 7 * 1000 ** 3,
       },
     },
-    // Queries waited for OneUptime's own pool as the check began and ended (#12767).
+    // OneUptime's own pool was full as the check began and ended (#12767).
     postgresPool: {
       max: 50,
       total: 50,
       idle: 0,
-      waitingAtStart: 3,
-      waiting: 5,
+      isFullAtStart: true,
+      isFullAtEnd: true,
+      waitedInMs: 2000,
     },
     sharedVisitorAddresses: [{ address: "10.0.0.1", people: 6 }],
     runtimeConfig: {
@@ -222,6 +252,7 @@ function facts(
       isOnCallCallsInUse: true,
       readAt: EARLIER,
     },
+    probeFleetDiagnostics: WITHOUT_A_BROWSER,
     ...overrides,
   };
 }
@@ -314,6 +345,13 @@ function fixesOn(
       fixes[finding.id] = finding.fixSentence;
     }
   }
+
+  // And the one only the server itself finds: no facts here bring it up (#16933).
+  fixes[InstallationHealthFindingId.EarlierReleaseJobsNotRead] =
+    InstallationHealthUtil.getFix(
+      InstallationHealthFindingId.EarlierReleaseJobsNotRead,
+      installKind,
+    );
 
   return fixes;
 }
@@ -501,8 +539,10 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
         // #12766: the server's disk on Docker Compose, the volume's Helm value.
         InstallationHealthFindingId.PostgresDisk,
-        // #12773: VALKEY_APPEND_ONLY=yes, or the chart's Valkey persistence.
-        InstallationHealthFindingId.ValkeyRestarted,
+        // #16934: the browser-runner service, or the probe pod's sidecar.
+        InstallationHealthFindingId.ProbePlaywrightUnavailable,
+        // #16933: VALKEY_HOST in config.env; the chart names it, and removes the queue Valkey.
+        InstallationHealthFindingId.EarlierReleaseJobsNotRead,
       ].sort(),
     );
   });
@@ -842,7 +882,8 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.DatabaseTlsUnverified,
   InstallationHealthFindingId.TwilioCallbacksRefused,
   InstallationHealthFindingId.TwilioCallbacksNotReaching,
-  InstallationHealthFindingId.ValkeyRestarted,
+  InstallationHealthFindingId.ProbePlaywrightUnavailable,
+  InstallationHealthFindingId.EarlierReleaseJobsNotRead,
   // Words for the quickstart alone: every other install reads those for both.
   InstallationHealthFindingId.UpgradeStuck,
   InstallationHealthFindingId.StartupMigrationFailed,
@@ -850,7 +891,8 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.ClickhouseDisk,
   InstallationHealthFindingId.SelfHeartbeatNotTaken,
   InstallationHealthFindingId.TelemetryRefusedAll,
-  InstallationHealthFindingId.TelemetryRefusedProject,
+  // TELEMETRY_FANIN_MAX_PENDING_BYTES in .env beside compose.quickstart.yml (#15526).
+  InstallationHealthFindingId.TelemetryRefusedBuffer,
   InstallationHealthFindingId.AddressMismatch,
   InstallationHealthFindingId.ShippedProbeKey,
   InstallationHealthFindingId.ShippedClusterKey,
@@ -1001,6 +1043,18 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       }
     },
   );
+
+  test("valkey-restarted: every install reads the one fix, as there is nothing to run on any", () => {
+    const id: InstallationHealthFindingId =
+      InstallationHealthFindingId.ValkeyRestarted;
+
+    for (const installKind of [QUICKSTART, ...NOT_QUICKSTART]) {
+      const fix: string = InstallationHealthUtil.getFix(id, installKind);
+
+      expect(fix).toBe(INSTALLATION_HEALTH_WORDS[id].fix);
+      expect(fix).not.toMatch(/compose\.quickstart\.yml|npm |helm |kubectl /);
+    }
+  });
 
   test("the catalogue's fixes from the queues', processes', global probes' and proxy's modules read their quickstart words there", () => {
     const roleMissing: Readonly<Partial<Record<ServerInstallKind, string>>> =
@@ -1337,6 +1391,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
         InstallationHealthFindingId.DatabaseTlsUnverified,
         InstallationHealthFindingId.TwilioCallbacksRefused,
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
+        InstallationHealthFindingId.ProbePlaywrightUnavailable,
         InstallationHealthFindingId.StartupMigrationFailed,
         InstallationHealthFindingId.DatabaseNewerThanApp,
         InstallationHealthFindingId.ClickhouseDisk,
@@ -1526,7 +1581,6 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
                 id: BUNDLED_GLOBAL_RUNNER_ID,
                 name: "Global Runner",
                 lastAlive: "2026-12-04T11:50:00.000Z",
-                markedOfflineAt: null,
               },
             ],
             silentBefore: "2026-12-04T11:55:00.000Z",

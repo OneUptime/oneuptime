@@ -6,7 +6,7 @@
 - [업그레이드하는 방법](#업그레이드하는-방법): Docker Compose와 Kubernetes의 절차입니다.
 - [버전별 노트](#버전별-노트-찾기): 메이저 버전마다 해야 할 일을 한눈에 봅니다.
 - [Community Edition과 Enterprise Edition 이미지](#community-edition과-enterprise-edition-이미지): 14부터 실행할 이미지입니다.
-- [OneUptime 17 → 18 업그레이드](#oneuptime-17-18-업그레이드): 최신 메이저 버전입니다.
+- [OneUptime 18 → 19 업그레이드](#oneuptime-18-19-업그레이드): 최신 메이저 버전입니다.
 :::
 
 ## 업그레이드하는 방법
@@ -57,7 +57,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 OneUptime을 다시 시작합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ kubectl get pods -n <namespace>
 
 :::tabs
 @tab Docker Compose
-앱은 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
+`npm start`는 새 버전이 시작되기 전에 마이그레이션을 실행합니다. 하나라도 실패하면 그 오류와 함께 멈추고, 그전에 실행되던 버전이 계속 서비스합니다. 오류가 가리키는 것을 고친 다음 `npm start`를 다시 실행하십시오. 그전에 응답하던 것이 없으면 앱이 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ Docker Compose에서는 `npm run upgrade`가 업그레이드 전체를 한 단�
 2. **PostgreSQL을 백업합니다**: Enterprise Edition의 백업이 설정되어 있으면 [업그레이드 전에 만드는 백업](#업그레이드-전에-만드는-백업)에서처럼 실행 중인 앱이 백업을 만들고, 그렇지 않으면 `npm run backup`이 실행됩니다. `ONEUPTIME_SKIP_BACKUP=true`이면 백업을 건너뜁니다.
 3. **이 폴더를 새 버전으로 옮깁니다**. `npm run update`와 같은 방식이며, 새 이미지를 가져오거나 `ONEUPTIME_UPDATE_BUNDLE`이 가리키는 릴리스 번들에서 불러옵니다.
 4. **새 버전의 마이그레이션을 적용합니다**. 별도의 컨테이너에서 실행하며, 그동안 실행 중인 버전이 상태 페이지를 포함해 계속 서비스합니다.
-5. **새 버전을 시작합니다.** 실행할 마이그레이션이 남지 않은 상태로 앱이 먼저 다시 시작됩니다. 앱이 응답할 때까지 ingress가 캐시에서 상태 페이지를 제공합니다. 그런 다음 `npm start`가 시작된 것을 확인합니다.
+5. **실행 중인 버전 옆에서 새 버전을 시작합니다.** 새 버전이 준비되면 이어받고, 이전 버전이 멈추며, `npm start`가 시작된 것을 확인합니다. 그 사이 Docker가 ingress를 교체하는 약 2초 동안 OneUptime이 응답하지 않습니다. 새 버전이 준비되지 않으면 이전 버전이 계속 서비스하고, 업그레이드는 멈추며 그 이유를 알려 줍니다.
 6. **`npm run doctor`를 다시 실행합니다**. 업그레이드 이후 생기거나 사라진 것을 알려 주고, 새 버전과 함께 고칠 것이 생겼으면 되돌아가는 방법(`npm run rollback`)도 알려 줍니다.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`나, `docker compose pull` 다음에 `npm start`를 실행하는 방법도 여전히 작동합니다. 이 방법에서는 앱이 시작할 때 마이그레이션을 적용하며, 적용을 마칠 때까지 상태 페이지가 응답하지 않습니다.
+`npm run update`나, `docker compose pull` 다음에 `npm start`를 실행하는 방법도 여전히 작동하며, 같은 방식으로 새 버전을 시작합니다. 두 번째 앱에는 약 1분 동안 512 MB의 여유 메모리가 필요합니다. 그보다 적으면 `npm start`가 그렇다고 알려 주고, 이전 버전이 먼저 멈추며, 새 버전이 준비될 때까지 OneUptime이 응답하지 않습니다.
 
 ### 업그레이드 보고서
 
@@ -126,6 +126,7 @@ npm run upgrade
 
 | 업그레이드 | 해야 할 일 |
 | --- | --- |
+| [18 → 19](#oneuptime-18-19-업그레이드) | 합성 모니터를 검사하는 자체 프로브 옆에 browser runner를 시작하고, 자체 connection pooler가 prepared statement를 유지하는지 확인하고, Kubernetes 백업이 보고에 쓰는 명령을 바꾸고, 프로브를 새 이름으로 통과시킵니다. 프로브에 제공하는 파일을 그 사용자가 읽을 수 있게 합니다. 일일 수집 예산을 텔레메트리 사용량과 비교합니다. |
 | [17 → 18](#oneuptime-17-18-업그레이드) | 네트워크 안의 앱을 검사하는 합성 모니터를 실행하는 프로브가 프라이빗 주소에 접근할 수 있게 합니다. 주소가 인증되지 않았다고 하는 OpenID Connect 공급자를 바꿉니다. 런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓰는 API 키, Terraform 구성, 워크플로에 이제 그 쓰기에 필요한 권한을 줍니다. |
 | [16 → 17](#oneuptime-16-17-업그레이드) | API 스크립트에서는 행의 `order`를 쓰는 대신 이동 요청으로 행을 옮기고, 목록 중간에 행을 추가할 때는 행을 만든 다음 옮깁니다. Terraform과 OpenTofu는 바꿀 것이 없습니다. |
 | [15 → 16](#oneuptime-15-16-업그레이드) | Terraform 프로바이더를 서버와 함께 업그레이드하고, 16이 더 이상 반환하지 않는 SCIM Bearer 토큰, 웹훅 주소, SNMP 자격 증명을 API 읽기에서 뺍니다. Runner를 업데이트합니다. 15의 서버는 모두 곧 교체하고, 롤백은 하루 안에만 합니다. |
@@ -163,8 +164,9 @@ npm run upgrade
 | `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, 18.0.0까지 | `./Backups` | `./Backups`는 `config.env` 옆의 `Backups` 폴더이며, 서버 루트에 `/Backups` 폴더가 있지 않는 한 `/Backups`도 같은 곳을 뜻합니다. | 그렇다고 알리고 그대로 둡니다 |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`, 18.4.0까지 | 비어 있음 | 비어 있으면 `npm run restore`가 가장 새로운 백업을 복원하며, 묻기 전에 그 백업이 언제 만들어졌는지 보여 줍니다. | 새 기본값을 설정합니다 |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | 둘 다 비어 있는 동안 `probe-1`은 합성 검사를 메모리 한도에 맞추며, 메모리가 16 GB보다 적은 서버에서는 `npm start`가 그 한도를 줍니다. | 그렇다고 알리고 그대로 둡니다 |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, 18.4.0까지 | `true` | TLS에서 OneUptime은 `DATABASE_SSL_CA`의 CA나 공개 CA가 `DATABASE_HOST`에 대해 서명한 인증서만 받아들입니다. | 새 기본값을 설정합니다. 단, `config.env`가 PostgreSQL로의 TLS를 켜 두었다면 그렇다고 알리고 그대로 둡니다 |
+| `VALKEY_HOST`, 또는 이전 이름 `REDIS_HOST` | `valkey`, 18.7.6까지, 또는 `redis`, 12.0.34까지 | 비어 있음 | 비워 두면 캐시와 pub/sub가 Valkey 컨테이너 없이 노드 하나의 프로세스 안에서 실행됩니다. 여러 복제본으로 고가용성을 구성하려면 `COMPOSE_PROFILES=ha`와 `VALKEY_HOST=valkey`를 설정하십시오. | 새 기본값을 설정합니다. 단, `config.env`가 Valkey를 시작하는 고가용성 또는 확장용 Compose 프로필을 실행하거나, 그것을 함께 쓰는 다른 서버의 계층을 지정했다면(`ONEUPTIME_TIERS_ON_OTHER_HOSTS`) 그렇다고 알리고 그대로 둡니다. 19.0.0 이전 릴리스가 실행 중일 때는 그 릴리스의 큐에 있는 작업이 그 Valkey에 있으므로, 그 업데이트에서는 그렇다고 알리고 그대로 둡니다 |
 
 독립 실행 빠른 시작에는 `npm run update`가 없습니다. [빠른 시작 업데이트](/docs/installation/docker-compose#빠른-시작-업데이트)는 파일을 다시 내려받으며, 이때 `.env`가 생략한 모든 설정에 새 기본값이 들어가지만 미리 아무것도 알리지 않습니다. 따라서 `.env`가 TLS를 통해 자체 PostgreSQL을 가리키는 빠른 시작이 18.4.0보다 새로운 릴리스를 실행하면, OneUptime은 데이터베이스의 인증서를 확인하고 확인을 통과하지 못하면 연결하지 않습니다. 업데이트하기 전에, 공개 CA가 서명한 인증서가 아니라면 인증서에 서명한 CA를 `.env`의 `DATABASE_SSL_CA`에 넣으십시오. 또는 그곳에 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`를 설정하면 이전처럼 확인하지 않고 연결합니다.
 
@@ -198,7 +200,7 @@ Helm에서 Altinity 오퍼레이터의 ClickHouse는 차트 자체의 ClickHouse
 
 - PostgreSQL은 다른 메이저 버전이 만든 데이터로는 그 버전이 이전이든 이후이든 시작하지 않습니다. 메이저 버전을 옮기려면 덤프와 복원이 필요한데 어떤 릴리스도 이를 대신 해 주지 않으므로, 그런 이동을 거슬러 되돌아가려면 이동 전의 백업이 필요합니다. Docker Compose는 7.0.738부터 15를 실행해 왔습니다.
 - ClickHouse는 이전 ClickHouse가 쓴 것을 읽지만, 이전 ClickHouse는 새 ClickHouse가 쓴 것을 읽지 못할 수 있습니다. 11.6.1에서 그 이전 릴리스로 가는 것처럼 새 버전으로의 이동을 거슬러 되돌아가려면 업그레이드 전의 ClickHouse 백업이 필요할 수 있습니다. `26.7.38.18`에서 `26.7`로 되돌아가는 것은 한 버전 안에 머뭅니다.
-- Valkey는 레코드가 아니라 큐와 캐시된 값을 보관하며, [OneUptime 12 → 13 업그레이드](#oneuptime-12-13-업그레이드)에서 설명하듯 엔진이 바뀌면 비어 있는 상태로 시작합니다. 이전 엔진으로 되돌아가면 보관하던 작업을 잃을 뿐 그 이상은 없습니다.
+- Valkey는 레코드가 아니라 캐시된 값을, 19.0.0 이전 릴리스에서는 작업 큐도 보관하며, [OneUptime 12 → 13 업그레이드](#oneuptime-12-13-업그레이드)에서 설명하듯 엔진이 바뀌면 비어 있는 상태로 시작합니다. 이전 엔진으로 되돌아가면 보관하던 작업을 잃을 뿐 그 이상은 없습니다.
 
 `npm run rollback`과 `helm rollback`은 데이터 저장소 이미지도 나머지와 함께 되돌리므로, 표의 한 행을 거슬러 되돌아가면 새 이미지가 남긴 데이터로 이전 이미지가 시작됩니다.
 
@@ -266,7 +268,7 @@ OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않�
 
 ### 롤백하기
 
-업그레이드 전에 실행하던 릴리스로 되돌아가면 OneUptime의 코드는 되돌아가지만 데이터는 되돌아가지 않습니다. 어떤 데이터베이스 마이그레이션도 거꾸로 실행되지 않습니다. 이전 릴리스는 새 릴리스가 남긴 데이터베이스, 즉 새 스키마와 업그레이드 이후 쓰인 모든 것 위에서 실행됩니다. 스키마 마이그레이션은 이전 메이저 버전의 릴리스가 그 마이그레이션이 만든 스키마에서 계속 동작하도록 작성되며, `npm run rollback`은 무엇이든 바꾸기 전에 되돌아갈 릴리스 이후의 마이그레이션을 읽습니다. 이전 릴리스가 새 데이터베이스에서 실행될 수 없는 경우에는 대신 업그레이드 전에 만든 백업을 복원하십시오. 그 백업 이후 쓰인 것은 잃게 됩니다. 일부 메이저 버전의 노트에는 그 버전을 거슬러 되돌아갈 때 그 밖에 필요한 것이 적혀 있으며, [메이저 버전을 거슬러 되돌아가기](#메이저-버전을-거슬러-되돌아가기)에 나열되어 있습니다. 되돌아가면 PostgreSQL, ClickHouse, Valkey도 이전 릴리스의 이미지로 돌아갑니다. 그중 어떤 이동을 같은 데이터로 되돌릴 수 있는지는 [데이터 저장소 버전](#데이터-저장소-버전)에 나와 있습니다.
+업그레이드 전에 실행하던 릴리스로 되돌아가면 OneUptime의 코드는 되돌아가지만 데이터는 되돌아가지 않습니다. 어떤 데이터베이스 마이그레이션도 거꾸로 실행되지 않습니다. 이전 릴리스는 새 릴리스가 남긴 데이터베이스, 즉 새 스키마와 업그레이드 이후 쓰인 모든 것 위에서 실행됩니다. 스키마 마이그레이션은 이전 메이저 버전의 릴리스가 그 마이그레이션이 만든 스키마에서 계속 동작하도록 작성되며, `npm run rollback`은 무엇이든 바꾸기 전에 되돌아갈 릴리스 이후의 마이그레이션을 읽습니다. 이전 릴리스가 새 데이터베이스에서 실행될 수 없는 경우에는 대신 업그레이드 전에 만든 백업을 복원하십시오. 그 백업 이후 쓰인 것은 잃게 됩니다. 일부 메이저 버전의 노트에는 그 버전을 거슬러 되돌아갈 때 그 밖에 필요한 것이 적혀 있으며, [메이저 버전을 거슬러 되돌아가기](#메이저-버전을-거슬러-되돌아가기)에 나열되어 있습니다. 되돌아가면 PostgreSQL, ClickHouse, Valkey도 이전 릴리스의 이미지로 돌아갑니다. 그중 어떤 이동을 같은 데이터로 되돌릴 수 있는지는 [데이터 저장소 버전](#데이터-저장소-버전)에 나와 있습니다. 19.0.0 이전 릴리스는 진행 중이던 모든 것을 이어서 하지는 않습니다. 무엇이 남겨지는지는 [19.0.0 이전 릴리스로 되돌리기](#1900-이전-릴리스로-되돌리기)를 참조하십시오.
 
 | 설치 | 실행할 것 | 남는 것 | 대신 복원해야 할 때 |
 | --- | --- | --- | --- |
@@ -280,7 +282,7 @@ OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않�
 npm run rollback
 ```
 
-`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
+`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 릴리스가 시작되지 않은 업데이트 뒤에는 그때까지 실행되던 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
 
 이전 릴리스가 만든 백업으로 되돌아가려면 백업을 지정하십시오:
 
@@ -310,6 +312,19 @@ helm rollback my-oneuptime
 
 CloudNativePG에서는 `helm.sh/resource-policy: keep`이 차트의 `Cluster`와 그 볼륨을 `helm rollback`과 `helm uninstall`을 거쳐도 그대로 남겨 둡니다. CloudNativePG는 차트의 [PostgreSQL 노트](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)에서 설명하듯 볼륨 스냅샷을 그 스냅샷에서 시작하는 새 클러스터로 복원합니다(`bootstrap.recovery`).
 
+#### 19.0.0 이전 릴리스로 되돌리기
+
+19.0.0 이전 릴리스는 Node.js에서 실행되며, 그 이후 릴리스가 나중에 할 작업을 두는 곳을 보지 않습니다. 예약된 워크플로, Runbook 일정, 유지 관리 기간, 공지, 알림은 계속됩니다. 다음은 그렇지 않습니다.
+
+- **기다리고 있는 워크플로 실행**은 **대기** 블록에서 기다리든 승인을 기다리든 다시 깨어나지 않습니다. 각 실행은 **대기 중**으로 남아 있다가 예정된 시각에서 10분 뒤에 남은 단계 없이 **오류**로 끝납니다. `npm run rollback`은 되돌리기 전에 이를 나열하고, **워크플로 → 실행 기록**은 각 프로젝트의 것을 보여 줍니다. 그 워크플로를 직접 다시 실행하십시오.
+- **전환 직전 1분 동안의 인시던트**는 선언된 뒤 최대 6분이 지나서야 온콜 담당자를 호출할 수 있습니다.
+- **예약된 워크플로가 두 번 실행될 수 있습니다.** Kubernetes에서 두 릴리스의 파드가 함께 실행되는 1분 동안의 일입니다.
+- **업그레이드 이후 만들거나 바꾼 워크플로 일정**은 이전 릴리스가 대기열을 별도의 Valkey에 두는 경우(`VALKEY_QUEUE_HOST`) 최대 한 시간 늦게 시작될 수 있습니다. 제시간에 시작하게 하려면 되돌리기 전에 그 Valkey의 키 `queue:schedules-reconciled:*`를 삭제하십시오.
+- **진행 중인 런북 실행**은 아무도 이어받지 않으며, 각각 단계의 시간이 지나면 실패로 끝납니다. 되돌리기 전에 끝나기를 기다리거나, 해당 런북을 직접 다시 실행하십시오. **런북 → 실행**에서 목록을 볼 수 있습니다.
+- **ClickHouse가 아직 받아들이지 않은 텔레메트리**는 Docker Compose에서는 `telemetry-wal` 볼륨에 남으며, 이전 릴리스는 이 볼륨을 읽지 않습니다. ClickHouse가 응답하는 동안 되돌리십시오. 그러면 앱이 보관하던 것을 몇 초 안에 기록합니다. 그래도 볼륨에 남아 있는 것은 다시 업그레이드할 때 기록됩니다.
+- **AI 에이전트가 이벤트용으로 등록한 웹훅**과 **획득한 자율성**에서 선택한 내용은 이전 릴리스가 알지 못합니다. 필요하면 그곳에서 다시 등록하고 선택하십시오. 다시 업데이트하면 돌아옵니다.
+- **업그레이드 이후 들어온 프로필**은 18.4.0 이전 릴리스에서 함수가 일부만 표시됩니다. 그 릴리스는 OneUptime이 호출 스택을 프로필마다가 아니라 한 번만 저장한다는 것을 알지 못합니다. 그곳의 프로필 모니터는 창에 더 새로운 프로필만 남을 때까지 **함수 비율(%)** 을 실제보다 작게 구합니다. 나머지 프로필은 다시 업데이트하면 온전히 돌아옵니다.
+
 #### 업그레이드 전에 만드는 백업
 
 Enterprise Edition의 [백업](/docs/installation/backups)이 설정되어 있고 예약된 백업이 켜져 있으면, 실행할 데이터베이스 마이그레이션이 있는 업그레이드는 먼저 PostgreSQL을 백업하고, 그 백업이 성공할 때까지 마이그레이션을 하나도 실행하지 않습니다. 실행 중인 릴리스가 백업을 만들므로 그동안에도 OneUptime은 계속 서비스합니다. **설정 → 백업**은 이 백업을 **업그레이드 전**으로 나열합니다. 이전 릴리스가 더 새로운 데이터베이스에서 실행될 수 없을 때 복원할 백업이 바로 이것입니다. 다른 백업처럼 복원하면 되며, 그 뒤에 쓰인 내용은 사라집니다. 이 백업은 다음 업그레이드의 백업이 성공할 때까지 아무리 오래되어도 남습니다.
@@ -318,7 +333,7 @@ Enterprise Edition의 [백업](/docs/installation/backups)이 설정되어 있�
 
 :::tabs
 @tab Docker Compose
-`npm run update`는 무엇이든 바꾸기 전에, 실행 중인 앱이 계속 서비스하는 동안 백업을 만들게 하고 30초마다 진행 상황을 알려 줍니다. 새 릴리스는 시작할 때 그 백업을 찾아 바로 마이그레이션합니다. 이 과정이 없으면(`docker compose pull`과 `npm start`를 쓸 때처럼) 새 릴리스가 시작할 때 백업을 만들 릴리스가 실행 중이지 않습니다. 새 릴리스는 3분 동안 백업을 기다린 다음 백업 없이 마이그레이션하고, 로그에 그렇다고 남깁니다.
+`npm run update`는 무엇이든 바꾸기 전에, 실행 중인 앱이 계속 서비스하는 동안 백업을 만들게 하고 30초마다 진행 상황을 알려 줍니다. 새 릴리스는 시작할 때 그 백업을 찾아 바로 마이그레이션합니다. `docker compose pull`과 `npm start`를 쓰면 새 릴리스의 마이그레이션은 실행 중인 릴리스가 만드는 백업을 기다립니다. 실행 중인 릴리스가 없으면 3분 동안 기다린 다음 백업 없이 계속하고, 그렇다고 알려 줍니다.
 @tab Kubernetes
 마이그레이션 Job은 실행 중인 릴리스의 파드가 만드는 백업을 기다립니다. `migrate.hook: true`이면 Job이 pre-upgrade 훅이므로 `helm upgrade`도 백업을 기다립니다. 그만큼 여유 있는 `--timeout`을 주십시오. Job의 `activeDeadlineSeconds`를 설정했다면 `migrate.preUpgradeBackup.timeoutMinutes`(60)만큼 늘어납니다. `migrate.preUpgradeBackup.skip: true`이면 백업 없이 한 번 업그레이드합니다.
 :::
@@ -369,6 +384,61 @@ OneUptime은 이제 애플리케이션을 두 가지 이미지로 제공합니�
 - 자체 호스팅 설치는 더 이상 `/api/enterprise-license/` 아래의 라이선스 서버 엔드포인트를 제공하지 않습니다. 이 엔드포인트는 oneuptime.com만 사용합니다.
 - SCIM 엔드포인트는 Enterprise Edition에서 경로가 그대로 유지되므로 ID 공급자 설정은 바뀌지 않습니다. Community Edition에서는 `404` 를 반환합니다. Enterprise Edition에서는 라이선스가 만료된 동안(평가판 기간이나 유예 기간 이후) 요청을 거부하고, 라이선스가 활성화되면 바로 다시 응답합니다.
 - SSO와 OIDC 엔드포인트(SAML 로그인 URL과 ACS URL, OIDC 리디렉션 URI, 전역 SSO 엔드포인트)는 경로가 그대로 유지되며, 라이선스 상태와 관계없이 두 에디션 모두에서 제공됩니다.
+
+## OneUptime 18 → 19 업그레이드
+
+OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+
+### 19에서 해야 할 일
+
+1. **직접 실행하는 프로브가 합성 모니터를 검사한다면, 그 옆에 `browser-runner`를 시작하십시오.** 19.0.0부터 프로브의 이미지에는 브라우저가 없습니다. 브라우저는 두 번째 컨테이너인 `oneuptime/browser-runner`에서 실행됩니다. Docker Compose는 `probe-1` 옆에 하나를, Helm 차트는 각 프로브의 Pod에 하나를 시작하므로, 이 경우에는 할 일이 없습니다. `docker run`, 설치 스크립트, 또는 자체 Compose 파일이나 Deployment로 시작한 프로브는 [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)을 따르십시오. 독립 실행 빠른 시작에서는 [Docker Compose](/docs/installation/docker-compose)의 설명대로 `compose.quickstart.yml`과 `compose.quickstart.seccomp.json`을 다시 내려받으십시오. 어떤 프로브도 검사할 수 없는 합성 모니터는 자기 페이지에 그 사실을 표시하고, 소유자에게 한 번 알립니다.
+2. **PostgreSQL 앞에 자체 커넥션 풀러가 있다면, 그것이 prepared statement를 유지하는지 확인하십시오.** 19.0.0부터 OneUptime은 이를 유지하지 않는 트랜잭션 모드의 풀러 뒤에서는 시작하지 않습니다. PgBouncer는 1.21부터 `max_prepared_statements`가 0보다 크면 이를 유지합니다. 기본값은 1.24부터 200이고, 그 전에는 0입니다. 풀링을 쓰는 엔드포인트라면 제공업체에 같은 내용을 문의하거나, `DATABASE_HOST`(Helm에서는 `externalPostgres.host`)가 PostgreSQL 자체를 가리키게 하십시오. `npm start`는 실행 중인 릴리스를 교체하기 전에 풀러에 확인하고, Kubernetes에서는 새 Pod가 연결될 때까지 이전 Pod가 응답합니다. OneUptime이 함께 제공하는 PgBouncer는 이를 유지합니다. 트랜잭션 모드의 자체 풀러를 쓴다면 `DATABASE_DIRECT_HOST`와 `DATABASE_DIRECT_PORT`(Helm에서는 `externalPostgres.direct`)도 PostgreSQL 자체의 주소로 설정하십시오. OneUptime은 새 백그라운드 작업을 그곳에서 알게 되며, 설정하지 않으면 각 작업이 최대 10초 늦게 시작됩니다.
+3. **PostgreSQL, Valkey 또는 ClickHouse의 인증서 때문에 업그레이드가 멈추면, 메시지가 알려 주는 것을 바꾸십시오.** OneUptime은 예전처럼 TLS로 연결하는 데이터 저장소의 인증서를 확인합니다. PostgreSQL의 인증서를 거부하는 동안에는 시작하지 않고, Valkey나 ClickHouse의 인증서를 거부하면 그것 없이 계속 실행됩니다. 그래서 `npm start`와 `npm run update`는 실행 중인 릴리스를 교체하기 전에 각 데이터 저장소에 확인하고, Kubernetes에서는 마이그레이션 Job이 멈추고 이전 Pod가 응답합니다. 메시지는 무엇이 잘못되었고 어떤 설정을 바꿔야 하는지 알려 줍니다. 인증서는 서버용이고 OneUptime이 연결하는 호스트의 이름을 담고 있으며, 인증서와 그것에 서명한 CA가 모두 만료되지 않았고, CA 설정에 그 CA(CA임을 나타내는 `CA:TRUE` 표시 포함)나 인증서 자체가 들어 있을 때 받아들여집니다. 공개 CA라면 설정을 비워 두십시오. 독립 실행 빠른 시작에서는 새 릴리스를 시작하기 전에 확인하십시오:
+
+   ```bash
+   docker compose -f compose.quickstart.yml pull app
+   docker compose -f compose.quickstart.yml run --rm --no-deps -T app migrate --check-connection
+   ```
+
+   다음은 `db.example.com`용으로 받아들여지는 인증서를 만듭니다. 데이터 저장소에 `server.crt`와 `server.key`를 주고, `server.crt`를 `DATABASE_SSL_CA`, `VALKEY_TLS_CA` 또는 `CLICKHOUSE_TLS_CA`에 넣으십시오(Helm에서는 데이터 저장소의 `ca` 값에):
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=db.example.com" -addext "subjectAltName=DNS:db.example.com" -keyout server.key -out server.crt
+   ```
+
+   세 가지는 더 이상 받아들여지지 않습니다. `BEGIN TRUSTED CERTIFICATE` 블록에 든 CA는 이 설정들에서 읽히지 않습니다. `openssl x509 -in old.pem -out new.pem`으로 새로 쓰십시오. `localhost`용 인증서는 `DATABASE_HOST`가 IP 주소로 지정하는 PostgreSQL에는 통하지 않습니다. 위의 `DNS:db.example.com` 대신 `IP:10.0.0.5`를 써서 그 주소가 담긴 인증서를 만드십시오. 그리고 정해진 이름에만 서명할 수 있는 CA(`nameConstraints`)는 인증서가 데이터 저장소를 어떤 방식으로 지정하든 그 제한을 받습니다. 그 데이터 저장소에 서명할 수 있는 CA를 만드십시오.
+4. **Kubernetes 백업이 결과를 OneUptime에 알린다면, 업그레이드한 직후에 그 명령을 바꾸십시오.** 19.0.0부터 이미지에는 Node.js가 없습니다. 백업 작업에서 `node scripts/backup-check-in.js`를 `oneuptime backup-check-in`으로 바꾸고, 그 뒤에 오는 부분은 그대로 두십시오. Velero 훅에서는 `node`와 `/usr/src/app/scripts/backup-check-in.js`를 `/usr/local/bin/oneuptime`과 `backup-check-in`으로 바꾸십시오. 바꾸기 전까지는 백업이 만들어졌어도 백업 작업이 실패하고, 로그에 `exec: "node": executable file not found in $PATH`가 나옵니다. Velero는 아무 말도 하지 않으며, 7일이 지나면 **서버 설정**에서 백업을 오래된 것으로 표시합니다. 차트가 CloudNativePG 백업에 대해 보고하는 것은 바꿀 필요가 없습니다. [OneUptime에 백업 알리기](/docs/installation/kubernetes#oneuptime에-백업-알리기)를 참고하십시오.
+5. **방화벽이나 봇 필터가 프로브를 이름으로 통과시킨다면, 업그레이드하기 전에 새 이름을 통과시키십시오.** 19.0.0부터 웹사이트 모니터와 API 모니터의 검사는 `User-Agent`로 `OneUptime-Probe/<version>`을 보냅니다. 예를 들면 `OneUptime-Probe/19.0.0`입니다. 18.7까지는 `axios/<version>`이었습니다. 이전 이름만 아는 규칙은 프로브가 업데이트되자마자 검사를 거부하고, 웹사이트가 정상인데도 모니터가 오프라인이 됩니다. 자체 `User-Agent` 헤더를 설정한 API 모니터는 계속 그것을 보냅니다.
+6. **자체 매니페스트나 `docker run` 명령으로 OneUptime을 실행하고 캐시 이름이 `redis`라면, 업그레이드하기 전에 `VALKEY_HOST=redis`를 설정하십시오.** 18.7까지는 `VALKEY_HOST`와 `REDIS_HOST`가 모두 설정되지 않았을 때 OneUptime이 `redis`에서 캐시를 찾았습니다. 19.0.0부터는 그런 경우 그 캐시 없이 실행되며, 각 복제본이 카운터, 잠금, 실시간 업데이트를 혼자만 보관합니다. Docker Compose와 Helm 차트에서는 할 일이 없습니다.
+7. **Kerberos 티켓이나 인증서처럼 자체 파일을 프로브에 준다면, 사용자 `65532`가 읽을 수 있게 하십시오.** 19.0.0부터 프로브는 이 사용자로 실행됩니다. 18.7까지는 root로 실행되었으므로, root만 읽을 수 있는 파일은 이제 읽지 못합니다. 프로브를 업그레이드하기 전에 바꾸십시오. 호스트에서는 `sudo chown 65532 <file>`이 이 일을 합니다. Kubernetes에서는 Pod의 `securityContext`에 있는 `fsGroup: 65532`가 Secret이나 ConfigMap의 파일에 대해 이 일을 하며, Helm 차트가 이를 설정합니다.
+
+   모니터가 Windows 통합 인증으로 SQL Server에 로그인한다면, 프로브가 읽을 수 있는 keytab이나 티켓을 가질 때까지 검사가 실패하고 모니터는 오프라인이 됩니다. [SQL 쿼리 모니터](/docs/monitor/sql-monitor)의 **Windows 통합 인증**에 설명된 대로 프로브에 keytab을 주고 `KRB5_CLIENT_KTNAME`에 지정하십시오. 그러면 프로브가 티켓을 직접 받고 갱신합니다. 티켓을 직접 갱신한다면 이 사용자로 하고, 티켓을 `KRB5CCNAME`에 지정하십시오. 프로브는 root의 티켓이 있는 `/tmp/krb5cc_0`를 더 이상 보지 않습니다. 이제 프로브 자체 이미지인 `oneuptime/probe`만 이 방식으로 로그인할 수 있습니다. Windows에 있는 프로브나 그 이미지 밖에서 실행되는 프로브는 더 이상 할 수 없습니다. ODBC 드라이버가 필요 없으므로 설정에서 `SQL_SERVER_ODBC_DRIVER`를 빼십시오.
+
+   18.7까지의 Compose 파일처럼 프로브를 `no-new-privileges`와 함께 시작한다면, 이를 빼거나 Docker를 26 이상으로 업데이트하십시오. 26 이전의 Docker는 이 옵션이 있으면 root가 아닌 사용자에게 핑 권한을 주지 않습니다. 그러면 Ping 모니터와 IP 모니터는 대신 포트 80으로 연결을 시도하는데, 많은 호스트가 여기에 응답하지 않으며, 네트워크 검색 스캔은 아무것도 찾지 못합니다. [사용자 지정 프로브](/docs/probe/custom-probe)의 **프로브가 핑을 보내는 데 필요한 것**에 프로브에 이 권한을 주는 다른 방법이 있습니다.
+8. **일일 수집 예산을 설정했다면, 업그레이드하기 전에 텔레메트리 사용량과 비교하십시오.** 19.0.0부터 예산은 **텔레메트리 사용량**이나 청구와 마찬가지로 텔레메트리가 저장되는 행을 셉니다. 18.7까지는 도착한 양을 셌습니다. 요청 하나에서는 서비스나 호스트의 속성이 모든 레코드에 대해 한 번만 나오지만, 저장되면 행마다 반복됩니다. 그래서 같은 텔레메트리가 예전보다 몇 배로 계산될 수 있고, 하루에 충분하던 예산이 정오 전에 소진될 수도 있습니다. 그러면 예산이 초기화될 때까지 그 신호가 거부되고, 거부된 것은 잃게 됩니다. Admin Dashboard의 [텔레메트리 사용량](/docs/telemetry/usage)은 줄곧 저장된 양을 세어 왔습니다. 그곳에서 신호마다 가장 많았던 날을 찾아, 그보다 작은 예산을 **설정 → 서버 → 수집 예산**이나 프로젝트의 **수집 예산** 페이지에서 올리십시오. 수집 키, 팀, 레이블의 예산도 같은 방식으로 셉니다. 속도 제한은 계속 도착한 양을 셉니다.
+9. **자체 대시보드나 경고가 Node.js에만 있는 메트릭을 읽는다면, 바꾸십시오.** OneUptime은 더 이상 Node.js에서 실행되지 않으므로, 19.0.0부터 `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration`, `process.runtime.nodejs.active_resources`, `oneuptime.process.uncaught_exception.count`, `oneuptime.process.unhandled_rejection.count`을 기록하지 않습니다. 이들에 대한 경고는 다시는 발생하지 않습니다. 대신 컨테이너의 메모리 한도에 대한 `process.runtime.nodejs.memory.rss`를 지켜보십시오. 다른 메트릭은 이름이 그대로입니다. [OneUptime 모니터링](/docs/self-hosted/monitor-oneuptime)을 참고하십시오.
+10. **사람들이 온콜 담당자에게 연락하려고 Twilio 번호로 전화한다면, 업그레이드한 뒤에 그 번호를 바꾸십시오.** 19.0.0부터 Twilio가 통화가 끝났음을 OneUptime에 알리므로, 메시지를 읽어 주는 동안 전화를 끊은 사람은 바로 부재중 전화가 됩니다. 그 뒤로 수신 전화 정책에 추가하는 번호에는 이 설정이 되어 있습니다. 그 전에 추가한 번호는 하나씩 직접 설정해야 합니다. Twilio Console에서 번호를 열고 **Call status changes**를 HTTP POST로 `https://<your host>/notification/incoming-call/ended`로 설정하십시오. 그때까지 정책의 소유자는 그런 전화를 26시간이 지나서야 알게 됩니다. [수신 전화 정책](/docs/on-call/incoming-call-policy)을 참고하십시오.
+
+### 19의 다른 변경 사항
+
+These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+
+:::details 19의 다른 변경 사항 읽기
+- **Node.js에서 실행되던 릴리스(18.7까지)에서 업데이트할 때는, 먼저 큐에 있는 작업을 끝내게 하십시오.** 그 릴리스들은 백그라운드 작업을 Valkey(BullMQ)에 두었고, OneUptime은 이제 PostgreSQL에 둡니다. Docker Compose에서 `npm run update`와 `npm run upgrade`는 이전 릴리스가 큐를 비울 때까지 최대 2분을 기다리고, 무엇이 남았는지 알려 주며, 터미널에서는 계속하기 전에 묻습니다. 전날의 인시던트, 경고, 에피소드, 유지 관리에 대해 아직 남아 있던 일(온콜 호출 등)은 새 릴리스가 스스로 끝냅니다. 이전 Valkey의 큐에 아직 남아 있는 텔레메트리와 워크플로 실행도 이어서 처리합니다. `VALKEY_HOST`가 지정하는 Valkey이거나, Docker Compose에서는 이전 릴리스가 실행 상태로 남겨 둔 Valkey입니다. 다른 큐에 남은 작업은 실행되지 않습니다. 그 Valkey에 아무것도 남지 않으면 `npm start`가 그 컨테이너를 제거합니다. 독립 실행 빠른 시작에서는 직접 제거합니다. [빠른 시작 업데이트](/docs/installation/docker-compose#빠른-시작-업데이트) 부분을 참고하십시오. Kubernetes에서는 [차트의 업그레이드 노트](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)에 큐가 비었는지 보여 주는 명령이 있습니다. 큐가 비면 `helm upgrade`를 실행하십시오. Pod가 하나씩 교체되는 동안, 새 서버는 이전 서버가 멈출 때까지 예약된 작업을 이전 서버에 맡기므로 두 번 실행되는 작업은 없습니다. 큐가 차트 바깥에 자체 Valkey를 가진 경우(`externalValkey.queue.host`)에만 그 업그레이드에 `deployment.updateStrategy.type: Recreate`를 추가하십시오. 그 경우에는 새 서버가 이전 서버를 보지 못합니다.
+- **From 19.0.0, the app keeps the telemetry it accepts on disk until ClickHouse has stored it.** Docker Compose gives it a volume for that, and on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by default (an `emptyDir` on the node's disk that survives a container restart), `memory`, `claim`, or `""` (inside the container, where a restart begins an empty log and loses what ClickHouse has not stored yet). In a container whose file system is read-only, as with `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a volume (`disk`, `memory` or `claim`) or mount one of your own at the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has not stored when the container stops.
+- **19.0.0부터 시각에 시간대가 없는 syslog 메시지는, 그 시각과 도착한 시각이 5분 넘게 차이 나면 도착한 시각으로 저장됩니다.** `/syslog/v1/logs`로 보낸 RFC 3164 메시지(`Feb  5 17:32:18`)가 그렇습니다. 18.7까지는 그 시각을 UTC로 읽어, 현지 시각으로 설정된 장치의 로그가 몇 시간 어긋나게 저장되었습니다. 장치의 시각은 `syslog.deviceTime`에 남습니다. 자체 릴레이가 메시지를 쓴 지 5분이 지난 뒤에 보낸다면, RFC 5424로 보내게 하십시오. 그 시각에는 시간대가 있어 그대로 유지됩니다.
+- **2026년 12월의 `enterprise-test` 이미지를 감사 로그 내보내기를 켠 채로 실행했다면, 워크플로의 키와 토큰을 바꾸십시오.** 2026년 12월 14일부터 그 이미지는 워크플로의 단계를 입력된 그대로 헤더, 본문, 주소, 스크립트와 함께 감사 로그에 기록했고, Runbook 단계가 출력한 내용도 기록했습니다. 내보내기는 그 모두를 보냈습니다. 정식 릴리스가 그렇게 한 적은 없습니다. 이제 감사 로그는 어떤 단계가 바뀌었는지만 알리고 단계에 무엇이 입력되었는지는 절대 알리지 않으며, 그 이미지가 기록한 항목도 그 내용 없이 보냅니다. 단계에 입력된 모든 키, 토큰, 비밀번호를 교체하고, 새 값은 비밀 [워크플로우 변수](/docs/workflows/variables)에 보관하고, 대상에 있는 그 기간의 데이터를 삭제하십시오.
+- **2026년 12월의 `enterprise-test` 이미지가 감사 로그 내보내기용으로 쓴 파일은 이름이 다릅니다.** 그 이미지는 파일 이름을 `audit-<first entry id>-<16 characters>.ndjson`으로 지었고, 압축하지 않았으며, 시간별 폴더 없이 날짜별로 저장했습니다. 정식 릴리스가 그렇게 한 적은 없습니다. 파일은 [감사 로그 내보내기](/docs/configuration/audit-log-export)의 설명대로 이름이 지어지고 압축되며, 내보내기는 마지막으로 보낸 항목 다음부터 이어집니다. 어떤 작업이 파일을 이름으로 불러온다면, 그 기간의 파일을 그 이름으로 한 번 더 불러오게 하십시오.
+- **OneUptime은 이제 MySQL 연결 문자열의 `ssl-mode`가 말하는 대로 동작합니다.** 데이터 옵저버빌리티와 데이터 보안에서 18.7까지의 릴리스는 이 설정을 무시하고 TLS 없이 연결했습니다. 설정이 TLS를 요구하면, TLS를 제공하지 않거나 인증서를 신뢰할 수 없는 데이터베이스는 이제 거부되고, 오류가 바꿔야 할 설정을 알려 줍니다. [PostgreSQL, Redshift, MySQL로의 TLS](/docs/data-observability/connect#postgresql-redshift-mysql로의-tls)에 각 값이 하는 일이 정리되어 있습니다.
+- **19.0.0부터 데이터 옵저버빌리티와 데이터 보안은 Windows 계정으로 SQL Server에 로그인하지 않습니다.** 연결 문자열에 Windows 계정이 있는 데이터베이스(`User Id=DOMAIN\user` 또는 `Authentication=NTLM`)는 더 이상 읽지 않으며, 그 페이지가 이를 알려 줍니다. [읽기 전용 SQL Server 로그인](/docs/data-observability/connect#엔진별-읽기-전용-로그인)을 지정하세요.
+- **19.0.0부터 `oneuptime` CLI는 JSON과 YAML에서 날짜를 API가 보내는 것과 같은 객체로 출력합니다.** 18.7까지는 텍스트였습니다. 레코드의 `"createdAt": "2026-10-14T09:12:44.000Z"`은 이제 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`이므로, 스크립트가 `.createdAt.value`를 읽게 하십시오: `oneuptime incident list -o json | jq -r '.[].createdAt.value'`. `jq -r '.[] | .createdAt.value? // .createdAt'`를 쓰면 스크립트가 두 CLI의 날짜를 모두 읽습니다.
+- **19.0.0부터 `oneuptime` CLI의 `list`와 `get`은 비밀 필드를 뺍니다.** 18.7까지는 수집 키의 `secretKey`, LLM 공급자의 `apiKey`, 싱글 사인온의 `clientSecret`을 출력했습니다. 그런 필드를 읽는 스크립트는 필드 이름을 지정합니다: `oneuptime llm-provider list --fields name,apiKey -o json`.
+- **에이전트와 `oneuptime` 명령은 거부하는 인증서의 무엇이 잘못되었는지 알려 줍니다.** 오늘 유효하고 연결할 주소의 이름을 담은 인증서를, 그것에 서명한 기관이나 인증서 자체를 신뢰할 때 받아들입니다. 신뢰하는 것은 자신의 머신이나 컨테이너가 신뢰하는 것과, `NODE_EXTRA_CA_CERTS`가 지정하는 PEM 파일에 든 것입니다. `ONEUPTIME_AI_DATABASE_CA_FILE`를 설정한 곳에서는 데이터베이스의 AI 에이전트가 그 파일만 신뢰합니다. Common Name에만 있는 이름도 인정되며, X.509 버전 1 인증서도 인정됩니다. XCP-ng의 인증서만 subjectAltName에 주소가 있어야 합니다. 에이전트는 무엇을 바꿔야 하는지 로그에 쓰고 OneUptime AI에도 알립니다. 위 단계의 `openssl` 명령은 받아들여지는 인증서를 만듭니다.
+- **18.7.0 다음 릴리스부터 Kubernetes 에이전트는 로그 리더, 비용 에이전트, AI 에이전트를 `oneuptime/agent` 이미지에서 실행합니다.** `kubernetes-log-tailer`, `kubernetes-cost-agent`, `kubernetes-ai-agent` 이미지는 더 이상 빌드되지 않으며, 18.7.0이 마지막 버전입니다. 노드가 미러나 이미지 허용 목록을 거쳐 받아 온다면, 차트를 업그레이드하기 전에 `oneuptime/agent`를 추가하십시오. 설치한 차트의 값을 쓰는 `helm upgrade --reuse-values`처럼 이전 이미지 중 하나를 여전히 실행하게 되는 업그레이드는 무엇이든 바꾸기 전에 멈추고, 그 설정(`logs.api.image.repository`, `cost.agent.image.repository` 또는 `aiAgent.image.repository`)을 알려 주는 메시지를 냅니다. 대신 `--reset-then-reuse-values`로 업그레이드하고, 이 중 하나를 이전 이미지의 미러로 설정해 두었다면 `oneuptime/agent`의 미러로 설정하십시오.
+- **18.7.0 다음 릴리스부터 인프라 에이전트는 Arch Linux용, Termux용, 미리 빌드된 OpenBSD 패키지로는 더 이상 게시되지 않습니다.** Linux(`.tar.gz`, `.deb`, `.rpm`, Alpine `.apk`), FreeBSD(x86-64 `.tar.gz`), macOS, Windows용으로 게시되며, [서버 / VM 모니터](/docs/monitor/server-monitor) 페이지에 나온 방법으로 설치합니다. systemd, OpenRC(Alpine/Gentoo/Artix), SysV init, FreeBSD `rc.d`, 또는 OpenBSD `rc.d`/`rcctl`(소스에서 빌드한 경우)은 스스로 고릅니다. Arch Linux에서는 에이전트의 `stop`과 `uninstall`을 실행하고, `sudo pacman -R oneuptime-infrastructure-agent`으로 패키지를 제거한 다음, 설치 스크립트로 설치하고 `configure`와 `start`를 다시 실행하십시오. Termux에서는 18.7.0 에이전트를 그대로 두십시오. 보고는 계속하지만 더 이상 수정은 제공되지 않습니다.
+- **18.7.6 다음 릴리스부터는 계정의 이메일 주소를 비우거나 잘못된 형식으로 저장할 수 없습니다. 그전에 주소를 잃은 계정에는 다시 주소를 지정하세요.** 18.7.1부터 18.7.6까지는 API로 빈 이메일 주소를 저장하면 계정에 주소가 남지 않아 아무도 다시 로그인할 수 없었습니다. 그런 계정을 찾으려면 **관리자 대시보드 → 사용자** 목록을 **이메일**로 정렬하세요. 주소가 없는 계정이 맨 앞에 나옵니다. 각 계정을 열고 **사용자 편집**을 선택한 다음 주소를 다시 입력하세요.
+- **19.0.0부터 MCP 서버의 `get_`와 `list_` 도구는 비밀 필드를 뺍니다.** 18.7까지는 워크플로의 `webhookSecretKey`, 모니터의 `incomingRequestSecretKey`, 상태 페이지의 `embeddedOverallStatusToken`을 응답에 담았습니다. 그런 필드가 필요한 에이전트는 `select`에 이름을 지정합니다.
+:::
 
 ## OneUptime 17 → 18 업그레이드
 
@@ -705,10 +775,10 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ### Kubernetes 에이전트 차트: Kubernetes AI 에이전트
 
-`kubernetes-agent` 차트는 이제 기본으로 **Kubernetes AI 에이전트** 를 실행합니다. 이는 작은 읽기 전용 Pod 하나(`component=ai-agent`, 이미지 `oneuptime/kubernetes-ai-agent`)로, OneUptime AI가 그 클러스터의 인시던트나 경고를 조사하는 동안 `kubectl` 을 실행할 수 있게 합니다. `aiAccess.enabled=true` 가 설치하던 클러스터 내 Runner를 대체합니다. OneUptime 12에서 폐지된 AI Agent와는 관련이 없습니다([독립 실행형 AI Agent를 실행했다면](#독립-실행형-ai-agent를-실행했다면)).
+`kubernetes-agent` 차트는 이제 기본으로 **Kubernetes AI 에이전트** 를 실행합니다. 이는 작은 읽기 전용 Pod 하나(`component=ai-agent`, 이미지 `oneuptime/agent`)로, OneUptime AI가 그 클러스터의 인시던트나 경고를 조사하는 동안 `kubectl` 을 실행할 수 있게 합니다. `aiAccess.enabled=true` 가 설치하던 클러스터 내 Runner를 대체합니다. OneUptime 12에서 폐지된 AI Agent와는 관련이 없습니다([독립 실행형 AI Agent를 실행했다면](#독립-실행형-ai-agent를-실행했다면)).
 
 - **차트보다 OneUptime 서버를 먼저 업그레이드하십시오.** AI 에이전트에는 오래된 서버에는 없는 API가 필요합니다. 그런 서버에 대해서는 "This OneUptime server does not have the Kubernetes AI agent API"를 로그에 남기고 5분마다 다시 시도하는데, 그때는 차트 업그레이드가 이미 기존 클러스터 내 Runner를 제거한 뒤입니다. 서버를 업그레이드할 수 있을 때까지는 서버에 맞는 차트 버전을 설치하십시오(`--version <your OneUptime version>`).
-- **업그레이드가 대기한다면 이미지를 미러링하거나 에이전트를 끄십시오.** 차트 업그레이드는 `docker.io/oneuptime/kubernetes-ai-agent` 를 가져오는 Pod를 추가합니다. 노드가 미러나 이미지 허용 목록을 통해 이미지를 가져오고, `--wait` 나 `--atomic`, Terraform, Flux로 업그레이드한다면, 이미지를 미러링하고 `aiAgent.image.repository` (비공개 레지스트리라면 `aiAgent.imagePullSecrets` 도)를 설정하거나 `--set aiAgent.enabled=false` 를 전달하십시오. 그렇지 않으면 Pod가 준비되지 않고, 업그레이드가 시간 초과되며, `--atomic` 이 릴리스 전체를 롤백합니다.
+- **업그레이드가 대기한다면 이미지를 미러링하거나 에이전트를 끄십시오.** 차트 업그레이드는 `docker.io/oneuptime/agent` 를 가져오는 Pod를 추가합니다. 노드가 미러나 이미지 허용 목록을 통해 이미지를 가져오고, `--wait` 나 `--atomic`, Terraform, Flux로 업그레이드한다면, 이미지를 미러링하고 `aiAgent.image.repository` (비공개 레지스트리라면 `aiAgent.imagePullSecrets` 도)를 설정하거나 `--set aiAgent.enabled=false` 를 전달하십시오. 그렇지 않으면 Pod가 준비되지 않고, 업그레이드가 시간 초과되며, `--atomic` 이 릴리스 전체를 롤백합니다.
 - **`aiAccess` 설정은 이어집니다.** 쓰기 접근, 네임스페이스 목록, 노드 작업 스위치, `aiAccess.extraEnv` 는 대응하는 `aiAgent.*` 값을 설정할 때까지 계속 적용되며, 그 값이 항상 우선합니다. `aiAccess.enabled=false` 는 AI 에이전트를 끄지 않으며(끄는 것은 `--set aiAgent.enabled=false` 입니다), `aiAccess.image` 와 `aiAccess.resources` 는 이어지지 않습니다.
 - **클러스터의 AI 설정은 유지되며**, 서버 업그레이드가 두 가지를 바꿉니다. 누군가 Runner(클러스터 내 Runner든 다른 Runner든)의 연결을 해제하거나 삭제한 클러스터는 kubectl 접근이 꺼진 상태로 시작하고, 프로젝트가 **Enable AI Command Execution** 을 한 번도 켜지 않은 클러스터의 **자동** 이나 **승인 건너뛰기** 는 **승인 요청** 이 됩니다.
 - **차트를 다운그레이드하려면 `helm rollback` 을 쓰고**, `helm upgrade --version <older version>` 은 쓰지 마십시오. 오래된 차트의 스키마는 릴리스에 저장된 `aiAgent` 값을 거부합니다. 업그레이드 후 일주일 안에는 롤백이 클러스터 내 Runner를 되돌리며, AI 에이전트가 멈추면 Runner가 스스로 다시 연결됩니다. 그 뒤에는 OneUptime이 기존 Runner를 제거했을 수 있으며, 롤백한 Runner는 API나 Terraform으로 클러스터에 다시 연결하거나(클러스터의 **AI Access Runner**. 프로젝트 소유자, 프로젝트 관리자, **Edit AI Rule** 이 할 수 있습니다) 차트를 다시 업그레이드할 때까지 쓰이지 않습니다.
@@ -739,7 +809,7 @@ Kubernetes 클러스터나 인프라 리소스에서의 조사와 수정은 이�
 
 업그레이드 후 달라지는 점:
 
-- **자격 증명이 삭제됩니다.** 아직 자격 증명을 지정하던 Runbook 단계는 변수로 옮기는 작업이 다른 단계를 옮긴 것과 같은 방식으로 먼저 시크릿 Runbook 변수로 옮겨지고, 이전처럼 실행됩니다. 이전에 옮겨진 Kubernetes 단계는 더 이상 오래된 Runner를 위한 자격 증명이나 동작을 유지하지 않습니다. 모든 kubectl 단계에는 14.0.79 이상의 Runner가 필요합니다.
+- **자격 증명이 삭제됩니다.** 아직 자격 증명을 지정하던 Runbook 단계는 변수로 옮기는 작업이 다른 단계를 옮긴 것과 같은 방식으로 먼저 시크릿 Runbook 변수로 옮겨지고, 이전처럼 실행됩니다. 서버가 더 이상 키를 복호화할 수 없는 경우처럼 옮길 수 없는 자격 증명은 유지되며, 업그레이드 로그에 그 이름과 이유가 기록됩니다. 이전에 옮겨진 Kubernetes 단계는 더 이상 오래된 Runner를 위한 자격 증명이나 동작을 유지하지 않습니다. 모든 kubectl 단계에는 14.0.79 이상의 Runner가 필요합니다.
 - **OneUptime AI는 SSH 명령을 실행하지 않습니다.** SSH 명령이 들어 있는 계획은 더 이상 승인되지 않으며, 업그레이드 전에 대기열에 들어간 명령은 이유를 알리며 실패합니다. 호스트는 그 [AI 에이전트](/docs/ai/infrastructure-ai-agents)를 통해, 또는 SSH 단계가 변수로 로그인하는 Runbook으로 고칩니다.
 - **클러스터 밖의 Runner에 대한 클러스터의 바인딩이 해제됩니다.** OneUptime AI는 Kubernetes 에이전트 차트가 설치하는 Kubernetes AI 에이전트를 통해 그 클러스터에 닿으며, 그 AI 설정은 다른 모든 클러스터처럼 그 에이전트의 구성을 따릅니다. 아직 이전 클러스터 내 Runner에 바인딩된 클러스터는 차트를 업그레이드할 때까지 그 바인딩을 유지합니다.
 - **네 가지 Runbook Credential 권한이 제거됩니다.** 그 권한을 가진 모든 팀, API 키, 사용자 지정 역할에서 제거되며, 그 밖에 가진 것은 바뀌지 않습니다.
@@ -955,7 +1025,7 @@ OneUptime이 운영하지 않는 캐시를 쓰게 하는 것은 여전히 완전
 
 - **API의 형태는 그대로입니다.** 인스턴스 상태 페이로드의 `components.redis` 와 `summary.redis`, 경로 `/api/admin/health/redis`, 관리자 Query Console의 엔진 값 `redis` 는 표시용 텍스트가 아니라 프로토콜 키입니다. 이것들을 기준으로 작성한 스크립트는 계속 동작합니다.
 - **Redis 프로토콜 용어:** `redis-cli`, `INFO` 의 `redis_version` 필드, 상태 알림이 비교에 쓰는 메모리 기준선의 저장 키. 이 키의 이름을 바꾸면 모든 인스턴스의 기록이 버려집니다.
-- **기본 호스트 이름은 여전히 `redis` 입니다**. 직접 작성한 매니페스트와 단순한 `docker run` 구성을 위한 것입니다. `VALKEY_HOST` 와 `REDIS_HOST` 가 모두 설정되지 않았을 때만 쓰이며, 우리의 Compose와 Helm에서는 그런 일이 일어나지 않습니다.
+- **기본 호스트 이름은 18.7까지 `redis`로 남아 있었습니다**. `VALKEY_HOST`와 `REDIS_HOST`를 모두 설정하지 않는, 직접 작성한 매니페스트와 단순한 `docker run` 구성을 위한 것입니다. 19.0.0부터는 기본값이 없습니다. [19에서 해야 할 일](#19에서-해야-할-일)을 참고하십시오.
 - 내부 클래스 이름과 Postgres 열 이름. 독자가 볼 일이 없으며, 이름을 바꾸면 마이그레이션이 필요합니다.
 
 ## OneUptime 11 → 12 업그레이드
@@ -1037,7 +1107,6 @@ Compose 서비스 `ai-agent` 는 이제 `runner` 입니다. 일반적인 `npm ru
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 기존 `AI_AGENT_*` 줄은 `config.env` 에 남겨 두어도 됩니다. 이제 아무것도 그것을 읽지 않습니다.
 

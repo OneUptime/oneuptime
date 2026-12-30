@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import RestrictionTimes from "../../Types/OnCallDutyPolicy/RestrictionTimes";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -83,9 +80,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Layers,
   tableDescription: "On-Call Schedule Layers",
 })
-@Entity({
-  name: "OnCallDutyPolicyScheduleLayer",
-})
 export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -115,18 +109,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -150,18 +132,12 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,18 +170,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     description:
       "Relation to On-Call Schedule where this escalation rule belongs.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -229,18 +193,12 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "On-Call Schedule ID",
     description: "ID of the on-call schedule the layer is in",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -276,11 +234,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     title: "Name",
     description: "Friendly name for this layer",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -315,11 +268,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     description:
       "Description for this layer. This is optional and can be left blank.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -351,17 +299,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -390,11 +327,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -434,9 +366,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     description:
       "This layer's priority in its schedule: the lower the number, the higher the priority. Layers that share a number are ranked in the order of their IDs. Setting it places this layer and moves no other, so a configuration that numbers every layer of a schedule ends up exactly as written. Left out when you create a layer, it goes below the schedule's last layer.",
   })
-  @Column({
-    type: ColumnType.Number,
-  })
   public order?: number = undefined;
 
   @TableColumn({
@@ -472,10 +401,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
       Permission.OnCallMember,
       Permission.EditOnCallDutyPolicyScheduleLayer,
     ],
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public startsAt?: Date = undefined;
 
@@ -523,12 +448,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
    * equals the plain object Postgres hands back, so every generated migration
    * re-emitted this SET DEFAULT as phantom drift. A plain object compares equal.
    */
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-    default: Recurring.getDefault().toJSON(),
-    transformer: Recurring.getDatabaseTransformer(),
-  })
   public rotation?: Recurring = undefined;
 
   @TableColumn({
@@ -565,10 +484,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
       Permission.OnCallMember,
       Permission.EditOnCallDutyPolicyScheduleLayer,
     ],
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public handOffTime?: Date = undefined;
 
@@ -607,12 +522,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     ],
   })
   // Plain object, not the instance — see the note on `rotation` above.
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-    default: RestrictionTimes.getDefault().toDatabaseJSON(),
-    transformer: RestrictionTimes.getDatabaseTransformer(),
-  })
   public restrictionTimes?: RestrictionTimes = undefined;
 
   /*
@@ -660,18 +569,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     title: "Holiday Calendar",
     description: "The holiday calendar whose holidays this layer is off on.",
   })
-  @ManyToOne(
-    () => {
-      return HolidayCalendar;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "holidayCalendarId" })
   public holidayCalendar?: HolidayCalendar = undefined;
 
   @ColumnAccessControl({
@@ -702,7 +599,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
       Permission.EditOnCallDutyPolicyScheduleLayer,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -711,11 +607,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     description:
       "The ID of a holiday calendar whose holidays this layer is off on: on them nobody in the layer is on call, and the layers below it take over. The rotation goes on as it would have. Empty: the layer is on every day its restriction times say.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public holidayCalendarId?: ObjectID = undefined;
 }

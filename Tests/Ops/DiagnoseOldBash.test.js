@@ -547,7 +547,7 @@ describe("diagnose.sh, run whole against a fake cluster", () => {
     const text = `${result.report}\n${result.stderr}`;
 
     expect(text).not.toContain("unbound variable");
-    expect(result.report).toContain("== Valkey (cache and queues) ==");
+    expect(result.report).toContain("== Valkey (cache and locks) ==");
     expect(result.report).toContain("\n  NEXT STEPS\n");
   });
 

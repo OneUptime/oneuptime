@@ -466,6 +466,8 @@ Units namnges med sitt fullständiga namn: `systemctl restart nginx` startar om 
 
 ### Åtgärder på molnkonton
 
+**Miljö** i ett kontos **Inställningar** avgör inte hur åtgärder körs: den håller bara tillbaka [scheman utanför arbetstid](/docs/telemetry/cloud-costs#scheman-utanför-arbetstid) och [AI-regler för besparingar](/docs/telemetry/cloud-costs#ai-regler-för-besparingar). Ett konto som är markerat som **Produktion** får sina åtgärder så som dess sida **AI-agent** säger. Om en person ska godkänna var och en väljer du **Be om godkännande** där.
+
 En ändring namnger en resurs med dess id, som en läsning gör, och körs bara på en resurs som kontots inventarium listar, så OneUptime AI ändrar aldrig något som OneUptime inte vet finns där. Innan agenten gör en ändring läser den värdet som ändringen ersätter, till exempel antalet före en skalning eller versionen före en återställning, och OneUptime skriver ändringens ångring utifrån det värdet, så att en åtgärd som inte hjälpte återställs exakt. En resurs vars taggar säger att kod deklarerar den (en CloudFormation-stack, Terraform, Pulumi och liknande) får bara sin åtgärd föreslagen för godkännande, i alla lägen, eftersom nästa apply skulle sätta tillbaka det gamla värdet; planen namnger koden som äger den. En ändrings nivå beror på vilken sorts resurs den ändrar:
 
 | Ändring | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ En saknad inställning får inte agenten att krascha: den fortsätter att köra 
 | En åtgärd som nekades som `outside the targets`, eller för att agenten skyddar ett mål (`protects`) | Justera `ONEUPTIME_AI_WRITE_TARGETS` eller `ONEUPTIME_AI_PROTECTED_TARGETS`, eller lämna den ändringen åt en människa. |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | Agenten och OneUptime kör olika versioner: kör den version av agentens image som passar din server. |
 | `pipes and redirects are not supported; run one command` | Förväntat: kommandon körs aldrig genom ett skal. Nekandet säger åt OneUptime AI att köra ett kommando i taget. |
-| `Killed (timeout …)` | Resursen svarade inte i tid; helt utan utdata kan agenten inte nå den: kontrollera nätverket mellan dem. |
+| `Killed (timeout …)` | Resursen svarade inte i tid; helt utan utdata kan agenten inte nå den: kontrollera nätverket mellan dem. En ändring kan fortfarande utföras: meddelandet säger hur du kontrollerar det. |
 | Ett fel från Proxmox, vCenter, Ceph eller databasen om att en behörighet, roll eller cap saknas | Autentiseringsuppgifterna är den hårda gränsen: bevilja det som meddelandet nämner (se [Autentiseringsuppgifter och minsta behörighet](#autentiseringsuppgifter-och-minsta-behörighet)), eller lämna den ändringen åt en människa. |
 | En XCP-ng-pools agent kör ingenting eftersom dess lästoken tillhör en Xen Orchestra-administratör (`belongs to a Xen Orchestra administrator`) eller en användare vars roller tillåter ändringar | Ge tokenens användare en kopia av den inbyggda rollen **Read only** och inget annat. Åtgärder använder `ONEUPTIME_AI_XO_WRITE_TOKEN`, en token för en annan användare. |
 | En XCP-ng-pools agent når inte Xen Orchestra eftersom certifikatet inte anger någon adress (`the certificate names no address`) | Xen Orchestra använder det certifikat det skapade åt sig själv, som ingen TLS-klient kan kontrollera, fäst eller inte: ge det ett som anger dess adress ([Xen Orchestras certifikat](/docs/telemetry/xcp-ng#xen-orchestras-certifikat)) och kör XCP-ng-agentens `install.sh` igen. |

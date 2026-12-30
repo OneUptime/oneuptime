@@ -3,23 +3,23 @@ import DeviceStatusUtil, {
   DEVICE_BOUND_MONITOR_SELECT,
   DEVICE_PROBE_WAIT_SELECT,
   DEVICE_STATUS_SELECT,
-  MONITOR_ARCHIVED_QUALIFIER,
   DeviceReachabilityResult,
+  InterfacesNotCounted,
+  MONITOR_ARCHIVED_QUALIFIER,
   NEVER_POLLED_PENDING_TOOLTIP,
   NO_MONITOR_QUALIFIER,
-  NO_PROBE_QUALIFIER,
-  NO_SNMP_INTERFACES_LABEL,
   NetworkDeviceStatus,
+  NotCheckedQualifier,
   PROBE_POLLED_DOWN_TOOLTIP,
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
+  getInterfacesNotCounted,
+  getNotPolledQualifier,
   getStaleQualifierTooltip,
-  hasNoSnmpInventory,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
-  isUnpolledProbeDevice,
 } from "./DeviceStatusUtil";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -396,23 +396,21 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
    * is archived - so the device has no verdict from it (issue #6965). Only
    * beside a Pending: the qualifier says why it will not change on its own.
    */
-  const notCheckedQualifier: {
-    text: string;
-    tooltip: string;
-    pendingTooltip: string;
-  } | null =
+  const notCheckedQualifier: NotCheckedQualifier | null =
     reachability === NetworkDeviceStatus.Pending
       ? getBoundMonitorNotCheckedQualifier(device)
       : null;
   const isBoundMonitorArchived: boolean =
     notCheckedQualifier === MONITOR_ARCHIVED_QUALIFIER;
   /*
-   * The probe-polled counterparts. "No probe" is the Pending that never
-   * resolves by itself on THIS kind of device; "SNMP failing" qualifies an
-   * Up — the device answers ping, the walk does not, and the interfaces and
-   * inventory below are as old as the last walk that did.
+   * The probe-polled counterparts. "Polling off" and "No probe" are the
+   * Pendings that never resolve by themselves on THIS kind of device; "SNMP
+   * failing" qualifies an Up — the device answers ping, the walk does not,
+   * and the interfaces and inventory below are as old as the last walk that
+   * did.
    */
-  const isUnpolled: boolean = !isMonitorBacked && isUnpolledProbeDevice(device);
+  const notPolledQualifier: NotCheckedQualifier | null =
+    getNotPolledQualifier(device);
   const isWalkFailing: boolean = !isMonitorBacked && isSnmpFailing(device);
 
   const getReachabilityPill: GetReachabilityPillFunction = (): ReactElement => {
@@ -458,12 +456,16 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
               ? notCheckedQualifier.pendingTooltip
               : isMonitorBacked
                 ? BOUND_MONITOR_PENDING_TOOLTIP
-                : NEVER_POLLED_PENDING_TOOLTIP
+                : notPolledQualifier
+                  ? notPolledQualifier.pendingTooltip
+                  : NEVER_POLLED_PENDING_TOOLTIP
         }
       />
     );
   };
 
+  const interfacesNotCounted: InterfacesNotCounted | null =
+    getInterfacesNotCounted(device);
   const interfacesTotal: number = (device.interfacesTotal as number) || 0;
   const interfacesUp: number = (device.interfacesUp as number) || 0;
   const interfacesDown: number = (device.interfacesDown as number) || 0;
@@ -547,8 +549,8 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
    * The walk's own state, separate from reachability. A device that answers
    * ping while its walk fails reads Up — correctly — and this line is where
    * the operator learns that its interfaces and inventory are not being
-   * refreshed, and why. NULL is "no walk was attempted": nothing has polled
-   * the device yet, or it has been polled and has no usable credentials.
+   * refreshed, and why. NULL is "no walk was attempted": no poll has
+   * reported the device, or the last one found no usable credentials.
    */
   const getSnmpLine: GetSnmpLineFunction = (): ReactElement => {
     if (device.isSnmpReachable === true) {
@@ -575,10 +577,12 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
       );
     }
 
-    if (!lastPolledAt) {
+    if (typeof device.isReachable !== "boolean") {
       return (
         <span className="text-gray-500">
-          {translator.translateText("Not polled yet")}
+          {translator.translateText(
+            notPolledQualifier ? "Not polled" : "Not polled yet",
+          )}
         </span>
       );
     }
@@ -631,12 +635,12 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                 tooltip={notCheckedQualifier.tooltip}
               />
             )}
-            {isUnpolled && (
+            {notPolledQualifier && (
               <Pill
-                text={NO_PROBE_QUALIFIER.text}
+                text={notPolledQualifier.text}
                 color={Gray500}
                 size={PillSize.Normal}
-                tooltip={NO_PROBE_QUALIFIER.tooltip}
+                tooltip={notPolledQualifier.tooltip}
               />
             )}
             {isWalkFailing && (
@@ -682,7 +686,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                         time: OneUptimeDate.fromNow(lastSeenAt),
                       })
                     : translator.translateText(
-                        isUnpolled
+                        notPolledQualifier
                           ? "Nothing polls this device yet"
                           : "Never answered a poll",
                       )}
@@ -799,27 +803,14 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
             title="Interfaces"
             description={NETWORK_DEVICE_METRIC_DESCRIPTIONS.heroInterfaces}
           />
-          {/*
-           * Interface counts come from a successful SNMP walk and nothing
-           * else. A device that is pinged and never walked has none — "0 up
-           * · 0 down" would claim it has no working ports, which is a
-           * different and wrong claim.
-           */}
-          {isMonitorBacked ? (
+          {interfacesNotCounted ? (
             <div
               className="mt-1.5 text-sm text-gray-500"
-              title={translator.translateText(
-                "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
+              title={translator.translateText(interfacesNotCounted.tooltip)}
+            >
+              {translator.translateText(
+                interfacesNotCounted.text || "Not collected",
               )}
-            >
-              {translator.translateText("Not collected")}
-            </div>
-          ) : hasNoSnmpInventory(device) ? (
-            <div
-              className="mt-1.5 text-sm text-gray-500"
-              title={translator.translateText(NO_SNMP_INTERFACES_LABEL.tooltip)}
-            >
-              {translator.translateText(NO_SNMP_INTERFACES_LABEL.text)}
             </div>
           ) : (
             <div className="mt-1.5 text-sm">
@@ -854,7 +845,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
               )}
             </div>
           )}
-          {!isMonitorBacked && interfacesTotal > 0 && (
+          {!interfacesNotCounted && interfacesTotal > 0 && (
             <div
               className="mt-2 flex h-1.5 w-full max-w-[10rem] overflow-hidden rounded-full bg-gray-100"
               title={translator.translatePlural(

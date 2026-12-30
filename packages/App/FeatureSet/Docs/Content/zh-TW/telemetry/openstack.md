@@ -593,7 +593,7 @@ nova-manage placement audit --verbose --delete
 
 ### 價格
 
-價格由你決定，而且是選用的。沒有價格時，頁面顯示用量。在**價格**之下，設定幣別，以及 vCPU、每 GB 記憶體、每 GB 磁碟區、浮動 IP、每 GB 映像檔與每 GB 快照的每小時價格。**進階**中有依規格設定的每執行個體小時價格，它就是該規格價格的全部、依磁碟區類型的價格，以及一個略過已關機執行個體的開關。一個月約為 730 小時。
+價格由你決定，而且是選用的。沒有價格時，頁面顯示用量。在**價格**之下，設定幣別，以及 vCPU、每 GB 記憶體、每 GB 磁碟區、浮動 IP、每 GB 映像檔與每 GB 快照的每小時價格。**更多欄位**中有依規格設定的每執行個體小時價格，它就是該規格價格的全部、依磁碟區類型的價格，以及一個略過已關機執行個體的開關。一個月約為 730 小時。
 
 價格為零代表沒有價格，而不是免費的雲端。沒有價格的項目會被說明為沒有價格，使用了未定價項目的專案會在頁面上被計算出來，所以有定價部分的總計絕不會被當成全部。今天的價格適用於顯示的每個期間的整段時間，上個月也是，所以變更價格不會讀起來像是專案的用量在變動。現在變更的價格會在 15 分鐘內顯示。
 
@@ -611,7 +611,7 @@ nova-manage placement audit --verbose --delete
 
 ### 預算
 
-預算說明一個專案或整個雲端在一個月內可以花多少，以你價格的幣別表示。與[已連線雲端的預算](/docs/telemetry/cloud-costs)一樣，每個月估算第一次超過其各個比例（除非另行指定，否則為 80% 與 100%）時，它會發出警示，而且當維持現在持有的內容會在月底前超過它時，也會發出一個。新的一個月從零開始，上個月的警示會被解決。預算只會發出警示：它不會停止任何東西。沒有價格或 CloudKitty 時沒有東西可以比較，所以它保持安靜，其資料列會說明它尚未被檢查。
+預算說明一個專案或整個雲端在一個月內可以花多少，以你價格的幣別表示。與[已連線雲端的預算](/docs/telemetry/cloud-costs)一樣，每個月估算第一次超過其各個比例（除非另行指定，否則為 80% 與 100%）時，它會發出警示，而且當維持現在持有的內容會在月底前超過它時，也會發出一個。新的一個月從零開始，上個月的警示會被解決。關閉或刪除預算也會解決它的警示。如果在當月內變更它的金額，下一次讀取就會依新金額檢查：不再適用的警示會被解決，超過新金額的某個比例時會再次發出警示。預算只會發出警示：它不會停止任何東西。沒有價格或 CloudKitty 時沒有東西可以比較，所以它保持安靜，其資料列會說明它尚未被檢查。
 
 ### 哪些可以回收
 
@@ -1536,7 +1536,11 @@ Nova 也會建立伺服器的連接埠，並在刪除伺服器時一併刪除。
 
 #### 關閉它
 
-關閉這項檢查後，就不會再開始新的執行。在沒有任何以它命名的東西剩下之前，探測器會繼續單獨執行清理程序，這就是憑證會保留那麼久的原因。之後 OneUptime 會忘記憑證和金鑰，你就可以刪除專案。在 OneUptime 中刪除雲端會立刻忘記它們，但不會清理任何東西，所以請先關閉這項檢查，並等到頁面不再說正在清理。如果憑證先不見了，請依名稱找出剩下的東西：
+關閉這項檢查後，就不會再開始新的執行。在沒有任何以它命名的東西剩下之前，探測器會繼續單獨執行清理程序，這就是憑證會保留那麼久的原因。之後 OneUptime 會忘記憑證和金鑰，你就可以刪除專案。
+
+API 檢查會維持開啟，並使用探測器收集該雲端所用的憑證。代理程式收集的雲端在探測器上沒有憑證，而使用自己的位址或自己的探測器的檢查也不能使用它，所以這些檢查會保留生命週期檢查的憑證，頁面也會說明這一點。等頁面不再說正在清理後，請在 **API 檢查**上選擇**編輯**，為它們輸入另一個憑證。之後再刪除專案，否則每個地區都會開啟 **Token Issue Failing**。
+
+在 OneUptime 中刪除雲端會立刻忘記憑證和金鑰，但不會清理任何東西，所以請先關閉這項檢查，並等到頁面不再說正在清理。如果憑證先不見了，請依名稱找出剩下的東西：
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1741,7 +1745,7 @@ sudo userdel oneuptime-openstack
 
 | 映像檔 | 來源 | 用途 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | 收集器。永遠需要，而[日誌](#服務日誌)與[追蹤](#透過控制平面追蹤請求)設定檔執行的是同一個 |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | 收集器。永遠需要，而[日誌](#服務日誌)與[追蹤](#透過控制平面追蹤請求)設定檔執行的是同一個 |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 內附的匯出器，以及讀取專案配額的那一個。如果你[執行自己的匯出器](#安裝並啟動代理程式)則不需要 |
 | `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI 代理程式](#ai-代理程式)。如果你把它的服務從 `docker-compose.yml` 移除則不需要。此標籤對應你的 OneUptime 版本，所以升級時請複製新版本的標籤 |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | 僅用於[資料庫路徑](/docs/telemetry/openstack-very-large-clouds#資料庫路徑) |
@@ -1749,7 +1753,7 @@ sudo userdel oneuptime-openstack
 指名了摘要的那兩個是以摘要複製的，所以保留摘要的鏡像持有的是相同的位元組。在能連到網際網路和你的登錄庫的機器上，`crane copy` 會保留它（`skopeo copy --all --preserve-digests` 也一樣）。或者用 `docker save` 把它們儲存成檔案，帶過去，再在代理程式的機器上 `docker load`。
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```

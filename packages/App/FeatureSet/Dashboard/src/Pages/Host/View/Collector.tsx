@@ -197,6 +197,7 @@ const HostCollector: FunctionComponent<
             osType={getHostCollectorOsType(host.osType)}
             hideManualInstallTopic={true}
             hostId={modelId}
+            hostIdentifier={host.hostIdentifier}
             onHostConnected={() => {
               setRefreshToken((token: number): number => {
                 return token + 1;
@@ -222,6 +223,7 @@ const HostCollector: FunctionComponent<
         <HostCollectorOnHostCard
           osType={host.osType}
           hostId={modelId}
+          hostIdentifier={host.hostIdentifier}
           hostName={hostName}
           onHostConnected={() => {
             setRefreshToken((token: number): number => {
@@ -245,6 +247,7 @@ const HostCollector: FunctionComponent<
         replaceExisting={true}
         hideManualInstallTopic={true}
         hostId={modelId}
+        hostIdentifier={host.hostIdentifier}
         onHostConnected={() => {
           setRefreshToken((token: number): number => {
             return token + 1;

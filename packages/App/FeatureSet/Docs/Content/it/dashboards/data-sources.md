@@ -25,7 +25,7 @@ flowchart TB
 
 - **Un piano che la includa.** Su OneUptime Cloud, creare e modificare fonti di dati richiede il piano **Growth**. Eliminarne una funziona con ogni piano.
 - **Un'autorizzazione per aggiungerle.** I Proprietari del progetto e gli Amministratori del progetto possono aggiungere fonti di dati; tutti gli altri hanno bisogno di `CreateDataSource`, con `EditDataSource` e `DeleteDataSource` per modificarle e rimuoverle. Chiunque possa leggere le fonti di dati del progetto, membri e visualizzatori compresi, vede i dati dei loro widget.
-- **Un account di sola lettura.** Le dashboard leggono soltanto. Collega i database con un account che possa solo leggere, e le fonti HTTP con un token che possa solo interrogare.
+- **Un account di sola lettura.** Le dashboard leggono soltanto. Collega i database con un account che possa solo leggere, e le fonti HTTP con un token che possa solo interrogare. Su ClickHouse crea l'utente con `readonly = 2`, così anche il server rispetta i [limiti](#limiti) qui sotto. Funziona anche un utente con `readonly = 1`, ma allora OneUptime può solo smettere di aspettare una query, non terminarla: dai a quell'utente un suo `max_execution_time`.
 - **Una via d'accesso.** È il server API di OneUptime a collegarsi al tuo sistema, quindi deve poterlo raggiungere: vedi [Sicurezza](#sicurezza) per gli indirizzi che vengono rifiutati.
 
 ## Sistemi supportati
@@ -58,7 +58,7 @@ In **Informazioni di base**, dalle un **Nome**, come "Prometheus di produzione",
 
 ### Indicare dove si trova
 
-In **Connessione**, una fonte HTTP riceve l'**URL** a cui risponde. Un database riceve il suo **Host del database**, la sua **Porta del database** (lasciala vuota per 5432, 3306, 1433 o 8123) e il suo **Nome del database**.
+In **Connessione**, una fonte HTTP riceve l'**URL** a cui risponde. Un database riceve il suo **Host del database**, la sua **Porta del database** (lasciala vuota per 5432, 3306, 1433 o 8123) e il suo **Nome del database** (senza, PostgreSQL legge `postgres`).
 
 ### Indicare come accedere
 
@@ -69,7 +69,7 @@ In **Autenticazione**, inserisci un **Nome utente** e una **Password** oppure, p
 Fai clic su **Crea: Origine dati**, poi su **Test** nella sua riga. OneUptime si collega con i dati che hai fornito, e dice se ha funzionato o che cosa è andato storto.
 :::
 
-Per cambiare una fonte di dati in seguito, aprila dall'elenco. **Modifica** in **Data Source Details** cambia tutto tranne i suoi segreti; **Aggiorna le credenziali** sostituisce la password, il token o le intestazioni, e lascia com'erano i campi che lasci vuoti; **Test** la verifica di nuovo.
+Per cambiare una fonte di dati in seguito, aprila dall'elenco. **Modifica** in **Data Source Details** cambia tutto tranne i suoi segreti; **Aggiorna le credenziali** sostituisce la password, il token o le intestazioni, e lascia com'erano i campi che lasci vuoti; **Test** la verifica di nuovo. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tipo, l'URL, oppure l'host o la porta del database la richiede di nuovo.
 
 ## Usarla in un widget
 

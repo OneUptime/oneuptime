@@ -1,0 +1,4886 @@
+{
+  "className": "Incident",
+  "sourceFile": "packages/Common/Models/DatabaseModels/Incident.ts",
+  "tableName": "Incident",
+  "singularName": "Incident",
+  "pluralName": "Incidents",
+  "crudApiPath": "/incident",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": true,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": true,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": "title",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableAuditLog",
+    "EnableDocumentation",
+    "EnableMCP",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "MultiTenentQueryAllowed",
+    "OperationalResource",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "CreateProjectIncident"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "IncidentAdmin",
+      "IncidentMember",
+      "IncidentViewer",
+      "ReadProjectIncident"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "EditProjectIncident"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "IncidentAdmin",
+      "IncidentMember",
+      "DeleteProjectIncident"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "aiInvestigationDecision",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: the reason automatic AI investigation did not start when this record was created.",
+      "title": "AI Investigation Decision"
+    },
+    {
+      "name": "aiInvestigationWaitUntil",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: while an investigation rule makes OneUptime AI wait before it investigates this record, when the wait ends.",
+      "title": "AI Investigation Waits Until"
+    },
+    {
+      "name": "alertIncidentGroupingKey",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Grouping key computed by the alert incident rule when this incident was declared, used to attach subsequent related alerts to this open incident. Read-only.",
+      "title": "Alert Incident Grouping Key"
+    },
+    {
+      "name": "alertIncidentRuleId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the alert incident rule that automatically declared this incident, if any. Read-only.",
+      "title": "Alert Incident Rule ID"
+    },
+    {
+      "name": "changeMonitorStatusToId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Relation to Monitor Status Object ID. All monitors connected to this incident will be changed to this status when the incident is created.",
+      "title": "Change Monitor Status To ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByProbeId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "If this incident was created by a Probe, this is the ID of the probe that created it.",
+      "title": "Created By Probe ID"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "createdCriteriaId",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "If this incident was created by a Probe, this is the ID of the criteria that created it.",
+      "title": "Created Criteria ID"
+    },
+    {
+      "name": "createdIncidentTemplateId",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "If this incident was created by a Probe, this is the ID of the incident template that was used for creation.",
+      "title": "Created Incident Template ID"
+    },
+    {
+      "name": "createdNotificationHeldAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: while the owners' Incident Created notification waits for every owner the incident's create adds, when it started waiting.",
+      "title": "Created Notification Held At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "createdStateLog",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null
+    },
+    {
+      "name": "currentIncidentStateId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Current Incident State ID",
+      "title": "Current Incident State ID",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "customFields",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The incident's custom field values, keyed by each incident custom field's name. When a user or an API key creates or updates an incident, each value it sets or changes must fit its field - a number for a Number field, true or false for a Boolean, one of the options for a Dropdown, and so on - or the request is refused. Values left as they were, keys that are not the name of a field and empty values are not checked. Required on Create is not enforced here: it applies to the dashboard's Declare Incident form only.",
+      "title": "Custom Fields"
+    },
+    {
+      "name": "declaredAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "<fn>",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Date and time when this incident was declared.",
+      "title": "Declared At",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Short description of this incident. This is in markdown and will be visible on the status page.",
+      "title": "Description"
+    },
+    {
+      "name": "enableReminders",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should reminder notifications be sent to owners while this incident is still open? Reminders are sent based on the reminder rules configured for this project.",
+      "title": "Send Reminders?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "evaluationDetails",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Why the monitor opened this incident: the criteria and filters that matched, what the check found, and a redacted excerpt of the response.",
+      "title": "Evaluation Details"
+    },
+    {
+      "name": "firstPagedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When an on-call policy or a direct page first notified someone about this incident. Empty until someone is paged. Set by OneUptime.",
+      "title": "First Paged At"
+    },
+    {
+      "name": "groupingWaitKey",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: while a grouping rule waits for more matching incidents before it opens an episode, the rule and group this incident waits in.",
+      "title": "Grouping Wait Key"
+    },
+    {
+      "name": "holdsMonitors",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether this incident is holding its monitors - keeping them in its monitor status, or their monitoring paused - so that resolving it gives them back: their monitoring resumes and their status returns to operational. True from when the incident is declared open, or from when an edit while it is open puts its monitors in its monitor status. False for an incident declared already resolved, which never held them, and once a resolve has given them back. Empty for incidents from before it was recorded, which give their monitors back when they are resolved. Set by OneUptime; it cannot be written.",
+      "title": "Holds Monitors"
+    },
+    {
+      "name": "impactStartedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When customer impact actually began. Left blank until someone records it - never inferred, because a guessed value is worse than no value.",
+      "title": "Impact Started At"
+    },
+    {
+      "name": "incidentEpisodeId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the latest Incident Episode this incident is a member of. Read-only: set by OneUptime when the incident is added to or removed from an episode's members (Incident Episode Member).",
+      "title": "Incident Episode ID"
+    },
+    {
+      "name": "incidentNumber",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Incident Number",
+      "title": "Incident Number"
+    },
+    {
+      "name": "incidentNumberWithPrefix",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Incident number with prefix (e.g., 'INC-42' or '#42')",
+      "title": "Incident Number With Prefix"
+    },
+    {
+      "name": "incidentSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Incident Severity ID",
+      "title": "Incident Severity ID"
+    },
+    {
+      "name": "isCreatedAutomatically",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Is this incident created by OneUptime Probe or Workers automatically (and not created manually by a user)?",
+      "title": "Is created automatically?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isOwnerNotifiedOfResourceCreation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Are owners notified of when this resource is created?",
+      "title": "Are Owners Notified Of Resource Creation?",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isPrivate",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "If true, this incident is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners. Private incidents are hidden from status pages.",
+      "title": "Is Private?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isScopedToStatusPages",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether this incident is limited to the status pages in Status Pages. Derived from Status Pages; any value sent for it is ignored.",
+      "title": "Is Scoped To Status Pages",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isVisibleOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should this incident be visible on the status page?",
+      "title": "Should be visible on status page?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "lastAlertLinkedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When an alert was most recently linked to this incident. Used for grouping time windows on alert incident rules. Read-only.",
+      "title": "Last Alert Linked At",
+      "volatile": true
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "linkedAlertCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Number of alerts currently linked to this incident.",
+      "title": "Linked Alert Count",
+      "defaultOnCreate": true,
+      "documentedDefault": "0",
+      "volatile": true
+    },
+    {
+      "name": "monitorSummary",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The monitor summary captured at the moment this incident was created - the same card the monitor page shows, frozen so it survives the monitor log being aged out.",
+      "title": "Monitor Summary"
+    },
+    {
+      "name": "nextReminderNotificationAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When will the next reminder notification be sent to owners of this incident? This is set automatically based on the reminder rules configured for this project.",
+      "title": "Next Reminder Notification At",
+      "volatile": true
+    },
+    {
+      "name": "notifySubscribersOnPostmortemPublished",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified when the postmortem is published?",
+      "title": "Notify Subscribers on Postmortem Published",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "onCallPoliciesStartedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: when the incident's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+      "title": "On-Call Policies Started At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "pauseMonitoring",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether this incident, declared by hand, pauses the checks of its monitors until it is resolved. Monitors set to keep monitoring during incidents are never paused, and incidents OneUptime declares pause nothing.",
+      "title": "Pause Monitoring",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "postmortemDraftWaitingSince",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the automatic postmortem draft started waiting for the transcript of the incident's call, so that the draft reads what was said on it: set when the incident resolves while a call's transcript is still on its way, and cleared once the draft is written. Empty the rest of the time. Set by OneUptime; it cannot be written.",
+      "title": "Postmortem Draft Waiting Since"
+    },
+    {
+      "name": "postmortemNote",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Document the postmortem summary for this incident.",
+      "title": "Postmortem Note"
+    },
+    {
+      "name": "postmortemPostedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Timestamp that will be shown alongside the published postmortem on the status page.",
+      "title": "Postmortem Posted At"
+    },
+    {
+      "name": "postmortemStatusId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the incident's postmortem status. Left out on create, the postmortem starts in the project's not started status - or its draft status when the incident is created with a postmortem note, its completed status when that note is published on a status page.",
+      "title": "Postmortem Status ID"
+    },
+    {
+      "name": "postUpdatesToWorkspaceChannels",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Post Updates To Workspace Channel Name",
+      "title": "Post Updates To Workspace Channel Name"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "remediationNotes",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Notes on how to remediate this incident. This is in markdown.",
+      "title": "Remediation Notes"
+    },
+    {
+      "name": "reminderNotificationSentCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many reminder notifications have been sent to owners of this incident so far.",
+      "title": "Reminder Notifications Sent Count",
+      "volatile": true
+    },
+    {
+      "name": "rolledUpSeriesFingerprints",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this incident stands for many series of a grouped monitor - those an evaluation found breaching past the incidents it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+      "title": "Rolled Up Series Fingerprints"
+    },
+    {
+      "name": "rootCause",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What is the root cause of this incident?",
+      "title": "Root Cause"
+    },
+    {
+      "name": "seriesFingerprint",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "For metric monitors with per-series alerting (e.g. grouped by host.name), this is a stable hash of the series label values so one incident is created per affected series.",
+      "title": "Series Fingerprint"
+    },
+    {
+      "name": "seriesLabels",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Attribute key/value pairs that identify the affected series (e.g. {host.name: prod-db-01}) when this incident was created from a per-series metric breach.",
+      "title": "Series Labels"
+    },
+    {
+      "name": "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified about this incident?",
+      "title": "Should subscribers be notified?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "showPostmortemOnStatusPage",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should the postmortem note and attachments be visible on the status page once published?",
+      "title": "Show postmortem on status page?",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "statusPagesNotifiedOnCreation",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "IDs of the status pages whose subscribers were sent the notification that this incident was created.",
+      "title": "Status Pages Notified On Creation",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "subscriberNotificationClaimedAtOnIncidentCreated",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a subscriber notification job last started sending the notification that this incident was created.",
+      "title": "Subscriber Notification Claimed At on Incident Created",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "subscriberNotificationClaimedAtOnPostmortemPublished",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a subscriber notification job last started sending the notification about this incident's postmortem.",
+      "title": "Subscriber Notification Claimed At on Postmortem Published",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "subscriberNotificationStatusMessage",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
+      "title": "Notification Status Message"
+    },
+    {
+      "name": "subscriberNotificationStatusMessageOnPostmortemPublished",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status message for subscriber notifications on postmortem published - includes success messages, failure reasons, or skip reasons",
+      "title": "Notification Status Message on Postmortem Published"
+    },
+    {
+      "name": "subscriberNotificationStatusOnIncidentCreated",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "Pending",
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status of notification sent to subscribers about this incident",
+      "title": "Subscriber Notification Status",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Pending\"",
+      "allowedValues": [
+        "Skipped",
+        "Pending",
+        "InProgress",
+        "Success",
+        "Failed"
+      ]
+    },
+    {
+      "name": "subscriberNotificationStatusOnPostmortemPublished",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "Pending",
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Status of notification sent to subscribers about this incident postmortem",
+      "title": "Subscriber Notification Status on Postmortem Published",
+      "hideColumnInDocumentation": true,
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Pending\"",
+      "allowedValues": [
+        "Skipped",
+        "Pending",
+        "InProgress",
+        "Success",
+        "Failed"
+      ]
+    },
+    {
+      "name": "telemetryQuery",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Telemetry query for this incident",
+      "title": "Telemetry Query"
+    },
+    {
+      "name": "title",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Title of this incident",
+      "title": "Title",
+      "example": "Database connection failure in production"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "alertIncidentRule",
+      "relationType": "many-to-one",
+      "targetTable": "AlertIncidentRule",
+      "joinColumn": "alertIncidentRuleId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The alert incident rule that automatically declared this incident, if any. Read-only.",
+      "title": "Alert Incident Rule",
+      "manyToOneRelationColumn": "alertIncidentRuleId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "cephClusters",
+      "relationType": "many-to-many",
+      "targetTable": "CephCluster",
+      "joinColumn": null,
+      "joinTable": "IncidentCephCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Ceph clusters affected by this incident.",
+      "title": "Ceph Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "changeMonitorStatusTo",
+      "relationType": "many-to-one",
+      "targetTable": "MonitorStatus",
+      "joinColumn": "changeMonitorStatusToId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to Monitor Status Object. All monitors connected to this incident will be changed to this status when the incident is created.",
+      "title": "Change Monitor Status To",
+      "manyToOneRelationColumn": "changeMonitorStatusToId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "cloudResources",
+      "relationType": "many-to-many",
+      "targetTable": "CloudResource",
+      "joinColumn": null,
+      "joinTable": "IncidentCloudResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of cloud resources affected by this incident.",
+      "title": "Cloud Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByProbe",
+      "relationType": "many-to-one",
+      "targetTable": "Probe",
+      "joinColumn": "createdByProbeId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "If this incident was created by a Probe, this is the probe that created it.",
+      "title": "Created By Probe",
+      "manyToOneRelationColumn": "createdByProbeId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "currentIncidentState",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentState",
+      "joinColumn": "currentIncidentStateId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Current state of this incident. Is the incident acknowledged? or resolved?. This is related to Incident State",
+      "title": "Current Incident State",
+      "manyToOneRelationColumn": "currentIncidentStateId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "databaseServers",
+      "relationType": "many-to-many",
+      "targetTable": "DatabaseServer",
+      "joinColumn": null,
+      "joinTable": "IncidentDatabaseServer",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of databases affected by this incident.",
+      "title": "Databases",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerHosts",
+      "relationType": "many-to-many",
+      "targetTable": "DockerHost",
+      "joinColumn": null,
+      "joinTable": "IncidentDockerHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Docker hosts affected by this incident.",
+      "title": "Docker Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerResources",
+      "relationType": "many-to-many",
+      "targetTable": "DockerResource",
+      "joinColumn": null,
+      "joinTable": "IncidentDockerResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Docker resources (containers, images, networks, volumes) affected by this incident.",
+      "title": "Docker Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerSwarmClusters",
+      "relationType": "many-to-many",
+      "targetTable": "DockerSwarmCluster",
+      "joinColumn": null,
+      "joinTable": "IncidentDockerSwarmCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Docker Swarm clusters affected by this incident.",
+      "title": "Docker Swarm Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "hosts",
+      "relationType": "many-to-many",
+      "targetTable": "Host",
+      "joinColumn": null,
+      "joinTable": "IncidentHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of hosts affected by this incident.",
+      "title": "Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "incidentEpisode",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentEpisode",
+      "joinColumn": "incidentEpisodeId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The latest Incident Episode this incident is a member of. Read-only: set by OneUptime when the incident is added to or removed from an episode's members (Incident Episode Member).",
+      "title": "Incident Episode",
+      "manyToOneRelationColumn": "incidentEpisodeId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "incidentSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentSeverity",
+      "joinColumn": "incidentSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "How severe is this incident. Is it critical? or a minor incident?. This is related to Incident Severity.",
+      "title": "Incident Severity",
+      "manyToOneRelationColumn": "incidentSeverityId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "iotFleets",
+      "relationType": "many-to-many",
+      "targetTable": "IoTFleet",
+      "joinColumn": null,
+      "joinTable": "IncidentIoTFleet",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of IoT fleets affected by this incident.",
+      "title": "IoT Fleets",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "kubernetesClusters",
+      "relationType": "many-to-many",
+      "targetTable": "KubernetesCluster",
+      "joinColumn": null,
+      "joinTable": "IncidentKubernetesCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Kubernetes clusters affected by this incident.",
+      "title": "Kubernetes Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "kubernetesContainers",
+      "relationType": "many-to-many",
+      "targetTable": "KubernetesContainer",
+      "joinColumn": null,
+      "joinTable": "IncidentKubernetesContainer",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Kubernetes containers affected by this incident.",
+      "title": "Kubernetes Containers",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "kubernetesResources",
+      "relationType": "many-to-many",
+      "targetTable": "KubernetesResource",
+      "joinColumn": null,
+      "joinTable": "IncidentKubernetesResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Kubernetes resources (pods, deployments, nodes, etc.) affected by this incident.",
+      "title": "Kubernetes Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "IncidentLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "monitors",
+      "relationType": "many-to-many",
+      "targetTable": "Monitor",
+      "joinColumn": null,
+      "joinTable": "IncidentMonitor",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of monitors affected by this incident",
+      "title": "Monitors",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "networkDevices",
+      "relationType": "many-to-many",
+      "targetTable": "NetworkDevice",
+      "joinColumn": null,
+      "joinTable": "IncidentNetworkDevice",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of network devices affected by this incident.",
+      "title": "Network Devices",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicies",
+      "relationType": "many-to-many",
+      "targetTable": "OnCallDutyPolicy",
+      "joinColumn": null,
+      "joinTable": "IncidentOnCallDutyPolicy",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of on-call policies affected by this incident.",
+      "title": "On-Call Policies",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "openStackClouds",
+      "relationType": "many-to-many",
+      "targetTable": "OpenStackCloud",
+      "joinColumn": null,
+      "joinTable": "IncidentOpenStackCloud",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of OpenStack clouds affected by this incident.",
+      "title": "OpenStack Clouds",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "podmanHosts",
+      "relationType": "many-to-many",
+      "targetTable": "PodmanHost",
+      "joinColumn": null,
+      "joinTable": "IncidentPodmanHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Podman hosts affected by this incident.",
+      "title": "Podman Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "podmanResources",
+      "relationType": "many-to-many",
+      "targetTable": "PodmanResource",
+      "joinColumn": null,
+      "joinTable": "IncidentPodmanResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Podman resources (containers, images, networks, volumes) affected by this incident.",
+      "title": "Podman Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "postmortemAttachments",
+      "relationType": "many-to-many",
+      "targetTable": "File",
+      "joinColumn": null,
+      "joinTable": "IncidentPostmortemAttachmentFile",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Files that accompany the postmortem note and can be shared publicly when enabled.",
+      "title": "Postmortem Attachments",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "postmortemStatus",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentPostmortemStatus",
+      "joinColumn": "postmortemStatusId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "How far the incident's postmortem has come: Not Started, Draft, Completed or another of the project's postmortem statuses.",
+      "title": "Postmortem Status",
+      "manyToOneRelationColumn": "postmortemStatusId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "proxmoxClusters",
+      "relationType": "many-to-many",
+      "targetTable": "ProxmoxCluster",
+      "joinColumn": null,
+      "joinTable": "IncidentProxmoxCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Proxmox clusters affected by this incident.",
+      "title": "Proxmox Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "serviceLevelObjectives",
+      "relationType": "many-to-many",
+      "targetTable": "ServiceLevelObjective",
+      "joinColumn": null,
+      "joinTable": "IncidentServiceLevelObjective",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Service Level Objectives (SLOs) affected by this incident.",
+      "title": "Service Level Objectives",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "services",
+      "relationType": "many-to-many",
+      "targetTable": "Service",
+      "joinColumn": null,
+      "joinTable": "IncidentService",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of services affected by this incident.",
+      "title": "Services",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "statusPages",
+      "relationType": "many-to-many",
+      "targetTable": "StatusPage",
+      "joinColumn": null,
+      "joinTable": "IncidentStatusPage",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Limit this incident to these status pages. When set, the incident is shown on, and notifies the subscribers of, only these pages among the status pages that list its monitors. Leave empty to reach every status page that lists its monitors.",
+      "title": "Status Pages",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "storageArrays",
+      "relationType": "many-to-many",
+      "targetTable": "StorageArray",
+      "joinColumn": null,
+      "joinTable": "IncidentStorageArray",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of storage arrays affected by this incident.",
+      "title": "Storage Arrays",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "vmwareVCenters",
+      "relationType": "many-to-many",
+      "targetTable": "VMwareVCenter",
+      "joinColumn": null,
+      "joinTable": "IncidentVMwareVCenter",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of vCenters affected by this incident.",
+      "title": "vCenters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    },
+    {
+      "propertyName": "xcpNgPools",
+      "relationType": "many-to-many",
+      "targetTable": "XcpNgPool",
+      "joinColumn": null,
+      "joinTable": "IncidentXcpNgPool",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of XCP-ng pools affected by this incident.",
+      "title": "XCP-ng Pools",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateProjectIncident"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadProjectIncident"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditProjectIncident"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "aiInvestigationWaitUntil"
+      ],
+      "unique": false,
+      "whereClause": "\"aiInvestigationWaitUntil\" IS NOT NULL AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "changeMonitorStatusToId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdAt",
+        "_id"
+      ],
+      "unique": false,
+      "whereClause": "\"isOwnerNotifiedOfResourceCreation\" = false AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdByProbeId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdCriteriaId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdIncidentTemplateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "createdNotificationHeldAt"
+      ],
+      "unique": false,
+      "whereClause": "\"createdNotificationHeldAt\" IS NOT NULL AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "currentIncidentStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "declaredAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "groupingWaitKey",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": "\"groupingWaitKey\" IS NOT NULL AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "impactStartedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentEpisodeId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentNumber"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isPrivate"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "nextReminderNotificationAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "postmortemDraftWaitingSince"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "postmortemStatusId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "alertIncidentRuleId",
+        "alertIncidentGroupingKey"
+      ],
+      "unique": false,
+      "whereClause": "\"alertIncidentRuleId\" IS NOT NULL AND \"alertIncidentGroupingKey\" IS NOT NULL AND \"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "postmortemStatusId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "seriesFingerprint"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "subscriberNotificationStatusOnIncidentCreated"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "subscriberNotificationStatusOnPostmortemPublished"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "title"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_incident_project_active_count",
+      "columns": [
+        "projectId",
+        "isPrivate"
+      ],
+      "unique": false,
+      "whereClause": "\"deletedAt\" IS NULL",
+      "synchronize": false
+    },
+    {
+      "name": "IDX_incident_state_project_active",
+      "columns": [
+        "currentIncidentStateId",
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": "\"deletedAt\" IS NULL",
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "Manage incidents for your project",
+  "recordsInSentence": "incidents",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "title",
+    "description",
+    "declaredAt",
+    "impactStartedAt",
+    "firstPagedAt",
+    "slug",
+    "createdByUser",
+    "createdByUserId",
+    "monitors",
+    "hosts",
+    "networkDevices",
+    "kubernetesClusters",
+    "kubernetesResources",
+    "kubernetesContainers",
+    "dockerHosts",
+    "podmanHosts",
+    "proxmoxClusters",
+    "xcpNgPools",
+    "openStackClouds",
+    "vmwareVCenters",
+    "iotFleets",
+    "dockerSwarmClusters",
+    "cephClusters",
+    "storageArrays",
+    "cloudResources",
+    "databaseServers",
+    "dockerResources",
+    "podmanResources",
+    "services",
+    "serviceLevelObjectives",
+    "onCallDutyPolicies",
+    "labels",
+    "currentIncidentState",
+    "currentIncidentStateId",
+    "incidentSeverity",
+    "incidentSeverityId",
+    "changeMonitorStatusTo",
+    "changeMonitorStatusToId",
+    "pauseMonitoring",
+    "subscriberNotificationStatusOnIncidentCreated",
+    "subscriberNotificationStatusMessage",
+    "subscriberNotificationClaimedAtOnIncidentCreated",
+    "subscriberNotificationStatusOnPostmortemPublished",
+    "subscriberNotificationStatusMessageOnPostmortemPublished",
+    "subscriberNotificationClaimedAtOnPostmortemPublished",
+    "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+    "customFields",
+    "aiInvestigationDecision",
+    "aiInvestigationWaitUntil",
+    "groupingWaitKey",
+    "isOwnerNotifiedOfResourceCreation",
+    "createdNotificationHeldAt",
+    "onCallPoliciesStartedAt",
+    "rootCause",
+    "postmortemNote",
+    "showPostmortemOnStatusPage",
+    "notifySubscribersOnPostmortemPublished",
+    "postmortemPostedAt",
+    "postmortemAttachments",
+    "postmortemStatus",
+    "postmortemStatusId",
+    "createdStateLog",
+    "createdCriteriaId",
+    "createdIncidentTemplateId",
+    "seriesFingerprint",
+    "seriesLabels",
+    "rolledUpSeriesFingerprints",
+    "monitorSummary",
+    "evaluationDetails",
+    "createdByProbe",
+    "createdByProbeId",
+    "isCreatedAutomatically",
+    "holdsMonitors",
+    "postmortemDraftWaitingSince",
+    "remediationNotes",
+    "telemetryQuery",
+    "incidentNumber",
+    "incidentNumberWithPrefix",
+    "postUpdatesToWorkspaceChannels",
+    "isVisibleOnStatusPage",
+    "statusPages",
+    "isScopedToStatusPages",
+    "statusPagesNotifiedOnCreation",
+    "isPrivate",
+    "enableReminders",
+    "nextReminderNotificationAt",
+    "reminderNotificationSentCount",
+    "incidentEpisode",
+    "incidentEpisodeId",
+    "linkedAlertCount",
+    "alertIncidentRule",
+    "alertIncidentRuleId",
+    "alertIncidentGroupingKey",
+    "lastAlertLinkedAt"
+  ]
+}

@@ -449,6 +449,7 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           failedSystemdUnitCount: true,
           failedSystemdUnits: true,
           readingsUpdatedAt: true,
+          collectionIntervalInMinutes: true,
         }}
         cardProps={{
           title: "Hosts",

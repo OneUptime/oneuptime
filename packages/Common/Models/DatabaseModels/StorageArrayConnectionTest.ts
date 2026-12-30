@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -23,7 +21,6 @@ import {
   StorageArrayPresentedCertificate,
 } from "../../Types/StorageArray/Collection/StorageArrayProbeCollection";
 import StorageArrayProbeCollectors from "../../Types/StorageArray/Collection/StorageArrayProbeCollectors";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who tests a storage array connection: whoever may connect one or change
@@ -67,9 +64,6 @@ const TESTERS: Array<Permission> = [
   update: [],
 })
 @CrudApiEndpoint(new Route("/storage-array-connection-test"))
-@Entity({
-  name: "StorageArrayConnectionTest",
-})
 @TableMetadata({
   tableName: "StorageArrayConnectionTest",
   singularName: "Storage Array Connection Test",
@@ -78,7 +72,6 @@ const TESTERS: Array<Permission> = [
   tableDescription:
     "Tests of a storage management server's address and read-only account, run by the probe that will read it, before the connection is saved.",
 })
-@Index(["probeId", "status"])
 export default class StorageArrayConnectionTest extends BaseModel {
   @ColumnAccessControl({
     create: TESTERS,
@@ -92,18 +85,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -111,18 +92,12 @@ export default class StorageArrayConnectionTest extends BaseModel {
     read: TESTERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,17 +114,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -162,11 +126,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -183,18 +142,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "The saved connection this test is for, when it tests one (its saved password is used when none is typed).",
   })
-  @ManyToOne(
-    () => {
-      return StorageArrayConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "storageArrayConnectionId" })
   public storageArrayConnection?: StorageArrayConnection = undefined;
 
   @ColumnAccessControl({
@@ -206,11 +153,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Connection ID",
     description: "ID of the saved connection this test is for, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public storageArrayConnectionId?: ObjectID = undefined;
 
@@ -226,18 +168,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     title: "Probe",
     description: "The probe that runs the test: the one that will collect.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -250,11 +180,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     required: true,
     title: "Probe ID",
     description: "ID of the probe that runs the test.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -273,12 +198,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
       "The storage platform the server manages, which picks the probe's poller: dell.powermax for Unisphere for PowerMax.",
     defaultValue: StorageArrayProbeCollectors.getDefault().storageSystem,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: StorageArrayProbeCollectors.getDefault().storageSystem,
-  })
   public storageSystem?: string = undefined;
 
   @ColumnAccessControl({
@@ -293,11 +212,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "The HTTPS address being tested, normalized to https://host:port.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public address?: string = undefined;
 
   @ColumnAccessControl({
@@ -310,11 +224,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     type: TableColumnType.LongText,
     title: "User Name",
     description: "The user name being tested.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public username?: string = undefined;
 
@@ -331,10 +240,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "The password being tested. Write-only, encrypted at rest, and wiped as soon as the probe is handed the test.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public password?: string = undefined;
 
   @ColumnAccessControl({
@@ -348,11 +253,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     title: "Trusted Certificate Fingerprint",
     description:
       "The SHA-256 fingerprint of the certificate the test accepts from the server, when its certificate is not from a public authority.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public trustedCertificateFingerprint?: string = undefined;
 
@@ -371,12 +271,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     defaultValue: StorageArrayConnectionTestStatus.Pending,
     allowedValues: Object.values(StorageArrayConnectionTestStatus),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: StorageArrayConnectionTestStatus.Pending,
-  })
   public status?: StorageArrayConnectionTestStatus = undefined;
 
   @ColumnAccessControl({
@@ -391,11 +285,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description: "Why the test failed, as a code.",
     allowedValues: Object.values(StorageArrayCollectionErrorCode),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public errorCode?: StorageArrayCollectionErrorCode = undefined;
 
   @ColumnAccessControl({
@@ -408,11 +297,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     type: TableColumnType.LongText,
     title: "Error Message",
     description: "Why the test failed, in words.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 
@@ -428,10 +312,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "The certificate the server presented when the test did not trust it, so it can be checked and trusted.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public presentedCertificate?: StorageArrayPresentedCertificate = undefined;
 
   @ColumnAccessControl({
@@ -446,10 +326,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     description:
       "What the test found: the server's version, each array behind it, how much the account can see on each, and whether its performance is collected.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public summary?: StorageArrayCollectionSummary = undefined;
 
   @ColumnAccessControl({
@@ -463,10 +339,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     title: "Claimed At",
     description: "When the probe took the test.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public claimedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -479,10 +351,6 @@ export default class StorageArrayConnectionTest extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When the probe reported the test's outcome.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public completedAt?: Date = undefined;
 }

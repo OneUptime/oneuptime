@@ -721,8 +721,12 @@ describe("where the script tells it", () => {
     expect(BACKUP_SCRIPT_RUN_URL_PATH).toBe("/api/admin/health/backup-run");
 
     const repository: string = path.join(__dirname, "../../../../..");
-    const route: string = fs.readFileSync(
-      path.join(repository, "packages/App/API/AdminHealth.ts"),
+    const rustReport: string = fs.readFileSync(
+      path.join(repository, "rust/crates/ou-ops/src/report.rs"),
+      "utf8",
+    );
+    const rustCheckIn: string = fs.readFileSync(
+      path.join(repository, "rust/crates/ou-ops/src/backup_check_in.rs"),
       "utf8",
     );
     const tool: string = fs.readFileSync(
@@ -730,7 +734,12 @@ describe("where the script tells it", () => {
       "utf8",
     );
 
-    expect(route).toContain(`"${BACKUP_SCRIPT_RUN_PATH}",`);
+    expect(rustReport).toContain(
+      `pub const BACKUP_SCRIPT_RUN_PATH: &str = "${BACKUP_SCRIPT_RUN_URL_PATH}";`,
+    );
+    expect(rustCheckIn).toContain(
+      `pub const BACKUP_CHECK_IN_PATH: &str = "${BACKUP_SCRIPT_RUN_URL_PATH}";`,
+    );
     expect(tool).toContain(
       `const BACKUP_SCRIPT_RUN_PATH = "${BACKUP_SCRIPT_RUN_URL_PATH}";`,
     );

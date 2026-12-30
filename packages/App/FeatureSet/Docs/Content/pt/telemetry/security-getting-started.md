@@ -22,7 +22,7 @@ Abra **Produtos → Eventos de segurança**. Em **Visão geral**, clique em **At
 
 ### Enviar um ataque de teste
 
-Clique em **Enviar um ataque de teste**. Uma dúzia de logins com falha a partir de um endereço de documentação passa pelo processamento real: eles são armazenados, a regra de força bruta os detecta e um caso é aberto. Ninguém é acionado, e nenhum SIEM os recebe.
+Clique em **Enviar um ataque de teste**. Uma dúzia de logins com falha a partir de um endereço de documentação passa pelo processamento real: eles são armazenados, a regra de força bruta os detecta e um caso é aberto. Ninguém é acionado, e nenhum SIEM os recebe. Esses eventos pertencem apenas ao teste: suas outras regras, feeds de inteligência de ameaças e monitores não os contam, e **Executar em eventos passados** os deixa de fora.
 
 ### Abrir o caso
 

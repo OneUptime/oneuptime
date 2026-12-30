@@ -21,7 +21,7 @@ flowchart TB
     usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
     delivered -->|"Not on any method"| unreachable
     delivered -->|"Not on one method"| setup
-    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
+    delivered -->|Yes| rules{"A rule that works for<br/>every severity?"}
     rules -->|No| setup["Needs setup"]
     rules -->|Yes| ready["Ready"]
 ```
@@ -30,11 +30,11 @@ A responder is anyone an on-call policy can page: a person named on an escalatio
 
 | Status | What it means |
 | --- | --- |
-| **Ready** | They have a verified method on a channel the project has on, and a rule for every severity, on every tab of their How to Reach Me. |
-| **Needs setup** | They can be reached, but some severities have no rule, or the last pages sent to one of their methods were not delivered. The row counts the gaps, or says **Not delivered**. |
+| **Ready** | They have a verified method on a channel the project has on, and a rule that works for every severity, on every tab of their How to Reach Me. |
+| **Needs setup** | They can be reached, but some severities have no rule that works, or the last pages sent to one of their methods were not delivered. The row counts the gaps, or says **Not delivered**. |
 | **Unreachable** | Nothing reaches them: no verified method, each verified method is on a channel the project has turned off or its last pages were not delivered, or they are not a member of the project. |
 
-A gap is a severity with no rule, on the incidents, incident episodes, alerts or alert episodes tab. A rule that turns a severity off on purpose is not a gap. A page that finds a gap still reaches the person on their verified methods, unless the project has turned that fallback off: see [When no rule matches](/docs/notifications/index#when-no-rule-matches).
+A gap is a severity with no rule, on the incidents, incident episodes, alerts or alert episodes tab. A severity is a gap too while none of its rules can page the person: each goes through a channel that is switched off, or to a device that no longer receives notifications. **Coverage** on their row then names the channel and says who can turn it on. Such a rule beside one that works is no gap. A rule that turns a severity off on purpose is not a gap. A page that finds a gap still reaches the person on their verified methods, unless the project has turned that fallback off: see [When no rule matches](/docs/notifications/index#when-no-rule-matches).
 
 Readiness also looks at what became of the last pages sent to each SMS and WhatsApp number. When the last 3 in the past 30 days all failed for a reason that is the number's, such as Twilio error 30003 (the phone is off or out of reach), 30005 (the number is unknown) or 21610 (they replied STOP), that number no longer counts as reaching them. **Coverage** on their row marks it **Not delivered**, and says why, with the error code. Pages are still sent to it, and the next one that is delivered makes it count again. A failure that is not the number's, such as one of your Twilio account's, does not count. Calls and push notifications are not judged this way.
 

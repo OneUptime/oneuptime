@@ -267,7 +267,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
     ruleCriteriaSubject: RuleCriteriaSubject.Services,
 
     insightsIntro: translationKey(
-      "Every hour OneUptime looks through your services' profiles for your own code that takes a large or growing share of their time, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every hour OneUptime looks through your services' profiles for your own code that takes a large or growing share of their time, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     ),
     insightsEmptyTitle: translationKey("No slow code found"),
     insightsEmptyDescription: translationKey(
@@ -302,10 +302,10 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       "Which services' slow code OneUptime AI works on, when, and whether it opens pull requests on its own.",
     ),
     advancedDefaultsSummary: translationKey(
-      "OneUptime AI looks into all slow code it finds right away, and opens a pull request for each while fixing is on.",
+      "OneUptime AI looks into all slow code it finds, and opens a pull request for each while fixing is on.",
     ),
     rulesCardDescription: translationKey(
-      "With no rule, OneUptime AI looks into all slow code it finds right away, and opens a pull request for each while fixing is on. Add rules to choose which services it works on, when, and how each is fixed.",
+      "With no rule, OneUptime AI looks into all slow code it finds, and opens a pull request for each while fixing is on. Add rules to choose which services it works on, when, and how each is fixed.",
     ),
     noRulesMessage: translationKey(
       "No rules. All slow code found is looked into, and a pull request opened for it while fixing is on.",
@@ -319,7 +319,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       [InvestigationRuleTiming.RightAway]: {
         title: translationKey("Right away"),
         description: translationKey(
-          "OneUptime AI starts as soon as the slow code is found.",
+          "OneUptime AI starts as soon as it is clear that the code stays slow.",
         ),
       },
       [InvestigationRuleTiming.AfterWait]: {
@@ -353,7 +353,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
     ruleCriteriaSubject: RuleCriteriaSubject.Services,
 
     insightsIntro: translationKey(
-      "Every hour OneUptime looks through your services' traces for operations that are slow, that fail, or whose traces cannot say why, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every hour OneUptime looks through your services' traces for operations that are slow, that fail, or whose traces cannot say why, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     ),
     insightsEmptyTitle: translationKey("No slow or failing operations found"),
     insightsEmptyDescription: translationKey(
@@ -401,10 +401,10 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
      * change - a pull request for each problem would not be true.
      */
     advancedDefaultsSummary: translationKey(
-      "OneUptime AI looks into every problem it finds in your traces right away, and opens a pull request for each one it can fix while fixing is on.",
+      "OneUptime AI looks into every problem it finds in your traces, and opens a pull request for each one it can fix while fixing is on.",
     ),
     rulesCardDescription: translationKey(
-      "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
+      "With no rule, OneUptime AI looks into every problem in your traces, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
     ),
     noRulesMessage: translationKey(
       "No rules. Every problem found in your traces is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
@@ -418,7 +418,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       [InvestigationRuleTiming.RightAway]: {
         title: translationKey("Right away"),
         description: translationKey(
-          "OneUptime AI starts as soon as the problem is found.",
+          "OneUptime AI starts as soon as it is clear that the problem lasts.",
         ),
       },
       [InvestigationRuleTiming.AfterWait]: {
@@ -452,7 +452,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
     ruleCriteriaSubject: RuleCriteriaSubject.Services,
 
     insightsIntro: translationKey(
-      "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     ),
     insightsEmptyTitle: translationKey("No new or rising exceptions found"),
     insightsEmptyDescription: translationKey(
@@ -506,10 +506,10 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
      * code - a pull request for each exception would not be true.
      */
     advancedDefaultsSummary: translationKey(
-      "OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on.",
+      "OneUptime AI looks into every exception it finds, and opens a pull request for each one it can fix while fixing is on.",
     ),
     rulesCardDescription: translationKey(
-      "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
+      "With no rule, OneUptime AI looks into every exception it finds, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
     ),
     noRulesMessage: translationKey(
       "No rules. Every exception found is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
@@ -523,7 +523,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       [InvestigationRuleTiming.RightAway]: {
         title: translationKey("Right away"),
         description: translationKey(
-          "OneUptime AI starts as soon as the exception is found.",
+          "OneUptime AI starts as soon as it is clear that the exception keeps happening.",
         ),
       },
       [InvestigationRuleTiming.AfterWait]: {
@@ -558,7 +558,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
 
     // In the switch's own words: repeated errors, unlogged failures, noisy lines.
     insightsIntro: translationKey(
-      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     ),
     insightsEmptyTitle: translationKey("No error, missing or noisy logs found"),
     insightsEmptyDescription: translationKey(
@@ -607,10 +607,10 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       "Which services' logs OneUptime AI works on, when, and whether it opens pull requests on its own.",
     ),
     advancedDefaultsSummary: translationKey(
-      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
+      "OneUptime AI looks into every problem it finds in your logs, and opens a pull request for each one it can fix while fixing is on.",
     ),
     rulesCardDescription: translationKey(
-      "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
+      "With no rule, OneUptime AI looks into every problem in your logs, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.",
     ),
     noRulesMessage: translationKey(
       "No rules. Every problem found in your logs is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
@@ -624,7 +624,7 @@ export const TELEMETRY_AI_LANE_COPY: Readonly<
       [InvestigationRuleTiming.RightAway]: {
         title: translationKey("Right away"),
         description: translationKey(
-          "OneUptime AI starts as soon as the problem is found.",
+          "OneUptime AI starts as soon as it is clear that the problem lasts.",
         ),
       },
       [InvestigationRuleTiming.AfterWait]: {

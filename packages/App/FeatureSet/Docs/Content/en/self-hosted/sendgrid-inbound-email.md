@@ -101,14 +101,12 @@ Set the inbound email variables, with the same secret as in the Destination URL:
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ Send an email to the monitor's address, with a subject that matches its criteria
 
 | Variable | Helm value | Description | Required | Default |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | The inbound email provider. SendGrid is the only one. | No | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | The subdomain configured for inbound emails. Incoming email is off until it is set. | Yes | Empty |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Secret the final webhook URL segment must match: `/incoming-email/sendgrid/YOUR_SECRET`. Every email is refused while it is empty or a placeholder. | Yes | Empty |
 

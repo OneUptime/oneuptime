@@ -1,0 +1,148 @@
+{
+ "generator": "BlockedProjectNotifications.getNotSentReason and getRefusal, run by ts-node over local fakes",
+ "projectBlocked": "This project has been blocked. Please contact your administrator.",
+ "cacheTtlInMs": 60000,
+ "reasons": [
+  {
+   "channel": "Email",
+   "reason": "Email not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "SMS",
+   "reason": "SMS not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "Call",
+   "reason": "Call not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "Push notification",
+   "reason": "Push notification not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "Telegram message",
+   "reason": "Telegram message not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "WhatsApp message",
+   "reason": "WhatsApp message not sent: This project has been blocked. Please contact your administrator."
+  },
+  {
+   "channel": "Webhook",
+   "reason": "Webhook not sent: This project has been blocked. Please contact your administrator."
+  }
+ ],
+ "refusals": [
+  {
+   "lookup": "blocked",
+   "projectId": null,
+   "userOnCallLogTimelineId": null,
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "blocked",
+   "projectId": null,
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "blocked",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": null,
+   "lookups": 1,
+   "refusal": {
+    "statusCode": 403,
+    "data": {
+     "message": "Email not sent: This project has been blocked. Please contact your administrator."
+    }
+   },
+   "marked": []
+  },
+  {
+   "lookup": "blocked",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 1,
+   "refusal": {
+    "statusCode": 403,
+    "data": {
+     "message": "Email not sent: This project has been blocked. Please contact your administrator."
+    }
+   },
+   "marked": [
+    {
+     "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+     "reason": "Email not sent: This project has been blocked. Please contact your administrator."
+    }
+   ]
+  },
+  {
+   "lookup": "not blocked",
+   "projectId": null,
+   "userOnCallLogTimelineId": null,
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "not blocked",
+   "projectId": null,
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "not blocked",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": null,
+   "lookups": 1,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "not blocked",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 1,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "fails",
+   "projectId": null,
+   "userOnCallLogTimelineId": null,
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "fails",
+   "projectId": null,
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 0,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "fails",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": null,
+   "lookups": 1,
+   "refusal": null,
+   "marked": []
+  },
+  {
+   "lookup": "fails",
+   "projectId": "11111111-1111-4111-8111-111111111111",
+   "userOnCallLogTimelineId": "33333333-3333-4333-8333-333333333333",
+   "lookups": 1,
+   "refusal": null,
+   "marked": []
+  }
+ ]
+}

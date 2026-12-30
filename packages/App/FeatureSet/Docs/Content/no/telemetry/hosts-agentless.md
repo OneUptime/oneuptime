@@ -1,6 +1,6 @@
 # Verter uten agent
 
-Overvåk Linux- og BSD-servere, Windows-servere, SNMP-kompatible verter og nettverksenheter samt bare-metal BMC-er uten å installere programvare på målmaskinen. En OneUptime-sonde henter data fra hver vert ved hjelp av skrivebeskyttede kommandoer og konverterer det den samler inn til de samme OpenTelemetry-målingene som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, slik at hver **Verter**-side, hver tilstandsregel og hver [Vertsmonitor](/docs/monitor/host-monitor)-mal fungerer på samme måte.
+Overvåk Linux-, FreeBSD-, OpenBSD- og Windows-servere, SNMP-kompatible verter og nettverksenheter samt bare-metal BMC-er uten å installere programvare på målmaskinen. En OneUptime-sonde henter data fra hver vert ved hjelp av skrivebeskyttede kommandoer og konverterer det den samler inn til de samme OpenTelemetry-målingene som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, slik at hver **Verter**-side, hver tilstandsregel og hver [Vertsmonitor](/docs/monitor/host-monitor)-mal fungerer på samme måte.
 
 :::cards
 - [Innsamler eller sonde?](#innsamler-eller-sonde): Sammenlign agentløs spørring med OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Hvert 10. sekund spør sonden din OneUptime etter verter som står for tur til i
 | | OpenTelemetry Collector | Sonde (denne siden) |
 | --- | --- | --- |
 | Programvare på verten | `otelcol-contrib` og `opampsupervisor` | Ingen |
-| CPU, minne, disk, nettverk, prosesser, tjenester | Inkludert | Inkludert (SSH, WinRM, SNMP) |
+| CPU, minne, disk, nettverk, prosesser, tjenester | Inkludert | Det [protokollen leser](#hva-hver-protokoll-leser) |
 | Bare-metal maskinvare (PSU, vifter, temperatur, RAID) | Ikke inkludert | Inkludert (Redfish BMC) |
 | Systemlogger, Windows-hendelseslogger, kontinuerlige profiler | Inkludert | Ikke inkludert (bytt til innsamler når som helst) |
 | Nettverksretning | Utgående HTTPS fra hver vert | Inngående fra sonden din til hver vert |
@@ -35,13 +35,29 @@ Hvert 10. sekund spør sonden din OneUptime etter verter som står for tur til i
 
 Du kan når som helst bytte en vert mellom **Agentløs (Sonde)** og **OpenTelemetry Collector** på vertens side **Innstillinger**, samtidig som du beholder historikk, monitorer, etiketter og eiere.
 
+### Hva hver protokoll leser
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, minne, swap, oppetid | Ja | Ja | Ja | Ja |
+| Gjennomsnittlig belastning | Ja | Ja | Nei | Med `UCD-SNMP-MIB` |
+| Plass på filsystemer | Ja | Ja | Ja | Ja |
+| Inoder i filsystemer | Ja | Ja | Nei | Nei |
+| Nettverkstrafikk | Ja | Ja | Ja | Ja |
+| Lesing og skriving på disker | Ja | Ja | Ja | Nei |
+| Antall prosesser | Etter tilstand | Etter tilstand | Totalt | Totalt |
+| Topprosesser, når de er slått på | Ja | Ja | Ja | Nei |
+| Tjenester | systemd-enheter | Nei | Windows-tjenester | Nei |
+
+Redfish leser maskinvaren til en server og ingenting av operativsystemet. Med SSH og WinRM vises det en vert ikke ga, med årsaken, i resultatet av tilkoblingstesten og på vertens side **Innstillinger**.
+
 ## Før du begynner
 
 - **En sonde som kan nå vertene dine.** Bruk en [egendefinert sonde](/docs/probe/custom-probe) som er distribuert i det private nettverket ditt. På OneUptime Cloud mottar delte sonder aldri vertslegitimasjon. På en selvdriftet installasjon kan instansens egne sonder også samle inn data.
 - **Skrivebeskyttet legitimasjon for hver protokoll du planlegger å bruke.** Opprett en dedikert konto med minste privilegier i stedet for `root` eller en domeneadministrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Opprett en dedikert skrivebeskyttet bruker uten `sudo`, legg til den offentlige halvdelen av et Ed25519-nøkkelpar i brukerens `authorized_keys`, og noter vertens SSH-fingeravtrykk slik at du kan bekrefte det ved første tilkobling:
 
 ```bash
@@ -52,18 +68,36 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Sonden kjører utelukkende skrivebeskyttede kommandoer som leser `/proc`, `df`, `systemctl` og `ps` over TCP-port `22`.
+På FreeBSD og OpenBSD oppretter du brukeren som root med systemets egne kommandoer:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Over TCP-port `22` kjører sonden bare kommandoer som leser, og aldri `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` og `head`. Den leser filer i `/proc` og `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` og `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` og `cat`.
 
 @tab Windows (WinRM)
-Aktiver WinRM over HTTPS på TCP-port `5986`, og opprett en dedikert lokal konto eller Active Directory-konto med skrivebeskyttede rettigheter til WMI og ytelsestellere (lokalt Administrator-medlemskap er ikke nødvendig):
+Aktiver WinRM over HTTPS på TCP-port `5986`, og opprett en dedikert lokal konto eller Active Directory-konto. For CPU, minne, disker, nettverk og prosesser trenger den ingen administratorrettigheter:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Gi kontoen tillatelsene **Execute Methods**, **Enable Account** og **Remote Enable** på WMI-navneområdet `root\cimv2` via `wmimgmt.msc` (eller via gruppepolicy i et domene). Foretrekk **WinRM NTLM** (NTLMv2 over HTTPS `5986`) fremfor **WinRM Basic**.
+Gi kontoen tillatelsene **Enable Account** og **Remote Enable** på WMI-navneområdet `root\cimv2` via `wmimgmt.msc` (eller via gruppepolicy i et domene). På en domenekontroller er de to gruppene domenets grupper: Legg til kontoen med `Add-ADGroupMember`. Foretrekk **WinRM NTLM** (NTLMv2 over HTTPS `5986`) fremfor **WinRM Basic**.
+
+Windows-tjenester krever mer. Over nettverket viser Windows dem bare til en administrator på serveren, eller til en konto som har fått [rett til å liste og spørre dem](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Bruk helst en domenekonto: Over nettverket holder Windows rettighetene til en lokal administrator tilbake så lenge `LocalAccountTokenFilterPolicy` ikke er satt. Vil du klare deg uten tjenester, slår du av **Samle inn tjenestetilstander** under **Flere felt**, eller senere på vertens side **Innstillinger**.
 
 @tab SNMP
 Konfigurer `snmpd` på UDP-port `161` med en skrivebeskyttet SNMPv3 `authPriv`-bruker (SHA-256- eller SHA-512-autentisering og AES-128- eller AES-256-kryptering). Bruk SNMPv2c-fellesskapsstrenger bare på isolerte eldre nettverk:
@@ -93,11 +127,11 @@ Sonden kaller bare HTTP `GET`-endepunkter under `/redfish/v1/` og sender ut mål
 
 ### Velg protokoll, sonde og profil
 
-Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Avansert** for å endre port, TLS-innstilling, innsamlingsintervall (1 til 60 minutter) eller alternativer for prosesser og tjenester.
+Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Flere felt** for å endre port, TLS-innstilling eller innsamlingsintervall (1 til 60 minutter), og hva som samles inn: **Samle inn tjenestetilstander** er på, og **Samle inn topprosesser** er av til du slår det på.
 
 ### Test tilkoblingen og godkjenn fingeravtrykket
 
-Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer.
+Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer. Den viser også hva den ikke kunne lese, og hvorfor, for eksempel tjenester på en vert uten systemd, eller på Windows uten rett til dem.
 
 For SSH-verter og selvsignerte WinRM HTTPS- eller Redfish-sertifikater stopper den første testen før legitimasjon sendes (eller feiler på sertifikatvalidering) og viser vertens SHA-256-fingeravtrykk. Bekreft fingeravtrykket mot verten og klikk på **Stol på dette fingeravtrykket og test på nytt**.
 
@@ -142,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -155,18 +192,18 @@ resource "oneuptime_host" "web_prod_01" {
 
 Åpne siden **Innstillinger** for en vert:
 
-- På en agentløs vert klikker du på **Bytt til innsamler** for å installere [OpenTelemetry Collector](/docs/telemetry/hosts) for logger, Windows-hendelseslogger eller kontinuerlig profilering. Når innsamleren begynner å rapportere, dedupliserer OneUptime automatisk målingene under den samme vertsoppføringen.
+- På en agentløs vert klikker du på **Bytt til innsamler** og kjører deretter kommandoen fra vertens side **Innsamler** på maskinen. Den installerer [OpenTelemetry Collector](/docs/telemetry/hosts) for logger, Windows-hendelseslogger eller kontinuerlig profilering og sier hvilken vert maskinen er (`--host-name`): Verten beholder historikk, monitorer, etiketter og eiere, uansett hva maskinen kaller seg selv.
 - På en innsamlervert klikker du på **Bytt til Agentløs (Sonde)**, velger protokoll, sonde og legitimasjonsprofil, og stopper innsamleren så snart sondens første spørring lykkes.
 
 ## Referanse
 
 | Innstilling | Standard | Grense eller merknader |
 | --- | --- | --- |
-| Samle inn hvert | 1 minutt | Hele minutter fra 1 til 60 |
+| Samle inn hvert | 1 minutt | Hele minutter fra 1 til 60. En vert som leses sjeldnere enn hvert 5. minutt, får først statusen **Rapporterer ikke** når to målinger på rad mangler, ikke etter 15 minutter, og monitoren [Host Stopped Reporting](/docs/monitor/host-monitor) venter like lenge. |
 | Samtidige innsamlinger per sonde | 16 | Tregere innsamlinger hoper seg aldri opp |
 | Største rapport per innsamling | 16 MiB | Bruk OpenTelemetry Collector for større verter |
 | Tidsavbrudd for tilkoblingstester | 90 sekunder for å starte, 120 sekunder for å kjøre | Opptil 10 aktive tester per prosjekt |
-| Topprosesser som samles inn | 25 | Kan konfigureres opptil 100 |
+| Topprosesser som samles inn | Ingen før du slår på **Samle inn topprosesser**, deretter 25 | Fra 1 til 100, med `maxProcesses` i vertens `collectionOptions` via API-et eller Terraform |
 | Masseimport med CSV | 1 pulje | Opptil 250 verter per import |
 
 ## Feilsøking
@@ -180,7 +217,7 @@ OneUptime setter spørringen automatisk på pause ved `AuthenticationFailed` for
 :::
 
 :::details Tilgang nektet ved lesing av målinger eller tjenester
-Kontroller at Linux-brukeren kan lese `/proc` og kjøre `systemctl list-units`, at Windows-kontoen tilhører `WinRMRemoteWMIUsers__` og `Performance Monitor Users` med skrivebeskyttet tilgang til `root\cimv2`, eller at Redfish-brukeren har rollen **ReadOnly**.
+Kontroller at Linux-brukeren kan lese `/proc` og kjøre `systemctl list-units`, at Windows-kontoen tilhører `Remote Management Users` og `Performance Monitor Users` med skrivebeskyttet tilgang til `root\cimv2`, eller at Redfish-brukeren har rollen **ReadOnly**. Når bare en del avvises, for eksempel Windows-tjenester, samles resten inn, og vertens side **Innstillinger** viser hva som mangler, og hvorfor.
 :::
 
 :::details Verten kan ikke nås eller tilkoblingen fikk tidsavbrudd
@@ -189,6 +226,10 @@ Bekreft at den egendefinerte sonden din kan nå målverten på TCP `22` (SSH), T
 
 :::details Sonden plukket ikke opp tilkoblingstesten
 Sjekk at den valgte egendefinerte sonden er tilkoblet og oppdatert til en OneUptime-utgivelse som støtter agentløs vertsinnsamling. En test utløper etter 90 sekunder hvis ingen sonde tar den.
+:::
+
+:::details En vert står to ganger i listen etter at den ble byttet til innsamleren
+Innsamleren ble installert med en kommando som ikke sier hvilken vert maskinen er, for eksempel den under **Legg til vert**, og maskinen kaller seg noe annet enn det verten heter i OneUptime: for eksempel `web-prod-01` og ikke `web-prod-01.example.com`. Kjør kommandoen fra den første vertens side **Innsamler** på maskinen, og slett deretter den andre verten. For en innsamler du har satt opp selv, angir du i stedet `OTEL_RESOURCE_ATTRIBUTES=oneuptime.host.identifier=NAME` i miljøet dens, der `NAME` er **Vertsnavn (host.name)** på den første vertens side **Innstillinger**.
 :::
 
 ## Neste steg

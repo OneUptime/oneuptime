@@ -132,7 +132,7 @@ Kortet vurderer hver verdi med Googles publiserte grenser for Core Web Vitals:
 | FCP | under 1800 ms | 1800 til 3000 ms | 3000 ms eller mer |
 | TTFB | under 800 ms | 800 til 1800 ms | 1800 ms eller mer |
 
-Kortet viser **gjennomsnittet** over det valgte tidsrommet, ikke 75. persentilen som Googles feltverktøy rapporterer. Det er med vilje: OneUptime leser et histograms persentiler fra bøttene, så en persentil er bare så presis som bøttene er, mens gjennomsnittet kommer fra histogrammets nøyaktige sum og antall. Med OpenTelemetrys standardbøtter (`0, 5, 10, 25, 50, …`) havner hver CLS-verdi i den første bøtta, og en 75. persentil ville vist 2,5 for en side som knapt beveger seg.
+Kortet viser **gjennomsnittet** over det valgte tidsrommet, ikke 75. persentilen som Googles feltverktøy rapporterer. Det er med vilje: OneUptime leser et histograms persentiler fra bøttene, så en persentil er bare så presis som bøttene er, mens gjennomsnittet kommer fra histogrammets nøyaktige sum og antall. Med OpenTelemetrys standardbøtter (`0, 5, 10, 25, 50, …`) havner hver CLS-verdi i den første bøtta, og en 75. persentil ville vist 2,5 for en side som knapt beveger seg. Hver verdi teller én gang, da den ble målt, uansett hvor lenge fanen er åpen.
 
 > [!TIP]
 > Les kortet som en trend. For 75. persentilen registrerer du med bøttegrensene ovenfor og viser deretter målingen på siden **Målinger** med aggregeringen **P75**. En målingsmonitor gir det samme valget.
@@ -292,7 +292,7 @@ histogram.record(metric.value, {
 
 ## Varsle på en vital
 
-Applikasjonens side **Anbefalinger** tilbyr en ferdig monitor for hver vital. Hver av dem leser femminuttersgjennomsnittet av målingen sin og utløses når det når Googles grense for dårlig:
+Applikasjonens side **Anbefalinger** tilbyr en ferdig monitor for hver vital. Hver av dem leser gjennomsnittet av det som ble målt de siste fem minuttene, og utløses når det når Googles grense for dårlig:
 
 | Anbefaling | Måling | Utløses ved | Alvorlighetsgrad |
 | --- | --- | --- | --- |

@@ -143,6 +143,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateIncidentVideoCall,
   Permission.CreateIncomingCallPolicyOwnerTeam,
   Permission.CreateIncomingCallPolicyOwnerUser,
+  Permission.CreateIoTDeviceCredential,
   Permission.CreateIoTFleet,
   Permission.CreateIoTFleetOwnerTeam,
   Permission.CreateIoTFleetOwnerUser,
@@ -163,9 +164,13 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateMonitorProbe,
   Permission.CreateMonitorStatusTimeline,
   Permission.CreateNetworkDevice,
+  Permission.CreateNetworkDeviceDiagnostic,
+  Permission.CreateNetworkDeviceLink,
   Permission.CreateNetworkDeviceOwnerTeam,
   Permission.CreateNetworkDeviceOwnerUser,
+  Permission.CreateNetworkEndpoint,
   Permission.CreateNetworkSite,
+  Permission.CreateNetworkSiteLink,
   Permission.CreateOnCallDutyPolicyFeed,
   Permission.CreateOnCallDutyPolicyOwnerTeam,
   Permission.CreateOnCallDutyPolicyOwnerUser,
@@ -239,15 +244,20 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateServiceLevelObjectiveOwnerUser,
   Permission.CreateServiceOwnerTeam,
   Permission.CreateServiceOwnerUser,
+  Permission.CreateStatusPageAnnouncement,
+  Permission.CreateStatusPageAnnouncementTemplate,
   Permission.CreateStatusPageDomain,
   Permission.CreateStatusPageFooterLink,
   Permission.CreateStatusPageGroup,
   Permission.CreateStatusPageHeaderLink,
   Permission.CreateStatusPageHistoryChartBarColorRule,
+  Permission.CreateStatusPageMonitorGroupRule,
+  Permission.CreateStatusPageMonitorRule,
   Permission.CreateStatusPageOIDC,
   Permission.CreateStatusPageOwnerTeam,
   Permission.CreateStatusPageOwnerUser,
   Permission.CreateStatusPagePrivateUser,
+  Permission.CreateStatusPageResource,
   Permission.CreateStatusPageSSO,
   Permission.CreateStatusPageSubscriber,
   Permission.CreateStatusPageSubscriberNotificationTemplateStatusPage,
@@ -260,6 +270,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateTelemetryServiceMetrics,
   Permission.CreateTelemetryServiceProfiles,
   Permission.CreateTelemetryServiceTraces,
+  Permission.CreateTelemetrySourceMap,
   Permission.CreateVMwareVCenter,
   Permission.CreateVMwareVCenterFeed,
   Permission.CreateVMwareVCenterOwnerTeam,
@@ -314,7 +325,10 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteDatabaseServer,
   Permission.DeleteDatabaseServerOwnerTeam,
   Permission.DeleteDatabaseServerOwnerUser,
+  Permission.DeleteDataSecurityIssue,
   Permission.DeleteDataStore,
+  Permission.DeleteDataStoreAccess,
+  Permission.DeleteDataStoreFinding,
   Permission.DeleteDataStoreOwnerTeam,
   Permission.DeleteDataStoreOwnerUser,
   Permission.DeleteDockerHost,
@@ -350,6 +364,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteIncidentVideoCall,
   Permission.DeleteIncomingCallPolicyOwnerTeam,
   Permission.DeleteIncomingCallPolicyOwnerUser,
+  Permission.DeleteIoTDeviceCredential,
   Permission.DeleteIoTFleet,
   Permission.DeleteIoTFleetOwnerTeam,
   Permission.DeleteIoTFleetOwnerUser,
@@ -368,9 +383,13 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteMonitorProbe,
   Permission.DeleteMonitorStatusTimeline,
   Permission.DeleteNetworkDevice,
+  Permission.DeleteNetworkDeviceDiagnostic,
+  Permission.DeleteNetworkDeviceLink,
   Permission.DeleteNetworkDeviceOwnerTeam,
   Permission.DeleteNetworkDeviceOwnerUser,
+  Permission.DeleteNetworkEndpoint,
   Permission.DeleteNetworkSite,
+  Permission.DeleteNetworkSiteLink,
   Permission.DeleteOnCallDutyPolicyOwnerTeam,
   Permission.DeleteOnCallDutyPolicyOwnerUser,
   Permission.DeleteOnCallDutyPolicyScheduleLayer,
@@ -408,6 +427,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteRumApplicationOwnerUser,
   Permission.DeleteRumSessionReplay,
   Permission.DeleteRunbook,
+  Permission.DeleteRunbookExecution,
   Permission.DeleteRunbookOwnerTeam,
   Permission.DeleteRunbookOwnerUser,
   Permission.DeleteRunner,
@@ -436,15 +456,20 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteServiceLevelObjectiveOwnerUser,
   Permission.DeleteServiceOwnerTeam,
   Permission.DeleteServiceOwnerUser,
+  Permission.DeleteStatusPageAnnouncement,
+  Permission.DeleteStatusPageAnnouncementTemplate,
   Permission.DeleteStatusPageDomain,
   Permission.DeleteStatusPageFooterLink,
   Permission.DeleteStatusPageGroup,
   Permission.DeleteStatusPageHeaderLink,
   Permission.DeleteStatusPageHistoryChartBarColorRule,
+  Permission.DeleteStatusPageMonitorGroupRule,
+  Permission.DeleteStatusPageMonitorRule,
   Permission.DeleteStatusPageOIDC,
   Permission.DeleteStatusPageOwnerTeam,
   Permission.DeleteStatusPageOwnerUser,
   Permission.DeleteStatusPagePrivateUser,
+  Permission.DeleteStatusPageResource,
   Permission.DeleteStatusPageSSO,
   Permission.DeleteStatusPageSubscriber,
   Permission.DeleteStatusPageSubscriberNotificationTemplateStatusPage,
@@ -456,6 +481,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.DeleteTelemetryServiceMetrics,
   Permission.DeleteTelemetryServiceProfiles,
   Permission.DeleteTelemetryServiceTraces,
+  Permission.DeleteTelemetrySourceMap,
   Permission.DeleteVMwareVCenter,
   Permission.DeleteVMwareVCenterOwnerTeam,
   Permission.DeleteVMwareVCenterOwnerUser,
@@ -504,7 +530,9 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditDatabaseServer,
   Permission.EditDatabaseServerOwnerTeam,
   Permission.EditDatabaseServerOwnerUser,
+  Permission.EditDataSecurityIssue,
   Permission.EditDataStore,
+  Permission.EditDataStoreFinding,
   Permission.EditDataStoreOwnerTeam,
   Permission.EditDataStoreOwnerUser,
   Permission.EditDockerHost,
@@ -539,6 +567,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditIncidentTemplateOwnerUser,
   Permission.EditIncomingCallPolicyOwnerTeam,
   Permission.EditIncomingCallPolicyOwnerUser,
+  Permission.EditIoTDeviceCredential,
   Permission.EditIoTFleet,
   Permission.EditIoTFleetOwnerTeam,
   Permission.EditIoTFleetOwnerUser,
@@ -557,9 +586,13 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditMonitorProbe,
   Permission.EditMonitorStatusTimeline,
   Permission.EditNetworkDevice,
+  Permission.EditNetworkDeviceDiagnostic,
+  Permission.EditNetworkDeviceLink,
   Permission.EditNetworkDeviceOwnerTeam,
   Permission.EditNetworkDeviceOwnerUser,
+  Permission.EditNetworkEndpoint,
   Permission.EditNetworkSite,
+  Permission.EditNetworkSiteLink,
   Permission.EditOnCallDutyPolicyOwnerTeam,
   Permission.EditOnCallDutyPolicyOwnerUser,
   Permission.EditOnCallDutyPolicyScheduleLayer,
@@ -623,15 +656,20 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditServiceLevelObjectiveOwnerUser,
   Permission.EditServiceOwnerTeam,
   Permission.EditServiceOwnerUser,
+  Permission.EditStatusPageAnnouncement,
+  Permission.EditStatusPageAnnouncementTemplate,
   Permission.EditStatusPageDomain,
   Permission.EditStatusPageFooterLink,
   Permission.EditStatusPageGroup,
   Permission.EditStatusPageHeaderLink,
   Permission.EditStatusPageHistoryChartBarColorRule,
+  Permission.EditStatusPageMonitorGroupRule,
+  Permission.EditStatusPageMonitorRule,
   Permission.EditStatusPageOIDC,
   Permission.EditStatusPageOwnerTeam,
   Permission.EditStatusPageOwnerUser,
   Permission.EditStatusPagePrivateUser,
+  Permission.EditStatusPageResource,
   Permission.EditStatusPageSSO,
   Permission.EditStatusPageSubscriber,
   Permission.EditStatusPageSubscriberNotificationTemplateStatusPage,
@@ -643,6 +681,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditTelemetryServiceMetrics,
   Permission.EditTelemetryServiceProfiles,
   Permission.EditTelemetryServiceTraces,
+  Permission.EditTelemetrySourceMap,
   Permission.EditVMwareVCenter,
   Permission.EditVMwareVCenterOwnerTeam,
   Permission.EditVMwareVCenterOwnerUser,
@@ -714,8 +753,11 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadDataAsset,
   Permission.ReadDatabaseServer,
   Permission.ReadDatabaseServerFeed,
+  Permission.ReadDataSecurityIssue,
   Permission.ReadDataStore,
+  Permission.ReadDataStoreAccess,
   Permission.ReadDataStoreFeed,
+  Permission.ReadDataStoreFinding,
   Permission.ReadDockerHost,
   Permission.ReadDockerHostFeed,
   Permission.ReadDockerSwarmCluster,
@@ -741,6 +783,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadIncidentSla,
   Permission.ReadIncidentStateTimeline,
   Permission.ReadIncidentVideoCall,
+  Permission.ReadIoTDeviceCredential,
   Permission.ReadIoTFleet,
   Permission.ReadKubernetesCluster,
   Permission.ReadKubernetesClusterFeed,
@@ -751,6 +794,9 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadMonitorProbe,
   Permission.ReadMonitorStatusTimeline,
   Permission.ReadNetworkDevice,
+  Permission.ReadNetworkDeviceDiagnostic,
+  Permission.ReadNetworkDeviceLink,
+  Permission.ReadNetworkEndpoint,
   Permission.ReadOnCallDutyPolicyFeed,
   Permission.ReadOnCallDutyPolicyTimeLog,
   Permission.ReadOnCallDutyPolicyUserOverride,
@@ -780,6 +826,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadRumSessionReplay,
   Permission.ReadRumSessionReplayPayload,
   Permission.ReadRunbook,
+  Permission.ReadRunbookExecution,
   Permission.ReadScheduledMaintenanceFeed,
   Permission.ReadScheduledMaintenanceInternalNote,
   Permission.ReadScheduledMaintenanceMeasurementValue,
@@ -796,13 +843,18 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadServiceLevelObjectiveErrorBudgetPolicyTier,
   Permission.ReadServiceLevelObjectiveFeed,
   Permission.ReadServiceLevelObjectiveMonitorRule,
+  Permission.ReadStatusPageAnnouncement,
+  Permission.ReadStatusPageAnnouncementTemplate,
   Permission.ReadStatusPageDomain,
   Permission.ReadStatusPageFooterLink,
   Permission.ReadStatusPageGroup,
   Permission.ReadStatusPageHeaderLink,
   Permission.ReadStatusPageHistoryChartBarColorRule,
+  Permission.ReadStatusPageMonitorGroupRule,
+  Permission.ReadStatusPageMonitorRule,
   Permission.ReadStatusPageOIDC,
   Permission.ReadStatusPagePrivateUser,
+  Permission.ReadStatusPageResource,
   Permission.ReadStatusPageSCIMLog,
   Permission.ReadStatusPageSSO,
   Permission.ReadStatusPageSubscriber,
@@ -814,6 +866,7 @@ const NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadTelemetryServiceMetrics,
   Permission.ReadTelemetryServiceProfiles,
   Permission.ReadTelemetryServiceTraces,
+  Permission.ReadTelemetrySourceMap,
   Permission.ReadVMwareVCenter,
   Permission.ReadVMwareVCenterFeed,
   Permission.ReadWorkflow,
@@ -871,15 +924,10 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.CreateAutoRemediationRule,
   Permission.CreateCodeRepository,
   Permission.CreateDataSecurityCheckSetting,
-  Permission.CreateIoTDeviceCredential,
   Permission.CreateMonitorTemplate,
   Permission.CreateNetworkAlertPolicy,
   Permission.CreateNetworkDeviceAutoImportRule,
-  Permission.CreateNetworkDeviceDiagnostic,
   Permission.CreateNetworkDeviceDiscoveryScan,
-  Permission.CreateNetworkDeviceLink,
-  Permission.CreateNetworkEndpoint,
-  Permission.CreateNetworkSiteLink,
   Permission.CreatePacketCapture,
   Permission.CreateProjectAIAgentTask,
   Permission.CreateProjectLlmCostBudget,
@@ -887,79 +935,43 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.CreateProjectTraceScrubRule,
   Permission.CreateRecommendationDismissal,
   Permission.CreateRumSessionErasureRequest,
-  Permission.CreateRunbookExecution,
   Permission.CreateRunbookSecret,
   Permission.CreateSecurityCase,
-  Permission.CreateStatusPageAnnouncement,
-  Permission.CreateStatusPageAnnouncementTemplate,
-  Permission.CreateStatusPageMonitorGroupRule,
-  Permission.CreateStatusPageMonitorRule,
-  Permission.CreateStatusPageResource,
   Permission.CreateTelemetryService,
-  Permission.CreateTelemetrySourceMap,
   Permission.DeleteAutoRemediationRule,
   Permission.DeleteCodeRepository,
   Permission.DeleteDataSecurityCheckSetting,
   Permission.DeleteDataSecurityFlow,
-  Permission.DeleteDataSecurityIssue,
   Permission.DeleteDataSecurityScan,
-  Permission.DeleteDataStoreAccess,
-  Permission.DeleteDataStoreFinding,
   Permission.DeleteFormSubmission,
-  Permission.DeleteIoTDeviceCredential,
   Permission.DeleteMonitorTemplate,
   Permission.DeleteNetworkAlertPolicy,
   Permission.DeleteNetworkDeviceAutoImportRule,
-  Permission.DeleteNetworkDeviceDiagnostic,
   Permission.DeleteNetworkDeviceDiscoveryScan,
-  Permission.DeleteNetworkDeviceLink,
-  Permission.DeleteNetworkEndpoint,
-  Permission.DeleteNetworkSiteLink,
   Permission.DeletePacketCapture,
   Permission.DeleteProjectAIAgentTask,
   Permission.DeleteProjectLlmCostBudget,
   Permission.DeleteProjectLogScrubRule,
   Permission.DeleteProjectTraceScrubRule,
   Permission.DeleteRecommendationDismissal,
-  Permission.DeleteRunbookExecution,
   Permission.DeleteRunbookSecret,
   Permission.DeleteSecurityCase,
-  Permission.DeleteStatusPageAnnouncement,
-  Permission.DeleteStatusPageAnnouncementTemplate,
-  Permission.DeleteStatusPageMonitorGroupRule,
-  Permission.DeleteStatusPageMonitorRule,
-  Permission.DeleteStatusPageResource,
   Permission.DeleteTelemetryService,
-  Permission.DeleteTelemetrySourceMap,
   Permission.EditAutoRemediationRule,
   Permission.EditCodeRepository,
   Permission.EditDataSecurityCheckSetting,
-  Permission.EditDataSecurityIssue,
-  Permission.EditDataStoreFinding,
-  Permission.EditIoTDeviceCredential,
   Permission.EditMonitorTemplate,
   Permission.EditNetworkAlertPolicy,
   Permission.EditNetworkDeviceAutoImportRule,
-  Permission.EditNetworkDeviceDiagnostic,
   Permission.EditNetworkDeviceDiscoveryScan,
-  Permission.EditNetworkDeviceLink,
-  Permission.EditNetworkEndpoint,
-  Permission.EditNetworkSiteLink,
   Permission.EditProjectAIAgentTask,
   Permission.EditProjectLlmCostBudget,
   Permission.EditProjectLogScrubRule,
   Permission.EditProjectTraceScrubRule,
   Permission.EditRecommendationDismissal,
-  Permission.EditRunbookExecution,
   Permission.EditRunbookSecret,
   Permission.EditSecurityCase,
-  Permission.EditStatusPageAnnouncement,
-  Permission.EditStatusPageAnnouncementTemplate,
-  Permission.EditStatusPageMonitorGroupRule,
-  Permission.EditStatusPageMonitorRule,
-  Permission.EditStatusPageResource,
   Permission.EditTelemetryService,
-  Permission.EditTelemetrySourceMap,
   Permission.InventoryAdmin,
   Permission.InventoryViewer,
   Permission.LlmObservabilityAdmin,
@@ -986,10 +998,7 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.ReadDataSecurityAiProposal,
   Permission.ReadDataSecurityCheckSetting,
   Permission.ReadDataSecurityFlow,
-  Permission.ReadDataSecurityIssue,
   Permission.ReadDataSecurityScan,
-  Permission.ReadDataStoreAccess,
-  Permission.ReadDataStoreFinding,
   Permission.ReadDataStoreOwnerTeam,
   Permission.ReadDataStoreOwnerUser,
   Permission.ReadDockerHostOwnerTeam,
@@ -1009,7 +1018,6 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.ReadIncidentTemplateOwnerUser,
   Permission.ReadIncomingCallPolicyOwnerTeam,
   Permission.ReadIncomingCallPolicyOwnerUser,
-  Permission.ReadIoTDeviceCredential,
   Permission.ReadIoTFleetOwnerTeam,
   Permission.ReadIoTFleetOwnerUser,
   Permission.ReadKubernetesClusterOwnerTeam,
@@ -1024,12 +1032,9 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.ReadMonitorTemplate,
   Permission.ReadNetworkAlertPolicy,
   Permission.ReadNetworkDeviceAutoImportRule,
-  Permission.ReadNetworkDeviceDiagnostic,
   Permission.ReadNetworkDeviceDiscoveryScan,
-  Permission.ReadNetworkDeviceLink,
   Permission.ReadNetworkDeviceOwnerTeam,
   Permission.ReadNetworkDeviceOwnerUser,
-  Permission.ReadNetworkEndpoint,
   Permission.ReadNetworkSite,
   Permission.ReadNetworkSiteLink,
   Permission.ReadOnCallDutyPolicyOwnerTeam,
@@ -1059,7 +1064,6 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.ReadRumApplicationOwnerUser,
   Permission.ReadRumSessionErasureRequest,
   Permission.ReadRumSessionReplayAudit,
-  Permission.ReadRunbookExecution,
   Permission.ReadRunbookOwnerTeam,
   Permission.ReadRunbookOwnerUser,
   Permission.ReadRunbookSecret,
@@ -1080,18 +1084,12 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.ReadServiceOwnerTeam,
   Permission.ReadServiceOwnerUser,
   Permission.ReadSmsLog,
-  Permission.ReadStatusPageAnnouncement,
-  Permission.ReadStatusPageAnnouncementTemplate,
-  Permission.ReadStatusPageMonitorGroupRule,
-  Permission.ReadStatusPageMonitorRule,
   Permission.ReadStatusPageOwnerTeam,
   Permission.ReadStatusPageOwnerUser,
-  Permission.ReadStatusPageResource,
   Permission.ReadStorageArrayOwnerTeam,
   Permission.ReadStorageArrayOwnerUser,
   Permission.ReadTelegramLog,
   Permission.ReadTelemetryService,
-  Permission.ReadTelemetrySourceMap,
   Permission.ReadVMwareVCenterOwnerTeam,
   Permission.ReadVMwareVCenterOwnerUser,
   Permission.ReadWebhookLog,
@@ -1117,6 +1115,7 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateNetworkSiteOwnerUser,
   Permission.CreateNetworkSiteStatusTimeline,
   Permission.CreateProjectTeam,
+  Permission.CreateRunbookExecution,
   Permission.CreateSecurityCaseEvidence,
   Permission.CreateSecurityCaseNote,
   Permission.CreateSecurityCaseTask,
@@ -1148,6 +1147,7 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditNetworkSiteStatusTimeline,
   Permission.EditProjectTeam,
   Permission.EditProjectTeamPermissions,
+  Permission.EditRunbookExecution,
   Permission.EditSecurityCaseEvidence,
   Permission.EditSecurityCaseNote,
   Permission.EditSecurityCaseTask,
@@ -1169,8 +1169,25 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.RemoveProjectTeamMembers,
 ];
 
-// The lists above, by permission: what narrows each one.
+/*
+ * Narrowed by labels only on a block (taking a permission away): runs carry
+ * no labels when granted, so these reach every runbook or - scoped to Owned -
+ * those the team owns, while a block with labels takes the matching runbooks
+ * away (#18801, #18832).
+ */
+const BLOCK_NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
+  Permission.CreateRunbookExecution,
+  Permission.EditRunbookExecution,
+];
+
+export interface PermissionScopeNarrowingOptions {
+  // Whether the row takes the permission away (a block permission).
+  isBlockPermission?: boolean | undefined;
+}
+
+// The lists above, by permission: what narrows each one when granted.
 let narrowedByPermission: Map<Permission, NarrowedBy> | null = null;
+let blockNarrowedByLabels: Set<Permission> | null = null;
 
 const getNarrowedByPermission: () => Map<Permission, NarrowedBy> = (): Map<
   Permission,
@@ -1195,6 +1212,14 @@ const getNarrowedByPermission: () => Map<Permission, NarrowedBy> = (): Map<
   return narrowedByPermission;
 };
 
+const getBlockNarrowedByLabels: () => Set<Permission> = (): Set<Permission> => {
+  if (!blockNarrowedByLabels) {
+    blockNarrowedByLabels = new Set<Permission>(BLOCK_NARROWED_BY_LABELS);
+  }
+
+  return blockNarrowedByLabels;
+};
+
 export default class PermissionScopeNarrowing {
   // Each list as written, for the guard test that holds them to the models.
   public static readonly NARROWED_BY_LABELS_AND_OWNERS: ReadonlyArray<Permission> =
@@ -1206,24 +1231,56 @@ export default class PermissionScopeNarrowing {
   public static readonly NARROWED_BY_OWNERS: ReadonlyArray<Permission> =
     NARROWED_BY_OWNERS;
 
-  // What narrows `permission`: labels, owners or both - null for neither.
-  public static getNarrowedBy(permission: Permission): NarrowedBy | null {
+  public static readonly BLOCK_NARROWED_BY_LABELS: ReadonlyArray<Permission> =
+    BLOCK_NARROWED_BY_LABELS;
+
+  /*
+   * What narrows `permission`: labels, owners or both - null for neither.
+   * On a block, owners narrow nothing and BLOCK_NARROWED_BY_LABELS count too.
+   */
+  public static getNarrowedBy(
+    permission: Permission,
+    options?: PermissionScopeNarrowingOptions,
+  ): NarrowedBy | null {
+    if (options?.isBlockPermission) {
+      return PermissionScopeNarrowing.isNarrowedByLabels(permission, options)
+        ? NarrowedBy.Labels
+        : null;
+    }
+
     return getNarrowedByPermission().get(permission) || null;
   }
 
-  public static isNarrowedByLabels(permission: Permission): boolean {
+  public static isNarrowedByLabels(
+    permission: Permission,
+    options?: PermissionScopeNarrowingOptions,
+  ): boolean {
     const narrowedBy: NarrowedBy | null =
-      PermissionScopeNarrowing.getNarrowedBy(permission);
+      getNarrowedByPermission().get(permission) || null;
 
-    return (
+    if (
       narrowedBy === NarrowedBy.Labels ||
       narrowedBy === NarrowedBy.LabelsAndOwners
+    ) {
+      return true;
+    }
+
+    return (
+      Boolean(options?.isBlockPermission) &&
+      getBlockNarrowedByLabels().has(permission)
     );
   }
 
-  public static isNarrowedByOwners(permission: Permission): boolean {
+  public static isNarrowedByOwners(
+    permission: Permission,
+    options?: PermissionScopeNarrowingOptions,
+  ): boolean {
+    if (options?.isBlockPermission) {
+      return false;
+    }
+
     const narrowedBy: NarrowedBy | null =
-      PermissionScopeNarrowing.getNarrowedBy(permission);
+      getNarrowedByPermission().get(permission) || null;
 
     return (
       narrowedBy === NarrowedBy.Owners ||
@@ -1231,8 +1288,11 @@ export default class PermissionScopeNarrowing {
     );
   }
 
-  public static isNarrowedByAnyScope(permission: Permission): boolean {
-    return PermissionScopeNarrowing.getNarrowedBy(permission) !== null;
+  public static isNarrowedByAnyScope(
+    permission: Permission,
+    options?: PermissionScopeNarrowingOptions,
+  ): boolean {
+    return PermissionScopeNarrowing.getNarrowedBy(permission, options) !== null;
   }
 
   /*
@@ -1240,14 +1300,17 @@ export default class PermissionScopeNarrowing {
    * form offers them: All first, then Owned where owners narrow it, then
    * Labels where labels do. All alone for one no scope narrows.
    */
-  public static getScopes(permission: Permission): Array<PermissionScope> {
+  public static getScopes(
+    permission: Permission,
+    options?: PermissionScopeNarrowingOptions,
+  ): Array<PermissionScope> {
     const scopes: Array<PermissionScope> = [PermissionScope.All];
 
-    if (PermissionScopeNarrowing.isNarrowedByOwners(permission)) {
+    if (PermissionScopeNarrowing.isNarrowedByOwners(permission, options)) {
       scopes.push(PermissionScope.Owned);
     }
 
-    if (PermissionScopeNarrowing.isNarrowedByLabels(permission)) {
+    if (PermissionScopeNarrowing.isNarrowedByLabels(permission, options)) {
       scopes.push(PermissionScope.Labels);
     }
 

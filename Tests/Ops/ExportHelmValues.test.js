@@ -49,6 +49,7 @@ const {
   readSettings,
   generateLetsEncryptAccountKey,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
 
 // config.example.env, and config.cloud.example.env for OneUptime Cloud's settings and the tests' (#12851).
 const TEMPLATE = readSettings(
@@ -209,22 +210,20 @@ describe("Valkey's older names", () => {
 });
 
 describe("the keys OneUptime reads from a file (#12881)", () => {
-  test("are those Common/Server/Utils/SecretFiles.ts lists, and the database's password", () => {
+  test("are those rust/crates/ou-config/src/lib.rs lists", () => {
     const source = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/Utils/SecretFiles.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/lib.rs"),
       "utf8",
     );
     const list = source
-      .split("export const SECRETS_READ_FROM_FILES")[1]
+      .split("pub const SECRETS_READ_FROM_FILES: &[&str] = &[")[1]
       .split("];")[0];
     const names = Array.from(list.matchAll(/"([A-Z0-9_]+)"/g), (match) => {
       return match[1];
     });
 
     expect(names.length).toBeGreaterThan(10);
-    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(
-      names.concat("DATABASE_PASSWORD").sort(),
-    );
+    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(names.sort());
   });
 
   test("a key read only from its file: neither config.env's value nor its placeholder goes across, and both settings say what to do", () => {
@@ -853,6 +852,39 @@ describe("what the export carries", () => {
     expect(result.values.externalValkey).toBeUndefined();
   });
 
+  test("POSTGRES_VERSION goes to postgresql.image.tag for the bundled PostgreSQL, and POSTGRES_VOLUME stays behind (#13257)", () => {
+    const bundled = exportHelmValues(
+      installedConfig({
+        POSTGRES_VERSION: "17",
+        POSTGRES_VOLUME: "postgres-17",
+      }),
+      TEMPLATE,
+    );
+
+    expect(bundled.values.postgresql.image).toEqual({ tag: "17" });
+    expect(carriedKeys(bundled)).toContain("POSTGRES_VERSION");
+    expect(reasonFor(bundled, "POSTGRES_VOLUME")).toContain(
+      "postgresql.primary.persistence",
+    );
+
+    const external = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VERSION: "17",
+        POSTGRES_VOLUME: "postgres-17",
+      }),
+      TEMPLATE,
+    );
+
+    expect(external.values.postgresql).toEqual({ enabled: false });
+    expect(reasonFor(external, "POSTGRES_VERSION")).toContain(
+      "postgresql.primary.configuration",
+    );
+    expect(reasonFor(external, "POSTGRES_VOLUME")).toContain(
+      "postgresql.primary.persistence",
+    );
+  });
+
   // The size of PostgreSQL's disk, for OneUptime Health (#12766).
   test("a PostgreSQL disk's size goes to externalPostgres.volumeSize as written; the chart tells its own PostgreSQL's", () => {
     const yours = exportHelmValues(
@@ -1049,10 +1081,9 @@ describe("what the export carries", () => {
     );
   });
 
-  test("fan-in session replay batch rows and byte caps go to app, worker and telemetryWriter values (#13037)", () => {
+  test("fan-in byte caps go to app, worker and telemetryWriter values (#13037)", () => {
     const result = exportHelmValues(
       installedConfig({
-        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
         TELEMETRY_FANIN_MAX_BATCH_BYTES: "16777216",
         TELEMETRY_FANIN_MAX_PENDING_BYTES: "67108864",
       }),
@@ -1060,12 +1091,6 @@ describe("what the export carries", () => {
     );
 
     for (const tier of ["app", "worker", "telemetryWriter"]) {
-      expect(
-        valueAt(
-          result.values,
-          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
-        ),
-      ).toBe(500);
       expect(
         valueAt(result.values, `${tier}.telemetryFanInMaxBatchBytes`),
       ).toBe(16777216);
@@ -1077,11 +1102,48 @@ describe("what the export carries", () => {
     expect(result.values.extraEnv).toBeUndefined();
     expect(carriedKeys(result)).toEqual(
       expect.arrayContaining([
-        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
         "TELEMETRY_FANIN_MAX_BATCH_BYTES",
         "TELEMETRY_FANIN_MAX_PENDING_BYTES",
       ]),
     );
+  });
+
+  // Scripts/Settings/Config/NoLongerRead.ts, through SettingRegistry.json's notRead (#14400).
+  test("a setting nothing reads any more is not carried, and the export says why", () => {
+    const registry = readSettingRegistry();
+    const result = exportHelmValues(
+      installedConfig({
+        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
+        INBOUND_EMAIL_PROVIDER: "SendGrid",
+        FLUENT_LOGS_CONCURRENCY: "100",
+      }),
+      TEMPLATE,
+    );
+
+    for (const key of [
+      "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      "INBOUND_EMAIL_PROVIDER",
+      "FLUENT_LOGS_CONCURRENCY",
+    ]) {
+      const why = registry.notReadByName.get(key).why;
+
+      expect(TEMPLATE.has(key)).toBe(false);
+      expect(reasonFor(result, key)).toBe(
+        `nothing in OneUptime reads it any more: ${why}`,
+      );
+      expect(carriedKeys(result)).not.toContain(key);
+    }
+
+    for (const tier of ["app", "worker", "telemetryWriter"]) {
+      expect(
+        hasPath(
+          result.values,
+          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
+        ),
+      ).toBe(false);
+    }
+    expect(hasPath(result.values, "inboundEmail.provider")).toBe(false);
+    expect(result.values.extraEnv).toBeUndefined();
   });
 });
 
@@ -1244,7 +1306,6 @@ const OWN_VALUES = {
   GLOBAL_TWILIO_CALL_VOICE: "Polly.Amy-Neural",
   GLOBAL_TWILIO_USED_FOR: "sms-only",
   MICROSOFT_TEAMS_CLOUD: "gcc-high",
-  INBOUND_EMAIL_PROVIDER: "Mailgun",
   PGBOUNCER_POOL_MODE: "session",
   // The chart takes "TLSv1.2 TLSv1.3" or "TLSv1.3" (#13473).
   NGINX_SSL_PROTOCOLS: "TLSv1.3",
@@ -1293,7 +1354,6 @@ const EXTERNAL_DATASTORES = {
   VALKEY_PORT: "6380",
   VALKEY_DB: "3",
   VALKEY_USERNAME: "cacheuser",
-  VALKEY_IP_FAMILY: "6",
 };
 
 /*
@@ -1365,6 +1425,8 @@ function sampleConfig(external) {
     for (const key of Object.keys(EXTERNAL_DATASTORES_BEYOND_TEMPLATE)) {
       settings.set(key, EXTERNAL_DATASTORES_BEYOND_TEMPLATE[key]);
     }
+  } else {
+    settings.set("POSTGRES_VERSION", "17");
   }
 
   return settings;
@@ -1380,10 +1442,6 @@ const WHERE = {
   // In front of every image, as the compose files put it (#12978).
   IMAGE_REGISTRY: { text: (value) => `image: ${value}/oneuptime/app:` },
   DISABLE_TELEMETRY_FOR_APP: { env: "DISABLE_TELEMETRY", workload: "app" },
-  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
-    env: "DISABLE_TELEMETRY",
-    workload: "test-server",
-  },
   // The probe and the Runner are given DISABLE_TELEMETRY only when it is true.
   DISABLE_TELEMETRY_FOR_PROBE: {
     env: "DISABLE_TELEMETRY",
@@ -1399,28 +1457,10 @@ const WHERE = {
     workload: "global-runner",
     absentIs: "false",
   },
-  APP_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "app" },
-  INGRESS_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "nginx" },
-  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "probe-one",
-  },
-  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "global-runner",
-  },
-  WORKER_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "worker" },
-  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "critical-worker",
-  },
-  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "telemetry-writer",
-  },
   VALKEY_MAX_MEMORY: { text: () => "\n    maxmemory 700mb\n" },
   VALKEY_APPEND_ONLY: { text: () => "\n    appendonly yes\n" },
   POSTGRES_SHM_SIZE: { text: () => "sizeLimit: 2Gi\n" },
+  POSTGRES_VERSION: { text: (value) => `postgres:${value}` },
   PGBOUNCER_POOL_MODE: { text: (value) => `pool_mode = ${value}\n` },
   PGBOUNCER_MAX_CLIENT_CONN: {
     text: (value) => `max_client_conn = ${value}\n`,
@@ -1512,19 +1552,6 @@ const WHERE = {
   },
   OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY: {
     env: "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
-  },
-  ENABLE_PROFILING_FOR_APP: { env: "ENABLE_PROFILING", workload: "app" },
-  ENABLE_PROFILING_FOR_TEST_SERVER: {
-    env: "ENABLE_PROFILING",
-    workload: "test-server",
-  },
-  ENABLE_PROFILING_FOR_PROBE: {
-    env: "ENABLE_PROFILING",
-    workload: "probe-one",
-  },
-  ENABLE_PROFILING_FOR_RUNNER: {
-    env: "ENABLE_PROFILING",
-    workload: "global-runner",
   },
   // The chart writes it only for a Valkey reached through Sentinel, which
   // config.env has no settings for: it is checked in the values.

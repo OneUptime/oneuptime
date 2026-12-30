@@ -264,22 +264,17 @@ function isOnePlacePerSplit(places: Array<EditPlace>): boolean {
 
 /*
  * The details an existing record's form edits. Create-only forms add a
- * record (a list's Create, a ModelForm or dialog of FormType.Create), and
- * DuplicateModel makes a copy, so neither is a second place to change one:
- * a table counts only when it offers its Edit form, with the fields that
- * form shows. BasicForm and BasicFormModal save through code of their own
- * and name no model.
+ * record (a list's Create, a ModelForm or dialog of FormType.Create), so
+ * they are no second place to change one: a table counts only when it
+ * offers its Edit form, with the fields that form shows. BasicForm and
+ * BasicFormModal save through code of their own and name no model.
  */
 function editPlacesOf(form: FormFacts): Array<EditPlace> {
   if (!form.modelType) {
     return [];
   }
 
-  if (
-    form.host === "DuplicateModel" ||
-    form.host === "BasicForm" ||
-    form.host === "BasicFormModal"
-  ) {
+  if (form.host === "BasicForm" || form.host === "BasicFormModal") {
     return [];
   }
 

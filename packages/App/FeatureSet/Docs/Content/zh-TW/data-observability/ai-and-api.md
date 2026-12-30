@@ -41,11 +41,24 @@ AI 代理應該在使用資料之前，先檢查資料是否新鮮，並在變�
 | `POST /api/data-observability/pipelines/<pipeline ID>/circuit-breaker` | 管道斷路器的狀態，與其 **斷路器** 頁面顯示的一致：上次被詢問的時間，以及從何時起、為何停止了該管道 | API 金鑰 |
 | `POST /api/data-observability/alerts/<alert ID>/lineage` | 資料警示的血緣，以及通往造成它的警示和它造成的警示的路徑，與其頁面所畫的相同；對於來自針對單一欄位的檢查的警示，還有其 `column` 以及每個箭頭攜帶的欄位 | API 金鑰 |
 | `POST /api/data-observability/lineage/expand` | 血緣圖中某張卡片未繪製的下一批資料表，與選取其數字時畫出的相同：以 `nodeId` 及其 `side` 指明卡片，以 `focusNodeId`、`tables` 和 `dataDashboardIds` 指明已畫的內容 | API 金鑰 |
-| `POST /api/data-observability/lineage/map` | 專案的血緣地圖，與 **血緣地圖** 頁面繪製的內容一致：寫入和讀取你的資料的服務、資料表、管線和儀表板，以及它們之間的箭頭，最近發現的排在前面；傳送 `{ "dataStoreId": "<database ID>" }` 或 `{ "search": "orders" }` 可從一個資料庫或整個專案的搜尋開始 | API 金鑰 |
+| `POST /api/data-observability/lineage/map` | 專案的血緣地圖，與 **血緣地圖** 頁面繪製的內容一致：寫入和讀取你的資料的服務、資料表、管線和儀表板，未以任何受監看資料表為基礎的報表背後的 Power BI 資料集和資料來源，以及它們之間的箭頭，最近發現的排在前面；傳送 `{ "dataStoreId": "<database ID>" }` 或 `{ "search": "orders" }` 可從一個資料庫或整個專案的搜尋開始；還包括儀表板未以任何受監看資料表為基礎的每個 BI 工具及其原因（`biToolsOffTables`） | API 金鑰 |
 | `POST /api/data-observability/checks/apply` | 讓專案的檢查與一個檔案一致，如同 `oneuptime data-checks apply` 所做的，要求內容為 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | API 金鑰 |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | 資料產品的「data as of」徽章 | 徽章本身的權杖 |
 
-資料表、檢查、對帳、管線、資料產品、BI 連線和倉儲作業也是 [API](/docs/api-reference/api-reference) 中的一般資源，可以使用具有相應權限的 API 金鑰讀取和變更，也屬於 MCP 伺服器和工作流程。
+資料表、檢查、對帳、管線、資料產品、BI 連線和倉儲作業也是 [API](/docs/api-reference/api-reference) 中的一般資源，可以使用具有相應權限的 API 金鑰讀取和變更，也屬於 MCP 伺服器和工作流程。在那裡儲存檢查、對帳或資料產品時，也會像在儀表板中儲存一樣建立與之配套的內容：監測器、對帳的兩個檢查、資料產品的 SLO，並使用儲存者的權限。開啟了 **Alert on Failed Refreshes** 的 Power BI 連線也會以同樣的方式獲得其監測器。如果其中某項無法建立，記錄仍會儲存：回應在 `X-OneUptime-Write-Warning` 標頭中說明原因，工作流程則將其寫入日誌。
+
+## 工作流程
+
+**資料檢查**、**管道**、**資料產品** 和 **對帳** 是工作流程觸發器，各有 **建立時**、**更新時**、**建立或更新時** 和 **刪除時**。請在 **新增觸發器** 面板的 **OneUptime 資源** 下選擇它們。
+
+- **資料檢查 → 更新時**，在 **要關注的欄位** 選擇 **健康狀況** 時，會在某個檢查開始失敗、無法再執行或重新通過時執行。
+- **管道 → 更新時**，在 **要關注的欄位** 選擇 **最近執行的狀態** 時，會在每次執行開始時和結束時執行。關注 **斷路器停止時間**，就能得知斷路器停止了管線，或讓它重新執行。
+- **資料產品 → 更新時**，在 **要關注的欄位** 選擇 **狀態** 時，會在某個資料產品延遲或恢復準時時執行。
+- **對帳 → 更新時**，在 **要關注的欄位** 選擇 **狀態** 時，會在兩個資料表出現偏差或重新一致時執行。
+
+OneUptime 會反覆查看你的資料。每次執行都會變動的內容，只會啟動關注該欄位本身的工作流程：檢查上次執行的時間、讀取到的值和結果，管線執行的狀態、次數、時間和長度，資料產品的資料有多舊以及上次核對的時間，以及對帳比較的值。沒有設定 **要關注的欄位** 的工作流程會在任何其他變更時執行，也會在管線的執行在一次完成的執行之後失敗，或在一次失敗的執行之後完成時執行。
+
+每個觸發器傳遞的欄位，請參閱 [工作流程觸發器](/docs/workflows/triggers)。
 
 ## 指標
 

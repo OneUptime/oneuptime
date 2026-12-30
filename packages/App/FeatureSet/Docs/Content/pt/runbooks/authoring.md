@@ -29,7 +29,7 @@ Clique em **Criar: Runbook**, informe um **Nome** e, se quiser, uma **Descriçã
 
 ### Adicionar etapas
 
-Em **Comece seu runbook**, escolha o tipo da primeira etapa; abaixo da última etapa, **Adicionar outra etapa** oferece os mesmos sete tipos. Cada etapa abre com seu **Título** e o que o seu tipo precisa; o resto, como sua **Descrição** e os tempos limite, fica recolhido em **Mais campos**. Assim que o runbook tiver uma etapa, **Adicionar etapa**, no topo do cartão, adiciona uma etapa Manual.
+Em **Comece seu runbook**, escolha o tipo da primeira etapa. Assim que o runbook tiver uma etapa, **Adicionar etapa**, abaixo da última, abre os mesmos sete tipos, cada um com o que faz: escolha um para adicioná-lo ao final. Cada etapa abre com seu **Título** e o que o seu tipo precisa; o resto, como sua **Descrição** e os tempos limite, fica recolhido em **Mais campos**.
 
 ### Ordenar as etapas
 
@@ -74,7 +74,7 @@ Use-a para o que só uma pessoa pode verificar ou fazer: "Confirmar no painel do
 
 ### JavaScript
 
-Um trecho de JavaScript, executado em um sandbox `isolated-vm` em um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
+Um trecho de JavaScript, executado no sandbox de JavaScript de um [agente de runbook](/docs/runbooks/agents), não no Worker do OneUptime: em um dos seus, ou em um [Runner global](/docs/runbooks/agents#runners-globais) quando a etapa não escolhe nenhum.
 
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs
 | **Tempo limite de execução** | Por quanto tempo o Runner deixa o script rodar antes de matá-lo com `SIGKILL`. Aumente-o para etapas que legitimamente levam minutos. | 30 segundos |
 | **Tempo limite para assumir** | Por quanto tempo o Worker espera o Runner assumir o trabalho. | 2 minutos |
 
-O script roda dentro do contêiner do Runner, com as ferramentas que a imagem traz, como `curl`, `wget` e o cliente `ssh`, e com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
+O script roda dentro do contêiner do Runner, com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Uma etapa roda como o usuário `node` (UID 1000) da imagem, cuja pasta pessoal é `/home/node`: monte as chaves e o kubeconfig que suas etapas usam em `/home/node/.ssh` e `/home/node/.kube`, legíveis para esse usuário. A imagem tem os comandos básicos do Debian, além de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
 Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Agentes de runbook** antes de contar com uma etapa Bash.
 

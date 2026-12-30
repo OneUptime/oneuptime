@@ -8,6 +8,7 @@ import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { ARCHIVE_INSTEAD_OF_DELETE } from "../../Components/Archive/ResourceArchiveCopy";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import SloDuplicatePlan from "../../Utils/DuplicatePlans/SloDuplicatePlan";
 import PageComponentProps from "../PageComponentProps";
 import {
   getSloFormFields,
@@ -575,7 +576,7 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={SloDuplicatePlan}
         isViewable={true}
         showRefreshButton={true}
         name="SLOs"

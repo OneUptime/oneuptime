@@ -11,14 +11,20 @@ import NetworkDeviceAutoImportRule from "../../../../Models/DatabaseModels/Netwo
 import IncidentPrivacyRule from "../../../../Models/DatabaseModels/IncidentPrivacyRule";
 import RunbookRule from "../../../../Models/DatabaseModels/RunbookRule";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import FilterCondition from "../../../../Types/Filter/FilterCondition";
+import RuleCriteria, {
+  RULE_CRITERIA_SCHEMA_VERSION,
+  RuleCriteriaOperator,
+} from "../../../../Types/Rules/RuleCriteria";
 import { RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION } from "../../../../Types/Rules/RuleCriteriaFieldRegistry";
 import { RuleCriteriaSubject } from "../../../../Types/Rules/RuleCriteriaSubject";
 import type Field from "../../../../UI/Components/Forms/Types/Field";
 import Fields from "../../../../UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "../../../../UI/Components/Forms/Types/FormFieldSchemaType";
+import { getShownRuleCriteria } from "../../../../UI/Components/RuleCriteria/RuleCriteriaFields";
 import {
   addRuleCriteriaToSelect,
-  applyRuleCriteriaLegacySafetyShadow,
+  keepRuleCriteriaToSend,
   replaceLegacyRuleCriteriaFields,
   RULE_CRITERIA_FIELD_NAME,
 } from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelForm";
@@ -81,6 +87,38 @@ function reminderRuleFields(): Fields<any> {
   ];
 }
 
+const LABEL_ID: string = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+function criteriaWith(
+  field: string,
+  operator: RuleCriteriaOperator,
+  value: string,
+): RuleCriteria {
+  return {
+    schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
+    filterCondition: FilterCondition.All,
+    filters: [{ field: field, operator: operator, value: value }],
+  };
+}
+
+// What a form that holds `values` sends of them.
+function whatIsSent(data: {
+  fields?: Fields<any>;
+  values: Record<string, unknown>;
+  storedValues?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const valuesToSend: Record<string, unknown> = { ...data.values };
+
+  keepRuleCriteriaToSend({
+    fields: data.fields || ruleFields(),
+    values: data.values,
+    storedValues: data.storedValues || null,
+    valuesToSend: valuesToSend,
+  });
+
+  return valuesToSend;
+}
+
 describe("ModelForm rule criteria integration", () => {
   test("keeps legacy match fields in the API select and adds criteria", () => {
     const select: Record<string, unknown> = {
@@ -102,68 +140,134 @@ describe("ModelForm rule criteria integration", () => {
     });
   });
 
-  test("sends a fail-closed legacy shadow with criteria for old API pods", () => {
-    const values: Record<string, unknown> = {
-      criteria: {
-        schemaVersion: 1,
-        filterCondition: "All",
-        filters: [
-          {
-            field: "monitorNamePattern",
-            operator: "Contains",
-            value: "api",
-          },
-        ],
-      },
-      monitorLabels: ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
-      monitorNamePattern: "api-*",
-    };
+  test("a new rule is sent the conditions it shows, and no setting beside them", () => {
+    const conditions: RuleCriteria = criteriaWith(
+      "monitorNamePattern",
+      RuleCriteriaOperator.Contains,
+      "api",
+    );
 
-    applyRuleCriteriaLegacySafetyShadow({
-      model: new StatusPageMonitorRule(),
-      fields: ruleFields(),
-      values: values,
+    // The settings are those of the rule this one was started from.
+    expect(
+      whatIsSent({
+        values: {
+          name: "Production",
+          criteria: conditions,
+          monitorLabels: [LABEL_ID],
+          monitorNamePattern: "api-*",
+          labelsToAdd: [LABEL_ID],
+        },
+      }),
+    ).toEqual({
+      name: "Production",
+      criteria: conditions,
+      labelsToAdd: [LABEL_ID],
     });
 
-    expect(values["monitorLabels"]).toEqual([]);
-    expect(values["monitorNamePattern"]).toBe("(?!)");
-    expect(values["criteria"]).toMatchObject({
-      filterCondition: "All",
+    // Without conditions of its own, it is sent what those settings say.
+    expect(
+      whatIsSent({
+        values: { name: "Production", monitorNamePattern: "api-*" },
+      }),
+    ).toEqual({
+      name: "Production",
+      criteria: criteriaWith(
+        "monitorNamePattern",
+        RuleCriteriaOperator.MatchesPattern,
+        "api-*",
+      ),
     });
   });
 
-  test.each([true, false])(
-    "carries logical reminder enabled=%p inside criteria while old APIs see disabled",
-    (isEnabled: boolean) => {
-      const values: Record<string, unknown> = {
-        criteria: {
-          schemaVersion: 1,
-          filterCondition: "All",
-          filters: [
-            {
-              field: "labels",
-              operator: "HasAnyOf",
-              value: ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
-            },
-          ],
+  test("a stored rule that applies to what it applied to is sent neither", () => {
+    const conditions: RuleCriteria = criteriaWith(
+      "monitorNamePattern",
+      RuleCriteriaOperator.Contains,
+      "api",
+    );
+
+    for (const stored of [
+      // As the API or Terraform wrote it, and as the builder shows that.
+      { criteria: null, monitorNamePattern: "^api-", monitorLabels: [] },
+      // As the Dashboard wrote it, with what the server shows of it.
+      { criteria: conditions, monitorNamePattern: "api", monitorLabels: [] },
+      { criteria: null, monitorNamePattern: null, monitorLabels: [] },
+    ]) {
+      const shown: RuleCriteria = getShownRuleCriteria(ruleFields(), stored);
+
+      for (const criteria of [stored.criteria, shown]) {
+        expect(
+          whatIsSent({
+            values: { ...stored, criteria: criteria, name: "Renamed" },
+            storedValues: { ...stored, name: "Production" },
+          }),
+        ).toEqual({ name: "Renamed" });
+      }
+    }
+  });
+
+  test("a stored rule that is changed is sent its conditions alone", () => {
+    const conditions: RuleCriteria = criteriaWith(
+      "monitorNamePattern",
+      RuleCriteriaOperator.Contains,
+      "api",
+    );
+    const either: RuleCriteria = {
+      ...conditions,
+      filterCondition: FilterCondition.Any,
+    };
+    const all: RuleCriteria = { ...conditions, filters: [] };
+
+    for (const [stored, changed] of [
+      [{ criteria: null, monitorNamePattern: "^api-" }, conditions],
+      [{ criteria: null, monitorNamePattern: "^api-" }, all],
+      [{ criteria: conditions }, either],
+      [{ criteria: conditions }, all],
+    ] as Array<[Record<string, unknown>, RuleCriteria]>) {
+      expect(
+        whatIsSent({
+          values: { ...stored, criteria: changed, name: "Production" },
+          storedValues: { ...stored, name: "Production" },
+        }),
+      ).toEqual({ name: "Production", criteria: changed });
+    }
+  });
+
+  test("a reminder rule is sent whether it is on beside its conditions", () => {
+    const conditions: RuleCriteria = {
+      schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
+      filterCondition: FilterCondition.All,
+      filters: [
+        {
+          field: "labels",
+          operator: RuleCriteriaOperator.HasAnyOf,
+          value: [LABEL_ID],
         },
-        isEnabled: isEnabled,
-        labels: ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
-        alertSeverities: ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
-      };
+      ],
+    };
+    // Its stored conditions say it too, as it was.
+    const stored: Record<string, unknown> = {
+      isEnabled: true,
+      criteria: { ...conditions, isEnabled: true },
+    };
 
-      applyRuleCriteriaLegacySafetyShadow({
-        model: new AlertReminderRule(),
+    expect(
+      whatIsSent({
         fields: reminderRuleFields(),
-        values: values,
-      });
+        values: { ...stored, isEnabled: false },
+        storedValues: stored,
+      }),
+    ).toEqual({ isEnabled: false });
 
-      expect(values["labels"]).toEqual([]);
-      expect(values["alertSeverities"]).toEqual([]);
-      expect(values["isEnabled"]).toBe(false);
-      expect(values["criteria"]).toMatchObject({ isEnabled: isEnabled });
-    },
-  );
+    for (const isEnabled of [true, false]) {
+      expect(
+        whatIsSent({
+          fields: reminderRuleFields(),
+          values: { ...stored, isEnabled: isEnabled },
+        }),
+      ).toEqual({ isEnabled: isEnabled, criteria: conditions });
+    }
+  });
 
   test("replaces only visible match fields with one full-width builder", () => {
     const result: Fields<any> = replaceLegacyRuleCriteriaFields(

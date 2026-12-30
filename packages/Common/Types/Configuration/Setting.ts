@@ -41,8 +41,8 @@ export enum SettingType {
  */
 export enum SettingRestart {
   /*
-   * Applies while OneUptime runs: a starting value a page of the Admin
-   * Dashboard holds from then on, where it is changed at once.
+   * Applies while OneUptime runs: a starting value (startingValueOf), which
+   * is changed on its page of the Admin Dashboard.
    */
   Live = "live",
   // Applies when the processes that read it start again with it: npm start, or helm upgrade.
@@ -154,8 +154,8 @@ export interface SettingDefinition {
    * one unless this says false.
    */
   isSecret?: boolean | undefined;
-  // What a change needs: Process when not given.
-  restart?: SettingRestart | undefined;
+  // What a change needs: Process when not given, and Live of a starting value.
+  restart?: Exclude<SettingRestart, SettingRestart.Live> | undefined;
   // What reads it: the app image when not given.
   readBy?: ReadonlyArray<SettingReader> | undefined;
   /*
@@ -169,8 +169,8 @@ export interface SettingDefinition {
   forOneRunOf?: string | undefined;
   /*
    * The Helm chart's value that sets it ("logLevel"), or each of them
-   * ("app.nodeMaxHeapMb"...). null: the chart has no value of its own for
-   * it, so extraEnv sets it. Unset: not a setting of the chart's pods.
+   * ("app.telemetryConcurrency"...). null: the chart has no value of its own
+   * for it, so extraEnv sets it. Unset: not a setting of the chart's pods.
    */
   helm?: string | ReadonlyArray<string> | null | undefined;
   // Whose setting it is: OneUptime's when not given.
@@ -185,9 +185,14 @@ export interface SettingDefinition {
    */
   startingValueOf?: string | undefined;
   /*
+   * A starting value only a new server reads, once: the page holds it from
+   * then on, saved or not (DISABLE_SIGNUP, SMTP_*, TWILIO_*).
+   */
+  isReadOnce?: boolean | undefined;
+  /*
    * While it is set, it decides over what the page of the Admin Dashboard
-   * at this path saved, and the page shows it without an Edit button
-   * (GLOBAL_EMAIL_*, GLOBAL_TWILIO_*).
+   * at this path saves. The page says so and offers no change of it, and a
+   * save of it is refused (GLOBAL_EMAIL_*, GLOBAL_LLM_PROVIDER_*).
    */
   overridesPage?: string | undefined;
   // A guide that says how to change it, where a change takes more than setting it.
@@ -204,6 +209,40 @@ export interface SettingGroupDefinition {
   // Where its settings are written for people to fill in; null for nowhere.
   template: SettingTemplatePart | null;
   settings: ReadonlyArray<SettingDefinition>;
+}
+
+/*
+ * A setting OneUptime read once and nothing reads now (#14400): the Node.js
+ * server read it, and the Rust server that took its place has nothing it
+ * would set. It is in no template, compose file or chart value; the server
+ * names it at start when it is set, and so do npm start, npm run doctor,
+ * oneuptime doctor and the Helm chart, with why.
+ */
+export interface SettingNoLongerReadDefinition {
+  // The environment variable: TELEMETRY_FANIN_MAX_PENDING_ROWS.
+  name: string;
+  /*
+   * Why it does nothing now, said to whoever set it: one sentence, which
+   * may say what to set instead.
+   */
+  why: string;
+  /*
+   * The last release that shipped it, in config.example.env or the chart:
+   * 18.7.0, the Node.js server's last, for a setting only Node.js read.
+   */
+  lastShippedIn: string;
+  /*
+   * The Helm chart's values that set it, which the chart no longer has: an
+   * install whose values still set one is told.
+   */
+  helm?: ReadonlyArray<string> | undefined;
+  /*
+   * Every value a release shipped for it, in config.example.env or the
+   * chart: a line of config.env still at one was set by nobody, so npm
+   * start and the doctors say nothing of it (npm run update names it once),
+   * and name a line set to anything else.
+   */
+  shipped?: ReadonlyArray<string> | undefined;
 }
 
 /*
@@ -242,7 +281,9 @@ export const isSecretSetting: (definition: SettingDefinition) => boolean = (
 export const getSettingRestart: (
   definition: SettingDefinition,
 ) => SettingRestart = (definition: SettingDefinition): SettingRestart => {
-  return definition.restart || SettingRestart.Process;
+  return definition.startingValueOf
+    ? SettingRestart.Live
+    : definition.restart || SettingRestart.Process;
 };
 
 export const getSettingOwner: (

@@ -32,6 +32,7 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AutoRemediationRule from "Common/Models/DatabaseModels/AutoRemediationRule";
 import Project from "Common/Models/DatabaseModels/Project";
+import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import AIInsightType from "Common/Types/AI/AIInsightType";
 import { CodeTaskBlockerType } from "Common/Types/AI/CodeTask";
@@ -44,7 +45,6 @@ import {
 } from "Common/Utils/Suggestions/TelemetryAiFixSuggestion";
 import {
   buildLogInsightDetail,
-  getLogInsightSeverity,
   getLogInsightTitle,
 } from "Common/Utils/Logs/LogInsight";
 
@@ -217,7 +217,7 @@ function finding(data) {
     _id: data.id,
     title: getLogInsightTitle({ evidence: data.evidence, serviceName }),
     insightType: data.insightType,
-    severity: getLogInsightSeverity(data.evidence),
+    severity: data.severity,
     status: data.status,
     serviceName: serviceName,
     telemetryServiceId: new ObjectID(data.evidence.serviceId),
@@ -242,6 +242,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.error,
       insightType: AIInsightType.LogErrorPattern,
+      severity: AIInsightSeverity.High,
       status: AIInsightStatus.ActionRequired,
       evidence: errorEvidence(now),
       occurrenceCount: 5,
@@ -251,6 +252,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.silent,
       insightType: AIInsightType.LogMissingLogging,
+      severity: AIInsightSeverity.Medium,
       status: AIInsightStatus.FixOpened,
       evidence: silentEvidence(now),
       occurrenceCount: 3,
@@ -261,6 +263,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.noisy,
       insightType: AIInsightType.LogNoisyPattern,
+      severity: AIInsightSeverity.Low,
       status: AIInsightStatus.Detected,
       evidence: noisyEvidence(now),
       occurrenceCount: 8,
@@ -270,6 +273,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.untraced,
       insightType: AIInsightType.LogMissingLogging,
+      severity: AIInsightSeverity.Low,
       status: AIInsightStatus.Detected,
       evidence: untracedEvidence(now),
       occurrenceCount: 2,

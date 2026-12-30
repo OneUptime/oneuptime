@@ -246,7 +246,7 @@ Dell 的导出器不报告主机和复制会话，因此此版本两者都没有
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
 | `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `STORAGE_ARRAY_NAME` | 是 | 阵列在 OneUptime 中注册所用的名称，作为 `storage.array.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个阵列。缺少它时 Collector 拒绝启动。 |
-| `STORAGE_SYSTEM` | 否 | 平台，作为 `storage.system` 资源属性打上：`purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。默认为 `purestorage.flasharray`。 |
+| `STORAGE_SYSTEM` | 否 | 平台，作为 `storage.system` 资源属性打上：`purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powerscale` 或 `netapp.ontap`。默认为 `purestorage.flasharray`。 |
 | `STORAGE_ARRAY_COLLECTOR_CONFIG` | 否 | 运行哪个随附的 Collector 配置：`otel-collector-config.yaml`（FlashArray，原生：默认）、`otel-collector-config.flasharray-exporter.yaml`（较旧的 FlashArray）、`otel-collector-config.flashblade.yaml`（FlashBlade）或 `otel-collector-config.netapp-ontap.yaml`（ONTAP）。 |
 | `COMPOSE_PROFILES` | 否 | 启动所选配置要抓取的导出器：原生 FlashArray 配置留空，其他配置分别为 `flasharray-exporter`、`flashblade` 或 `netapp-ontap`。 |
 | `PURE_FA_ENDPOINT` | FlashArray | FlashArray 的管理地址：主机名或 IP，不带 `https://`。 |
@@ -285,7 +285,7 @@ Dell 的导出器不报告主机和复制会话，因此此版本两者都没有
 - **按卷和按主机的延迟保留三个维度。** 每个卷和主机最多按十六个 `dimension` 导出其延迟。一条 `metric_relabel_configs` 规则保留 `usec_per_read_op`、`usec_per_write_op` 和 `usec_per_mirrored_write_op`，丢弃 QoS 速率限制、队列、SAN 和服务时间的细分，这些细分会使大型阵列的序列数成倍增加。`purefa_array_performance_latency_usec` 上的阵列级细分会保留。删除该规则即可同时保留按卷的细分。
 - **API 令牌是 Bearer 令牌。** 原生配置把它发送给阵列本身；导出器配置只通过 Compose 网络把它发送给导出器，导出器的端口从不发布。
 - **PowerStore 每 5 分钟一次。** Dell 的导出器在 `/metrics/<cluster>/<part>` 提供集群的每个部分：配置每 60 秒读取一次 `cluster`（即其心跳），每 5 分钟读取一次 `appliance`、`capacity`、`hardware`、`port`、`volume`、`volumeGroup`、`nas` 和 `file`，因为 PowerStore 以五分钟样本计算它们。
-- **没有 `send_batch_max_size`。** OneUptime 每个请求都根据一次完整的抓取重建清单，因此随附的 `batch` 处理器从不把一次抓取拆分到多次导出中。请保持随附的 batch 设置不变。
+- **不设批次大小上限（`max_size: 0`）。** OneUptime 每个请求都根据一次完整的抓取重建清单，因此导出器随附的 `sending_queue.batch` 从不把一次抓取拆分到多次导出中。请保持随附的 batch 设置不变。
 - **ONTAP：Harvest 轮询集群，Collector 抓取 Harvest。** Harvest 每 3 分钟读取一次集群的配置和状态，每分钟读取一次其性能（延迟以每次操作的微秒计，操作数和字节数以每秒计），每 3 分钟读取一次其 EMS 事件，并在 `netapp-harvest:12990` 上提供所有内容的最新值，Collector 每 60 秒抓取一次该端点，并打上 `scrape_endpoint: harvest` 标签。三个 `netapp-harvest-*.yaml` 文件把 Harvest 限制为只读取 OneUptime 需要的内容。Harvest 自己的 `netapp_metadata_*` 序列说明它完整列出了哪些对象，因此已删除的卷会离开清单，而 Harvest 无法读取的对象则保留其最后的计数。Collector 会丢弃 Harvest 对自身的测量以及按磁盘的性能序列，并把每个 SnapMirror 关系的计划转换为 `netapp_snapmirror_schedule_seconds`（每小时一次的计划为 3600），SnapMirror Behind Schedule 用它与滞后进行比较。
 
 ## 代理采集的内容
@@ -303,8 +303,8 @@ Pure 的语义约定由 FlashArray 原生端点和两个导出器共享；ONTAP 
 | FlashBlade `/metrics/filesystems` | `purefb_file_systems_space_*`、`purefb_file_systems_performance_*` | **文件系统** 页面：每个文件系统的预配空间和已用空间、数据缩减、延迟、IOPS 和带宽 |
 | FlashBlade `/metrics/objectstore` | `purefb_buckets_space_*`、`purefb_buckets_quota_space_bytes`、`purefb_buckets_object_count`、`purefb_buckets_performance_*`、`purefb_object_store_accounts_*` | **存储桶** 页面：每个存储桶的空间、配额、对象数和性能，按帐户分组 |
 | PowerStore `cluster`、`appliance`、`capacity` | `powerstore_cluster`、`powerstore_metro_*`、`powerstore_appliance`、`powerstore_perf_*`、`powerstore_cap_*` | 集群的名称和状态；**专用设备** 页面：每台专用设备的容量、数据缩减、延迟、IOPS 和带宽 |
-| PowerStore `hardware`、`port` | `powerstore_hardware_*`、`powerstore_wear_metrics_by_drive`、`powerstore_fc_port_*`、`powerstore_eth_port_*`、`powerstore_metricFcPort_*`、`powerstore_metricEthPort_*` | **硬件** 页面：节点、风扇、电源、电池、驱动器和前端端口，每个都带有其专用设备 |
-| PowerStore `volume`、`volumeGroup`、`nas`、`file` | `powerstore_volume_*`、`powerstore_metricVolume_*`、`powerstore_volumegroup_*`、`powerstore_metricVg_*`、`powerstore_nas_server_operational_status`、`powerstore_metricNas_*`、`powerstore_filesystem_*`、`powerstore_metricFilesystem_*` | **卷**、**卷组**、**NAS 服务器** 和 **文件系统** 页面 |
+| PowerStore `hardware`、`port` | `powerstore_hardware_*`、`powerstore_wear_metrics_by_drive`、`powerstore_fc_port_*`、`powerstore_eth_port_*`、`powerstore_metricfcport_*`、`powerstore_metricethport_*` | **硬件** 页面：节点、风扇、电源、电池、驱动器和前端端口，每个都带有其专用设备 |
+| PowerStore `volume`、`volumeGroup`、`nas`、`file` | `powerstore_volume_*`、`powerstore_metricvolume_*`、`powerstore_volumegroup_*`、`powerstore_metricvg_*`、`powerstore_nas_server_operational_status`、`powerstore_metricnas_*`、`powerstore_filesystem_*`、`powerstore_metricfilesystem_*` | **卷**、**卷组**、**NAS 服务器** 和 **文件系统** 页面 |
 | ONTAP，通过 Harvest | `netapp_cluster_*`、`netapp_node_*`、`netapp_aggr_*`、`netapp_svm_*`、`netapp_volume_*`、`netapp_lun_*`、`netapp_snapmirror_*` | 集群的名称、版本和 UUID；其容量（其各数据聚合的总和）和数据缩减；**卷** 页面；**聚合**、**SVM**、**LUN** 和 **SnapMirror** 页面，每个对象一个页面 |
 | ONTAP 硬件，通过 Harvest | `netapp_disk_*`、`netapp_shelf_*`、`netapp_environment_sensor_*`、`netapp_net_port_*`、`netapp_nic_*`、`netapp_fcp_*` | **硬件** 页面：节点、磁盘、磁盘架及其电源、风扇、模块和传感器，节点的传感器，以及以太网和光纤通道端口 |
 | ONTAP 的未解决问题和事件 | `netapp_health_*`、`netapp_ems_events` | 未关闭的警报数和 **活动警报** 卡片（已损坏的磁盘、磁盘架故障、HA 接管、已断开的端口、系统健康警报），以及 EMS 模板 |

@@ -201,7 +201,7 @@ Udelad arrayet, eller sæt det til `[]`, for at synkronisere alle understøttede
 | Websted, API, Ping, IP, Port, SSL-certifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Kun API | `requestHeaders`, `requestType`, `requestBody` |
 | Websted og API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (klientcertifikatet, nøglen og adgangsudtrykket samlet) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (en port-monitors port og dens LDAP-kontrol sammen) |
 | Syntetisk monitor, Brugerdefineret JavaScript-kode | `customCode` |
 | Syntetisk monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-serveren og porten samlet), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Udelad arrayet, eller sæt det til `[]`, for at synkronisere alle understøttede
 | Protokoller, Sikkerhedshændelser, Spor, AI / LLM, Metrikker, Undtagelser, Profiler | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (monitorens hele konfiguration) |
 | Sondestatus | `probeStatusMonitor.probeIds` |
 
-Infrastrukturmonitorer (Kubernetes, Docker-container, Vært, Podman-container, Proxmox, Docker Swarm, Ceph, Lagerarray, IoT-enhed) tilbyder deres ressourcevælger, filtre (alle undtagen Vært), metrikforespørgsler og forespørgslens tidsvindue. Deres navne vises under **Indstillinger for skabelonsynkronisering** på en skabelon af den type.
+Infrastrukturmonitorer (Kubernetes, Docker-container, Vært, Podman-container, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Lagerarray, IoT-enhed) tilbyder deres ressourcevælger, filtre (alle undtagen Vært), metrikforespørgsler og forespørgslens tidsvindue. Deres navne vises under **Indstillinger for skabelonsynkronisering** på en skabelon af den type.
 :::
 
 ## Fejlfinding

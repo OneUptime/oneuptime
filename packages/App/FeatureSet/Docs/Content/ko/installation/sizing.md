@@ -31,15 +31,15 @@ OneUptime을 프로덕션에서 운영하려면 데이터 저장소 세 개가 �
 ```mermaid title="각 데이터 저장소가 커지는 요인"
 flowchart TB
     Tel["로그, 메트릭,<br/>트레이스"] -->|"수집 속도<br/>× 보존 기간"| CH[("ClickHouse")]
-    State["모니터,<br/>인시던트, 사용자"] -->|"엔터티<br/>수와 기록"| PG[("PostgreSQL")]
-    Work["큐, 캐시, 세션"] -->|"큐 깊이"| VK[("Valkey")]
+    State["모니터,<br/>인시던트, 사용자,<br/>작업 큐"] -->|"엔터티 수,<br/>기록, 작업"| PG[("PostgreSQL")]
+    Work["캐시, 카운터,<br/>잠금"] -->|"활동량"| VK[("Valkey")]
 ```
 
 | 데이터 저장소 | 저장하는 것 | 크기를 정하는 것 |
 | --- | --- | --- |
 | **ClickHouse** | 모든 텔레메트리(로그, 메트릭, 트레이스, 예외, 프로필) | 텔레메트리의 **수집 속도 × 보존 기간**. 스토리지의 약 95%를 차지하며 가장 큰 비용입니다. |
-| **PostgreSQL** | 구성과 상태(모니터, 인시던트, 경고, 사용자, 팀, 프로젝트, 워크플로, 상태 페이지, 대시보드) | 텔레메트리 양이 아닌 **엔터티 수와 기록**. 천천히 커집니다. |
-| **Valkey** | 캐시, 작업 큐, 세션 | **큐 깊이와 활성 세션**. 메모리에 좌우되며 크지 않습니다. 원본 데이터 저장소가 아닙니다. |
+| **PostgreSQL** | 구성과 상태(모니터, 인시던트, 경고, 사용자, 팀, 프로젝트, 워크플로, 상태 페이지, 대시보드). 백그라운드 작업의 큐 | 텔레메트리 양이 아닌 **엔터티 수와 기록**. 천천히 커집니다. 쓰기는 작업과 함께 늘어납니다. |
+| **Valkey** | 캐시, 카운터, 잠금, 실시간 업데이트 | **활동량**: 동시에 일어나는 요청, 로그인, 열려 있는 페이지. 메모리에 좌우되며 크지 않습니다. 원본 데이터 저장소가 아닙니다. |
 
 OneUptime은 실행에 객체 스토리지(S3, MinIO)가 전혀 필요 없습니다. Helm 차트를 쓰면 ClickHouse가 오래된 텔레메트리를 콜드 계층으로서 직접 관리하는 S3, GCS 또는 Azure 버킷에 보관할 수 있습니다. [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)을 참고하세요. 객체 스토리지 백업에도 버킷이 필요합니다. CloudNativePG용 Barman Cloud 플러그인이나 ClickHouse용 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)이 그렇습니다. 차트 자체의 CloudNativePG 백업(`postgresOperator.cnpg.backup`)은 볼륨 스냅샷을 찍으며 객체 스토리지가 필요 없습니다. CloudNativePG는 오래된 스냅샷을 지우지 않으므로 직접 정리하세요. 그러지 않으면 계속 쌓입니다.
 
@@ -84,17 +84,19 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days +
 
 PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하므로 천천히 커지고 ClickHouse에 비해 작게 유지됩니다. 대규모 설치도 보통 수십 GB 수준입니다. 소규모 설치에는 기본 **25 Gi** 볼륨으로 충분하며, 대규모 설치에는 인시던트와 경고 기록의 여유분을 포함해 50–100 GB를 계획하세요.
 
+OneUptime 백그라운드 작업의 큐도 PostgreSQL에 있습니다. 프로브 결과, 온콜 호출, 알림, 워크플로, 예약 작업입니다. 각 작업은 하나의 행으로, 큐에 들어갈 때 기록되고, 워커가 가져갈 때와 끝날 때 바뀌며, 나중에 삭제됩니다. 따라서 PostgreSQL의 쓰기는 모니터가 실행하는 검사 수와 함께 늘어납니다. SSD에 두세요. 큐를 처리하는 각 서버는 새 작업을 알게 되는 연결도 하나 열어 둡니다. 워커가 따라가는 동안에는 큐가 공간을 거의 차지하지 않습니다. 큐마다 최근에 끝난 작업만 보관하기 때문입니다. 워커가 밀리거나 어떤 서버도 큐를 처리하지 않으면, 그 작업은 실행될 때까지 PostgreSQL 디스크에 쌓입니다. [어떤 서버도 큐를 처리하지 않을 때](/docs/self-hosted/architecture#어떤-서버도-큐를-처리하지-않을-때)을 참고하세요.
+
 해결된 인시던트와 경고는 각 프로젝트가 보존 기간을 고를 때까지 남습니다. 모든 프로젝트에 한도를 두려면 **Admin Dashboard → 설정 → 서버 → 데이터 보존**에서 **최대 보존 기간**을 설정하세요. [서버 전체 한도](/docs/incidents/settings#서버-전체-한도)를 참고하세요.
 
 앱, 워커, 프로브의 복제본이 많으면 스토리지보다 데이터베이스 연결이 먼저 부족해질 수 있습니다. 파드마다 기본적으로 최대 50개의 연결을 열고, 함께 제공되는 PostgreSQL은 500개까지 허용합니다. 바로 이런 경우를 위해 차트에는 선택 사항인 연결 풀러 **PgBouncer**(`pgbouncer.enabled`)가 들어 있습니다. 복제본이 많은 설치에서는 켜세요.
 
-## Valkey: 캐시, 큐, 세션
+## Valkey: 캐시, 카운터, 잠금
 
-캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요. `scale` 프로필이 `medium` 이상인 새 설치는 큐 전용 두 번째 Valkey(`valkey.queue`)도 실행합니다. 볼륨에 보관되므로 재시작해도 큐의 작업이 남습니다. 따로 정하지 않으면 캐시와 같은 리소스를 쓰며, 실행 여부는 `valkey.queue.enabled`가 정합니다.
+캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시로, 그리고 요청 제한 같은 카운터, 잠금, 실시간 업데이트에 사용합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 백그라운드 작업은 PostgreSQL에서 기다리므로, 쌓여도 Valkey를 채우지 않습니다. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로 메모리를 지켜보세요. 가득 차면 아무도 로그인할 수 없습니다.
 
 ## 애플리케이션 컴퓨팅
 
-데이터 저장소 외에 상태 없는 워크로드도 사이징합니다. `resources`를 직접 설정하기 전까지 각 워크로드는 **작은 요청과 메모리 제한으로** 실행됩니다. 앱과 각 프로브는 4 Gi, 워커와 텔레메트리 라이터는 3 Gi, 인그레스 게이트웨이는 2 Gi이며, CPU 제한은 없습니다. 워크로드의 `resources`에 설정한 내용은 이 모두를 대신하므로, 요청과 제한을 함께 설정하세요. 복제본은 하나입니다. 단, 텔레메트리 라이터는 두 개입니다.
+데이터 저장소 외에 상태 없는 워크로드도 사이징합니다. `resources`를 직접 설정하기 전까지 각 워크로드는 **작은 요청과 메모리 제한으로** 실행됩니다. 앱, 각 프로브와 그 `browser-runner`는 4 Gi, 워커와 텔레메트리 라이터는 3 Gi, 인그레스 게이트웨이는 2 Gi이며, CPU 제한은 없습니다. 워크로드의 `resources`에 설정한 내용은 이 모두를 대신하므로, 요청과 제한을 함께 설정하세요. 복제본은 하나입니다. 단, 텔레메트리 라이터는 두 개입니다.
 
 | 워크로드 | values 키 | 커지는 요인 |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 | 인그레스 게이트웨이 | `nginx` | 요청량 |
 | 텔레메트리 라이터(켠 경우) | `telemetryWriter` | 부하에 따라 커지지 않습니다. 모든 텔레메트리 삽입을 ClickHouse로 묶어 보내므로 ClickHouse가 감당할 수 있는 양에 맞춰 사이징합니다 |
 
-모두 Node.js로 실행되며, Node.js는 힙 크기를 컨테이너의 메모리 제한(`resources.limits.memory`)에 맞춥니다. 제한의 75%이며, 최소 256 MB, 최대 8096 MB입니다. 제한이 없으면 힙은 8096 MB까지 커질 수 있습니다. 제한의 나머지는 Node.js가 힙 밖에서 쓰는 메모리를 위한 것입니다. 힙 크기를 직접 정하려면 `NODE_OPTIONS`를 `--max-old-space-size=` 뒤에 MB 단위 크기를 붙인 값으로 서비스의 `extraEnv`에서 설정하세요(Docker Compose에서는 오버라이드 파일에서 서비스의 `environment`에 설정합니다). 이 값이 제한에서 정해지는 크기보다 우선합니다.
+각각이 쓸 수 있는 최대 메모리는 컨테이너의 메모리 제한(`resources.limits.memory`)입니다. 더 필요한 것은 Kubernetes가 종료하고 다시 시작합니다. 메모리를 더 주려면 제한을 올리세요. 이제 Node.js로 실행되는 것은 하나도 없으므로 크기를 정할 힙이 없고, `NODE_OPTIONS`는 아무것도 바꾸지 않습니다.
 
 차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. `scale` 프로필을 쓰면, 프로필이 실행하는 워커, 크리티컬 워커, 텔레메트리 라이터, 수집 계층은 `keda.enabled`만으로 KEDA에 올라갑니다. 이들의 `keda.enabled`는 처음에 설정되어 있지 않으며, `false`로 두면 KEDA에서 뺄 수 있습니다. 아직 KEDA가 없는 클러스터에서도 같은 설치가 KEDA까지 함께 설치합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
 
@@ -162,22 +164,22 @@ app:
 
 | 하루 텔레메트리(압축 전) | 보관 기간 | `scale` | ClickHouse 볼륨 | PostgreSQL 볼륨 | 파드 요청량(최소) | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 45.3 CPU, 147.3 GiB | 없음 |
-| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 45.3 CPU, 147.3 GiB | 없음 |
-| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 121.0 CPU, 380.0 GiB | 없음 |
+| 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 9.9 CPU, 19.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 44.3 CPU, 131.3 GiB | 없음 |
+| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 44.3 CPU, 131.3 GiB | 없음 |
+| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 119.0 CPU, 348.0 GiB | 없음 |
 
 ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토리지-공식)에서 나온 값입니다. [결정하기 전에 측정하기](#결정하기-전에-측정하기)에서 말하듯 직접 디스크를 지켜보며 조정하세요. `large`와 `petabyte` 행은 새 설치에서 `highAvailability: true`가 필요합니다. 이 설정은 ClickHouse를 Altinity 오퍼레이터에서 프로필의 샤드 수와 샤드마다 복제본 두 개로 실행합니다. 이 행의 볼륨은 각 복제본의 볼륨으로 `clickhouseOperator.altinity.persistence.size`로 설정하고, PostgreSQL의 볼륨은 `postgresOperator.cnpg.persistence.size`로 설정합니다.
 
 요청량은 자동 확장이 파드를 더하기 전, 가장 적은 파드 수에서 OneUptime의 파드와 내장 데이터베이스가 요청하는 양입니다. `highAvailability`를 쓰면 오퍼레이터가 데이터베이스를 더 많은 파드로 실행하며, 각 파드가 따로 요청합니다. PostgreSQL 인스턴스 세 개, ClickHouse 샤드마다 복제본 두 개, ClickHouse Keeper 노드 세 개입니다. Docker Compose는 모든 것을 서버 한 대에서 실행하므로 `medium`까지이며, 행에 적힌 파일을 사용합니다([Docker Compose](/docs/installation/docker-compose) 참고).
 
-이 값은 새 설치의 요청량이며, `medium` 이상에서는 큐 전용 Valkey(`valkey.queue`)를 포함합니다. 프로필로의 `helm upgrade`는 `valkey.queue.enabled`가 그렇게 정하지 않는 한 그것 없이 실행 중인 설치에 그것을 추가하지 않으며, 그런 설치의 요청량은 `medium`에서 9.9 CPU, 19.8 GiB, `large`에서 44.3 CPU, 131.3 GiB, `petabyte`에서 119.0 CPU, 348.0 GiB입니다.
-
 프로필은 새 볼륨의 크기만 정합니다. 볼륨이 이미 있는 설치에서는 더 큰 크기를 설정하고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하는 경우 차트가 각 볼륨을 그 자리에서 늘립니다.
+
+텔레메트리를 받는 모든 파드는 ClickHouse가 저장할 때까지 노드 자체 디스크의 로그에도 텔레메트리를 씁니다. 노드의 디스크가 작거나 느리면 이 로그에 볼륨을 주세요. 차트의 `telemetryWal.volume`을 더 빠른 `telemetryWal.storageClass`와 함께 `claim`으로 설정하거나 `memory`로 설정하면 됩니다. 차트의 [구성 페이지](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)에서 이들을 비교합니다.
 
 이 단계는 OneUptime 백엔드의 사이징입니다. 모니터링하는 각 클러스터에 설치하는 에이전트는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent) 페이지에서 다루며, 그 페이지에서 에이전트가 보내는 데이터 양을 줄이는 방법도 볼 수 있습니다.
 
@@ -189,7 +191,7 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true`는 함께 제공되는 [CloudNativePG](https://cloudnative-pg.io) 오퍼레이터(`postgresOperator.cnpg.enabled`)에서 **인스턴스 3개**(`postgresOperator.cnpg.instances`)로 실행합니다. 기본 인스턴스 하나와 핫 스탠바이 둘로 구성되며 자동 장애 조치가 됩니다. |
 | **ClickHouse** | `highAvailability: true`는 함께 제공되는 [Altinity](https://github.com/Altinity/clickhouse-operator) 오퍼레이터(`clickhouseOperator.altinity.enabled`)에서 **샤드당 복제본 2개 이상**(`clickhouseOperator.altinity.cluster.replicasCount`)으로 실행합니다. 함께 제공되는 ClickHouse Keeper는 쿼럼을 위해 **노드 3개**로 실행됩니다. 노드 하나의 디스크나 메모리가 한계가 되면 샤드(`shardsCount`)를 추가하세요. |
-| **Valkey** | `highAvailability: true`는 큐에 볼륨을 갖춘 별도의 Valkey를 주지만, 차트는 Valkey를 복제하지 않으므로 캐시는 **단일 파드**로 남습니다. 장애 조치가 되는 캐시가 필요하면 Sentinel을 쓰는 직접 운영하는 Redis나 Valkey(`externalValkey.sentinel`), 또는 관리형 서비스의 기본 엔드포인트(`externalValkey`)를 OneUptime이 가리키게 하세요. 클러스터 모드 엔드포인트는 쓰지 마세요. |
+| **Valkey** | 차트는 Valkey를 복제하지 않으므로 캐시는 **단일 파드**로 유지됩니다. 장애 조치가 되는 캐시가 필요하면 Sentinel을 쓰는 직접 운영하는 Redis나 Valkey(`externalValkey.sentinel`), 또는 관리형 서비스의 기본 엔드포인트(`externalValkey`)를 OneUptime이 가리키게 하세요. 클러스터 모드 엔드포인트는 쓰지 마세요. |
 
 > [!WARNING]
 > `highAvailability: true`는 데이터를 옮기지 않습니다. 기존 설치에서는 단일 인스턴스 데이터베이스가 그대로 남고, 설치 노트에 각 데이터베이스를 오퍼레이터로 옮기는 업그레이드가 출력됩니다. 차트 가이드에 설명된 대로입니다. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다. 오퍼레이터를 직접 켜면 비어 있는 새 데이터베이스가 시작되므로, 데이터가 옮겨질 때까지 차트가 이를 거부합니다.
@@ -206,7 +208,7 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 
 텔레메트리 양은 애플리케이션 로그의 상세도, 네임스페이스 수, 스크레이프 간격, 어딘가에서 DEBUG 로깅이 켜져 있는지에 따라 크게 달라집니다. 위의 단계는 출발점으로 삼고, **최소 4주 동안 환경에서 데이터를 수집해**, 신호별로 하루 실제 GB를 측정한 다음 실제 데이터를 바탕으로 보존 기간과 스토리지를 정하세요.
 
-OneUptime이 실행되면 **Admin Dashboard → OneUptime 상태 → 용량**의 **용량 계획**이 이를 대신 측정합니다. 지난 30일 동안 날마다 들어온 텔레메트리를 더하고, ClickHouse 디스크가 어느 크기에서 안정되는지 계산한 다음, 두 값을 용량 검사와 함께 위의 시작 단계와 비교합니다. 맞는 `scale` 프로필을 알려 주고, 무엇을 어느 날짜 동안 측정했는지 말하며, 바꿀 내용을 출력합니다. Kubernetes에서는 `scale`을 설정하는 `helm upgrade`와, ClickHouse 볼륨에 데이터가 안정되는 크기의 1.5배를 담을 공간이 없을 때는 볼륨의 크기도 출력하고, Docker Compose에서는 `npm start` 전에 추가할 `config.env` 줄을 출력합니다.
+OneUptime이 실행되면 **Admin Dashboard → OneUptime 상태 → 용량**의 **용량 계획**이 이를 대신 측정합니다. 지난 30일 동안 날마다 들어온 텔레메트리를 더하고, ClickHouse 디스크가 어느 크기에서 안정되는지 계산한 다음, 용량 검사를 읽습니다. 위의 단계는 어디서 시작할지를 말할 뿐, 프로필이 받을 수 있는 최대치가 아닙니다. 프로필을 고르지 않은 경우에만 계획이 이 단계를 따르고, 서버에 부족한 것이 있을 때 더 큰 프로필을 알려 줍니다. 한도에 거의 도달했거나, ClickHouse가 저장하는 것보다 빠르게 들어와 텔레메트리가 거부되는 경우입니다. 무엇을 어느 날짜 동안 측정했는지 말하며, 바꿀 내용을 출력합니다. Kubernetes에서는 `scale`을 설정하는 `helm upgrade`와, ClickHouse 볼륨에 데이터가 안정되는 크기의 1.5배를 담을 공간이 없을 때는 볼륨의 크기도 출력하고, Docker Compose에서는 `npm start` 전에 추가할 `config.env` 줄을 출력합니다.
 
 ## 다음 단계
 

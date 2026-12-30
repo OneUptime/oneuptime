@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 `config.env`에 설정한 다음 `npm start`를 실행하세요. 서비스마다 자체 스위치가 있고 `config.example.env`에서는 모두 `true`이므로, 스위치가 `false`가 될 때까지 서비스는 아무것도 보내지 않습니다.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1`과 `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | 런북과 코드 수정을 실행하는 `global-runner` |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | OneUptime 앞단의 nginx인 `ingress` |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | 개발 환경에서만 실행하는 `test-server` |
 
 OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직접 붙입니다. 헤더가 없으면 아무것도 보내지 않습니다. 각 헤더는 `name=value`로 쓰고, 여러 개는 `;`로 구분하세요. OpenTelemetry Collector, Datadog Agent, Prometheus처럼 헤더를 요구하지 않는 수집기라면 헤더를 `none`으로 설정하세요. OneUptime은 시작할 때 아무것도 보내지 않으면 경고를 로그에 남기고 이유를 알려 줍니다.
 
@@ -106,7 +104,7 @@ OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직�
 
 `https://oneuptime.com/otlp`를 엔드포인트로 하는 OneUptime Cloud의 프로젝트나, 직접 운영하는 두 번째 설치의 프로젝트로 보내세요. 그 프로젝트에 서버 [수집 키](/docs/telemetry/ingestion-keys)를 만들고 `x-oneuptime-token=YOUR_INGESTION_KEY`로 보내세요. 이 OneUptime의 프로젝트라면 Admin Dashboard의 스위치가 프로젝트와 키를 만들어 줍니다. [이 OneUptime으로 보내기](#이-oneuptime으로-보내기)를 참고하세요.
 
-메트릭 시간성(temporality)을 `delta`로 설정하세요. 프로젝트의 차트는 각 구간의 포인트를 더하므로, 시간 범위의 개수와 백분위수를 정확히 읽으려면 델타가 필요합니다. 서비스는 **텔레메트리** 아래에 각자의 이름으로 나타납니다. 어떤 메트릭이든 [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 차트로 그리거나 [PromQL](/docs/telemetry/promql)로 쿼리하세요. PromQL에서는 [아래 경고](#시작용-경고)의 이름이 그대로 통합니다. 통보를 받으려면 PromQL 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만드세요.
+메트릭 시간성(temporality)을 `delta`로 설정하세요. 프로젝트의 차트는 카운터의 포인트를 구간마다 더하므로, 시간 범위 안에 일어난 일을 세려면 델타가 필요합니다. 서비스는 **텔레메트리** 아래에 각자의 이름으로 나타납니다. 어떤 메트릭이든 [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 차트로 그리거나 [PromQL](/docs/telemetry/promql)로 쿼리하세요. PromQL에서는 [아래 경고](#시작용-경고)의 이름이 그대로 통합니다. 통보를 받으려면 PromQL 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만드세요.
 
 ### OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus는 두 가지 방법 중 하나로 OneUptime의 메트릭을 읽습�
 - **Prometheus가 스크레이프합니다.** 각 OneUptime 서비스는 `OPENTELEMETRY_PROMETHEUS_PORT`(Helm 차트에서는 `metrics.prometheus`)가 지정한 포트의 `/metrics`에서 Prometheus 형식으로 메트릭을 제공합니다. 차트는 ServiceMonitor, 아래 경고, Grafana 대시보드를 더할 수 있습니다. 이 방법에는 OTLP 엔드포인트가 필요 없습니다.
 - **OneUptime이 보냅니다.** `--web.enable-otlp-receiver`로 Prometheus 3을 시작하고, OneUptime의 엔드포인트는 `http://prometheus:9090/api/v1/otlp`로, 헤더는 `none`으로 설정하고, 메트릭 시간성은 비워 두세요. 그러면 Prometheus가 각 메트릭의 이름에 단위를 붙이므로 `http.server.request.duration`은 `http_server_request_duration_milliseconds_bucket`이 되고, 단위가 `1`인 게이지는 `_ratio`로 끝납니다. `job` 레이블은 서비스의 이름입니다. 아래 경고와 대시보드는 스크레이프된 이름을 읽으므로, 이 방법으로 읽으려면 각 이름에 단위를 붙이세요.
 
-스크레이프된 이름은 메트릭 이름의 모든 `.`을 `_`로 바꾼 것입니다. 카운터는 `_total`로 끝나고, 히스토그램은 `_bucket`, `_sum`, `_count`이며, 단위는 이름에 들어가지 않습니다. `worker.job.count`는 `worker_job_count_total`이 되고, `http.server.request.duration`은 `http_server_request_duration_bucket`이 됩니다. 각 메트릭의 속성은 레이블이 되며, 여기서도 `.`은 `_`가 됩니다. `target_info`에는 `service_name` 같은 서비스 자체의 속성이 들어 있습니다. 메트릭 시간성이 무엇이든 카운터와 히스토그램은 누적 합계입니다. 각 메트릭은 OTLP 내보내기와 마찬가지로 서비스마다 최대 5,000개의 시리즈를 유지합니다.
+스크레이프된 이름은 메트릭 이름의 모든 `.`을 `_`로 바꾼 것입니다. 카운터는 `_total`로 끝나고, 히스토그램은 `_bucket`, `_sum`, `_count`이며, 단위는 이름에 들어가지 않습니다. `worker.job.count`는 `worker_job_count_total`이 되고, `http.server.request.duration`은 `http_server_request_duration_bucket`이 됩니다. 각 메트릭의 속성은 레이블이 되며, 여기서도 `.`은 `_`가 됩니다. `target_info`에는 `service_name` 같은 서비스 자체의 속성이 들어 있습니다. 메트릭 시간성이 무엇이든 카운터와 히스토그램은 누적 합계입니다. 각 메트릭은 OTLP 내보내기와 마찬가지로 서비스마다 최대 5,000개의 시리즈를 유지합니다. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 이 포트는 결코 공개되지 않습니다. Helm 차트는 워크로드마다 따로 둔 ClusterIP Service인 `<release>-<workload>-metrics`로 이 포트를 제공하며, 어떤 인그레스, Gateway 라우트, LoadBalancer도 이를 노출하지 않습니다. Docker Compose는 이 포트를 게시하지 않습니다.
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 대부분의 설치에 필요한 일곱 가지 경고이며, 임계값은 Helm 차트의 PrometheusRule이 쓰는 값입니다. 각 쿼리는 스크레이프된 이름을 읽습니다. 차트는 각 선택기에 `namespace="oneuptime", job=~"oneuptime-.+-metrics"`를 넣는데, 이것은 네임스페이스 `oneuptime`에 있는 `oneuptime`이라는 릴리스의 경우로, 그 릴리스의 파드만 읽게 합니다. 직접 운영하는 Prometheus라면 그 자리에 `job=~"oneuptime-.+"`처럼 OneUptime 스크레이프 작업의 선택기를 넣으세요.
 
 OneUptime 프로젝트에서는 선택기를 뺀 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만들고, 비교 부분은 **알릴 조건**으로 옮기세요.
+
+OneUptime 프로젝트에는 `pod` 레이블이 없습니다. 식이 이 레이블로 그룹화하는 곳에는 대신 `resource_k8s_pod_name`을, Kubernetes 밖에서는 `resource_host_name`을 쓰세요. 그러면 프로세스마다 자체 경고를 받습니다.
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
+이 릴리스는 표 위의 참고에서 제외한 것을 빼고 모두 기록합니다.
+
 ### HTTP 요청
 
-OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다.
+OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 �
 
 ### 백그라운드 작업과 큐
 
-OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
+OneUptime이 PostgreSQL의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업�
 | `worker.job.wait.duration` | 히스토그램 | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 워커가 시작하기 전까지 각 작업이 큐에서 기다린 시간 |
 | `worker.job.retry.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 시도가 실패한 뒤 다시 시작된 작업 |
 | `worker.job.stalled.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | 끝나기 전에 워커가 잠금 갱신을 멈춘 작업 |
-| `worker.error.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | Valkey 연결이 끊기는 것처럼 큐의 워커 자체에서 난 오류 |
-| `queue.enqueue.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 큐에 추가된 작업, `outcome`별: `enqueued`, `deduplicated`, 또는 큐 Valkey가 응답하지 않는 동안 거부된 경우처럼 추가할 수 없었던 작업이면 `error` |
+| `worker.error.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL 연결이 끊기는 것처럼 큐의 워커 자체에서 난 오류 |
+| `queue.enqueue.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 큐에 추가된 작업, `outcome`별: `enqueued`, `deduplicated`, 또는 PostgreSQL이 받지 않은 경우처럼 추가할 수 없었던 작업이면 `error` |
 | `queue.size` | 게이지 | `1` | `messaging.system`, `messaging.destination.name`, `state` | 지금 각 큐에 있는 작업, `state`별: `waiting`, `active`, `delayed`, `failed` 등 |
 
 ### 예약 작업
@@ -397,9 +399,11 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 ### Valkey, 캐시, 잠금
 
+`oneuptime.cache.rule_set.generation.count`는 비어 있습니다. Rust 서버는 자신이 만드는 인시던트와 경고 사이에 프로젝트의 규칙을 보관하지 않고 매번 읽으므로, 규칙의 새 세대가 시작되지 않습니다.
+
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 카운터 | `1` | `redis.client` | Valkey 재연결, `redis.client`별: `primary`, 큐의 연결이면 `bullmq`, 큐 작업 밖에서 추가되는 작업(큐 Valkey가 응답하지 않는 동안 거부됨)이면 `bullmq-fail-fast`, 큐에 넣은 작업이 별도의 큐 Valkey에서 읽는 데이터면 `job-data` |
+| `oneuptime.redis.reconnect.count` | 카운터 | `1` | `redis.client` | Valkey 재연결. `redis.client`는 항상 `primary`입니다 |
 | `oneuptime.redis.connected` | 게이지 | `1` | `redis.client` | 클라이언트가 Valkey에 연결되어 있는 동안 `1`, 아닌 동안 `0` |
 | `oneuptime.cache.request.count` | 카운터 | `1` | `cache.tier`, `outcome` | 캐시 조회, `cache.tier`와 `outcome`별: `hit`, `miss` 또는 `error` |
 | `oneuptime.cache.eviction.count` | 카운터 | `1` | `cache.tier`, `reason` | 메모리 내 캐시가 버리거나 거부한 항목, `reason`별 |
@@ -408,24 +412,18 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 | `oneuptime.semaphore.acquire.duration` | 히스토그램 | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 각 시도에 걸린 시간 |
 | `oneuptime.semaphore.lock_lost.count` | 카운터 | `1` | `semaphore.kind`, `semaphore.namespace` | 해제되기 전에 잃은 잠금과 허가 |
 
-### Node.js 프로세스
+### 프로세스
 
 모든 OneUptime 프로세스가 이것들을 기록합니다. Prometheus 형식에서 `process.runtime.nodejs.eventloop.lag`는 자체 속성 대신 `quantile` 레이블을 가지며, 값은 `mean`, `p99` 또는 `max`입니다.
 
+이름은 Node.js 릴리스의 이름 그대로이므로, 그 이름으로 만든 대시보드와 경고는 계속 작동합니다. Node.js에만 있는 다음 것들은 더 이상 기록되지 않습니다: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration`, `process.runtime.nodejs.active_resources`. 대신 `process.runtime.nodejs.memory.rss`를 컨테이너의 메모리 제한과 비교해 지켜보세요.
+
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | 게이지 | `ms` | `quantile` | 마지막 측정 이후 이벤트 루프가 예정된 일을 얼마나 늦게 실행했는지. OneUptime이 느릴 때 가장 먼저 볼 숫자 |
-| `process.runtime.nodejs.eventloop.utilization` | 게이지 | `1` | — | 마지막 측정 이후 이벤트 루프가 바빴던 시간의 비율, 0부터 1까지 |
-| `process.runtime.nodejs.cpu.utilization` | 게이지 | `1` | — | 마지막 측정 이후 프로세스가 쓴 CPU 코어 하나 대비 비율. 여러 코어를 쓰면 1을 넘음 |
-| `process.runtime.nodejs.memory.heap.used` | 게이지 | `By` | — | 사용 중인 JavaScript 힙 |
-| `process.runtime.nodejs.memory.heap.total` | 게이지 | `By` | — | 할당된 JavaScript 힙 |
-| `process.runtime.nodejs.memory.heap.limit` | 게이지 | `By` | — | 프로세스가 쓸 수 있는 최대 힙 |
-| `process.runtime.nodejs.memory.heap.utilization` | 게이지 | `1` | — | 그 한도 대비 사용 중인 힙의 비율, 0부터 1까지 |
+| `process.runtime.nodejs.eventloop.lag` | 게이지 | `ms` | `quantile` | 최근 1분 동안 이벤트 루프가 예정된 일을 얼마나 늦게 실행했는지. OneUptime이 느릴 때 가장 먼저 볼 숫자 |
+| `process.runtime.nodejs.eventloop.utilization` | 게이지 | `1` | — | 최근 1분 가운데 이벤트 루프가 바빴던 시간의 비율, 0부터 1까지 |
+| `process.runtime.nodejs.cpu.utilization` | 게이지 | `1` | — | 최근 1분 동안 프로세스가 쓴 CPU 코어 하나 대비 비율. 여러 코어를 쓰면 1을 넘음 |
 | `process.runtime.nodejs.memory.rss` | 게이지 | `By` | — | 프로세스가 차지한 전체 메모리 |
-| `process.runtime.nodejs.memory.external` | 게이지 | `By` | — | JavaScript 개체가 쥐고 있는, 힙 밖 개체의 메모리 |
-| `process.runtime.nodejs.memory.array_buffers` | 게이지 | `By` | — | Node.js 자체의 것을 포함한 버퍼의 메모리 |
-| `process.runtime.nodejs.gc.duration` | 히스토그램 | `ms` | `gc.type` | 가비지 컬렉션마다 프로세스가 멈춘 시간, `gc.type`별 |
-| `process.runtime.nodejs.active_resources` | 게이지 | `1` | — | 프로세스를 계속 실행되게 하는 핸들과 요청: 소켓, 타이머, 파일 |
 | `process.runtime.nodejs.uptime` | 게이지 | `s` | — | 프로세스가 실행된 시간 |
 
 ### 상태 검사, 로그, 오류
@@ -439,21 +437,20 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 | `status.live.failed` | 카운터 | `1` | — | 살아 있지 않음이라고 한 `/status/live` 응답 |
 | `status.dependency.check.count` | 카운터 | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database`, `/status/global-cache`에 대한 응답, `dependency`와 `outcome`별 |
 | `oneuptime.log.count` | 카운터 | `1` | `severity` | OneUptime이 남긴 로그 줄, `severity`별 |
+| `oneuptime.log.dropped.count` | 카운터 | `1` | — | 출력을 읽는 속도가 로그를 남기는 속도보다 느려서 OneUptime이 출력하지 않은 줄 |
 | `oneuptime.fault.count` | 카운터 | `1` | `error.class`, `error.type` | OneUptime이 만난 오류, `error.class`와 `error.type`별. 이슈 목록에서 빠진 것도 포함 |
-| `oneuptime.process.uncaught_exception.count` | 카운터 | `1` | `outcome` | 아무것도 잡지 않은 오류, `outcome`별: 다시 시작되도록 프로세스가 끝나면 `exit`, `EXIT_ON_UNCAUGHT_EXCEPTION=false`이거나 소켓의 오류면 `kept_running`, 이미 멈추는 중이었으면 `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | 카운터 | `1` | — | 아무것도 처리하지 않은 Promise 거부. `EXIT_ON_UNHANDLED_REJECTION=true`가 아니면 프로세스는 계속 실행됨 |
 | `otel.sdk.processor.log.processed` | 카운터 | `1` | `error.type` | OTLP로 보낸 로그 줄. 잃은 줄은 `error.type`이 `queue_full` 또는 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | 게이지 | `1` | — | 보내기를 기다리는 로그 줄 |
 | `otel.sdk.processor.log.queue.capacity` | 게이지 | `1` | — | 그 큐가 새 줄을 버리기 전까지 담을 수 있는 최대 줄 수 |
 
 ### 텔레메트리 수집
 
-OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다.
+OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다. 디코딩된 크기는 HTTP와 gRPC로 들어온 OTLP 자체 페이로드의 크기입니다. 거부된 것 가운데 키, 예산, 텔레메트리 큐 때문에 돌려보낸 요청과 배치, OTLP의 크기를 넘은 것, MQTT가 버린 메시지, 수집이 꺼져 있는 동안 응답한 요청, 받아들인 뒤 ClickHouse가 거부한 배치를 셉니다. 쓰이기를 기다리는 행은 아직 메모리에 있는 행입니다. 디스크의 write-ahead log에 들어간 행은 ClickHouse에 쓰일 때까지 기다리는 바이트로 셉니다. `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`는 비어 있습니다. Rust 서버는 요청에 응답하면서 그 페이로드를 읽고, 큐에서 기다리게 하지 않습니다. `oneuptime.telemetry.fanin.capacity_waiters`도 비어 있습니다. 버퍼가 가득 차면 Rust 서버는 쓰기를 붙잡아 두지 않고 거부합니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 카운터 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 수집 요청, `outcome`별: `accepted`, `rejected` 또는 `error` |
-| `telemetry.ingest.request.duration` | 히스토그램 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 각 요청에 응답하기까지 걸린 시간 |
+| `telemetry.ingest.request.count` | 카운터 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 수집 요청, `outcome`별: `accepted`, `rejected` 또는 `error`. 세션 리플레이 청크는 녹화하지 않을 때 `refused`, 수락된 뒤 버려졌을 때 `dropped`일 수도 있음. 이유는 `reason`, `reason.detail`, `drop.reason`에 있음 |
+| `telemetry.ingest.request.duration` | 히스토그램 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 각 요청에 응답하기까지 걸린 시간 |
 | `telemetry.ingest.request.payload.size` | 히스토그램 | `By` | `telemetry.signal`, `telemetry.surface` | 압축을 풀기 전, 들어온 그대로의 각 요청 본문 크기 |
 | `telemetry.ingest.bytes` | 카운터 | `By` | `telemetry.signal`, `telemetry.surface` | 압축을 풀기 전에 받은 바이트 |
 | `telemetry.ingest.decoded.bytes` | 카운터 | `By` | `telemetry.signal` | 압축을 풀고 디코딩한 뒤 읽은 바이트 |
@@ -484,9 +481,9 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `oneuptime.telemetry.body_store.operation.count` | 카운터 | `1` | `operation`, `outcome` | 큐에서 기다리는 동안 저장, 읽기, 삭제된 페이로드, `operation`과 `outcome`별 |
 | `oneuptime.telemetry.body_store.operation.duration` | 히스토그램 | `ms` | `operation` | 각각에 걸린 시간 |
 | `oneuptime.telemetry.body_store.bytes` | 카운터 | `By` | `operation` | 저장하고 읽은 바이트, `operation`별 |
-| `oneuptime.telemetry.decode_budget.wait.duration` | 히스토그램 | `ms` | — | 작업이 페이로드를 디코딩할 메모리를 기다린 시간 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | 히스토그램 | `ms` | — | 요청이 페이로드를 디코딩할 메모리를 기다린 시간 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | 게이지 | `By` | — | 디코딩 중인 페이로드가 지금 차지한 메모리 |
-| `oneuptime.telemetry.decode_budget.waiting` | 게이지 | `1` | — | 지금 그 메모리를 기다리는 작업 |
+| `oneuptime.telemetry.decode_budget.waiting` | 게이지 | `1` | — | 지금 그 메모리를 기다리는 요청 |
 | `oneuptime.security.address_vault.write.count` | 카운터 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | 스크럽 규칙이 숨겼지만 보안 이벤트를 위해 보관된 주소, 결과별 |
 | `oneuptime.security.user_vault.write.count` | 카운터 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | 스크럽 규칙이 숨겼지만 보안 이벤트를 위해 보관된 사용자, 결과별 |
 
@@ -529,13 +526,15 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `probe.scheduling.running` | 게이지 | `1` | `lane` | 이 `app` 서버에서 지금 실행 중인 프로브의 작업 요청 |
 | `probe.scheduling.slot_wait` | 히스토그램 | `ms` | `lane` | 각 프로브 요청이 슬롯을 기다린 시간 |
 | `probe.scheduling.refused.count` | 카운터 | `1` | `lane`, `reason` | 바쁘다는 응답을 받은 프로브 요청, `reason`별: `queue-full` 또는 `waited-too-long` |
-| `probe.scheduling.reconnect.count` | 카운터 | `1` | `lane` | 슬롯을 기다리던 프로브 요청에 다시 연결하라고 보낸 응답 |
+| `probe.scheduling.reconnect.count` | 카운터 | `1` | `lane` | 이 `app` 서버에서 슬롯을 기다리는 요청이 있어, 다음 요청이 여유가 있는 서버에 닿도록 프로브에 다시 연결하라고 보낸 응답, `lane`별 |
 | `probe.dispatch.lag` | 히스토그램 | `ms` | — | 각 모니터가 예정 시각보다 얼마나 늦게 프로브에 넘겨졌는지. 한 간격 이상 늦으면 검사 하나를 건너뛴 것 |
 | `probe.monitor_test.wait` | 히스토그램 | `ms` | — | 각 모니터 테스트 실행이 프로브를 기다린 시간 |
 
 ### 알림과 온콜
 
 각 `notification.*` 메트릭이 무엇을 세는지와 속성의 값은 [알림 전달 메트릭](/docs/self-hosted/notification-delivery-metrics)에 나와 있습니다.
+
+이 릴리스는 비어 있는 `oneuptime.create_chain.unfinished_at_shutdown.count`를 제외하고 이 표의 모든 메트릭을 기록합니다. Rust 서버는 생성에 응답하기 전에 이미 레코드의 규칙을 실행하고, 온콜 정책의 실행을 기록하고, 채널을 여는 작업을 큐에 넣었습니다. 이 작업은 그 서버가 멈춰도 실행되므로, 서버가 멈춰도 생성이 일으키는 일은 아무것도 사라지지 않습니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -546,7 +545,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `notification.send.lag` | 히스토그램 | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 나중에 보내는 알림이 예정 시각 후 공급자에 도달하기까지 걸린 시간 |
 | `notification.delivery.count` | 카운터 | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 알림이 어떻게 끝났는지, 공급자가 보고한 대로 |
 | `notification.delivery.duration` | 히스토그램 | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | 공급자가 수락한 후 각 알림이 끝나기까지 걸린 시간 |
-| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
+| `oneuptime.on_call.policy_start.failure.count` | 카운터 | `1` | `on_call.page.role`, `notification.trigger.type` | 새 인시던트, 경고, 에피소드가 호출해야 했지만 시작하지 못해 아무도 호출되지 않은 온콜 정책 |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | 카운터 | `1` | `notification.trigger.type` | 서버가 멈출 때 규칙, 호출, 채널이 아직 실행 중이던 인시던트, 경고, 에피소드 |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | 카운터 | `1` | `scheduled_maintenance.state_change` | 제시간에 시작하거나 끝나지 못한 유지 관리 이벤트. 각각 다시 시도됨 |
 | `oncall_shift_reminders` | 카운터 | `1` | `oneuptime.oncall_shift_reminder.outcome` | 온콜 교대 알림과 변경 안내, 결과별 |
@@ -556,6 +555,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 ### 실시간 업데이트
 
 사람들이 열어 둔 페이지는 실시간 업데이트로 표시 중인 레코드를 따라갑니다.
+
+이 릴리스는 연결된 페이지와 그 페이지가 따라가는 것, 레코드를 따라가겠다는 요청, 전송 방식별 연결, 큐에 넣고 알리고 버린 변경, 그리고 쓰기가 그 전에 누가 해당 레코드를 읽을 수 있었는지 알기까지 기다린 시간을 기록합니다. `oneuptime.realtime.cluster.rpc.duration`과 `oneuptime.realtime.cluster.rpc.timeout.count`는 비어 있습니다. Rust 서버는 다른 서버에서 수신하는 페이지를 찾지 않습니다. 모든 서버에 변경을 보내고, 각 서버가 자기 페이지에 알립니다. 누군가 레코드를 더는 읽지 못하게 될 수 있는 쓰기 전에는, 각 서버의 페이지 중 누가 그 레코드를 읽을 수 있었는지 모든 서버에 묻습니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

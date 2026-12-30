@@ -241,11 +241,12 @@ The Pyroscope Java agent uploads profiles in JFR format, which OneUptime does no
 
 ## Supported Profile Types
 
-A pprof can declare several sample types; each uploaded profile is stored under one of them — CPU time (`cpu` in nanoseconds) if it has it, otherwise wall time, otherwise in-use then allocated bytes, otherwise the first type it declares. Any type is stored and viewable; the types below get first-class grouping, units, and labels in the OneUptime UI:
+A pprof can declare several sample types; each uploaded profile is stored under one of them — CPU time (`cpu` in nanoseconds) if it has it, otherwise wall time, otherwise in-use then allocated bytes, otherwise the type it marks as its default, otherwise the last type it declares. Any type is stored and viewable; the types below get first-class grouping, units, and labels in the OneUptime UI:
 
 | Profile type                         | Shown as               | Unit        |
 | ------------------------------------ | ---------------------- | ----------- |
-| `cpu`, `samples`                     | CPU time               | nanoseconds |
+| `cpu`                                | CPU time               | nanoseconds |
+| `samples`                            | CPU time               | count       |
 | `wall`                               | Wall time              | nanoseconds |
 | `inuse_space`, `alloc_space`, `heap` | Memory (bytes)         | bytes       |
 | `inuse_objects`, `alloc_objects`     | Memory (object counts) | count       |
@@ -312,7 +313,7 @@ Native code built without symbols reaches the profiler as bare addresses, such a
 
 Click a function to open its panel: its share as **Self**, **Total** and **Your code**, **Who calls it** and **What it calls**, a link to its file and line in your repository when one is connected, and **Highlight in the flame graph**. For a library's or the runtime's function, the panel names the function of your own code that calls it, where a change can make it cheaper. A link under the shares sets up an alert on the function's share, above what it takes today: see [Profiles Monitor](/docs/monitor/profiles-monitor).
 
-When a function of your own code takes at least 5% of the profile's time or memory, or its share grew by 3 points or more since the window it is compared with, the panel offers **Fix with AI**: OneUptime AI starts a task in the repository that holds the function, with the profile as its evidence, and opens a pull request for you to review (see [Code](/docs/ai/ai-agent)). OneUptime AI reads profiles in its answers and investigations too, so you can ask it which functions use the most CPU time.
+When a function of your own code takes at least 5% of the profile's time or memory, or its share grew by 3 points or more since the window it is compared with, the panel offers **Fix with AI**: OneUptime AI starts a task in the repository that holds the function, with the profile as its evidence, and opens a pull request for you to review (see [Code](/docs/ai/ai-agent)). It takes at least 100 samples in the window, 20 of them the function's. OneUptime AI reads profiles in its answers and investigations too, so you can ask it which functions use the most CPU time.
 
 ### A single profile
 
@@ -336,22 +337,24 @@ A trace's page also links to Profiles on the trace's service for the 15 minutes 
 
 ## Find and fix slow code with AI
 
-Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request that makes the code lighter when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request that makes the code lighter when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 A function of your own code is filed when its service sent at least 500 samples in the last hour, the function at least 50 of them, and:
 
 - it takes at least 10% of the service's CPU time or wall time over the last hour, or
 - its share grew by 5 points or more since the same hour the day before, to at least 5%.
 
+Each hour OneUptime reads up to ten services closely, and files at most two functions of each. When more services sent enough samples, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
+
 ### Turn it on
 
 **Products → Profiles → AI → Settings** holds two switches: **Find slow code**, on by default for every project (read-only; changes no code), and **Fix slow code with pull requests**, off until you turn it on. With **Enable AI** off, slow code is still found, but OneUptime AI does nothing with it. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into all slow code it finds right away, and opens a pull request for each while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into all slow code it finds, and opens a pull request for each while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -359,7 +362,7 @@ With no rule, OneUptime AI looks into all slow code it finds right away, and ope
 | **Investigate** | **Right away**, or **Only if still found after a wait**: slow code that goes away during the wait is not looked into. |
 | **Fix** | **Don't fix**, **Ask before fixing** or **Fix without asking**. Asking first leaves the pull request to a person: the finding offers **Fix with AI**. |
 
-Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider.
+Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider. Its **AI context** holds [notes about what it matches](/docs/ai/ai-context#an-ai-rules-own-notes), which OneUptime AI reads after the project's.
 
 ### See what it did
 

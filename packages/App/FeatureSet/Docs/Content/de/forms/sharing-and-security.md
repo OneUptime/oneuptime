@@ -45,7 +45,7 @@ Der Link einer Vorlage ist der Link des Formulars: Er funktioniert, solange das 
 
 ### Ein Formular ausschalten
 
-Um keine Einreichungen mehr anzunehmen, ohne das Formular zu löschen, schalten Sie **Nimmt Einreichungen an** aus. Der Link zeigt dann "Dieses Formular ist nicht verfügbar. Möglicherweise wurde es deaktiviert, oder der Link ist nicht mehr aktuell.", und die Karte **Link zum Teilen** erinnert Sie daran, dass das Formular ausgeschaltet ist. Schalten Sie es wieder ein, und derselbe Link funktioniert wieder. Die eigenen Domains des Formulars zeigen dieselbe Meldung, solange es ausgeschaltet ist.
+Um keine Einreichungen mehr anzunehmen, ohne das Formular zu löschen, schalten Sie **Nimmt Einreichungen an** aus. Der Link zeigt dann "Dieses Formular ist nicht verfügbar. Möglicherweise wurde es deaktiviert, oder der Link ist nicht mehr aktuell.", und die Karte **Link zum Teilen** erinnert Sie daran, dass das Formular ausgeschaltet ist. Schalten Sie es wieder ein, und derselbe Link funktioniert wieder. Die eigenen Domains des Formulars zeigen dieselbe Meldung, solange es ausgeschaltet ist. Die Anfragen, die es schon angenommen hat, bleiben für [die Personen, die ihnen folgen](/docs/forms/follow-ups), offen.
 
 ### Die Dankesnachricht
 
@@ -162,7 +162,7 @@ Jede Zeile ist eines davon:
 | --- | --- | --- |
 | Eine IPv4-Adresse | `203.0.113.7` | |
 | Eine IPv6-Adresse | `2001:db8::7` | Passt, wie auch immer sie geschrieben ist, in Großbuchstaben oder mit ausgeschriebenen Nullen. |
-| Ein IPv4-Bereich in CIDR-Notation | `10.0.0.0/8` | IPv6-Bereiche werden nicht unterstützt — listen Sie jede IPv6-Adresse in einer eigenen Zeile. |
+| Ein IPv4- oder IPv6-Bereich in CIDR-Notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-Bereiche werden abgelehnt — lassen Sie die Liste leer, um alle Netzwerke zuzulassen. |
 
 Eine IPv4-Adresse muss als solche geschrieben werden: In IPv6-Schreibweise, etwa `::ffff:203.0.113.7`, wird sie abgelehnt. Die Liste wird bei jedem Speichern geprüft — aus dem Dashboard, der API, Terraform oder einem Workflow —, und eine Zeile, die nie passen könnte, wird mit einer Meldung abgelehnt, die sie nennt. Lassen Sie die Liste leer, um jedes Netz zu erlauben. Sobald sie einen Eintrag hat, wird eine Anfrage abgelehnt, deren Adresse sich nicht feststellen lässt.
 
@@ -210,7 +210,7 @@ Hat Ihre OneUptime-Instanz hCaptcha eingeschaltet, zeigt das Formular ein Captch
 
 Eine selbst gehostete Installation kann jede Datei, die Personen senden, vor dem Speichern mit ClamAV auf Malware prüfen lassen: die Dateien eines Formulars und die Dateien, die Personen angemeldet oder mit einem API-Schlüssel hochladen. Setzen Sie `CLAMAV_HOST` (und `CLAMAV_PORT`, standardmäßig `3310`) auf einen ClamAV-Daemon. Mit Docker Compose starten `COMPOSE_PROFILES=clamav` und `CLAMAV_HOST=clamav` in `config.env` das mit OneUptime gelieferte ClamAV; mit Helm setzen Sie `clamav.enabled`. Eine Datei, die ClamAV beanstandet, wird mit ihrem Namen abgelehnt, und von der Einsendung wird nichts gespeichert. Solange ClamAV nicht antwortet, wird jede Datei mit "Dateien können gerade nicht auf Viren geprüft werden, deshalb wurden sie nicht angenommen. Bitte versuchen Sie es in ein paar Minuten erneut." (503) abgelehnt, sodass keine Datei ungeprüft gespeichert wird. Ohne `CLAMAV_HOST` werden Dateien wie bisher nicht geprüft.
 
-Das mit OneUptime gelieferte ClamAV lädt seine Signaturen beim Start von `database.clamav.net` herunter und hält sie aktuell: eine Verbindung aus Ihrem Netzwerk heraus. In einem Netzwerk ohne Internetzugang richten Sie `CLAMAV_HOST` (`clamav.host` im Helm-Chart) auf einen eigenen ClamAV-Daemon, den Sie über einen Spiegel innerhalb dieses Netzwerks aktuell halten: siehe [Air-Gapped-Installation](/docs/installation/air-gapped#was-noch-nach-außen-verbindet). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+Das mit OneUptime gelieferte ClamAV lädt seine Signaturen beim Start von `database.clamav.net` herunter und hält sie aktuell: eine Verbindung aus Ihrem Netzwerk heraus. Geben Sie in einem Netzwerk ohne Internetzugang mit `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` bei Docker Compose) einen internen CVD-Signaturspiegel an (mit `ssl.trustedCaBundle` oder `TRUSTED_CA_CERTIFICATES_FILE` für HTTPS-Spiegel mit interner CA), setzen Sie `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) mit vorab geladenen Signaturen in `clamav.existingSignaturesPvc`, oder richten Sie `CLAMAV_HOST` (`clamav.host` im Helm-Chart) auf einen eigenen ClamAV-Daemon: siehe [Air-Gapped-Installation](/docs/installation/air-gapped#was-noch-nach-außen-verbindet).
 
 ## Fehlerbehebung
 
@@ -265,7 +265,7 @@ Das ist so gewollt: Vorfälle aus einem Formular werden verborgen gemeldet, und 
 :::
 
 :::details Niemand wurde alarmiert
-Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen und seine Vorlage nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall; die Warnung eines Formulars die Richtlinien, die seine Einstellungen nennen, und was Ihre Bereitschaftsregeln für Warnungen hinzufügen. Ohne all das wird niemand alarmiert. Eine Warnung, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert absichtlich niemanden. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle oder Warnungen zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
+Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen nennen, oder die seiner Vorlage, wenn sie keine nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall; die Warnung eines Formulars die Richtlinien, die seine Einstellungen nennen, und was Ihre Bereitschaftsregeln für Warnungen hinzufügen. Ohne all das wird niemand alarmiert. Eine Warnung, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert absichtlich niemanden. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle oder Warnungen zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
 :::
 
 ## Nächste Schritte

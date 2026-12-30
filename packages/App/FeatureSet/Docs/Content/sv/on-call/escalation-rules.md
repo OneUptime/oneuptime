@@ -95,7 +95,7 @@ En nivå där inget av larmen levererades hoppas också över direkt. När opera
 - ett samtal som ringde men inte besvarades: det nådde telefonen;
 - en person vars regler fortfarande har något att skicka, till exempel ett samtal efter 5 minuter, eller en avisering som upprepas tills den bekräftas.
 
-Ett larm som skickas igen efter ett fel har inte misslyckats förrän dess sista försök misslyckas. Policyns sista nivå väntar alltid ut sin väntetid innan policyn börjar om eller stannar, så att en telefon som är avstängd inte larmas igen inom en minut. Larmandet slutar som vanligt när incidenten eller larmet bekräftas eller löses.
+Ett meddelande som inte går i väg för att leverantören inte svarar räknas också som misslyckat: policyn går vidare, och OneUptime fortsätter att försöka skicka det tills larmet har besvarats, i högst ett dygn. Policyns sista nivå väntar alltid ut sin väntetid innan policyn börjar om eller stannar, så att en telefon som är avstängd inte larmas igen inom en minut. Larmandet slutar som vanligt när incidenten eller larmet bekräftas eller löses.
 
 För att upprepa en policy klickar du på **Redigera** på kortet **Upprepningspolicy**, väljer **Börja om från Level 1** och anger **Hur många gånger till?**.
 
@@ -180,7 +180,7 @@ Ett larm som inte skickas säger varför i personens **Jourloggar** (Användarin
 
 Projektägarna får ett e-postmeddelande om det en gång, tills saldot har fyllts på eller kanalen är på igen.
 
-Ett larm som inte nådde OneUptimes aviseringstjänst säger `Could not reach the Notification service to send this (ECONNREFUSED).`, med nätverksfelets kod inom parentesen. Ett larm vars sändning aldrig blev klar, till exempel för att en server startade om under sändningen, säger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sändningen klar ändå ersätter resultatet det meddelandet.
+Ett larm vars sändning aldrig blev klar, till exempel för att en server startade om under sändningen, säger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Blir sändningen klar ändå ersätter resultatet det meddelandet.
 
 På OneUptime Cloud betalas varje SMS, samtal, WhatsApp- och Telegram-meddelande från projektets saldo på **Projektinställningar > Aviseringar > Aviseringskanaler**: den exakta kostnaden dras från saldot när leverantören tar emot meddelandet, oavsett hur många meddelanden som går ut samtidigt.
 
@@ -272,7 +272,7 @@ Varje regels kort har **Redigera regel** och en **⋯**-meny med de andra åtgä
 
 Eskaleringsregler är resursen `/api/on-call-duty-policy-escalation-rule`; de personer, team och jourscheman som en regel larmar är resurserna `/api/on-call-duty-policy-escalation-rule-user`, `-team` och `-schedule`.
 
-- En regel som skapas utan `name` får sitt nivås namn, som i instrumentpanelen: **Level 3** för en regel som blir den tredje nivån i sin policy. Terraforms resurs för eskaleringsregler kräver fortfarande ett namn.
+- En regel som skapas utan `name` får sitt nivås namn, som i instrumentpanelen: **Level 3** för en regel som blir den tredje nivån i sin policy.
 - `escalateAfterInMinutes` har inget standardvärde utanför instrumentpanelen. En regel som skapas utan det väntar inte: nästa nivå larmas så snart den här har körts. Ange det uttryckligen — 30 är det som instrumentpanelen föreslår.
 - En regel som skapas med `onCallSchedules`, `teams` eller `users` (listor med id:n) i sina `miscDataProps` får de mottagarna; det är så instrumentpanelens väljare **Avisera** skickar dem. En regel som skapas utan dem larmar ingen förrän du lägger till mottagare via resurserna ovan.
 - En regel som skapas med `nextInRotationSchedules` (en lista med schema-id:n) i sina `miscDataProps` larmar nästa person i rotationen för vart och ett av de schemana. På resursen `-schedule` gör en rad med `pageNextInRotation` satt till `true` samma sak; värdet sätts när raden skapas.

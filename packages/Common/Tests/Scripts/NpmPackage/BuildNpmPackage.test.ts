@@ -63,6 +63,7 @@ function graph(
       modules: found.modules || [],
       packages: found.packages || [],
       unresolved: found.unresolved || [],
+      ...(found.dataFiles ? { dataFiles: found.dataFiles } : {}),
     };
   };
 }
@@ -179,7 +180,7 @@ describe("module ids and specifiers", () => {
       });
     }
 
-    for (const specifier of ["typeorm", "zod", "@types/node", "fsevents"]) {
+    for (const specifier of ["some-pkg", "zod", "@types/node", "fsevents"]) {
       expect({ specifier, builtin: isBuiltinModule(specifier) }).toEqual({
         specifier,
         builtin: false,
@@ -188,8 +189,8 @@ describe("module ids and specifiers", () => {
   });
 
   test("names the package a specifier comes from", () => {
-    expect(packageNameOf("typeorm")).toBe("typeorm");
-    expect(packageNameOf("typeorm/find-options/FindOperator")).toBe("typeorm");
+    expect(packageNameOf("some-pkg")).toBe("some-pkg");
+    expect(packageNameOf("some-pkg/sub/Module")).toBe("some-pkg");
     expect(packageNameOf("@asteasolutions/zod-to-openapi")).toBe(
       "@asteasolutions/zod-to-openapi",
     );
@@ -284,7 +285,7 @@ describe("reading what tsc wrote", () => {
     const text: string = [
       '/// <reference path="./Ambient.d.ts" />',
       'import URL from "../API/URL";',
-      'import type { Repository } from "typeorm";',
+      'import type { Client } from "some-pkg";',
       'export * from "./Re";',
       'export { default as Other } from "./Other";',
       'import Old = require("./Old");',
@@ -303,7 +304,7 @@ describe("reading what tsc wrote", () => {
     ).toEqual([
       "./Ambient.d.ts",
       "../API/URL",
-      "typeorm",
+      "some-pkg",
       "./Re",
       "./Other",
       "./Old",
@@ -356,7 +357,7 @@ describe("reading what tsc wrote", () => {
 
 describe("which modules npm users get", () => {
   const dependencies: Record<string, string> = {
-    typeorm: "^0.3.26",
+    "some-pkg": "^1.0.0",
     zod: "^3.25.76",
   };
 
@@ -364,7 +365,7 @@ describe("which modules npm users get", () => {
     const selection: ModuleSelection = selectModules({
       candidates: ["Types/B", "Types/A", "Models/Incident", "ServiceRoute"],
       requiresOf: graph({
-        "Types/A": { modules: ["Types/B"], packages: ["typeorm"] },
+        "Types/A": { modules: ["Types/B"], packages: ["some-pkg"] },
         "Types/B": { modules: ["Types/A"] },
         "Models/Incident": { modules: ["Types/A"], packages: ["zod"] },
         ServiceRoute: { modules: ["Types/B"] },
@@ -496,6 +497,28 @@ describe("which modules npm users get", () => {
     });
   });
 
+  test("publishes a module that loads a JSON data file under a public directory, and leaves out one that loads JSON outside", () => {
+    const selection: ModuleSelection = selectModules({
+      candidates: ["Utils/Rules", "Utils/ServerRules"],
+      requiresOf: graph({
+        "Utils/Rules": { dataFiles: ["Utils/Rules.json"] },
+        "Utils/ServerRules": { dataFiles: ["Server/Rules.json"] },
+      }),
+      dependencies,
+      leftOut: {},
+    });
+
+    expect(selection).toEqual({
+      published: ["Utils/Rules"],
+      leftOut: [
+        {
+          module: "Utils/ServerRules",
+          reason: "loads Server/Rules.json when it runs (Utils/ServerRules)",
+        },
+      ],
+    });
+  });
+
   describe("what the build leaves out is what BuildNpmPackage.js names", () => {
     const candidates: Array<string> = [
       "Types/Fine",
@@ -596,7 +619,10 @@ describe("which modules npm users get", () => {
 
   test("ships every declaration the published ones refer to, and says what is missing", () => {
     const references: (id: string) => ModuleReferences = graph({
-      "Types/A": { modules: ["Types/B", "UI/Dropdown"], packages: ["typeorm"] },
+      "Types/A": {
+        modules: ["Types/B", "UI/Dropdown"],
+        packages: ["some-pkg"],
+      },
       "Types/B": { modules: ["Server/Types/Query"] },
       "UI/Dropdown": { packages: ["react"] },
       "Server/Types/Query": { modules: ["Types/B"] },
@@ -616,7 +642,7 @@ describe("which modules npm users get", () => {
       }),
     ).toEqual({
       files: ["Server/Types/Query", "Types/A", "Types/B", "UI/Dropdown"],
-      packages: { typeorm: ["Types/A"], react: ["UI/Dropdown"] },
+      packages: { "some-pkg": ["Types/A"], react: ["UI/Dropdown"] },
       problems: [],
     });
 
@@ -637,8 +663,8 @@ describe("which modules npm users get", () => {
       selectDependencies({
         published: ["Types/A", "Types/B"],
         requiresOf: graph({
-          "Types/A": { packages: ["zod", "typeorm"] },
-          "Types/B": { packages: ["typeorm"] },
+          "Types/A": { packages: ["zod", "some-pkg"] },
+          "Types/B": { packages: ["some-pkg"] },
           "Types/LeftOut": { packages: ["posthog-js"] },
         }),
         dependencies: {
@@ -647,7 +673,7 @@ describe("which modules npm users get", () => {
           unused: "^1.0.0",
         },
       }),
-    ).toEqual({ typeorm: "^0.3.26", zod: "^3.25.76" });
+    ).toEqual({ "some-pkg": "^1.0.0", zod: "^3.25.76" });
   });
 });
 
@@ -768,7 +794,7 @@ describe("each module's ES module twin", () => {
     ]);
     const text: string = [
       'import URL from "./API/URL";',
-      'import { Repository } from "typeorm";',
+      'import { Client } from "some-pkg";',
       'export * from "./Monitor";',
       'export declare const sender: import("./Email").default;',
       'export type Path = "./API/URL";',
@@ -781,7 +807,7 @@ describe("each module's ES module twin", () => {
     ).toBe(
       [
         'import URL from "./API/URL.mjs";',
-        'import { Repository } from "typeorm";',
+        'import { Client } from "some-pkg";',
         'export * from "./Monitor/Index.mjs";',
         'export declare const sender: import("./Email.mjs").default;',
         // A string type is not a module specifier.
@@ -803,7 +829,7 @@ describe("each module's ES module twin", () => {
       esModuleDeclaration(
         ts,
         "Types/Thing",
-        'import { FindOperator } from "typeorm/find-options/FindOperator";\n',
+        'import { SubItem } from "some-pkg/sub/SubItem";\n',
         {
           exists: declarations,
           packageSpecifier: (specifier: string): string => {
@@ -811,9 +837,7 @@ describe("each module's ES module twin", () => {
           },
         },
       ),
-    ).toBe(
-      'import { FindOperator } from "typeorm/find-options/FindOperator.js";\n',
-    );
+    ).toBe('import { SubItem } from "some-pkg/sub/SubItem.js";\n');
   });
 
   /*
@@ -1147,10 +1171,10 @@ describe("the package root and its manifest", () => {
         },
         author: "OneUptime <hello@oneuptime.com> (https://oneuptime.com/)",
         license: "Apache-2.0",
-        dependencies: { typeorm: "^0.3.26", react: "^18.3.1" },
+        dependencies: { "some-pkg": "^1.0.0", react: "^18.3.1" },
         devDependencies: { jest: "^28.1.1" },
       },
-      dependencies: { typeorm: "^0.3.26" },
+      dependencies: { "some-pkg": "^1.0.0" },
       exports: { ".": "./index.js" },
       files: ["index.js"],
     });
@@ -1175,7 +1199,7 @@ describe("the package root and its manifest", () => {
       types: "./index.d.ts",
       exports: { ".": "./index.js" },
       files: ["index.js"],
-      dependencies: { typeorm: "^0.3.26" },
+      dependencies: { "some-pkg": "^1.0.0" },
     });
     expect(NODE_ENGINE).toBe(">=22");
   });
@@ -1296,6 +1320,40 @@ describe("checking the package it wrote", () => {
         "Types/Helper.d.mts refers to ./ObjectID, which does not name an ES module",
       ].sort(),
     );
+  });
+
+  test("allows a public JSON data file required by a published script, and flags unreferenced or missing JSON", () => {
+    const directory: string = path.join(scratch, "json-data");
+    writeGoodPackage(directory);
+
+    writeFiles(directory, {
+      "Types/Rules.js":
+        '"use strict";\nconst data = require("./Rules.json");\nexports.count = data.rules.length;\n',
+      "Types/Rules.mjs":
+        'import commonJsModule from "./Rules.js";\nexport const count = commonJsModule.count;\n',
+      "Types/Rules.d.ts": "export declare const count: number;\n",
+      "Types/Rules.d.mts": "export declare const count: number;\n",
+      "Types/Rules.json": '{"rules":["a"]}\n',
+    });
+
+    expect(verifyPackage(ts, directory)).toEqual([]);
+
+    // An unreferenced JSON file under a public directory is rejected.
+    writeFiles(directory, {
+      "Types/Stray.json": "{}\n",
+    });
+
+    expect(verifyPackage(ts, directory)).toEqual([
+      "Types/Stray.json should not be in the package",
+    ]);
+
+    // Removing the required JSON file reports the missing require.
+    fs.rmSync(path.join(directory, "Types", "Stray.json"));
+    fs.rmSync(path.join(directory, "Types", "Rules.json"));
+
+    expect(verifyPackage(ts, directory)).toEqual([
+      "Types/Rules.js requires ./Rules.json, which is not there",
+    ]);
   });
 
   test("says so when there is no manifest at all", () => {

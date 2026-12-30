@@ -12,6 +12,7 @@ import {
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
 import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "Common/Types/ServerSetup/ServerSetupKubernetesBackups";
 import { getServerSetupRestoreCheckLines } from "Common/Types/ServerSetup/ServerSetupRestoreChecks";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
@@ -164,7 +165,7 @@ export const SERVER_SETUP_COPY: {
     setUpSmsAndCalls: "Set up SMS and calls",
     useEmailAndPushOnly: "Use email and push only",
     seeGlobalProbes: "See global probes",
-    // Settings > Emails, where the Outage Notifications card is (#12787).
+    // OneUptime Health > Outage Notifications (#12787, #18913).
     setUpOutageNotifications: "Set up outage notifications",
     seeGlobalRunners: "See global Runners",
     notNeeded: "Not needed",
@@ -752,6 +753,14 @@ export const getServerSetupRow: (data: {
         checked.push({ template: check.reason, values: {} });
       }
 
+      // The command its backups need to report since 18.8.0 (#18753).
+      if (check.isBackupCommandChanged) {
+        checked.push({
+          template: SERVER_SETUP_KUBERNETES_BACKUP_WORDS.commandChanged,
+          values: {},
+        });
+      }
+
       // When a restore drill or `npm run backup -- --verify` last restored a backup, and how long it took (#12907).
       if (check.restoreChecks) {
         checked.push(
@@ -804,13 +813,13 @@ export const getServerSetupRow: (data: {
       }
       break;
 
-    // Who is told when email stops (#12787): set, and tested, on Settings > Emails.
+    // Who is told when email stops (#12787): set, and tested, on a page of its own.
     case ServerSetupCheckId.OutageNotifications:
       if (!check.isFinished) {
         actions.push({
           kind: "route",
           title: SERVER_SETUP_COPY.actions.setUpOutageNotifications,
-          route: route(PageMap.SETTINGS_SMTP),
+          route: route(PageMap.HEALTH_OUTAGE_NOTIFICATIONS),
         });
       }
       break;

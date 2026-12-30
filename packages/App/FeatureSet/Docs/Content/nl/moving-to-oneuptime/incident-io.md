@@ -21,7 +21,7 @@ flowchart TB
 - **De sleutel wordt één keer gebruikt.** Hij wordt versleuteld bewaard zolang OneUptime uw account uitleest en verwijderd zodra het uitlezen klaar is, of het nu gelukt is of niet. Hij wordt nooit meer getoond en nooit in een log geschreven.
 - **OneUptime leest alleen.** Het roept alleen de API van incident.io aan, `api.incident.io`. Als incident.io vraagt om het rustiger aan te doen, wacht het en probeert het opnieuw.
 - **Er wordt niets aangemaakt voordat u de import start.** Het voorbeeld laat voor elk item zien of het nieuw is, al in OneUptime staat (en wordt gebruikt zoals het is), door een eerdere import is overgenomen, of waarom het niet kan worden overgenomen.
-- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het incident.io-ID. Voer de import opnieuw uit nadat u in incident.io personen of schema's hebt toegevoegd, en alleen de nieuwe worden aangemaakt.
+- **Opnieuw uitvoeren maakt nooit iets dubbel aan.** OneUptime onthoudt wat elke import heeft overgenomen, op het incident.io-ID. Voer de import opnieuw uit nadat u in incident.io personen of schema's hebt toegevoegd, en alleen de nieuwe worden aangemaakt. Wat een eerdere import niet kon afmaken, wordt opnieuw aangeboden, en de import voegt toe wat ontbreekt.
 
 ## Voordat u begint
 
@@ -63,7 +63,7 @@ Het rapport telt wat is aangemaakt, uitgenodigd en niet overgenomen, en toont el
 | Incidentrollen | Incidentrollen | De leidende rol komt overeen met de incidentleider van OneUptime, en de andere rollen worden aangemaakt. OneUptime legt vast wie elk incident heeft gemeld, dus de rol van melder is niet nodig. |
 | Aangepaste velden | Aangepaste incidentvelden | Velden met één keuze worden vervolgkeuzelijsten, velden met meerdere keuzes vervolgkeuzelijsten met meerdere keuzes, tekst- en linkvelden tekst en numerieke velden getallen, met hun opties. |
 
-Een rotatie waarin meerdere personen tegelijk dienst hebben, wordt één OneUptime-schema per persoon met dienst, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat het schema opriep, roept ze allemaal op.
+Een rotatie waarin meerdere personen tegelijk dienst hebben, wordt één OneUptime-schema per persoon met dienst, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat het schema opriep, roept ze allemaal op. Een stap die maar één rotatie van een schema oproept, roept alleen de OneUptime-schema's op die uit die rotatie zijn ontstaan, en het voorbeeld zegt wanneer er ook andere rotaties in hetzelfde schema staan.
 
 ## Wat niet wordt overgenomen
 

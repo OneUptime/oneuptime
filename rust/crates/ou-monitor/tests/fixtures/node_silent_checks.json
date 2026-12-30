@@ -1,0 +1,266 @@
+{
+ "now": 1781092800000,
+ "cases": [
+  {
+   "case": "a server that reports, over its window",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T12:00:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 0, 12 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a server that is only missed, while its window still holds what it reported",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ]
+   },
+   "met": false
+  },
+  {
+   "case": "the same, all values",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "All Values" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ]
+   },
+   "met": false
+  },
+  {
+   "case": "the same, any value",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Any Value" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ]
+   },
+   "met": false
+  },
+  {
+   "case": "the same, counted",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Count", "countFilterType": "Greater Than Or Equal To", "countValue": 3 }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a window without a report, which is to alert",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:40:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 20, 40 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a window without a report",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:40:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 20, 40 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a window without a report, which is read as 0",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:40:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "CPU Usage (in %)", "filterType": "Less Than", "value": 90, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Treat As Zero" }
+   },
+   "kept": { "metric": "oneuptime.monitor.cpu.usage.percent", "value": 95, "minutesAgo": [ 20, 40 ]
+   },
+   "met": false
+  },
+  {
+   "case": "the disk of a server that is only missed",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": { "diskPath": "/" }, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.disk.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ], "diskPath": "/"
+   },
+   "met": false
+  },
+  {
+   "case": "every disk of a server that is only missed",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": { "diskPath": "*" }, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.disk.usage.percent", "value": 95, "minutesAgo": [ 4, 16 ], "diskPath": "/"
+   },
+   "met": false
+  },
+  {
+   "case": "the disk of a server that reports",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T12:00:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }
+   },
+   "filter": { "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": { "diskPath": "/" }, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.disk.usage.percent", "value": 95, "minutesAgo": [ 0, 16 ], "diskPath": "/"
+   },
+   "met": true
+  },
+  {
+   "case": "the disk without a report in its window, which is to alert",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:40:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": { "diskPath": "/" }, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger" }
+   },
+   "kept": { "metric": "oneuptime.monitor.disk.usage.percent", "value": 95, "minutesAgo": [ 20, 40 ], "diskPath": "/"
+   },
+   "met": true
+  },
+  {
+   "case": "a server that is missed for eleven minutes is offline",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:49:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "Is Online", "filterType": "False", "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "All Values" }
+   },
+   "kept": { "metric": "oneuptime.monitor.online", "value": 1, "minutesAgo": [ 11, 30 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a server that is missed for four minutes of ten is not",
+   "monitorType": "Server",
+   "check": { "requestReceivedAt": "2026-06-10T11:56:00.000Z", "timeNow": "2026-06-10T12:00:00.000Z", "basicInfrastructureMetrics": { "cpuMetrics": { "percentUsed": 95, "cores": 2 }, "memoryMetrics": { "total": 10, "free": 5, "used": 5, "percentUsed": 95, "percentFree": 5 }, "diskMetrics": [ { "diskPath": "/", "total": 100, "free": 5, "used": 95, "percentUsed": 95, "percentFree": 5, "available": 5 } ], "loadMetrics": { "load1": 9, "load5": 9, "load15": 9 } }, "onlyCheckRequestReceivedAt": true
+   },
+   "filter": { "checkOn": "Is Online", "filterType": "False", "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "All Values" }
+   },
+   "kept": { "metric": "oneuptime.monitor.online", "value": 1, "minutesAgo": [ 4, 30 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a device that was walked",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "responseTimeInMs": 900, "pingResponse": { "isReachable": true, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }, "snmpResponse": { "isOnline": true, "responseTimeInMs": 900, "oidResponses": [], "interfaces": [] }
+   },
+   "filter": { "checkOn": "SNMP Response Time (in ms)", "filterType": "Greater Than", "value": 500, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.response.time", "value": 900, "minutesAgo": [ 0, 12 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a device that was only pinged",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "pingResponse": { "isReachable": true, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }
+   },
+   "filter": { "checkOn": "SNMP Response Time (in ms)", "filterType": "Greater Than", "value": 500, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.response.time", "value": 900, "minutesAgo": [ 1, 12 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a device that was only pinged, whose walks are to alert when there are none",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "pingResponse": { "isReachable": true, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }
+   },
+   "filter": { "checkOn": "SNMP Response Time (in ms)", "filterType": "Greater Than", "value": 500, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger" }
+   },
+   "kept": null,
+   "met": false
+  },
+  {
+   "case": "a device that was walked, whose walks are to alert when there are none",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "pingResponse": { "isReachable": true, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }, "snmpResponse": { "isOnline": true, "responseTimeInMs": 900, "oidResponses": [], "interfaces": [] }
+   },
+   "filter": { "checkOn": "SNMP Response Time (in ms)", "filterType": "Greater Than", "value": 500, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger" }
+   },
+   "kept": null,
+   "met": true
+  },
+  {
+   "case": "the ping of a device that was only pinged",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "pingResponse": { "isReachable": true, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }
+   },
+   "filter": { "checkOn": "ICMP Packet Loss (in %)", "filterType": "Greater Than", "value": 50, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.ping.packet.loss.percent", "value": 60, "minutesAgo": [ 0, 12 ]
+   },
+   "met": true
+  },
+  {
+   "case": "whether a device that was only pinged is there",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": false, "pingResponse": { "isReachable": false, "packetLossPercent": 60, "avgRoundTripTimeInMs": 5, "jitterInMs": 1 }
+   },
+   "filter": { "checkOn": "SNMP Device Is Online", "filterType": "False", "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "All Values" }
+   },
+   "kept": { "metric": "oneuptime.monitor.online", "value": 0, "minutesAgo": [ 0, 12 ]
+   },
+   "met": true
+  },
+  {
+   "case": "a trap of a device whose window says it is gone",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "snmpTrapResponse": { "trapOid": "1.3.6.1.6.3.1.1.5.3", "sourceIpAddress": "192.0.2.7", "varbinds": [] }
+   },
+   "filter": { "checkOn": "SNMP Device Is Online", "filterType": "False", "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "All Values" }
+   },
+   "kept": { "metric": "oneuptime.monitor.online", "value": 0, "minutesAgo": [ 0, 12 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a trap beside slow walks",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "snmpTrapResponse": { "trapOid": "1.3.6.1.6.3.1.1.5.3", "sourceIpAddress": "192.0.2.7", "varbinds": [] }
+   },
+   "filter": { "checkOn": "SNMP Response Time (in ms)", "filterType": "Greater Than", "value": 500, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.response.time", "value": 900, "minutesAgo": [ 1, 12 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a trap beside lost pings",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "snmpTrapResponse": { "trapOid": "1.3.6.1.6.3.1.1.5.3", "sourceIpAddress": "192.0.2.7", "varbinds": [] }
+   },
+   "filter": { "checkOn": "ICMP Packet Loss (in %)", "filterType": "Greater Than", "value": 50, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average" }
+   },
+   "kept": { "metric": "oneuptime.monitor.ping.packet.loss.percent", "value": 60, "minutesAgo": [ 1, 12 ]
+   },
+   "met": false
+  },
+  {
+   "case": "a trap of a device whose pings are to alert when there are none",
+   "monitorType": "Network Device",
+   "check": { "monitoredAt": "2026-06-10T12:00:00.000Z", "isOnline": true, "snmpTrapResponse": { "trapOid": "1.3.6.1.6.3.1.1.5.3", "sourceIpAddress": "192.0.2.7", "varbinds": [] }
+   },
+   "filter": { "checkOn": "ICMP Packet Loss (in %)", "filterType": "Greater Than", "value": 50, "evaluateOverTime": true, "evaluateOverTimeOptions": { "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger" }
+   },
+   "kept": null,
+   "met": false
+  }
+ ]
+}

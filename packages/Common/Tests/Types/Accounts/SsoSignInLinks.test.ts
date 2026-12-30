@@ -8,7 +8,7 @@ import {
   SEND_SSO_SIGN_IN_LINKS_ROUTE,
   SsoSignInLinksEmailData,
 } from "../../../Types/Accounts/SsoSignInLinks";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

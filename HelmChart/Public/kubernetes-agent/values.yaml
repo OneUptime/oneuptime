@@ -357,7 +357,7 @@ sampling:
 # upgrade with --reuse-values keeps (see NOTES.txt).
 image:
   repository: otel/opentelemetry-collector-contrib
-  tag: "0.166.0"
+  tag: "0.167.0"
   pullPolicy: IfNotPresent
 
 # Debug sidecar — drops a shell + network tools (curl, dig, nc, tcpdump, …)
@@ -519,7 +519,7 @@ controlPlane:
 #     works on most clusters, but hostPath is blocked on GKE Autopilot and
 #     some other managed offerings.
 #
-#   api — Runs a single Deployment (the oneuptime-kubernetes-log-tailer image)
+#   api — Runs a single Deployment (oneuptime/agent --collector=k8s-logs)
 #     that streams logs via the Kubernetes API (pods/log endpoint). No
 #     hostPath, no host access, fully GKE-Autopilot compatible. Scales well
 #     up to a few thousand containers per replica; shard by namespace for
@@ -593,7 +593,7 @@ logs:
   # Only used when mode == "api"
   api:
     image:
-      repository: oneuptime/kubernetes-log-tailer
+      repository: oneuptime/agent
       # Leave empty to track `release` — the moving tag the release pipeline
       # republishes for every OneUptime version. Set this to a version
       # (e.g. "11.6.1") to pin. The chart's appVersion is not used as the
@@ -603,15 +603,19 @@ logs:
       # images are.
       tag: ""
       pullPolicy: IfNotPresent
+    # How many log tailers share the pods among them: the logs of each pod are
+    # read, and sent, by one of them. One tailer reads a few thousand
+    # containers. Each is a Deployment of its own, so change the number here
+    # and not with `kubectl scale`.
     replicas: 1
     resources:
       requests:
-        cpu: 100m
-        memory: 256Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
-        cpu: 1000m
-        memory: 1Gi
-    # Batching and retry tuning. See KubernetesLogTailer/README.md for details.
+        cpu: 500m
+        memory: 256Mi
+    # Batching and retry tuning.
     batchMaxRecords: 500
     batchMaxMs: 5000
     exportMaxRetries: 5
@@ -1138,11 +1142,11 @@ cost:
       enabled: false
       size: 10Gi
       storageClass: ""
-  # Allocation poller Deployment (oneuptime/kubernetes-cost-agent).
+  # Allocation poller Deployment (oneuptime/agent --collector=k8s-cost).
   agent:
     enabled: true
     image:
-      repository: oneuptime/kubernetes-cost-agent
+      repository: oneuptime/agent
       # Leave empty to track `release` — the moving tag the release pipeline
       # republishes for every OneUptime version. Set this to a version
       # (e.g. "11.6.1") to pin.
@@ -1155,23 +1159,26 @@ cost:
     # How often to check whether a new closed window is ready.
     pollIntervalSeconds: 300
     # Wait after a window closes before querying it, so the engine has
-    # finished pricing/reconciling it.
+    # finished pricing/reconciling it. 0 queries it at the next poll.
     engineSettleSeconds: 120
     # Closed windows to (re-)ship on startup. The server skips windows
-    # that already have rows, so restarts cannot double-count.
+    # that already have rows, so restarts cannot double-count. With 0, the
+    # windows that closed before the start are not shipped.
     lookbackWindows: 2
-    # Ship the engine's __idle__ allocation so idle spend is queryable.
+    # Ship the engine's __idle__ allocation so idle spend is queryable. With
+    # false, the cost of idle capacity is left out, also when the engine
+    # sends it unasked.
     includeIdle: true
     # Currency code forwarded with every payload (informational).
     currency: USD
     logLevel: info
     resources:
       requests:
-        cpu: 50m
-        memory: 64Mi
+        cpu: 25m
+        memory: 32Mi
       limits:
         cpu: 200m
-        memory: 256Mi
+        memory: 128Mi
   # Prometheus scrape of the engine's cost metrics through the
   # deployment collector's existing OTLP export.
   metrics:
@@ -1796,7 +1803,7 @@ ebpf:
   # active trace/span for the writing thread, and:
   #   - For JSON-format logs: re-emits the line with `trace_id` and
   #     `span_id` fields injected (existing fields are preserved).
-  #   - For non-JSON logs: passes the line through unchanged.
+  #   - For non-JSON logs: writes the line again unchanged.
   #
   # The filelog DaemonSet then lifts those fields onto the standard
   # OpenTelemetry LogRecord TraceId/SpanId slots, so clicking a span
@@ -1805,7 +1812,7 @@ ebpf:
   #
   # **Off by default — opt in.** The feature is highly invasive
   # (uprobe on every `write()`, in-process buffer rewriting) and
-  # incompatible with a small but common set of APM agents. Two
+  # incompatible with a small but common set of APM agents. Three
   # reasons to leave it off:
   #
   #   1. **LD_PRELOAD-based APM agents** — Dynatrace OneAgent
@@ -1827,10 +1834,22 @@ ebpf:
   #      buffered logs pass through unchanged, so the feature is
   #      silently useless for many apps.
   #
+  #   3. **The containers' logs double.** OBI cannot stop a write. It
+  #      overwrites what the process wrote with zero bytes, and then
+  #      writes the line again itself. So each line of a matched
+  #      process stands twice in the container's log file on the node,
+  #      once as zero bytes: JSON or not, with a trace to link or
+  #      without. The node collector drops the zero bytes, but the
+  #      file fills and rotates about twice as fast, grep takes it for
+  #      a binary file, and another log collector on the node has to
+  #      drop them too: `^[\x00\s]*$` matches such a line. OBI has no
+  #      option against it, up to its 1.0.1.
+  #
   # Enable explicitly when you've confirmed (a) no LD_PRELOAD APM
   # agent runs in the same pods (or you've scoped `logEnricher`
   # below to skip those pods), and (b) your apps emit JSON to
-  # stdout. The other eBPF features (RED metrics, span metrics,
+  # stdout, and scope `logEnricher` to the services whose logs you
+  # link. The other eBPF features (RED metrics, span metrics,
   # service graph, network metrics, context propagation) keep
   # working regardless of this setting.
   logToTraceCorrelation: false
@@ -2135,7 +2154,7 @@ serviceAccount:
 # pod, read its events, tail the crashing container's logs) and shows every
 # command it ran. Fixes are a separate opt-in (aiAgent.remediation below).
 #
-# It is one small pod (oneuptime/kubernetes-ai-agent) that connects with this
+# It is one small pod (oneuptime/agent --collector=k8s-ai) that connects with this
 # chart's oneuptime.apiKey and clusterName, so there is nothing to set up in
 # the dashboard: the cluster's AI → Agent page shows it as Connected within a
 # minute. An API key with a Pinned Service Name cannot register it. If it does
@@ -2221,11 +2240,11 @@ aiAgent:
   # # bare off as false, which the chart also reads as off.
   # fixes: "off"
   image:
-    repository: oneuptime/kubernetes-ai-agent
+    repository: oneuptime/agent
     # Leave empty to run this chart's release tag (.Chart.AppVersion on a
     # published chart, falling back to `release` when rendered from source).
     # Pin a specific OneUptime version (e.g. "14.1.0") to override it. To use
-    # a mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).
+    # a mirror, set repository (e.g. registry.example.com/oneuptime/agent).
     tag: ""
     # Leave empty for IfNotPresent on a release or pinned tag and Always on a
     # moving tag (`release`, `enterprise-release`, `latest`) so a node that
@@ -2238,11 +2257,11 @@ aiAgent:
   # The agent idles between commands; a kubectl call is a short burst.
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 25m
+      memory: 32Mi
     limits:
-      cpu: 500m
-      memory: 256Mi
+      cpu: 250m
+      memory: 128Mi
   # The keys below are left unset on purpose. A release that used the
   # previous aiAccess block keeps its aiAccess.remediation.* and
   # aiAccess.extraEnv until the matching aiAgent key is set; a default here
@@ -2279,11 +2298,11 @@ aiAgent:
   # # Extra environment for the agent container, e.g. HTTPS_PROXY and
   # # NO_PROXY when the cluster reaches OneUptime through an egress proxy.
   # # Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY,
-  # # ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION,
+  # # CLUSTER_NAME, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION,
   # # ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES,
   # # ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE,
   # # ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES,
-  # # HOME, KUBECACHEDIR, PORT) fail the render instead of silently replacing
+  # # HOME, KUBECACHEDIR, HEALTH_PORT, PORT) fail the render instead of silently replacing
   # # the chart's value. Unset, a stored aiAccess.extraEnv carries over; clear
   # # it with --set-json 'aiAgent.extraEnv=[]'.
   # extraEnv: []

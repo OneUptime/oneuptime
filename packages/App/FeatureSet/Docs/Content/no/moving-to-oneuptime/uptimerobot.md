@@ -21,7 +21,7 @@ flowchart TB
 - **Nøkkelen brukes én gang.** Den lagres kryptert mens OneUptime leser kontoen din, og slettes så snart lesingen er ferdig, enten den lyktes eller ikke. Den vises aldri igjen og skrives aldri til en logg.
 - **OneUptime bare leser.** Det kaller bare UptimeRobots eget API: `api.uptimerobot.com`. Det sender én forespørsel hvert sjette sekund, innenfor de ti i minuttet UptimeRobot tillater en Free-konto, så en stor konto tar noen minutter. Når UptimeRobot ber det senke tempoet, venter det og prøver igjen.
 - **Ingenting opprettes før du starter importen.** Forhåndsvisningen viser for hvert element om det er nytt, allerede finnes i OneUptime (og brukes som det er), ble overført av en tidligere import, eller hvorfor det ikke kan overføres.
-- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter UptimeRobot-ID-en. Kjør den på nytt etter at du har lagt til monitorer i UptimeRobot, så opprettes bare de nye.
+- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter UptimeRobot-ID-en. Kjør den på nytt etter at du har lagt til monitorer i UptimeRobot, så opprettes bare de nye. Det du har lagt til på en statusside etter at den ble overført, legges også til på den siden i OneUptime.
 
 ## Før du begynner
 

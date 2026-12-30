@@ -608,6 +608,7 @@
     "filterClosed": "已關閉 ({{count}})",
     "noRequests": "尚無請求。",
     "noMatchingRequests": "沒有符合此篩選條件的請求。",
+    "onlyNewest": "此處僅列出並計算最新的請求。較早的請求可透過其電子郵件中的連結開啟。",
     "noFormsTitle": "暫無可用表單",
     "noFormsDescription": "此狀態頁目前未關聯任何已啟用的表單。",
     "lastActivity": "最近活動：{{when}}",

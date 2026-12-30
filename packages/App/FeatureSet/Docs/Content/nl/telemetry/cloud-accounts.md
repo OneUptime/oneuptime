@@ -37,7 +37,7 @@ flowchart TB
 
 ## Voordat je begint
 
-- **Een Projecteigenaar of Projectbeheerder.** Alleen zij kunnen cloudaccounts koppelen, testen en bewerken.
+- **Een Projecteigenaar, Projectbeheerder of Cloudbeheerder.** Alleen zij kunnen cloudaccounts koppelen, testen en bewerken.
 - **De terminal van je cloud** (AWS CloudShell, Azure Cloud Shell of Google Cloud Shell), aangemeld als iemand die een IAM-rol of -gebruiker, een app-registratie of een serviceaccount mag maken.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-OneUptime leest elk abonnement dat de app kan lezen, maximaal 50, tenzij je er enkele vermeldt onder **Abonnementen**. Het geheim van de app werkt niet meer na de verloopdatum: vanaf 30 dagen ervoor waarschuwt elke leesbeurt ervoor. Voer de opdracht opnieuw uit en plak wat die toont om haar een nieuw geheim te geven.
+OneUptime leest elk abonnement dat de app kan lezen, maximaal 50, tenzij je er enkele vermeldt onder **Abonnementen**. Het geheim van de app werkt niet meer na de verloopdatum: vanaf 30 dagen ervoor waarschuwt elke leesbeurt ervoor. Voer de opdracht opnieuw uit en plak wat die toont om haar een nieuw geheim te geven. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de tenant of de cloud ervan wordt er opnieuw om gevraagd.
 
 In elk abonnement toont OneUptime de resources van elk type waarvan het metrische gegevens leest, met hun tags, regio's en resourcegroepen, en daarnaast de subnetten van elk virtueel netwerk en elke netwerkbeveiligingsgroep met haar regels. Het legt ook vast hoe ze samenhangen: het subnet en virtuele netwerk waarin elke virtuele machine, netwerkinterface en schaalset draait en de netwerkbeveiligingsgroepen die hem beschermen, op zijn interfaces en op zijn subnet, waarheen elke load balancer en application gateway verkeer stuurt, en het netwerk en de node-schaalsets van elk AKS-cluster. **Monitoring Reader** leest dat allemaal, dus er hoeft niets meer te worden toegekend.
 
@@ -322,7 +322,7 @@ Een zaak leest een wijziging alleen via een koppeling die het account bereikt wa
 | Gelezen elke | 10 minuten | 5 minuten | 5 minuten |
 | Een verwijderde resource | Gearchiveerd zodra een volledige lijst hem niet meer bevat | Gearchiveerd zodra een volledige lijst hem niet meer bevat | Gearchiveerd zodra een volledige lijst hem niet meer bevat |
 
-Elke leesbeurt gaat verder waar de vorige stopte, zodat elk datapunt en elke wijziging één keer wordt geschreven. Met **Cloud-auditlogboeken** aan in Beveiligingsgebeurtenissen bewaren dezelfde leesbeurten de auditlogs van de accounts ook als [beveiligingsgebeurtenissen](/docs/telemetry/security-events#de-auditlogs-van-uw-cloudaccounts-lezen). De eerste leesbeurt van een nieuwe koppeling start binnen een minuut en gaat een uur terug voor metrieken en 2 uur voor wijzigingen; na een pauze gaat een leesbeurt hooguit 6 uur terug. Een resource die alleen metrieken meldt, en die geen enkele lijst bevat, wordt na 7 dagen zonder metrieken gearchiveerd. Kosten worden twee keer per dag gelezen, en de manieren om minder uit te geven en de toezeggingen één keer per dag.
+Elke leesbeurt gaat verder waar de vorige stopte, zodat elk datapunt en elke wijziging één keer wordt geschreven. Met **Cloud-auditlogboeken** aan in Beveiligingsgebeurtenissen bewaren dezelfde leesbeurten de auditlogs van de accounts ook als [beveiligingsgebeurtenissen](/docs/telemetry/security-events#de-auditlogs-van-uw-cloudaccounts-lezen). De eerste leesbeurt van een nieuwe koppeling start binnen een minuut en gaat een uur terug voor metrieken en 2 uur voor wijzigingen; na een pauze gaat een leesbeurt hooguit 6 uur terug voor de meeste metrieken en hooguit 24 uur voor wijzigingen. Een resource die alleen metrieken meldt, en die geen enkele lijst bevat, wordt na 7 dagen zonder metrieken gearchiveerd. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Kosten worden twee keer per dag gelezen, en de manieren om minder uit te geven en de toezeggingen één keer per dag.
 
 De aanroepen van OneUptime worden aan je cloudaccount gefactureerd, tegen de prijzen van je cloud. Resources tonen, wijzigingen en statusgebeurtenissen lezen, de manieren lezen om minder uit te geven en de kosten van Azure lezen kost niets; metrieken lezen wel, en ook de kosten van AWS en Google Cloud lezen. De test schat de kosten van wat hij vindt, en minder vaak lezen kost minder: wijzig **Leesinterval voor metrieken** onder **Meer velden**.
 

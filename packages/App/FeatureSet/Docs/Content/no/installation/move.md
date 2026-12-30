@@ -1,6 +1,6 @@
 # Flytt OneUptime
 
-Flytt en selvhostet OneUptime, med brukerne, monitorene, hendelsene, den lagrede påloggingsinformasjonen og sondene, til en ny Docker Compose-server, fra Docker Compose til Kubernetes, til en ny Kubernetes-klynge, eller fra den medfølgende PostgreSQL til en som skyleverandøren din kjører. Kommandoene gjelder OneUptime 18.4, skriptene og Helm-chartet.
+Flytt en selvhostet OneUptime, med brukerne, monitorene, hendelsene, den lagrede påloggingsinformasjonen og sondene, til en ny Docker Compose-server, fra Docker Compose til Kubernetes, til en ny Kubernetes-klynge, eller fra den medfølgende PostgreSQL til en som skyleverandøren din kjører. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Før du flytter](#før-du-flytter): Rekkefølgen hver flytting følger, og hvorfor.
@@ -23,7 +23,7 @@ Hver flytting tar de samme trinnene, i denne rekkefølgen:
 6. **Start, og sjekk.** OneUptime starter bare når `ENCRYPTION_SECRET` er nøkkelen dataene ble kryptert med. Logg på, finn monitorene dine, og åpne **OneUptime-tilstand** i Admin Dashboard: Den viser ikke noe som må rettes.
 7. **Bytt DNS, og pek sondene dine mot den nye installasjonen.** La den gamle forbli stoppet: To installasjoner med de samme dataene varsler begge teamet ditt.
 
-Valkey inneholder bare hurtigbuffere og køer: Ingenting i den flyttes. Behold den gamle installasjonen, volumene og sikkerhetskopiene til den nye har kjørt som forventet i noen dager.
+Der en Valkey kjører, som på Kubernetes, inneholder den hurtigbuffere, tellere og låser, og ingenting i den flyttes. Behold den gamle installasjonen, volumene og sikkerhetskopiene til den nye har kjørt som forventet i noen dager.
 
 På Enterprise Edition kan sikkerhetskopiene Admin Dashboard lager, gjenopprettes på den nye installasjonen, på Docker Compose eller på Kubernetes, så de flytter også en installasjon fra Docker Compose til Helm-chartet: se [Flytt til en ny server](/docs/installation/backups#flytt-til-en-ny-server). Det første trinnet der er det første trinnet på denne siden: nøklene.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Start databasene på den nye serveren
 
-På den nye serveren starter du bare PostgreSQL, ClickHouse og Valkey. PostgreSQL oppretter databasen sin med passordet i `config.env`, og databasen er tom:
+På den nye serveren starter du bare PostgreSQL og ClickHouse. PostgreSQL oppretter databasen sin med passordet i `config.env`, og databasen er tom:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Gjenopprett ClickHouse på den nye serveren
@@ -104,7 +104,7 @@ Kopier ClickHouses sikkerhetskopi inn i volumet, gi ClickHouse eierskapet til de
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Finn versjonen Docker Compose-serveren kjører, og installer så chartet i den v
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ Kopier ClickHouses sikkerhetskopi inn i poden, gi ClickHouse eierskapet til den,
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ Nøkler du har i egne Secrets, som verdiene `existingSecret` eller `externalSecr
 
 ### Installer den samme versjonen på den nye klyngen
 
-`helm list -n $NAMESPACE` på den gamle klyngen viser chartet releasen kjører, som `oneuptime-18.4.0`. Installer den versjonen på den nye klyngen, med OneUptimes egne poder av inntil videre:
+`helm list -n $NAMESPACE` på den gamle klyngen viser chartet releasen kjører, som `oneuptime-19.0.0`. Installer den versjonen på den nye klyngen, med OneUptimes egne poder av inntil videre:
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -361,7 +361,7 @@ På Docker Compose bruker du hovedversjonen installasjonen din kjører, `POSTGRE
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ Logg på, finn monitorene dine, og åpne **OneUptime-tilstand** i Admin Dashboar
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, eller `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

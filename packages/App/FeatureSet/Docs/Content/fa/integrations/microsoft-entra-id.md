@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-ورودها، تغییرات دایرکتوری و تشخیص‌های ریسک [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) را به رویدادهای امنیتی OneUptime وارد کنید و، اگر بخواهید، ورودهایی که برنامه‌ها در پس‌زمینه انجام می‌دهند و فعالیت Exchange، SharePoint، OneDrive و Teams را از [لاگ ممیزی Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). آنجا آن‌ها را کنار لاگ‌ها، ترِیس‌ها و متریک‌هایتان جستجو می‌کنید، با هر منبع دیگری هم‌بسته می‌کنید، و برای آن‌هایی که مهم‌اند آنکال را فرا می‌خوانید. OneUptime آن‌ها را با یک ثبت برنامه که خودتان می‌سازید می‌خواند، و چیزی را در مستأجر شما تغییر نمی‌دهد.
+ورودها، تغییرات دایرکتوری و تشخیص‌های ریسک [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) را به رویدادهای امنیتی OneUptime وارد کنید و، اگر بخواهید، ورودهایی که برنامه‌ها در پس‌زمینه انجام می‌دهند و فعالیت Exchange، SharePoint، OneDrive و Teams را از [لاگ ممیزی Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). آنجا آن‌ها را کنار لاگ‌ها، ترِیس‌ها و متریک‌هایتان جستجو می‌کنید، با هر منبع دیگری هم‌بسته می‌کنید، و برای آن‌هایی که مهم‌اند آنکال را فرا می‌خوانید. OneUptime آن‌ها را با یک ثبت برنامه که خودتان می‌سازید می‌خواند، و چیزی را در مستأجر شما تغییر نمی‌دهد، مگر اینکه به [پلی‌بوک‌هایتان](/docs/telemetry/security-cases#مهار) اجازه دهید کاربران را آنجا تعلیق و از حساب خارج کنند.
 
 :::cards
 - [راه‌اندازی اتصال](#راهاندازی-اتصال): یک ثبت برنامه، مجوزهای آن، و فرم اتصال.
@@ -92,7 +92,7 @@ OneUptime هر دقیقه از هر اتصال فعالی که بازهٔ نظر
 | یک cmdlet از Exchange، مانند `New-InboxRule` یا `Set-Mailbox`، یک قاعدهٔ صندوق ورودی ساخته‌شده در Outlook، یا ایمیلی که به نام شخص دیگری فرستاده شده | API Activity (`6003`) | Medium وقتی ایمیل را بازارسال می‌کند، با `microsoft365.forwardsMail` برابر `true` |
 | یک مجوز صندوق پستی اعطاشده، مانند `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | پرونده‌ای که در SharePoint یا OneDrive به اشتراک گذاشته شده | File Hosting Activity (`6006`) | Low با یک مهمان یا پیوندی که هر کسی می‌تواند باز کند، با `microsoft365.sharedOutside` برابر `true` |
-| مدیر مجموعهٔ سایتی که افزوده یا برداشته شده | User Access Management (`3005`) | Low |
+| مدیر مجموعهٔ سایتی که افزوده یا برداشته شده | User Access Management (`3005`) | Low هنگام افزودن، Informational هنگام برداشتن |
 | ایمیل بدافزار یا فیشینگ که Microsoft Defender for Office 365 پیدا کرده | Detection Finding (`2004`) | High برای بدافزار، Medium برای فیشینگ |
 | هشداری که Microsoft 365 برانگیخته | Detection Finding (`2004`) | شدت خود هشدار |
 | برنامه، بات یا رابطی که به یک تیم افزوده شده | Application Lifecycle (`6002`) | Low |

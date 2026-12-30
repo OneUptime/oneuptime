@@ -88,7 +88,7 @@ npm run adopt-encryption-secret -- --apply
 Нажмите **Принять ENCRYPTION_SECRET** у этой находки. В большой базе данных её список может остановиться через 20 секунд: пробный запуск в поде приложения показывает все значения и ничего не меняет:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 Затем уберите `ALLOW_ENCRYPTION_SECRET_MISMATCH` из `extraEnv` и выполните `helm upgrade`.

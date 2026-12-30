@@ -57,7 +57,7 @@ const STACK_TRACE_LEAD: string =
 
 // The inbox's opening words, with the switch on and off.
 const INSIGHTS_INTRO: string =
-  "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.";
+  "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.";
 const INSIGHTS_OFF_INTRO: string =
   "'Find new and rising exceptions' is off: new and rising exceptions are left to AI Insights and its settings, and OneUptime does not look for missing stack traces. Turn it on in AI Settings.";
 
@@ -329,7 +329,7 @@ test.describe("Exceptions → AI → Settings", () => {
     await expect(advanced).toBeVisible({ timeout: 60000 });
     // A pull request for each exception it can fix, not for each exception.
     await expect(advanced).toContainText(
-      "OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on.",
+      "OneUptime AI looks into every exception it finds, and opens a pull request for each one it can fix while fixing is on.",
     );
     await advanced.getByRole("button", { name: /More settings/ }).click();
 
@@ -365,7 +365,7 @@ test.describe("Exceptions → AI → Settings", () => {
     // Investigate: right away, or only if the exception is still found.
     await next.click();
     await expect(dialog).toContainText(
-      "OneUptime AI starts as soon as the exception is found.",
+      "OneUptime AI starts as soon as it is clear that the exception keeps happening.",
     );
     await dialog.getByText("Only if still found after a wait").click();
     await expect(dialog).toContainText(

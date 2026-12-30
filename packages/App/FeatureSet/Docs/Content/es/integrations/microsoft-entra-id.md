@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importa los inicios de sesión, los cambios de directorio y las detecciones de riesgo de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) en los eventos de seguridad de OneUptime y, si quieres, los inicios de sesión que las aplicaciones hacen en segundo plano y la actividad de Exchange, SharePoint, OneDrive y Teams del [registro de auditoría de Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Allí los buscas junto a tus logs, trazas y métricas, los correlacionas con todas las demás fuentes y avisas a la guardia de los que importan. OneUptime los lee con un registro de aplicación que tú creas, y no cambia nada en tu inquilino.
+Importa los inicios de sesión, los cambios de directorio y las detecciones de riesgo de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) en los eventos de seguridad de OneUptime y, si quieres, los inicios de sesión que las aplicaciones hacen en segundo plano y la actividad de Exchange, SharePoint, OneDrive y Teams del [registro de auditoría de Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Allí los buscas junto a tus logs, trazas y métricas, los correlacionas con todas las demás fuentes y avisas a la guardia de los que importan. OneUptime los lee con un registro de aplicación que tú creas, y no cambia nada en tu inquilino, salvo que dejes que tus [playbooks](/docs/telemetry/security-cases#contención) suspendan usuarios y cierren su sesión allí.
 
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Un registro de aplicación, sus permisos y el formulario de la conexión.
@@ -92,7 +92,7 @@ Con **Registro de auditoría de Microsoft 365** activado, se importan de él los
 | Un cmdlet de Exchange, como `New-InboxRule` o `Set-Mailbox`, una regla de bandeja de entrada creada en Outlook, o correo enviado en nombre de otra persona | API Activity (`6003`) | Medium cuando reenvía correo, con `microsoft365.forwardsMail` a `true` |
 | Un permiso de buzón concedido, como `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Un archivo compartido en SharePoint o OneDrive | File Hosting Activity (`6006`) | Low con un invitado o un enlace que cualquiera puede abrir, con `microsoft365.sharedOutside` a `true` |
-| Un administrador de colección de sitios añadido o quitado | User Access Management (`3005`) | Low |
+| Un administrador de colección de sitios añadido o quitado | User Access Management (`3005`) | Low al añadirlo, Informational al quitarlo |
 | Correo con malware o phishing encontrado por Microsoft Defender for Office 365 | Detection Finding (`2004`) | High para malware, Medium para phishing |
 | Una alerta que generó Microsoft 365 | Detection Finding (`2004`) | La de la alerta |
 | Una aplicación, un bot o un conector añadido a un equipo | Application Lifecycle (`6002`) | Low |

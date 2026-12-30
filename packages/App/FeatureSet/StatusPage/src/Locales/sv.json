@@ -608,6 +608,7 @@
     "filterClosed": "Stängda ({{count}})",
     "noRequests": "Inga förfrågningar ännu.",
     "noMatchingRequests": "Inga förfrågningar matchar detta filter.",
+    "onlyNewest": "Endast de senaste förfrågningarna visas och räknas här. En äldre öppnas med länken i mejlen om den.",
     "noFormsTitle": "Inga formulär tillgängliga",
     "noFormsDescription": "Den här statussidan har inga aktiva formulär kopplade just nu.",
     "lastActivity": "Senaste aktivitet: {{when}}",

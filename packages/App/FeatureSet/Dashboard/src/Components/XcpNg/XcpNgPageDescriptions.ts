@@ -14,6 +14,7 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 export type XcpNgPageDescription =
   | "connection"
+  | "connectionOfProbe"
   | "poolHealth"
   | "topHostsByCpu"
   | "topHostsByMemory"
@@ -35,11 +36,14 @@ export const XCP_NG_PAGE_DESCRIPTIONS: Record<XcpNgPageDescription, string> = {
   connection: translationKey(
     "Connected while Xen Orchestra reports this pool to the XCP-ng Agent, which reads it every minute. Disconnected 15 minutes after its last report: Xen Orchestra stopped reporting this pool, as it does when it loses its connection to the pool, or the agent stopped.",
   ),
+  connectionOfProbe: translationKey(
+    "Connected while a probe reads this pool through Xen Orchestra or its own XAPI. Disconnected once two readings in a row are missing, after 15 minutes at the earliest.",
+  ),
   poolHealth: translationKey(
     "Worked out from the pool's latest inventory. Unhealthy while a host is halted or not responding, or a storage repository is more than 95% full. Degraded while a host is disabled, a VM that ran in the last 24 hours is halted or paused, or a storage repository is more than 90% full or allocated past its size.",
   ),
   topHostsByCpu: translationKey(
-    "The running hosts using the most CPU at their latest report, averaged over each host's CPU threads. A host that has not reported for 15 minutes is left out.",
+    "The running hosts using the most CPU at their latest report, averaged over each host's CPU threads. A host that has stopped reporting is left out.",
   ),
   topHostsByMemory: translationKey(
     "The running hosts using the most memory at their latest report, as a share of each host's memory. Memory given to a VM counts as in use.",

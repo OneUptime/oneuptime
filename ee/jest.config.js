@@ -169,19 +169,6 @@ module.exports = {
   workerIdleMemoryLimit: "2GiB",
   projects: [
     {
-      displayName: "server",
-      rootDir: EE_DIR,
-      preset: "ts-jest",
-      testEnvironment: "node",
-      testMatch: ["<rootDir>/Tests/Server/**/*.test.ts"],
-      testPathIgnorePatterns: ["/node_modules/", "/build/"],
-      modulePathIgnorePatterns: ["<rootDir>/build/"],
-      moduleFileExtensions: ["ts", "tsx", "js", "json"],
-      transform: { "^.+\\.(ts|tsx)$": TS_JEST_TRANSFORM },
-      moduleNameMapper: { ...ANCHORED_CORE_MAPPERS },
-      modulePaths: MODULE_PATHS,
-    },
-    {
       displayName: "ui",
       rootDir: EE_DIR,
       preset: "ts-jest",

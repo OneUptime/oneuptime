@@ -109,7 +109,7 @@ Reliez **Succès** aux blocs qui utilisent la réponse, et **Erreur** à une sol
 
 ## Slack
 
-Publiez un message dans un canal Slack via un webhook entrant.
+Publiez un message dans un canal Slack via la connexion Slack de votre projet ou un webhook entrant.
 
 | Paramètre                      | Ce qu'il fait                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +119,7 @@ Publiez un message dans un canal Slack via un webhook entrant.
 | **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
 | **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
-**Succès** se produit quand Slack a accepté le message et **Erreur** quand il l'a refusé, avec la raison donnée par Slack dans **Erreur**. Ces blocs publient via le webhook indiqué dans leurs paramètres, et non via la connexion Slack de votre projet.
+**Succès** se produit quand Slack a accepté le message et **Erreur** quand il l'a refusé, avec la raison donnée par Slack dans **Erreur**. Avec un **Canal Slack connecté**, le bloc publie via la connexion Slack de votre projet ; sinon, via le webhook indiqué dans ses paramètres.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Publiez un message dans un canal Microsoft Teams. Le bloc s'appelle **Envoyer un
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Équipe Teams connectée** | Facultatif. Une équipe de votre espace de travail Microsoft Teams connecté, ou un identifiant d'équipe, utilisé avec un canal Teams connecté. |
 | **Canal Teams connecté** | Facultatif. Un canal de votre espace de travail Microsoft Teams connecté, ou un nom ou identifiant de canal. Laissez vide pour utiliser une URL de webhook entrant Teams ci-dessous. |
-| **URL du webhook entrant Teams** | Le webhook du canal dans lequel publier, une URL `https` sur `office.com`, `office365.com`, `logic.azure.com` ou `environment.api.powerplatform.com`. Le guide de Microsoft montre comment [en créer un avec les Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **URL du webhook entrant Teams** | Le webhook du canal dans lequel publier, une URL `https` sur `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` ou `environment.api.powerplatform.com`. Le guide de Microsoft montre comment [en créer un avec les Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Texte du message**               | Le texte à envoyer. Un message plus grand que ce qu'accepte un webhook entrant (environ 12 000 caractères, mesurés tels qu'envoyés) est coupé et se termine par "… (truncated — see OneUptime for the full text)".                              |
 | **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
 | **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
@@ -295,7 +295,7 @@ return {
 
 Un bloc suivant lit le titre court comme `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Le code s'exécute dans un bac à sable avec `args`, `console.log` (écrit dans le journal de l'exécution), `axios` pour les requêtes HTTP, `crypto` et `sleep`. Il n'a ni système de fichiers ni processus, et ses requêtes sont soumises aux mêmes règles d'adresses que le bloc API. Il dispose de 5 secondes par défaut ; une installation auto-hébergée modifie cette durée avec `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Le code s'exécute dans un bac à sable avec `args`, `console.log` (écrit dans le journal de l'exécution), `axios` pour les requêtes HTTP, `crypto` et `sleep`. Il n'a ni système de fichiers ni processus, et ses requêtes sont soumises aux mêmes règles d'adresses que le bloc API. Il dispose de 5 secondes par défaut ; une installation auto-hébergée modifie cette durée avec `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Le langage lui-même est complet, à l'exception de [ce qui est volontairement absent](/docs/monitor/custom-code-monitor#modules-disponibles-dans-le-script).
 
 **Succès** se produit avec la **Valeur** renvoyée, et **Erreur** quand le code lève une exception ou manque de temps, avec le message dans **Erreur**. Pour des scripts plus lourds, utilisez plutôt un [Runbook](/docs/runbooks/index).
 
@@ -725,7 +725,7 @@ Une requête est toujours limitée au projet dans lequel le flux de travail s'ex
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Une clé qui n'est pas une colonne est ignorée plutôt que rejetée — le journal de l'exécution nomme celles qu'il a écartées : regardez-y quand un champ n'arrive pas. **Champs à transmettre**, sur les composants Find et les déclencheurs, se choisit dans une liste ; son **Modifier en JSON** montre les mêmes clés de colonnes avec des valeurs `true` : `{"_id": true, "name": true}`. Les champs d'un enregistrement lié se placent sous sa clé, comme dans `{"monitor": {"name": true}}` : `{"monitor": true}` ne transmet que son ID.
+Dans les composants Create, une clé qui n'est pas une colonne est omise et le journal de l'exécution la nomme : regardez-y quand un champ n'arrive pas. Un Update avec une telle clé est refusé, et le journal de l'exécution nomme la clé. **Champs à transmettre**, sur les composants Find et les déclencheurs, se choisit dans une liste ; son **Modifier en JSON** montre les mêmes clés de colonnes avec des valeurs `true` : `{"_id": true, "name": true}`. Les champs d'un enregistrement lié se placent sous sa clé, comme dans `{"monitor": {"name": true}}` : `{"monitor": true}` ne transmet que son ID.
 
 Les **Champs personnalisés** forment une seule colonne, `customFields`, qui contient la valeur de chaque champ personnalisé sous le nom du champ. Les composants Update ne modifient que les champs personnalisés que vous nommez, et tous les autres gardent leur valeur :
 

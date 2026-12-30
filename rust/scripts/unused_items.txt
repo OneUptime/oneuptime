@@ -1,0 +1,87 @@
+# The public items of the Rust code that no program uses, each with the reason why it stays.
+# rust/scripts/check_unused_items.py reads this list and says how an entry is written.
+#
+# "leftover" is what was there on 26 December 2026, when the check was made. It is to go, crate by
+# crate, and no new one is added.
+
+ee/Rust/ou-ee/src/pg_billing/store_core.rs
+  PgBillingStore::redeem_promo_code - leftover
+
+ee/Rust/ou-ee/src/pg_billing/store_metered/mod.rs
+  PgBillingStore::count_active_monitors - leftover
+
+ee/Rust/ou-ee/src/pg_license.rs
+  PgLicenseStore::find_license_by_key - leftover
+  PgLicenseStore::record_legacy_user_count - leftover
+  PgLicenseStore::upsert_instance - leftover
+
+ee/Rust/ou-ee/src/pg_scim.rs
+  build_pg_scim_identity_router - leftover
+
+rust/crates/ou-agent/src/spawn_sandbox.rs
+  NUL_REPLACEMENT - leftover
+
+rust/crates/ou-ai/src/llm/mod.rs
+  LLMCompletionRequest::into_interactive - leftover
+
+rust/crates/ou-billing/src/plan.rs
+  ActiveMonitorPlanLimit::resolve_with_free_limit - leftover
+
+rust/crates/ou-db-ch/src/client/wal_flush.rs
+  ClickHouseClient::flush_wal_detailed - leftover
+  ClickHouseClient::flush_wal_with_observer - leftover
+
+rust/crates/ou-db-pg/src/storable.rs
+  StorableJson::to_json_string - leftover
+  StorableText::truncated_chars - leftover
+
+rust/crates/ou-domain-core/src/cloud_connections/mod.rs
+  register_connection_and_credential_hooks - leftover
+
+rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
+  MonitorPlanCheck::off - leftover
+
+rust/crates/ou-domain-core/src/notification_settings/notification_hooks.rs
+  register_notification_setting_hooks - leftover
+
+rust/crates/ou-domain-incidents/src/maintenance_schedule.rs
+  RecurringInterval::subtract_from - leftover
+
+rust/crates/ou-domain-incidents/src/readiness/removal.rs
+  DomainPagingMethods::new - leftover
+
+rust/crates/ou-domain-incidents/src/state_timeline.rs
+  assert_side_effect_permissions - leftover
+
+rust/crates/ou-domain-platform/src/public_dashboard_promql.rs
+  resolve_public_slo_history_variables - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/common.rs
+  enqueue_runbook_execution_job - leftover
+
+rust/crates/ou-http-kit/src/client.rs
+  PinnedRequest::send_direct_trusting - leftover
+
+rust/crates/ou-mcp/src/pg_store/oauth_and_audit.rs
+  PgMcpOAuthStore::new - leftover
+
+rust/crates/ou-model-hooks/src/resource_defaults/status_page_users.rs
+  validate_new_password - leftover
+
+rust/crates/ou-notifications/src/email_senders.rs
+  send_confirm_status_page_subscription - leftover
+  send_manage_status_page_subscription - leftover
+  send_subscribed_to_status_page - leftover
+
+rust/crates/ou-notifications/src/router/slack_handlers.rs
+  finish_slack_background_actions - leftover
+
+rust/crates/ou-notifications/src/slack/channel_names.rs
+  clear_missing_slack_channels - leftover
+
+rust/crates/ou-ops/src/offsite/s3.rs
+  upload_file_to_s3_with_chunk_size - leftover
+  upload_file_to_s3_with_limits - leftover
+
+rust/crates/ou-ops/src/offsite/s3_streaming.rs
+  s3_part_size - leftover

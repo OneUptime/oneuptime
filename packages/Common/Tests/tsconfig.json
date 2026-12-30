@@ -1,30 +1,18 @@
 {
   /*
-   * The project every file in this directory belongs to, Tests/App,
-   * Tests/UI, Tests/Server, Tests/Types and Tests/Utils aside: exactly
-   * ../tsconfig.tests.rest.json, the
-   * part of `npm run compile-tests` that type-checks every Common test outside
-   * those (see ../Scripts/compile-tests.js). Its "include" and "exclude" are
-   * inherited and resolve against packages/Common, where they are written.
-   * The tsconfig.json in Tests/App, Tests/UI, Tests/Server,
-   * Tests/Server/API, Tests/Server/Services, Tests/Server/Utils, Tests/Types
-   * and Tests/Utils are the other parts.
+   * The program of every Common test outside the folders that have a
+   * tsconfig.json of their own, for editors and ESLint's typed linting
+   * (projectService in eslint.config.js): TypeScript gives a file the nearest
+   * tsconfig.json that includes it. The rules are the whole program's.
+   * ../tsconfig.json excludes Tests, so without this file these tests would
+   * join the repository-root tsconfig.json's program, which has no "include"
+   * and is the whole monorepo.
    *
-   * It exists because TypeScript picks a file's project by the nearest
-   * tsconfig.json - editors, and ESLint's typed linting (projectService in
-   * eslint.config.js). ../tsconfig.json excludes Tests, so without this file
-   * the lookup walked on up to the repository-root tsconfig.json, which has
-   * no "include": every Common test was linted, and opened in an editor,
-   * inside a program of the whole monorepo.
-   *
-   * It used to extend ../tsconfig.tests.json, every Common test as one
-   * program. Scripts/Lint/LintByProject.js lints each program in an ESLint
-   * process of its own, with a 12 GB heap, and on 2026-10-27 that one ran out
-   * of it (7,996 files, 916 s; 584 s at 7,910 files the evening before).
-   * Measured on its own, the program was most of it: linting 798 of its files
-   * peaked at 9.9 GB, 1,776 at 11.3 GB, 3,450 at 12.7 GB. So ESLint gets the
-   * three programs compile-tests already checks, each holding only the
-   * sources its own tests reach.
+   * A folder with thousands of tests gets a tsconfig.json of its own, and is
+   * excluded here: ESLint runs out of its heap on a program too large
+   * (Scripts/LintTestPrograms.test.ts). `npm run compile-tests` cuts the tests
+   * into parts of its own (../Scripts/compile-tests.js).
    */
-  "extends": "../tsconfig.tests.rest.json"
+  "extends": "../tsconfig.tests.json",
+  "exclude": ["App", "Types", "UI", "Utils"]
 }

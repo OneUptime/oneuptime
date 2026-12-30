@@ -51,14 +51,10 @@ const SERVER_TSCONFIGS: ReadonlyArray<string> = [
   "Scripts/tsconfig.json",
   "packages/Common/tsconfig.json",
   "packages/App/tsconfig.json",
-  "packages/Probe/tsconfig.json",
-  "packages/Runner/tsconfig.json",
-  "packages/Nginx/tsconfig.json",
   "packages/TestServer/tsconfig.json",
   "packages/Home/tsconfig.json",
   "packages/E2E/tsconfig.json",
-  "packages/CLI/tsconfig.json",
-  // Checks the enterprise server with App's flags; App's tsconfig runs it.
+  // Base tsconfig used by ee/jest.config.js (ts-jest).
   "ee/tsconfig.json",
 ];
 
@@ -80,11 +76,19 @@ const OWN_TARGETS: ReadonlyArray<string> = [
   "packages/App/FeatureSet/MobileRecorder/tsconfig.json",
   "packages/MobileApp/tsconfig.json",
   /*
-   * The SIP Voice Gateway (#13375): compiled by its own tsc at ES2022 and
-   * run by node, its tests by node --test; it has no models, and imports
-   * nothing of the other packages.
+   * @oneuptime/sdk (packages/SDK): the generated models and their client,
+   * published for Node and browsers alike, compiled by its own tsc at
+   * ES2020 (a spread the language's own) and tested by its own jest; it
+   * imports nothing of the other packages.
    */
-  "packages/SipVoiceGateway/tsconfig.json",
+  "packages/SDK/tsconfig.json",
+  /*
+   * The Browser Runner: standalone synthetic-monitor Playwright runner,
+   * compiled by its own tsc at ES2020 (below ES2022, >= ES2018 so spreads keep
+   * __proto__) and tested by its own jest; it imports nothing of the other
+   * packages.
+   */
+  "packages/BrowserRunner/tsconfig.json",
 ];
 
 // What the front ends' tsconfigs type-check at.

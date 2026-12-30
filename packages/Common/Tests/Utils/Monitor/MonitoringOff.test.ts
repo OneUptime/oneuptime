@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
-import { getMetadataArgsStorage } from "typeorm";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitoringOff, {
   MONITORING_OFF_SELECT,
@@ -72,23 +70,13 @@ describe("MonitoringOff.isOff", () => {
    * holds undefined only because it was not asked for.
    */
   test("the column it reads is never NULL, and a new monitor's is false", () => {
-    const column: ColumnMetadataArgs | undefined =
-      getMetadataArgsStorage().columns.find(
-        (candidate: ColumnMetadataArgs): boolean => {
-          return (
-            candidate.target === Monitor &&
-            candidate.propertyName === "disableActiveMonitoring"
-          );
-        },
-      );
+    const metadata: {
+      defaultValue?: unknown;
+      required?: boolean;
+    } = new Monitor().getTableColumnMetadata("disableActiveMonitoring");
 
-    expect(column).toBeDefined();
-    expect(column!.options.nullable).toBe(false);
-    expect(column!.options.default).toBe(false);
-    expect(
-      new Monitor().getTableColumnMetadata("disableActiveMonitoring")
-        .defaultValue,
-    ).toBe(false);
+    expect(metadata.required).toBe(true);
+    expect(metadata.defaultValue).toBe(false);
   });
 });
 

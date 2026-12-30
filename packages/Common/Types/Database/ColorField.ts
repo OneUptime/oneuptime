@@ -1,6 +1,6 @@
 import type BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { createMetadataDecorator, getMetadata } from "./MetadataStore";
 import { ReflectionMetadataType } from "../Reflection";
-import "reflect-metadata";
 
 const colorFieldSymbol: symbol = Symbol("ColorField");
 
@@ -18,7 +18,7 @@ type IsColorFieldColumnFunction = <T extends BaseModel>(
 ) => boolean;
 
 const ColorField: () => ReflectionMetadataType = () => {
-  return Reflect.metadata(colorFieldSymbol, true);
+  return createMetadataDecorator(colorFieldSymbol, true);
 };
 
 export const isColorFieldColumn: IsColorFieldColumnFunction = <
@@ -27,7 +27,7 @@ export const isColorFieldColumn: IsColorFieldColumnFunction = <
   target: T,
   propertyKey: string,
 ): boolean => {
-  return Boolean(Reflect.getMetadata(colorFieldSymbol, target, propertyKey));
+  return Boolean(getMetadata(colorFieldSymbol, target, propertyKey));
 };
 
 export const getColorFieldColumns: ColorFieldColumnsFunction = <

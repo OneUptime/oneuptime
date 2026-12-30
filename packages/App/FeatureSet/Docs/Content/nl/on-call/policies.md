@@ -36,7 +36,7 @@ Een beleid roept niemand op tot iets het uitvoert. Elk incident, elke waarschuwi
 | --- | --- | --- |
 | Het record zelf | Het veld **Bereikbaarheidsbeleid** bij het aanmaken van een incident of waarschuwing, een incidentsjabloon, of het ingeklapte deel **Bereikbaarheid** in de criteria van een monitor | [Een incident melden](/docs/incidents/declaring-incidents) |
 | Bereikbaarheidsregels | **Incidenten → Regels → Bereikbaarheidsregels** en **Waarschuwingen → Regels → Bereikbaarheidsregels** voegen het beleid van elke passende regel toe | [Bereikbaarheidsregels voor incidenten](/docs/incidents/settings#bereikbaarheidsregels-voor-incidenten) |
-| Groeperingsregels | Een groeperingsregel voert het eigen beleid uit wanneer die een episode opent | [Waarschuwingsepisoden en groeperingsregels](/docs/alerts/episodes) |
+| Groeperingsregels | Een groeperingsregel voert het eigen beleid uit wanneer die een episode opent of heropent | [Waarschuwingsepisoden en groeperingsregels](/docs/alerts/episodes) |
 | Met de hand | **Bereikbaarheidsdienstbeleid uitvoeren**, in het menu **Acties** van een feed, of bij een bericht in Slack of Microsoft Teams | [De incidentfeed](/docs/incidents/notes-owners-and-feed#de-incidentfeed) |
 | Chat en workflows | `/oneuptime page` in Slack of Microsoft Teams, en de stap **Page an On-Call Policy** van een workflow | [Paging](/docs/workflows/components#paging) |
 
@@ -93,7 +93,7 @@ De **Incidentrollen** van een incident zeggen wie eraan werkt. Een beleid kan da
 
 Iedereen die het beleid daarna over een incident of een incidentepisode oproept, krijgt die rol erin, op elk niveau en telkens als het opnieuw oproept, zolang diegene lid is van het project. Wie het als waarnemer oproept, krijgt hem niet. Wie de rol al heeft, houdt hem zoals hij is, en een rol voor één persoon, zoals **Incidentcommandant**, gaat naar de eerste opgeroepen persoon zolang niemand hem heeft. De feed van het incident noemt het beleid dat diegene heeft toegevoegd, en diegene krijgt geen apart bericht over de rol: de oproep heeft diegene al over het incident verteld.
 
-Zo verschijnt wie dienst heeft in het team dat een service bezit, in de incidenten van die service. Maak onder **Incidenten → Instellingen → Incidentrollen** een rol aan zoals "Service-eigenaar", kies die in het beleid dat het betalingsteam oproept, en laat de betalingsmonitors dat beleid uitvoeren, vanuit hun criteria of een bereikbaarheidsregel. Wie dienst heeft voor betalingen, staat dan als "Service-eigenaar" in het incident, en wie de status ervan als eerste wijzigt, door het te bevestigen, wordt toch de **Incidentcommandant** ervan, ook als een beleid diegene bij het oproepen een andere rol gaf.
+Zo verschijnt wie dienst heeft in het team dat een service bezit, in de incidenten van die service. Maak onder **Incidenten → Instellingen → Velden en workflow → Incidentrollen** een rol aan zoals "Service-eigenaar", kies die in het beleid dat het betalingsteam oproept, en laat de betalingsmonitors dat beleid uitvoeren, vanuit hun criteria of een bereikbaarheidsregel. Wie dienst heeft voor betalingen, staat dan als "Service-eigenaar" in het incident, en wie de status ervan als eerste wijzigt, door het te bevestigen, wordt toch de **Incidentcommandant** ervan, ook als een beleid diegene bij het oproepen een andere rol gaf.
 
 De rij **Rol van de opgeroepen personen** van de kaart zegt welke rol het beleid geeft, en **Meer instellingen** noemt die zolang het ingeklapt is. Het archiveren van de rol houdt het beleid niet tegen om hem te geven, en het archiveringsvenster van de rol telt het beleid mee bij wat hem gebruikt: kies **Geen rol** om te stoppen. Het verwijderen van de rol zet het beleid terug op **Geen rol**.
 
@@ -113,7 +113,7 @@ Een beleid dat met de hand is gestart, is gestart met **Bereikbaarheidsdienstbel
 
 ## Een beleid testen
 
-**Dit beleid testen**, bij de escalatieregels van een beleid, roept het eerste niveau op als test, zonder incident erachter: in elk bericht staat TEST, en geen statuspagina, abonnee of kanaal krijgt bericht. Zet **Elk escalatieniveau doorlopen** aan om elk niveau om de beurt op te roepen, hoogstens 2 minuten na elkaar, tot iemand bevestigt. Voordat er iets wordt verstuurd, toont het dialoogvenster wie de test oproept en hoe, en wat hij kost op OneUptime Cloud.
+**Dit beleid testen**, bij de escalatieregels van een beleid, roept het eerste niveau op als test, zonder incident erachter: in elk bericht staat TEST, en geen statuspagina, abonnee of kanaal krijgt bericht. Zet **Elk escalatieniveau doorlopen** aan om elk niveau om de beurt op te roepen, hoogstens 2 minuten na elkaar, tot iemand bevestigt. Kies onder **Ernst** waarvoor de test staat: een incident, een incidentepisode, een waarschuwing of een waarschuwingsepisode, met een van de ernstniveaus ervan. De test bereikt ieder zoals zijn of haar **Hoe ik bereikbaar ben** daarvoor zegt. Voordat er iets wordt verstuurd, toont het dialoogvenster wie de test oproept en hoe, en wat hij kost op OneUptime Cloud.
 
 **Testoproep sturen** blijft uit zolang de test niemand zou bereiken: iedereen die hij oproept heeft zich afgemeld voor die ernst, heeft er geen regel voor en niets om op terug te vallen, of heeft alleen methoden die niet geverifieerd zijn of in het project zijn uitgeschakeld. Een regel onder de lijst zegt waarom. Kan alleen een later niveau worden bereikt, dan biedt de regel **Elk escalatieniveau doorlopen** aan met één klik.
 
@@ -121,7 +121,7 @@ Wie wordt opgeroepen, bevestigt de test via elk van zijn berichten: de link in e
 
 ### Een alarmoefening houden voor een monitor
 
-**Alarmoefening houden**, op de kaart **Als dit uitvalt** van een monitor, oefent een van zijn storingen: een incident of waarschuwing die een van zijn criteria opent, of het incident dat een incidentregel voor waarschuwingen van zo'n waarschuwing maakt. Ze test elk bereikbaarheidsbeleid dat die storing zou oproepen, elk zoals **Dit beleid testen** het test, en er gebeurt niets openbaars: er wordt geen incident of waarschuwing gemaakt, en geen statuspagina, abonnee of kanaal krijgt bericht. Voordat er iets wordt verstuurd, noemt het dialoogvenster de storing, elk beleid en wie dat beleid nu oproept. Bij zo'n incident noemt het ook de regel en hoelang de waarschuwing eerst open blijft: de oefening test de beleidsregels van het incident meteen, zonder die wachttijd.
+**Alarmoefening houden**, op de kaart **Als dit uitvalt** van een monitor, oefent een van zijn storingen: een incident of waarschuwing die een van zijn criteria opent, of het incident dat een incidentregel voor waarschuwingen van zo'n waarschuwing maakt. Ze test elk bereikbaarheidsbeleid dat die storing zou oproepen, elk zoals **Dit beleid testen** het test, en er gebeurt niets openbaars: er wordt geen incident of waarschuwing gemaakt, en geen statuspagina, abonnee of kanaal krijgt bericht. Opent een groeperingsregel een episode voor dat incident of die waarschuwing, dan worden ook de beleidsregels van de episode getest. Een beleid dat alleen de episode oproept, volgt wat ieders **Hoe ik bereikbaar ben** voor episodes zegt, en het dialoogvenster zegt dat erbij. Voordat er iets wordt verstuurd, noemt het dialoogvenster de storing, elk beleid en wie dat beleid nu oproept. Bij zo'n incident noemt het ook de regel en hoelang de waarschuwing eerst open blijft: de oefening test de beleidsregels van het incident meteen, zonder die wachttijd.
 
 Een oefening roept het eerste niveau van elk beleid op. Zet onder **Meer velden** de optie **Elk escalatieniveau doorlopen** aan om de niveaus van elk beleid om de beurt op te roepen, hoogstens 2 minuten na elkaar, tot iemand bevestigt: het dialoogvenster toont dan elk niveau dat elk beleid bereikt, en wat het doorlopen hoogstens kost. Als niemand op de eerste niveaus bereikbaar is maar een later niveau wel, biedt de regel onder de lijst **Elk escalatieniveau doorlopen** met één klik aan.
 
@@ -152,7 +152,7 @@ flowchart TB
 | **Wordt uitgevoerd** | De uitvoering roept op. OneUptime brengt haar elke minuut een stap verder. Een stap die even mislukt, bijvoorbeeld omdat de database niet bereikbaar was, wordt een minuut later opnieuw geprobeerd, daarna na 2 en 4 minuten, en daarna elke 5 minuten. |
 | **Uitvoering voltooid** | Iemand heeft bevestigd, het incident of de waarschuwing is opgelost, elke regel en herhaling is gebruikt, of het beleid is gearchiveerd. |
 | **Uitvoering voltooid - niemand gemeld** | De uitvoering is door elke regel gegaan zonder iemand op te roepen: meestal een schema waarin niemand dienst heeft, of een niveau zonder ontvangers. |
-| **Fout** | De uitvoering is mislukt: een stap mislukte op een manier die een nieuwe poging niet kan herstellen, zoals een verwijderde escalatieregel, of mislukte 10 pogingen achter elkaar, in ongeveer 37 minuten. **Statusbericht bekijken** zegt waarom. |
+| **Fout** | De uitvoering is mislukt: een stap mislukte 10 pogingen achter elkaar, in ongeveer 37 minuten, wat de reden ook was. **Statusbericht bekijken** zegt waarom. Een verwijderde escalatieregel beëindigt de uitvoering niet: de volgende regel roept op. |
 
 Uitvoeringslogboeken vind je op drie plekken:
 
@@ -167,6 +167,8 @@ Elke rij toont wat de uitvoering startte, wanneer, de **Status** ervan en wie ha
 Archiveren neemt een beleid uit dienst en bewaart alles: open de **Instellingen** van het beleid en klik op **Archiveren** op de archiefkaart ervan, of selecteer beleid in de lijst en kies **Archiveren**.
 
 - Een gearchiveerd beleid roept niemand op. Incidenten en waarschuwingen die het gebruiken slaan het over, en een uitvoering die nog escaleert, stopt bij haar volgende stap.
+- Niemand heeft er dienst voor. De mensen die het opriep, krijgen geen berichten over hun diensten ervoor, **Bereikbaarheid → Gereedheid** laat iedereen weg die door geen ander beleid wordt opgeroepen, en hun [bereikbaarheidstijd](/docs/on-call/readiness#bereikbaarheidstijd-gebruiker) ervoor eindigt. Dit alles begint opnieuw zodra het uit het archief is gehaald.
+- Regels, sjablonen, budgetten en monitorcriteria die het hebben, houden het. Het kan pas aan andere worden toegevoegd als het uit het archief is gehaald.
 - Het verdwijnt uit de lijst **Bereikbaarheidsbeleid** naar **Bereikbaarheid → Geavanceerd → Gearchiveerde beleidsregels**, waar **Uit het archief halen** het weer in dienst neemt. Het houdt zijn naam: wie een nieuw beleid met die naam aanmaakt, krijgt de melding dit beleid in plaats daarvan uit het archief te halen.
 
 **Beleid verwijderen**, onder **Geavanceerd**, verwijdert het beleid samen met de escalatieregels en gebruikersoverschrijvingen ervan. Verwijderen vanuit de lijst vraagt eerst om bevestiging en stelt voor om in plaats daarvan te archiveren.

@@ -1,0 +1,320 @@
+# OneUptime's default config for Windows hosts.
+receivers:
+  host_metrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+          system.cpu.logical.count:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      disk:
+        # Leave out loop devices (a snap package each), RAM disks and zram:
+        # none of them is a disk.
+        exclude:
+          devices: ["^(loop|ram|zram)[0-9]+$"]
+          match_type: regexp
+      filesystem:
+        # Leave out file systems that are full by design (snap packages and
+        # other read-only images, CDs and DVDs, macOS's /dev) or hold no data
+        # (the automounter's maps): the full ones would read 100% used for good.
+        exclude_fs_types:
+          fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
+          match_type: strict
+        metrics:
+          system.filesystem.utilization:
+            enabled: true
+      load:
+      network:
+        # Leave out loopback and the interfaces of containers, pods and VMs:
+        # one each, renamed when it restarts, carrying traffic the host's own
+        # interfaces count again.
+        exclude:
+          interfaces:
+            - "^(lo[0-9]*|cbr0|[0-9a-f]{15})$"
+            - "^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)"
+          match_type: regexp
+      paging:
+      # How long the host has been up (system.uptime): when it last started.
+      system:
+      processes:
+      process:
+        mute_process_name_error: true
+        mute_process_exe_error: true
+        mute_process_io_error: true
+        mute_process_user_error: true
+        metrics:
+          process.cpu.utilization:
+            enabled: true
+          # OneUptime reads the share above, not the seconds.
+          process.cpu.time:
+            enabled: false
+        # Every reading of a process would carry them; OneUptime shows its
+        # name and command.
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false
+
+  windows_event_log/system:
+    channel: System
+    start_at: end
+
+  windows_event_log/application:
+    channel: Application
+    start_at: end
+
+  windows_event_log/security:
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query
+    # and the operators: the receiver takes a channel or a query, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4647 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4701 or EventID=4702 or EventID=4706 or EventID=4707 or EventID=4716 or EventID=4719 or EventID=4720 or EventID=4722)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726 or EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4739 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767 or EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4662] and EventData[Data[@Name='AccessMask']='0x100' and Data[@Name='ObjectType']='%{19195a5b-6da0-11d0-afd3-00c04fd930c9}']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4769] and EventData[Data[@Name='TicketEncryptionType']='0x17']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=5136 or EventID=5137 or EventID=5141)] and EventData[Data[@Name='ObjectClass']='groupPolicyContainer' or Data[@Name='AttributeLDAPDisplayName']='gPLink']]</Select>
+        </Query>
+      </QueryList>
+    start_at: end
+    # Copies of the domain by domain controllers and by Microsoft Entra
+    # Connect, and tickets for computers, stay on the host.
+    operators:
+      - type: filter
+        expr: >-
+          body.event_id.id == 4662
+          and (not ((body.event_data?.Properties ?? "") contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+          or (body.event_data?.SubjectUserName ?? "") matches "^MSOL_|[$]$")
+          or body.event_id.id == 4769
+          and (body.event_data?.ServiceName ?? "") matches "^krbtgt|[$]$"
+
+  # Sysmon, Microsoft Defender and PowerShell, where the host has them: a
+  # host without one keeps running, and the collector logs a warning.
+  windows_event_log/sysmon:
+    channel: Microsoft-Windows-Sysmon/Operational
+    start_at: end
+    ignore_channel_errors: true
+
+  windows_event_log/defender:
+    channel: Microsoft-Windows-Windows Defender/Operational
+    start_at: end
+    ignore_channel_errors: true
+
+  windows_event_log/powershell:
+    channel: Microsoft-Windows-PowerShell/Operational
+    start_at: end
+    ignore_channel_errors: true
+
+  # The errors and warnings of the directory, of the replication of its
+  # policies and of the DNS server, where the host has them: a domain
+  # controller has all three. Each line is sent as its message, with its log
+  # in winlog.channel and its event in winlog.event_id.
+  windows_event_log/directory_service:
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Directory Service">
+          <Select Path="Directory Service">*[System[(Level=1 or Level=2 or Level=3)]]</Select>
+        </Query>
+      </QueryList>
+    start_at: end
+    ignore_channel_errors: true
+    attributes:
+      winlog.channel: Directory Service
+      winlog.event_id: EXPR(string(body.event_id.id))
+    operators:
+      - type: move
+        if: 'body.message != nil and body.message != ""'
+        from: body.message
+        to: body
+
+  windows_event_log/dfs_replication:
+    query: |
+      <QueryList>
+        <Query Id="0" Path="DFS Replication">
+          <Select Path="DFS Replication">*[System[(Level=1 or Level=2 or Level=3)]]</Select>
+        </Query>
+      </QueryList>
+    start_at: end
+    ignore_channel_errors: true
+    attributes:
+      winlog.channel: DFS Replication
+      winlog.event_id: EXPR(string(body.event_id.id))
+    operators:
+      - type: move
+        if: 'body.message != nil and body.message != ""'
+        from: body.message
+        to: body
+
+  windows_event_log/dns_server:
+    query: |
+      <QueryList>
+        <Query Id="0" Path="DNS Server">
+          <Select Path="DNS Server">*[System[(Level=1 or Level=2 or Level=3)]]</Select>
+        </Query>
+      </QueryList>
+    start_at: end
+    ignore_channel_errors: true
+    attributes:
+      winlog.channel: DNS Server
+      winlog.event_id: EXPR(string(body.event_id.id))
+    operators:
+      - type: move
+        if: 'body.message != nil and body.message != ""'
+        from: body.message
+        to: body
+
+  # The Services page: the state of every Windows service.
+  windows_service:
+    collection_interval: 30s
+
+  # The directory's own numbers, on a domain controller. Any other host has no
+  # such counters: it keeps running, and the collector logs a warning.
+  windows_perf_counters/active_directory:
+    collection_interval: 30s
+    metrics:
+      active_directory.ds.ldap.client.session.count:
+        description: The number of connected LDAP client sessions.
+        unit: "{sessions}"
+        gauge:
+      active_directory.ds.ldap.bind.rate:
+        description: The number of successful LDAP binds per second.
+        unit: "{binds}/s"
+        gauge:
+      active_directory.ds.ldap.bind.last_successful.time:
+        description: The time the last successful LDAP bind took.
+        unit: "ms"
+        gauge:
+      active_directory.ds.ldap.search.rate:
+        description: The number of LDAP searches per second.
+        unit: "{searches}/s"
+        gauge:
+      active_directory.ds.replication.operation.pending:
+        description: The number of replication operations that wait.
+        unit: "{operations}"
+        gauge:
+    perfcounters:
+      - object: DirectoryServices
+        instances: [NTDS]
+        counters:
+          - name: LDAP Client Sessions
+            metric: active_directory.ds.ldap.client.session.count
+          - name: LDAP Successful Binds/sec
+            metric: active_directory.ds.ldap.bind.rate
+          - name: LDAP Bind Time
+            metric: active_directory.ds.ldap.bind.last_successful.time
+          - name: LDAP Searches/sec
+            metric: active_directory.ds.ldap.search.rate
+          - name: DRA Pending Replication Operations
+            metric: active_directory.ds.replication.operation.pending
+
+processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  # Stamps host.name, host.id and os.type: this is how OneUptime files the
+  # telemetry under this host. Keep it in every pipeline.
+  resource_detection:
+    detectors: [system, env]
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        host.name:
+          enabled: true
+        host.id:
+          enabled: true
+        host.arch:
+          enabled: true
+        host.ip:
+          enabled: true
+        host.mac:
+          enabled: true
+        os.type:
+          enabled: true
+        os.description:
+          enabled: true
+        os.version:
+          enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resource_detection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
+
+exporters:
+  # Sends to the OneUptime this host was installed with, with its key.
+  otlp_http/oneuptime:
+    endpoint: ${env:ONEUPTIME_URL}/otlp
+    headers:
+      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
+
+service:
+  pipelines:
+    metrics:
+      receivers:
+        - host_metrics
+        - windows_service
+        - windows_perf_counters/active_directory
+      processors: [memory_limiter, resource_detection, resource_detection/cloud]
+      exporters: [otlp_http/oneuptime]
+    logs:
+      receivers:
+        - windows_event_log/system
+        - windows_event_log/application
+        - windows_event_log/security
+        - windows_event_log/sysmon
+        - windows_event_log/defender
+        - windows_event_log/powershell
+        - windows_event_log/directory_service
+        - windows_event_log/dfs_replication
+        - windows_event_log/dns_server
+      processors: [memory_limiter, resource_detection, resource_detection/cloud]
+      exporters: [otlp_http/oneuptime]

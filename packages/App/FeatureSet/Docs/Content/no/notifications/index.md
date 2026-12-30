@@ -91,13 +91,13 @@ Når du står i en vaktpolicy og oppsettet ditt ikke er ferdig, viser bjellen ø
 
 ## Når ingen regel passer
 
-En tilkalling kan nå deg for en type og en alvorlighetsgrad du ikke har noen regel for, for eksempel en alvorlighetsgrad som ble lagt til etter at du ble medlem. OneUptime tilkaller deg likevel, via det du har verifisert:
+En tilkalling kan nå deg for en type og en alvorlighetsgrad du ikke har noen regel for, for eksempel en alvorlighetsgrad som ble lagt til etter at du ble medlem. Eller hver av reglene dine for den går gjennom en kanal som er slått av, for eksempel SMS i et prosjekt der SMS er slått av, eller angir en metode som ikke lenger kan brukes, for eksempel en telefon som ikke lenger mottar varsler. OneUptime tilkaller deg likevel, via det du har verifisert:
 
 1. Hver gratis metode du har: push-enheter, e-postadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams brukes bare mens prosjektets tilkobling til dem fungerer.
 2. Har du ingen av dem, én betalt metode, i denne rekkefølgen: SMS, et telefonanrop, WhatsApp, Telegram. Det er den første du har verifisert, på en kanal prosjektet har slått på.
 3. Har du heller ingen av dem, en webhook.
 
-Du får en e-post om det, og det gjør også eierne av vaktpolicyen, eller Prosjekteiere hvis policyen ikke har noen. Er ingenting verifisert, kan tilkallingen ikke leveres, og e-posten sier det i stedet. Disse e-postene holdes tilbake mens tilkallingene fortsetter å komme, slik at en storm av tilkallinger ikke blir en storm av e-poster. Hvordan du legger til den manglende regelen, står under [Slik når man meg](/docs/notifications/on-call-rules#når-en-alvorlighetsgrad-ikke-har-noen-regel).
+Du får en e-post om det, og det gjør også eierne av vaktpolicyen, eller Prosjekteiere hvis policyen ikke har noen. Er ingenting verifisert, kan tilkallingen ikke leveres, og e-posten sier det i stedet. Det sier den også, og hvorfor, når ingen av disse metodene tok imot tilkallingen. Disse e-postene holdes tilbake mens tilkallingene fortsetter å komme, slik at en storm av tilkallinger ikke blir en storm av e-poster. Hvordan du legger til den manglende regelen, står under [Slik når man meg](/docs/notifications/on-call-rules#når-en-alvorlighetsgrad-ikke-har-noen-regel).
 
 ## Språket i tilkallingene dine
 

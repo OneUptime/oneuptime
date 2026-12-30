@@ -226,7 +226,6 @@ test("a page without the partial would be caught: the marker is the partial's ow
       "..",
       "..",
       "Common",
-      "Server",
       "Views",
       "Partials",
       "EntryLoadFailure.ejs",

@@ -37,10 +37,11 @@ import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
  *
  * Under the probe's version, on its page: that it is older than this
  * OneUptime, by OneUptime's release; what it cannot do until it is updated
- * (a probe older than 17.1.0 makes no one-time codes, and one from 17.2.0
- * or before sends no request body that is an array); and one link to the
- * docs that say how to update a probe. In a row of Custom Probes: "Update
- * available: 17.3.0", linked to the same docs.
+ * (a probe older than 17.1.0 makes no one-time codes, one from 17.2.0 or
+ * before sends no request body that is an array, and one older than 18.8.0
+ * asks for no LDAP answer); and one link to the docs that say how to update
+ * a probe. In a row of Custom Probes: "Update available: 99.3.0", linked to
+ * the same docs.
  *
  * Releases are compared by their numbers alone: a test build of OneUptime's
  * own release is level, and main's 17.0.0-test build, which made one-time
@@ -57,7 +58,8 @@ import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
  * Drawn with the real component and every Dashboard locale.
  */
 
-const SERVER: string = "17.3.0";
+// Later than the first release of every feature, so that a probe on it misses none.
+const SERVER: string = "99.3.0";
 const CONNECTED_AT: Date = new Date("2026-11-19T10:00:00.000Z");
 
 const OLDER_SENTENCE: string = `Older than OneUptime ${SERVER}, which it reports to. Update the probe to get the latest checks and fixes.`;
@@ -197,9 +199,9 @@ describe("the probe's page", () => {
   });
 
   test.each([
-    ["a later major release", "18.0.0", "18.0.0"],
-    ["a later patch", "17.3.1", "17.3.1"],
-    ["a pre-release of a later one", "17.4.0-rc.1", "17.4.0-rc.1"],
+    ["a later major release", "100.0.0", "100.0.0"],
+    ["a later patch", "99.3.1", "99.3.1"],
+    ["a pre-release of a later one", "99.4.0-rc.1", "99.4.0-rc.1"],
   ])(
     "a probe on %s than OneUptime's says it runs ahead, with the image of OneUptime's release",
     async (_label: string, reportedVersion: string, release: string) => {
@@ -220,14 +222,14 @@ describe("the probe's page", () => {
   );
 
   test("while OneUptime runs a development build, a probe on a release is not called newer", async () => {
-    await draw(probe({ reportedVersion: "18.0.0" }), "1.0.0");
+    await draw(probe({ reportedVersion: "100.0.0" }), "1.0.0");
 
     expect(screen.queryByTestId(PROBE_UPDATE_TEST_ID)).not.toBeInTheDocument();
   });
 
   test.each([
     ["OneUptime's own release", SERVER],
-    ["a test build of OneUptime's own release", "17.3.0-test"],
+    ["a test build of OneUptime's own release", "99.3.0-test"],
     ["a build that is no release", "unknown"],
   ])(
     "a probe on %s gets no line under its version",
@@ -249,7 +251,7 @@ describe("the probe's page", () => {
   });
 
   test.each([
-    ["a test build", "17.3.0-test"],
+    ["a test build", "99.3.0-test"],
     ["no release of its own", ""],
   ])(
     "while OneUptime runs %s, a probe is not called older, and is still told what it misses",
@@ -299,9 +301,9 @@ describe("the probe's page", () => {
     cleanup();
 
     // Reporting a newer release: says it runs ahead.
-    await draw(probe({ reportedVersion: "18.0.0", isGlobalProbe: true }));
+    await draw(probe({ reportedVersion: "100.0.0", isGlobalProbe: true }));
     expect(textOf(PROBE_NEWER_THAN_SERVER_TEST_ID)).toBe(
-      `This probe runs 18.0.0, newer than this OneUptime (${SERVER}). Update OneUptime, or start the probe again from oneuptime/probe:${SERVER}.`,
+      `This probe runs 100.0.0, newer than this OneUptime (${SERVER}). Update OneUptime, or start the probe again from oneuptime/probe:${SERVER}.`,
     );
     cleanup();
   });
@@ -329,7 +331,7 @@ describe("a row of Custom Probes", () => {
 
   // A row offers updates: a probe ahead of OneUptime has none to take.
   test("an up-to-date probe's version alone, and a probe ahead of OneUptime's", async () => {
-    for (const reportedVersion of ["17.3.0", "17.3.0-rc.1", "18.0.0"]) {
+    for (const reportedVersion of ["99.3.0", "99.3.0-rc.1", "100.0.0"]) {
       await draw(probe({ reportedVersion }), SERVER, "cell");
 
       expect(textOf(PROBE_VERSION_TEST_ID)).toContain(reportedVersion);
@@ -342,7 +344,7 @@ describe("a row of Custom Probes", () => {
   });
 
   test("while OneUptime runs a test build, no row offers an update it might never reach", async () => {
-    await draw(probe({}), "17.3.0-test", "cell");
+    await draw(probe({}), "99.3.0-test", "cell");
 
     expect(textOf(PROBE_VERSION_TEST_ID)).toContain("Older than 17.1.0");
     expect(

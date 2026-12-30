@@ -2,7 +2,7 @@
 """
 Splits Inter into the subsets OneUptime's pages load (#12399).
 
-packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2 is the one
+packages/Common/Static/Vendor/fonts/InterVariable.woff2 is the one
 Inter in the tree: the variable font, both its axes (weight and optical
 size), every script it draws, 352 KB. Every page used to preload all of it,
 though most draw only Latin letters, and each part of the product named its
@@ -19,7 +19,7 @@ and every OpenType feature (tabular figures among them), and is named for
 its content - fonts/inter/inter-<subset>.<hash>.woff2, which every service
 serves at /oneuptime-assets on every host, kept a year and immutable
 (Common/Server/Utils/VendorAssets.ts). It then writes the two partials every
-page includes, in Common/Server/Views/Partials:
+page includes, in Common/Views/Partials:
 
   - InterFontFaces.ejs, an @font-face rule for each subset with its
     unicode-range, so a browser downloads a subset only when the page shows
@@ -178,7 +178,7 @@ def main():
             + "".join(f"  {line}\n" for line in lines)
             + "\n"
             "  Written by Scripts/Fonts/subset-inter.py from\n"
-            "  Common/Server/Static/Vendor/fonts/InterVariable.woff2 (#12399): run\n"
+            "  Common/Static/Vendor/fonts/InterVariable.woff2 (#12399): run\n"
             "  the script again rather than edit this file.\n"
             "-%>\n"
         )

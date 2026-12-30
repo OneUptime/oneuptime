@@ -155,5 +155,18 @@
   "Unable to play video.": "تعذّر تشغيل الفيديو.",
   "Open video": "فتح الفيديو",
   "[video: {{alt}}]": "[فيديو: {{alt}}]",
-  "[video]": "[فيديو]"
+  "[video]": "[فيديو]",
+  "All": "الكل",
+  "All arrays": "كل المصفوفات",
+  "All clouds": "كل السحابات",
+  "All clusters": "كل العناقيد",
+  "All hosts": "كل المضيفين",
+  "All pools": "كل التجمّعات",
+  "All vCenters": "كل خوادم vCenter",
+  "Loading…": "جارٍ التحميل…",
+  "No matches found": "لم يُعثر على نتائج مطابقة",
+  "No options available": "لا توجد خيارات متاحة",
+  "Search values": "البحث في القيم",
+  "{{count}} selected": "المحدد: {{count}}",
+  "{{count}} selected_one": "المحدد: {{count}}"
 }

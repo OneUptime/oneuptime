@@ -73,7 +73,7 @@ OneUptime은 메트릭을 OpenTelemetry 방식으로 저장합니다. PromQL은 
 | 리소스 속성 `service.name` | 레이블 `resource_service_name`, 그리고 `job` |
 | 리소스 속성 `service.instance.id` | 레이블 `resource_service_instance_id`, 그리고 `instance` |
 
-- **메트릭 이름과 레이블 이름의 점과 대시는 밑줄이 됩니다.** 저장된 이름 그대로 메트릭이나 레이블을 지정하려면 Prometheus 3처럼 따옴표로 묶으세요: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **메트릭 이름과 레이블 이름의 점과 대시는 밑줄이 됩니다.** 저장된 이름 그대로 메트릭이나 레이블을 지정하려면 Prometheus 3처럼 따옴표로 묶으세요: `{"http.requests", "http.route"="/checkout"}`.
 - **단위는 이름의 일부입니다.** Prometheus 3와 OpenTelemetry Collector가 쓰는 대로 `s`는 `_seconds`, `By`는 `_bytes`, `By/s`는 `_bytes_per_second`, `%`는 `_percent`를 붙입니다. `1` 단위의 게이지는 `_ratio`로, 카운터는 `_total`로 끝나며, `{request}`처럼 중괄호로 묶은 단위는 아무것도 붙이지 않습니다. 단위가 없는 이름으로도 메트릭을 찾을 수 있고, **메트릭 이름 추가**는 각 메트릭을 단위와 함께 보여 줍니다.
 - **델타 카운터는 쿼리 시간 범위의 시작부터 합산됩니다.** 그래서 `rate()`와 `increase()`는 델타 카운터도 다른 카운터와 똑같이 읽습니다.
 - **지수 히스토그램**에는 `_count`와 `_sum`은 있지만 버킷은 없습니다.
@@ -145,6 +145,8 @@ API는 `/api/prometheus` 아래에서 Prometheus HTTP API의 경로에 `GET` 또
 | 범위 쿼리의 시리즈 하나에 담기는 점 | 11,000 |
 | 쿼리 하나가 읽고 보관할 수 있는 샘플 | 5,000,000 |
 | 선택자 하나가 읽을 수 있는 메트릭 데이터 포인트 | 1,000,000 |
+| 목록 하나에 담을 수 있는 메트릭, 레이블 또는 값 | 10,000 |
+| 레이블이나 값 목록을 만드는 데 쓰는 메트릭 데이터 포인트(최신순) | 10,000,000 또는 2GB |
 | 읽기에 걸릴 수 있는 시간 | 30초 |
 | 평가에 걸릴 수 있는 시간 | 30초 |
 | 선택자가 시리즈의 최신 샘플을 찾아 거슬러 올라가는 시간 | 5분 |

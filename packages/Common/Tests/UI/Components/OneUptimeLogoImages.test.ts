@@ -24,7 +24,7 @@ const LOGOS: string = path.join(
   "logos",
   "OneUptimeSVG",
 );
-const BRAND: string = path.join(COMMON, "Server", "Static", "Brand");
+const BRAND: string = path.join(COMMON, "Static", "Brand");
 const COMPONENTS: string = path.join(COMMON, "UI", "Components", "ProductLogo");
 
 // The dark letters, and what a dark background draws them in.

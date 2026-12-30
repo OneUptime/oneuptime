@@ -33,6 +33,7 @@ const {
   backupsMadeBy,
   refusalLines,
 } = require("./RollbackCheck");
+const { areLeftBehind, sayWaitingRuns } = require("./WaitingRuns");
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE, unreadableFindingOf } = require("./ConfigFileAccess");
@@ -47,6 +48,17 @@ const { checkBeforePull, pullImages } = require("./PullImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
+const { releaseMigrationsOf, pendingCountOf } = require("./ReleaseMigrations");
+const {
+  runGitCommand,
+  succeeded,
+  gitText,
+  isShallowClone,
+  hasOwnCommits,
+  branchFetch,
+  remoteOf,
+  fetchReleases,
+} = require("./FetchRelease");
 const {
   AIR_GAPPED_COMPOSE_URL,
   SAVE_COMMAND,
@@ -78,7 +90,9 @@ const {
  *      follows (release, as the Docker Compose guide clones it). A checkout
  *      at a fixed commit - a release tag an operator pinned - stays where it
  *      is, and says so. ONEUPTIME_UPDATE_TO=<version> picks a release
- *      instead: its tag.
+ *      instead: its tag. A clone of one commit, as the guide makes it,
+ *      fetches the commit it moves to and nothing behind it
+ *      (FetchRelease.js, #20761).
  *
  *      APP_TAG names the release channel too (#12895): release (and
  *      enterprise-release) follows the release branch, stable (and
@@ -626,33 +640,6 @@ const describeUpgradeSteps = (steps, isCheckout, command) => {
   return lines;
 };
 
-/*
- * `inherit`: git's output on the terminal. `keepErrors` too: what git writes
- * to stderr is read as well, to tell a network that failed from anything
- * else (#12978), and written to the terminal once git is done.
- */
-const runGitCommand = (args, options) => {
-  if (options.inherit && options.keepErrors) {
-    const result = spawnSync("git", args, {
-      cwd: options.cwd,
-      encoding: "utf8",
-      stdio: ["inherit", "inherit", "pipe"],
-    });
-
-    if (result.stderr) {
-      process.stderr.write(result.stderr);
-    }
-
-    return result;
-  }
-
-  return spawnSync("git", args, {
-    cwd: options.cwd,
-    encoding: "utf8",
-    stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
-  });
-};
-
 const runBackupCommand = (options) => {
   return spawnSync("bash", ["backup.sh"], {
     cwd: options.cwd,
@@ -693,17 +680,6 @@ const readLineFromStdin = (promptText) => {
   return line;
 };
 
-const succeeded = (result) => {
-  return Boolean(result) && !result.error && result.status === 0;
-};
-
-// What a git command printed, trimmed, or null when it failed.
-const gitText = (runGit, cwd, args) => {
-  const result = runGit(args, { cwd: cwd });
-
-  return succeeded(result) ? String(result.stdout || "").trim() : null;
-};
-
 // The newest release of a major version this checkout has a tag for, or null.
 const newestReleaseOf = (runGit, cwd, major) => {
   const releases = String(
@@ -739,23 +715,13 @@ const versionAt = (runGit, cwd, commit) => {
  * it could not be reached. null when git cannot say.
  */
 const remoteHostAt = (runGit, cwd, remote) => {
-  let name = remote;
-
-  if (!name) {
-    const branch = gitText(runGit, cwd, [
-      "symbolic-ref",
-      "--quiet",
-      "--short",
-      "HEAD",
-    ]);
-
-    name =
-      (branch &&
-        gitText(runGit, cwd, ["config", "--get", `branch.${branch}.remote`])) ||
-      "origin";
-  }
-
-  return remoteHostOf(gitText(runGit, cwd, ["remote", "get-url", name]));
+  return remoteHostOf(
+    gitText(runGit, cwd, [
+      "remote",
+      "get-url",
+      remote || remoteOf(runGit, cwd),
+    ]),
+  );
 };
 
 // Whether a release's npm run update reads ONEUPTIME_UPDATE_TO.
@@ -774,8 +740,8 @@ const handEditedFilesMessage = (what, command) => {
 
 /*
  * ONEUPTIME_UPDATE_TO's release: a version (18.3.0, v18.3.0,
- * enterprise-18.3.0) or a major version (18) for its newest release, after
- * `git fetch --tags`. { kind: "release", tag, target, move } or
+ * enterprise-18.3.0) or a major version (18) for its newest release, once
+ * git has it (fetchReleases). { kind: "release", tag, target, move } or
  * { stopped: true }.
  */
 const planRelease = (options) => {
@@ -797,11 +763,11 @@ const planRelease = (options) => {
     return { stopped: true };
   }
 
-  const fetched = runGit(["fetch", "--tags"], {
-    cwd: cwd,
-    inherit: true,
-    keepErrors: true,
-  });
+  const {
+    command: gitCommand,
+    result: fetched,
+    isShallow,
+  } = fetchReleases(runGit, cwd, [wanted]);
   const unreachable =
     !succeeded(fetched) && isNetworkFailure(fetched && fetched.stderr);
 
@@ -811,8 +777,8 @@ const planRelease = (options) => {
     log(
       warn(
         unreachable
-          ? `git fetch --tags could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
-          : "git fetch --tags failed, so only the releases this checkout already has can be picked.",
+          ? `${gitCommand} could not reach ${placeOf(host)}, so only the releases this checkout already has can be picked.`
+          : `${gitCommand} failed, so only the releases this checkout already has can be picked.`,
       ),
     );
   }
@@ -828,11 +794,25 @@ const planRelease = (options) => {
     : null;
 
   if (!commit) {
+    // A clone of one commit has only the tags it has taken: the list is the remote's.
+    const whose =
+      isShallow && succeeded(fetched)
+        ? {
+            name: "OneUptime",
+            list: `git ls-remote --tags ${remoteOf(runGit, cwd)}`,
+            major: "version",
+          }
+        : {
+            name: "This checkout",
+            list: "git tag --list",
+            major: "OneUptime",
+          };
+
     log(
       stop(
         isMajor
-          ? `This checkout has no release of OneUptime ${wanted} (git tag --list '${wanted}.*' lists them), so nothing was updated or restarted.`
-          : `This checkout has no release ${wanted} (git tag --list lists the ones it has), so nothing was updated or restarted.`,
+          ? `${whose.name} has no release of ${whose.major} ${wanted} (${whose.list} '${wanted}.*' lists them), so nothing was updated or restarted.`
+          : `${whose.name} has no release ${wanted} (${whose.list} lists the ones it has), so nothing was updated or restarted.`,
       ),
     );
 
@@ -887,12 +867,11 @@ const fetchesBranch = (refspecs, remote, branch) => {
 /*
  * The plan that moves a checkout from one channel's branch to another's
  * (#12895), found without moving it: the channel's branch fetched, and the
- * version at its tip. A shallow clone takes only its tip: all of its
- * history would be most of OneUptime's. A clone of one branch (the Docker
- * Compose guide's) fetches only that one, so once the fetch has found the
- * branch, the remote is told to fetch it too. Only then: a branch the
- * remote does not have, as stable before its first release, would fail
- * every git fetch after it, on any channel.
+ * version at its tip. A clone of one branch (the Docker Compose guide's)
+ * fetches only that one, so once the fetch has found the branch, the remote
+ * is told to fetch it too. Only then: a branch the remote does not have, as
+ * stable before its first release, would fail every git fetch after it, on
+ * any channel.
  */
 const planChannelSwitch = (options) => {
   const runGit = options.runGit;
@@ -900,15 +879,12 @@ const planChannelSwitch = (options) => {
   const cwd = options.cwd;
   const command = options.command || UPDATE_COMMAND;
   const tracked = `${options.remote}/${options.branch}`;
-  const isShallow =
-    gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
   const fetched = runGit(
-    [
-      "fetch",
-      ...(isShallow ? ["--depth=1"] : []),
-      options.remote,
-      `+refs/heads/${options.branch}:refs/remotes/${tracked}`,
-    ],
+    branchFetch({
+      isShallow: isShallowClone(runGit, cwd),
+      remote: options.remote,
+      branch: options.branch,
+    }),
     { cwd: cwd, inherit: true, keepErrors: true },
   );
 
@@ -1140,10 +1116,12 @@ const planCheckout = (options) => {
 
   if (!succeeded(branch)) {
     const follow = branchToFollow(runGit, cwd, options.channelBranch);
+    // After npm run rollback, APP_TAG names the release it went back to.
+    const unpin = options.unpin ? `, run ${options.unpin}` : "";
 
     log(
       warn(
-        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> ${command}; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run ${command} again${follow.then}.`,
+        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> ${command}; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch})${unpin} and run ${command} again${follow.then}.`,
       ),
     );
     return { kind: "detached", target: localVersion, move: null };
@@ -1184,11 +1162,20 @@ const planCheckout = (options) => {
     });
   }
 
-  const fetched = runGit(["fetch"], {
-    cwd: cwd,
-    inherit: true,
-    keepErrors: true,
-  });
+  const [remote, ...branchParts] = upstream.split("/");
+  const isShallow = isShallowClone(runGit, cwd);
+  // Asked before the fetch: a clone of one commit has no history to tell it by afterwards.
+  const isAhead = isShallow && hasOwnCommits(runGit, cwd);
+  const fetched = runGit(
+    isShallow
+      ? branchFetch({
+          isShallow: isShallow,
+          remote: remote,
+          branch: branchParts.join("/"),
+        })
+      : ["fetch"],
+    { cwd: cwd, inherit: true, keepErrors: true },
+  );
 
   if (!succeeded(fetched)) {
     // No way to the remote: the network, not this folder's files (#12978).
@@ -1196,7 +1183,7 @@ const planCheckout = (options) => {
       isNetworkFailure(fetched && fetched.stderr)
         ? unreachableMessage({
             what: "git fetch",
-            host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+            host: remoteHostAt(runGit, cwd, remote),
             command: command,
           })
         : stop(
@@ -1236,34 +1223,27 @@ const planCheckout = (options) => {
   ) {
     /*
      * Or a clone of one commit (the Docker Compose guide's), which holds no
-     * history between that commit and what it moved to: on the stable
-     * branch, a release at or past the commit the clone began at (#12895).
-     * At its own release's tag - nothing committed here since - a newer
-     * release moves the checkout as a pull would have, keeping what was
-     * changed in it by hand.
+     * history between the commit it is at and the one it fetched
+     * (FetchRelease.js, #20761). With nothing committed here it moves as a
+     * pull would have moved it, keeping what was changed in it by hand. A
+     * branch that is at an older release now has nothing to pull.
      */
-    const ownRelease = parseVersion(localVersion);
+    if (isShallow && !isAhead) {
+      const target = versionAt(runGit, cwd, latest);
 
-    if (
-      ownRelease &&
-      gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) ===
-        "true" &&
-      gitText(runGit, cwd, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `refs/tags/${ownRelease}^{commit}`,
-      ]) === head
-    ) {
-      const shallowTarget = versionAt(runGit, cwd, latest);
-
-      if (shallowTarget && compareVersions(shallowTarget, ownRelease) > 0) {
-        plan.target = shallowTarget;
-        plan.move = latest;
-        plan.byReset = true;
-
+      if (
+        parseVersion(target) &&
+        parseVersion(localVersion) &&
+        compareVersions(target, localVersion) < 0
+      ) {
         return plan;
       }
+
+      plan.target = target;
+      plan.move = latest;
+      plan.byReset = true;
+
+      return plan;
     }
 
     log(
@@ -1329,6 +1309,11 @@ const moveCheckout = (plan, options) => {
     if (!plan.move) {
       log(ok(`This checkout already has the latest ${plan.branch}.`));
       return true;
+    }
+
+    if (plan.byReset) {
+      // git reset --keep takes a file for changed that was only copied or touched, until git looks at it.
+      runGit(["update-index", "-q", "--refresh"], { cwd: cwd });
     }
 
     if (
@@ -1447,11 +1432,29 @@ const pinAppTag = (options) => {
 };
 
 /*
+ * Whether `release` still reads a setting that a later one removed: it is of
+ * the minor version that had it last, or of one before it. npm run rollback
+ * may go back to such a release.
+ */
+const stillReads = (release, { lastShippedIn }) => {
+  const minorOf = (version) => {
+    return `${version.split(".").slice(0, 2).join(".")}.0`;
+  };
+
+  return Boolean(
+    parseVersion(release) &&
+      compareVersions(minorOf(parseVersion(release)), minorOf(lastShippedIn)) <=
+        0,
+  );
+};
+
+/*
  * Adds what config.example.env gained to config.env (MergeEnvTemplate.js),
  * and moves a setting still at a default a release changed on purpose to
  * the new one, or names it (ChangedDefaults.js). `release`: the release
- * being updated to, which the comment above a moved setting names; `keep`:
- * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
+ * being updated to, which the comment above a moved setting names; `from`:
+ * the release that runs here, if one does; `keep`: this update's
+ * ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
  * config.env; throws what the write failed with, and config.env is then as
  * it was (WriteConfig.js).
  */
@@ -1491,6 +1494,7 @@ const mergeConfig = (options) => {
     contents: merged.contents,
     templateSettings: readSettings(template),
     release: options.release,
+    from: options.from,
     keep: options.keep,
   });
 
@@ -1505,7 +1509,9 @@ const mergeConfig = (options) => {
 
   // A setting a release removed: said, and its line left to the operator.
   for (const removed of merged.noLongerRead) {
-    log(ok(describeNoLongerRead(removed)));
+    if (!stillReads(options.release, removed)) {
+      log(ok(describeNoLongerRead(removed)));
+    }
   }
 
   for (const said of moved.said) {
@@ -1781,9 +1787,9 @@ const pendingMigrationsOf = (effects) => {
     : null;
 
   return read && read.ok
-    ? PreUpgradeBackup.pendingCountOf(
+    ? pendingCountOf(
         effects.targetMigrations(),
-        PreUpgradeBackup.factsOf(read.output).applied,
+        PreUpgradeBackup.factsOf(read.output),
       )
     : null;
 };
@@ -1851,7 +1857,7 @@ const preUpgradeEffectsOf = (given, context) => {
           : undefined;
       },
       targetMigrations: () => {
-        return PreUpgradeBackup.targetMigrationsOf({
+        return releaseMigrationsOf({
           cwd: context.cwd,
           runGit: context.runGit,
           commit: context.plan.move,
@@ -1987,7 +1993,8 @@ const newestBackupBy = (cwd, version, fileSystem) => {
  * What going back from `from` to the older release `target` says, and
  * whether it may go on (#12887). The database stays as the newer release
  * left it, so the schema migrations since `target` are read: one that
- * breaks it stops the update, with the backup to go back with instead.
+ * breaks it, or that nobody can read, stops the update, with the backup to
+ * go back with instead.
  * Going back on a backup `target` made (`restoring`, npm run rollback with
  * ONEUPTIME_ROLLBACK_RESTORE) needs no check: the backup has its schema.
  */
@@ -2030,7 +2037,7 @@ const goingBack = (options) => {
   if (options.restoring) {
     log(
       ok(
-        `${target} is older than ${from}, which runs here. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
+        `${target} is older than ${from}, ${options.which}. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
       ),
     );
     return true;
@@ -2062,18 +2069,18 @@ const goingBack = (options) => {
   if (!check.checked) {
     log(
       warn(
-        `${target} is older than ${from}, which runs here. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
+        `${target} is older than ${from}, ${options.which}. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
       ),
     );
     return true;
   }
 
-  if (check.breaking.length === 0) {
+  if (check.breaking.length === 0 && check.unread.length === 0) {
     log(
       ok(
         check.since === 0
-          ? `${target} is older than ${from}, which runs here, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
-          : `${target} is older than ${from}, which runs here. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
+          ? `${target} is older than ${from}, ${options.which}, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
+          : `${target} is older than ${from}, ${options.which}. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
       ),
     );
     return true;
@@ -2083,7 +2090,9 @@ const goingBack = (options) => {
 
   log(
     stop(
-      `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`,
+      check.breaking.length > 0
+        ? `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`
+        : `Whether ${target} can use the database as ${newest} left it is not known, so nothing was updated or restarted, and the checkout is where it was.`,
     ),
   );
 
@@ -2114,10 +2123,11 @@ const goingBack = (options) => {
  * pull to it: Upgrade.js pulls as a step of its own.
  *
  * `rollback`, from npm run rollback (Rollback.js), which says what it does
- * itself: { backup, restore }. restore() puts the backup that `backup` names
- * in the database's place once every check has passed, and returns false,
- * having said why, when it did not. npm run rollback passes its `command`
- * too, as npm run upgrade does (#13098).
+ * itself: { serving, backup, restore }. `serving` is the release that runs
+ * where the one it goes back from did not start, else null. restore() puts
+ * the backup that `backup` names in the database's place once every check
+ * has passed, and returns false, having said why, when it did not. npm run
+ * rollback passes its `command` too, as npm run upgrade does (#13098).
  *
  * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
  * (Upgrade.js, #12894): it says its own heading, and runs its checks after
@@ -2142,6 +2152,7 @@ const run = async (options) => {
     env,
   );
   const rollback = given.rollback || null;
+  const serving = rollback && rollback.serving;
 
   // npm run upgrade says its own (Upgrade.js, #12894).
   if (!rollback && given.heading !== false) {
@@ -2180,6 +2191,9 @@ const run = async (options) => {
     readConfigSetting(cwd, "IS_ENTERPRISE_EDITION", fileSystem) === "true"
       ? ENTERPRISE_TAG_PREFIX
       : "";
+  // The release APP_TAG names, where it is no channel, and what has it follow the newest again.
+  const pinned = parseVersion(appTag);
+  const unpin = pinned ? `${PIN_COMMAND} ${tagPrefix}${RELEASE_BRANCH}` : "";
 
   const restoring = rollback && rollback.restore ? rollback.backup : null;
 
@@ -2215,6 +2229,26 @@ const run = async (options) => {
     );
   }
 
+  /*
+   * Room on the disk for the new release, before git fetches it (#20761),
+   * and the images that run now written down for npm run update's last step
+   * to remove (OldImages.js, #12845). Not on the way back: the older
+   * release's images may still be here, and a rollback is no time to stop
+   * on an estimate.
+   */
+  if (
+    !rollback &&
+    !(given.checkBeforeUpdate || checkBeforeUpdate)({
+      cwd: cwd,
+      log: log,
+      env: env,
+      fileSystem: fileSystem,
+      command: command,
+    })
+  ) {
+    return 1;
+  }
+
   const plan = planCheckout({
     cwd: cwd,
     log: log,
@@ -2225,6 +2259,7 @@ const run = async (options) => {
     localVersion: checkoutVersion,
     bundle: bundle,
     channelBranch: channelBranchOf(appTag),
+    unpin: unpin,
   });
 
   if (plan.stopped) {
@@ -2274,6 +2309,11 @@ const run = async (options) => {
   );
 
   if (jump.blocked) {
+    // The releases its steps check out, which a clone of one commit does not have yet.
+    if (!bundle && isShallowClone(runGit, cwd)) {
+      fetchReleases(runGit, cwd, jump.skipped.map(String));
+    }
+
     const floating = parseMajorVersion(appTag) === null;
     const steps = upgradeSteps({
       currentMajor: jump.currentMajor,
@@ -2322,6 +2362,25 @@ const run = async (options) => {
     return 1;
   }
 
+  /*
+   * The images of the release APP_TAG names run with its own files. The
+   * branch goes on without it, as after npm run rollback: which of the two
+   * was meant is not for an update to guess.
+   */
+  if (
+    pinned &&
+    plan.kind === "branch" &&
+    parseVersion(targetVersion) &&
+    compareVersions(pinned, targetVersion) !== 0
+  ) {
+    log(
+      stop(
+        `APP_TAG in config.env is ${appTag}, so ${pinned}'s images run here, which this update would leave with ${targetVersion}'s files. Nothing was updated or restarted, and the checkout is where it was. To update to the newest release and follow it from then on: ${unpin}, then ${command}. To move to one release and stay on it: ONEUPTIME_UPDATE_TO=${targetVersion} ${command}`,
+      ),
+    );
+    return 1;
+  }
+
   if (jump.warning) {
     log(warn(jump.warning));
   } else if (
@@ -2340,9 +2399,28 @@ const run = async (options) => {
         checkoutVersion: checkoutVersion,
         plan: plan,
         restoring: restoring,
+        which: serving ? "whose files are here" : "which runs here",
       })
     ) {
       return 1;
+    }
+
+    // What waits on the release that runs, and the older one cannot go on with (#17074).
+    if (
+      !restoring &&
+      areLeftBehind(serving || from.version, parseVersion(targetVersion))
+    ) {
+      sayWaitingRuns({
+        target: parseVersion(targetVersion),
+        log: log,
+        runSql: preUpgradeEffectsOf(given, {
+          cwd: cwd,
+          env: env,
+          fileSystem: fileSystem,
+          runGit: runGit,
+          plan: plan,
+        }).runSql,
+      });
     }
   } else if (
     from.version &&
@@ -2350,25 +2428,6 @@ const run = async (options) => {
     compareVersions(targetVersion, from.version) !== 0
   ) {
     log(ok(`Updating OneUptime ${from.version} to ${targetVersion}.`));
-  }
-
-  /*
-   * Room on the disk for the new release's images, and the images that run
-   * now written down for npm run update's last step to remove (OldImages.js,
-   * #12845). Not on the way back: the older release's images may still be
-   * here, and a rollback is no time to stop on an estimate.
-   */
-  if (
-    !rollback &&
-    !(given.checkBeforeUpdate || checkBeforeUpdate)({
-      cwd: cwd,
-      log: log,
-      env: env,
-      fileSystem: fileSystem,
-      command: command,
-    })
-  ) {
-    return 1;
   }
 
   /*
@@ -2568,6 +2627,7 @@ const run = async (options) => {
       writer: writer,
       // The checkout has moved: its package.json is the release updated to.
       release: readPackageVersion(cwd, fileSystem) || "",
+      from: from.runs ? from.version : null,
       keep: flags.keepOldDefaults,
     });
   } catch (error) {
@@ -2633,7 +2693,9 @@ const run = async (options) => {
       env: env,
       log: log,
       runOnTerminal: given.runOnTerminal,
-      from: from.version,
+      hasRoomToPull: given.hasRoomToPull,
+      isRollback: Boolean(rollback),
+      from: serving || from.version,
       runs: from.runs,
       to: targetVersion,
       command: command,
@@ -2677,6 +2739,7 @@ module.exports = {
   parseMajorVersion,
   readPackageVersion,
   readConfigSetting,
+  readLineFromStdin,
   upgradeNotesUrl,
   checkMajorVersionJump,
   upgradeSteps,

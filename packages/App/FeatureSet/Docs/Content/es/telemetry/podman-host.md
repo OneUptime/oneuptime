@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-podman-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-podman-agent-config-check:
+    image: oneuptime/podman-agent:release
+    container_name: oneuptime-podman-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 Inícialo en esa carpeta:
@@ -217,7 +233,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 El colector no arranca con un operator que no puede construir, así que compruébalos antes de que el agente los ejecute:
 
 - `install.sh`, ejecutado con ellos definidos, los comprueba con el propio `validate` del colector antes de tocar el agente que tienes. Si el colector los rechaza, el script se detiene con el mensaje del colector, y tu agente sigue funcionando.
-- Con Podman Compose, ponlos en el `.env` junto a `docker-compose.yml`, cada valor entre comillas simples, y ejecuta `podman compose up -d`. El servicio `oneuptime-podman-agent-config-check` hace antes la misma comprobación. Cuando `podman compose` ejecuta Docker Compose, el agente solo arranca si la supera; podman-compose arranca el agente diga lo que diga la comprobación, así que lee su salida con `podman compose logs oneuptime-podman-agent-config-check`.
+- Con Podman Compose, ponlos en el `.env` junto a `docker-compose.yml`, cada valor entre comillas simples, y ejecuta `podman compose up -d`. El servicio `oneuptime-podman-agent-config-check` hace antes la misma comprobación. Cuando `podman compose` ejecuta Docker Compose, el agente solo arranca si la supera; podman-compose arranca el agente diga lo que diga la comprobación, así que lee su salida con `podman compose logs oneuptime-podman-agent-config-check`. Un `docker-compose.yml` sin ese servicio no los pasa al agente: usa el de [Inicia el agente](#inicia-el-agente), con tus valores.
 - Con Podman CLI, haz tú mismo la comprobación, con las demás variables del agente, y luego arranca el agente con las mismas opciones `-e`:
 
 ```bash

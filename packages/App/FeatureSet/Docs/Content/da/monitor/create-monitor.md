@@ -104,6 +104,8 @@ Alle andre typer undtagen Manual oprettes fra trinnet **Kriterier**.
 
 En monitorskabelon og de links, der opretter en monitor andre steder i OneUptime (på et metrikdiagram, en netværksenhed eller en detektionsregel), åbner **Opret monitor** med typen valgt og resten udfyldt. Klik på **Skift** for at vælge en anden type. En skabelons formular bruger den samme typevælger: se [Monitorskabeloner](/docs/monitor/monitor-templates).
 
+For at lave en monitor magen til en, du har, klikker du på **Duplikér** i menuen på dens række under **Monitorer** eller på **Duplikér Monitor** på dens side **Indstillinger**. Kopien har originalens indstillinger, afhængigheder og sonder, hver slået til eller fra som der. Den starter med overvågningen slået fra, så den ikke advarer to gange om det samme problem. Ejere og koblingen til en skabelon bliver hos originalen, og det gør adgangen til [monitorhemmeligheder](/docs/monitor/monitor-secrets) også: vælg også kopien på hver hemmelighed, som dens tjek bruger.
+
 Hver monitortype har sin egen side med sine indstillinger, sine standardkriterier og eksempler. Gode steder at gå videre:
 
 :::cards

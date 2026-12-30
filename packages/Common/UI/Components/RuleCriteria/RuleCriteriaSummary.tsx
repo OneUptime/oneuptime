@@ -30,6 +30,7 @@ import {
   convertLegacyValuesToRuleCriteria,
   findRuleCriteriaField,
   getRuleCriteriaFieldTitle,
+  holdsRuleCriteriaNeverMatchPattern,
   isRuleCriteriaAddressRangeField,
   isRuleCriteriaOwnerField,
   RULE_CRITERIA_ARRAY_OPERATORS,
@@ -330,25 +331,6 @@ export function formatRuleCriteriaCondition(
   );
 }
 
-function getCriteria<TEntity>(
-  data: RuleCriteriaSummaryData<TEntity>,
-): RuleCriteria | null {
-  const item: Record<string, unknown> = data.item as unknown as Record<
-    string,
-    unknown
-  >;
-  const configuredCriteria: unknown = item["criteria"];
-
-  if (configuredCriteria !== undefined && configuredCriteria !== null) {
-    return isValidRuleCriteria(configuredCriteria) ? configuredCriteria : null;
-  }
-
-  return convertLegacyValuesToRuleCriteria({
-    fields: data.fields,
-    values: item,
-  });
-}
-
 function getTableName<TEntity>(item: TEntity): string | null {
   const tableName: unknown = (item as unknown as { tableName?: unknown })
     .tableName;
@@ -390,19 +372,31 @@ export type RuleCriteriaSummaryReading =
 export function readRuleCriteriaSummary<TEntity>(
   data: RuleCriteriaSummaryData<TEntity>,
 ): RuleCriteriaSummaryReading {
-  const configuredCriteria: unknown = (
-    data.item as unknown as Record<string, unknown>
-  )["criteria"];
-  const criteria: RuleCriteria | null = getCriteria(data);
+  const values: Record<string, unknown> = data.item as unknown as Record<
+    string,
+    unknown
+  >;
+  const stored: unknown = values["criteria"];
+  let criteria: RuleCriteria;
 
-  if (!criteria) {
-    return {
-      kind: "phrase",
-      phrase:
-        configuredCriteria !== undefined && configuredCriteria !== null
-          ? RULE_CRITERIA_SUMMARY_INVALID
-          : getEmptySummary(data),
-    };
+  if (stored === undefined || stored === null) {
+    if (
+      holdsRuleCriteriaNeverMatchPattern({
+        fields: data.fields,
+        values: values,
+      })
+    ) {
+      return { kind: "phrase", phrase: RULE_CRITERIA_SUMMARY_MATCHES_NOTHING };
+    }
+
+    criteria = convertLegacyValuesToRuleCriteria({
+      fields: data.fields,
+      values: values,
+    });
+  } else if (isValidRuleCriteria(stored)) {
+    criteria = stored;
+  } else {
+    return { kind: "phrase", phrase: RULE_CRITERIA_SUMMARY_INVALID };
   }
 
   if (criteria.filters.length === 0) {

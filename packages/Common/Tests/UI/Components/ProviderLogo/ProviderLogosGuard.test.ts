@@ -2,6 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import ProviderLogo, {
   ALL_PROVIDER_LOGOS,
 } from "../../../../Types/ProviderLogo/ProviderLogo";
@@ -41,11 +42,19 @@ const PRODUCT_SOURCES: Array<string> = [
   path.join(PACKAGES, "App", "FeatureSet", "PublicDashboard", "src"),
 ];
 
-// The website names logos too: its guides and its comparisons.
+// The website names logos too: its Rust Home crate and catalog.
 const WEBSITE_SOURCES: Array<string> = [
-  path.join(PACKAGES, "Home", "Utils"),
-  path.join(PACKAGES, "Home", "Views"),
+  path.join(REPOSITORY, "rust", "crates", "ou-home", "src"),
 ];
+
+const HOME_CATALOG_PATH: string = path.join(
+  REPOSITORY,
+  "rust",
+  "crates",
+  "ou-home",
+  "data",
+  "home-catalog.json.gz",
+);
 
 // The Enterprise Edition's frontends, where ee/ is present (CI removes it for Common Test).
 const EE_SOURCES: Array<string> = fs.existsSync(EE)
@@ -53,11 +62,11 @@ const EE_SOURCES: Array<string> = fs.existsSync(EE)
   : [];
 
 const EMAIL_TEMPLATES: string = path.join(
-  PACKAGES,
-  "App",
-  "FeatureSet",
-  "Notification",
-  "Templates",
+  REPOSITORY,
+  "rust",
+  "crates",
+  "ou-notifications",
+  "templates",
 );
 
 // The registry and its generated tables name every logo: they are not uses.
@@ -119,7 +128,7 @@ const MARK_IMPORTERS: ReadonlyArray<string> = [
   ),
 ];
 
-const SOURCE_FILE: RegExp = /\.(ts|tsx|ejs)$/;
+const SOURCE_FILE: RegExp = /\.(ts|tsx|ejs|rs)$/;
 const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
   "node_modules",
   "build",
@@ -311,6 +320,9 @@ const FRONTEND_SOURCES: Map<string, string> = read(
   [...PRODUCT_SOURCES, ...EE_SOURCES].flatMap(sourceFiles),
 );
 const WEBSITE: Map<string, string> = read(WEBSITE_SOURCES.flatMap(sourceFiles));
+const HOME_CATALOG_TEXT: string = fs.existsSync(HOME_CATALOG_PATH)
+  ? zlib.gunzipSync(fs.readFileSync(HOME_CATALOG_PATH)).toString("utf8")
+  : "";
 
 function relative(file: string): string {
   return path.relative(REPOSITORY, file).split(path.sep).join("/");
@@ -399,7 +411,8 @@ describe("the marks the product ships", () => {
   test("the walk reads the product's frontends and the website, so the rules below are not vacuous", () => {
     expect(FRONTEND_SOURCES.size).toBeGreaterThan(1000);
     expect(FRONTEND_SOURCES.has(LOADER)).toBe(true);
-    expect(WEBSITE.size).toBeGreaterThan(50);
+    expect(WEBSITE.size).toBeGreaterThan(10);
+    expect(HOME_CATALOG_TEXT.length).toBeGreaterThan(100000);
   });
 
   test.each(ALL_PROVIDER_LOGOS)(
@@ -424,6 +437,10 @@ describe("the marks the product ships", () => {
         if (source.includes(reference)) {
           users.push(relative(file));
         }
+      }
+
+      if (HOME_CATALOG_TEXT.includes(`"${logo}"`)) {
+        users.push(relative(HOME_CATALOG_PATH));
       }
 
       expect({ logo, drawnBy: users.length > 0 }).toEqual({

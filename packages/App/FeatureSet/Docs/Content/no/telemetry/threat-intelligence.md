@@ -79,7 +79,7 @@ I løpet av et minutt eller to viser feedens rad **Sist hentet**, og **Sammendra
 | **Hendelsesalvor** | Som **Varselsalvor**, for hendelser (incidents). |
 | **Skriv Detection Finding ved treff** | På som standard: hvert treff skriver et funn inn i hendelsesstrømmen. |
 
-En feeds tokener, nøkler og passord krypteres og vises aldri igjen etter at du har lagret dem. For å endre dem velger du **Oppdater påloggingsinformasjon** i feedens rad og deretter **Bearer-token**, **Brukernavn og passord** eller **Ingen pålogging**, som fjerner det lagrede: valget ditt erstatter feedens pålogging, så å lagre et token fjerner et lagret passord, og omvendt. En liste tilbyr ikke token. For en CrowdSec-feed ber **Oppdater påloggingsinformasjon** bare om en ny **Bouncer-API-nøkkel**, og feedens neste henting leser alle beslutninger på nytt.
+En feeds tokener, nøkler og passord krypteres og vises aldri igjen etter at du har lagret dem. For å endre dem velger du **Oppdater påloggingsinformasjon** i feedens rad og deretter **Bearer-token**, **Brukernavn og passord** eller **Ingen pålogging**, som fjerner det lagrede: valget ditt erstatter feedens pålogging, så å lagre et token fjerner et lagret passord, og omvendt. En liste tilbyr ikke token. For en CrowdSec-feed ber **Oppdater påloggingsinformasjon** bare om en ny **Bouncer-API-nøkkel**, og feedens neste henting leser alle beslutninger på nytt. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Slik hentes en feed
 
@@ -87,7 +87,7 @@ Hver henting ber om objektene som er lagt til siden forrige gang, gjennom TAXII-
 
 Hentingene presenterer seg med brukeragenten `OneUptime/<version> (+https://oneuptime.com)`. Hvis leverandørens brannmur svarer `403`, be dem om å tillate den: mange brannmurer blokkerer forespørsler som ser ut som et navnløst skript.
 
-En deaktivert feed hentes ikke og sammenlignes ikke. Indikatorene den allerede har, fortsetter å merke nye hendelser til de utløper.
+En deaktivert feed hentes ikke og sammenlignes ikke. Indikatorene den allerede har, fortsetter å merke nye hendelser til de utløper. Når du sletter en feed, slutter indikatorene i den også å treffe.
 
 ### Slik leses en liste
 
@@ -154,6 +154,7 @@ En indikator kan angi et område av IPv4- eller IPv6-adresser: en listes `198.51
 
 - En indikator treffer fra `valid_from` til `valid_until`. Uten `valid_until` er den aktiv i 365 dager fra `valid_from`, og en ny henting forlenger ikke det.
 - En tilbakekalt indikator, eller en som er oppdatert med en `valid_until` i fortiden, slutter å treffe så snart oppdateringen er hentet. Det samme gjelder en verdi som leverandøren fjerner fra et oppdatert mønster.
+- Når du endrer **Minste sikkerhet** eller **Sikkerhet** for en feed, leser den kilden på nytt fra begynnelsen, og den nye verdien gjelder for alle indikatorene i den. De som er under det nye minimumet, slutter å treffe.
 - Verdier lagres med små bokstaver og treffer uansett store og små bokstaver.
 
 Tabellen **Indikatorer** viser indikatorene slik de er lagret, med en **Status** som er **Aktiv**, **Utløpt** eller **Tilbakekalt**. En indikator som er hentet på nytt, kan vises to ganger en stund, og en utløpt eller tilbakekalt rad blir stående i listen til lageropprydningen fjerner den, opptil omtrent en måned etter at den utløper. Sammenligningen sjekker alltid gyldighet og tilbakekalling, så en slik rad treffer aldri.
@@ -192,11 +193,13 @@ Merkingen kjenner bare indikatorene som finnes når en hendelse kommer inn: hend
 
 ### Sammenlignet hvert minutt
 
-Hvert minutt sammenlignes de aktive indikatorene til hver aktiverte feed med hendelsene der hendelsestidspunktet ligger etter feedens forrige sjekk. Det fanger opp etterretning som kom etter at en hendelse ble merket.
+Hvert minutt sammenlignes de aktive indikatorene til hver aktiverte feed med hendelsene som har kommet inn siden feedens forrige sjekk, frem til for et halvt minutt siden, også når de skjedde opptil et døgn tidligere. Det fanger opp etterretning som kom etter at en hendelse ble merket.
 
-- Den første sjekken dekker de siste 15 minuttene. Etter et avbrudd tar neste sjekk igjen høyst de siste 24 timene.
-- Hvert vindu sjekkes én gang. Etterretning som kommer etter at vinduet er sjekket, gjelder bare for senere hendelser.
-- En hendelse som kommer sent, med et tidspunkt fra før forrige sjekk, merkes fortsatt når den kommer inn, men sammenlignes ikke.
+- Den første sjekken dekker de siste 15 minuttene. Etter et avbrudd tar sjekkene igjen høyst de siste 24 timene.
+- Hver hendelse sjekkes én gang. Etterretning som kommer etter det, gjelder bare for senere hendelser.
+- En sjekk som mislykkes fordi hendelsene ikke kan leses, eller fordi en sak, et varsel eller en hendelse ikke kan skrives, gjøres på nytt hvert minutt og åpner ingenting to ganger. Det som avvises tre ganger, eller fortsatt mislykkes etter en time, gis opp, og feedens **Siste samsvarsfeil** sier i et døgn hva som mangler.
+- En hendelse som kommer inn mer enn et døgn etter at den skjedde, merkes når den kommer inn, men sammenlignes ikke.
+- Mens hendelser som har kommet inn, venter på å bli lagret, venter sjekkene med dem, slik deteksjonsreglenes kjøringer gjør: se [Sikkerhetshendelser](/docs/telemetry/security-events).
 - Hver sjekk registrerer hver indikatorverdi som traff, som et Detection Finding, opptil 10 000 per feed. Varsler, hendelser og saker åpnes for de 100 verdiene som finnes i flest hendelser; resten deler én sak om feeden, og feedens **Siste samsvarsfeil** sier hvor mange som traff.
 
 ### Hva et treff gjør

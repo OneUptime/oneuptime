@@ -97,7 +97,7 @@ Download the collector, the config and the unit, and install them to `/opt/oneup
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -181,7 +181,7 @@ Datapoint attributes (`{...}` above) are exactly what you filter and group by in
 
 ### VM power state
 
-The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a **whole collection at a time**, which is why the shipped `batch` processor has a large `send_batch_size` and deliberately no `send_batch_max_size`: a collection split across two exports would zero inventory counts and flip VMs to "off". Keep the batch settings as shipped.
+The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a **whole collection at a time**, which is why the exporter's shipped `sending_queue.batch` has a large `min_size` and deliberately `max_size: 0` (no cap): a collection split across two exports would zero inventory counts and flip VMs to "off". Keep the batch settings as shipped.
 
 ## Shipping ESXi syslog (optional)
 
@@ -306,6 +306,7 @@ docker exec oneuptime-vmware-ai-agent wget -qO- http://127.0.0.1:3877/status
 | `... which the VMware AI agent protects` | The VM is named after `VCENTER_ENDPOINT`'s host or is in `ONEUPTIME_AI_PROTECTED_TARGETS`; leave that change to a person. |
 | `This vCenter has more than one datacenter` | Set `GOVC_DATACENTER`, or OneUptime AI names objects by their full path. |
 | `Killed (timeout ...): govc produced no output at all` | vCenter is unreachable from the agent: check `VCENTER_ENDPOINT` and the network to it on TCP 443. |
+| `Killed (timeout ...). The change may already have reached vCenter` | vCenter may still finish what the agent asked for: look at the task and at the VM or host in vCenter before anybody makes the change again. |
 
 ## Monitoring several vCenters
 
@@ -357,7 +358,7 @@ Installed it without Docker? Run the install commands again — they download th
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz

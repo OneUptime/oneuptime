@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One app of an App Platforms environment: an ECS task definition family,
@@ -59,12 +56,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "The apps of an App Platforms environment (an ECS service, a Cloud Run service, a Container App), as their telemetry reports them. Written by the ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "cloudResourceId", "appKey"], {
-  unique: true,
-})
-@Entity({
-  name: "CloudApp",
-})
 export default class CloudApp extends BaseModel {
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
@@ -74,18 +65,6 @@ export default class CloudApp extends BaseModel {
     title: "Project",
     description: "Relation to Project this app belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -95,11 +74,6 @@ export default class CloudApp extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this app belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -111,33 +85,15 @@ export default class CloudApp extends BaseModel {
     title: "Cloud Environment",
     description: "The App Platforms environment this app runs in.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Cloud Environment ID",
     description: "ID of the App Platforms environment this app runs in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -150,11 +106,6 @@ export default class CloudApp extends BaseModel {
     description:
       "The app's name on its platform: an ECS task definition family, a Cloud Run service, a Container App.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -165,11 +116,6 @@ export default class CloudApp extends BaseModel {
     title: "App Key",
     description:
       "What tells this app apart from the others in its environment: a hash of the attributes that name it.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public appKey?: string = undefined;
 
@@ -182,11 +128,6 @@ export default class CloudApp extends BaseModel {
     description:
       "What keeps two apps of one name apart, when the platform has it: the ECS cluster or the deployment slot.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public groupName?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -198,11 +139,6 @@ export default class CloudApp extends BaseModel {
     description:
       "The cloud.platform this app runs on, such as aws_ecs or gcp_cloud_run.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudPlatform?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -212,10 +148,6 @@ export default class CloudApp extends BaseModel {
     title: "Telemetry Attributes",
     description:
       "The resource attributes, as sent, that the app's spans, logs and metrics are filtered by.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public telemetryAttributes?: JSONObject = undefined;
 
@@ -228,11 +160,6 @@ export default class CloudApp extends BaseModel {
     description:
       "The service.name the app's own telemetry reports, the service it is under in Services.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public serviceName?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -242,11 +169,6 @@ export default class CloudApp extends BaseModel {
     title: "Image",
     description:
       "The container image and tag the app's instances last reported (container.image.name and tag).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public image?: string = undefined;
 
@@ -259,11 +181,6 @@ export default class CloudApp extends BaseModel {
     description:
       "The resource attribute the app's revision is read from, such as aws.ecs.task.revision or faas.version.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public revisionAttribute?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -274,11 +191,6 @@ export default class CloudApp extends BaseModel {
     title: "Current Revision",
     description:
       "The revision the app runs now: the newest one its instances report.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public currentRevision?: string = undefined;
 
@@ -291,10 +203,6 @@ export default class CloudApp extends BaseModel {
     description:
       "When the current revision was first seen: when it was deployed, or rolled back to.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public currentRevisionSince?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -304,11 +212,6 @@ export default class CloudApp extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Previous Revision",
     description: "The revision the app ran before its current one.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public previousRevision?: string = undefined;
 
@@ -329,10 +232,6 @@ export default class CloudApp extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When telemetry for this app was last observed.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -358,10 +257,6 @@ export default class CloudApp extends BaseModel {
     title: "Traces Last Received At",
     description: "When spans last arrived from this app.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public tracesLastReceivedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -372,10 +267,6 @@ export default class CloudApp extends BaseModel {
     title: "Logs Last Received At",
     description: "When logs last arrived from this app.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public logsLastReceivedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -385,10 +276,6 @@ export default class CloudApp extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Metrics Last Received At",
     description: "When metrics last arrived from this app.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public metricsLastReceivedAt?: Date = undefined;
 
@@ -410,13 +297,6 @@ export default class CloudApp extends BaseModel {
     description:
       "Since when OneUptime has recorded when traces, logs and metrics last arrived from this app.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-    default: () => {
-      return "now()";
-    },
-  })
   public signalArrivalsTrackedSince?: Date = undefined;
 
   /*
@@ -434,10 +314,6 @@ export default class CloudApp extends BaseModel {
       "The cloud provider's id for the app (cloud.resource_id), such as an Azure App Service app's resource id.",
     example:
       "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-prod/providers/Microsoft.Web/sites/checkout",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public providerResourceId?: string = undefined;
 
@@ -468,33 +344,15 @@ export default class CloudApp extends BaseModel {
     description:
       "The Cloud Resource this app runs as in its cloud's monitoring, such as an Azure App Service app's site.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "platformCloudResourceId" })
   public platformCloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
     title: "Platform Cloud Resource ID",
     description:
       "ID of the Cloud Resource this app runs as in its cloud's monitoring, such as an Azure App Service app's site. Set by OneUptime.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public platformCloudResourceId?: ObjectID = undefined;
 
@@ -503,11 +361,6 @@ export default class CloudApp extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row (ingest writes as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

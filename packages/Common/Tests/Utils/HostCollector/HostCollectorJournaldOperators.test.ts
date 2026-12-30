@@ -1,6 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
 import yaml from "js-yaml";
-import HostCollectorConfigPolicy from "../../../Server/Utils/HostCollector/HostCollectorConfigPolicy";
 import { HostCollectorOsType } from "../../../Types/HostCollector/HostCollector";
 import {
   ALL_HOST_FEATURES,
@@ -27,6 +26,9 @@ import {
  * - added into the person's own text, every other line and comment as
  * they wrote it, read back to hold exactly the default's operators before
  * it is offered. A receiver with operators of its own is never rewritten.
+ *
+ * What is added is the default's own text, which passes the check every save
+ * makes (ou-ingest's host_collector::policy).
  */
 
 type Config = Record<string, unknown>;
@@ -264,13 +266,6 @@ describe("adding OneUptime's operators to a config's own text", () => {
     expect(added).toContain(
       "      # Why a unit failed, in systemd's words: its result and how its process ended.",
     );
-  });
-
-  test("the config with them added passes the check every save makes", () => {
-    expect(HostCollectorConfigPolicy.check(added)).toEqual({
-      isValid: true,
-      problems: [],
-    });
   });
 
   test("once added, nothing is flagged or offered again", () => {

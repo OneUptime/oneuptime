@@ -163,7 +163,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # (oneuptime.agent.version): this pin, its last number raised each time
     # the agent's files change on it - this file too - or an installed agent
     # is never told to upgrade; a new pin starts again at its own version.
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     # The container's name, from .env: a second vCenter's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
@@ -390,7 +390,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.166.1"
+        value: "0.167.1"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES
@@ -403,16 +403,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    # Large enough to hold one complete scrape of a big inventory. There
-    # is deliberately NO send_batch_max_size: a scrape must never be split
-    # across exports, because OneUptime reads a whole scrape per request
-    # to (a) sum inventory counts (host / VM / datastore counts fan out
-    # over status and power_state) and (b) infer VM power state from the
-    # presence of vcenter.vm.cpu.* datapoints next to the VM's memory and
-    # disk datapoints. Splitting would zero counts and flip VMs "off".
-    send_batch_size: 8192
   memory_limiter:
     check_interval: 1s
     # The receiver materialises the whole inventory on every collection;
@@ -436,19 +426,32 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold one complete scrape of a big inventory. max_size
+      # is deliberately 0 (no cap): a scrape must never be split across
+      # exports, because OneUptime reads a whole scrape per request to (a) sum
+      # inventory counts (host / VM / datastore counts fan out over status and
+      # power_state) and (b) infer VM power state from the presence of
+      # vcenter.vm.cpu.* datapoints next to the VM's memory and disk
+      # datapoints. Splitting would zero counts and flip VMs "off".
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [vcenter]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # Uncomment together with the syslog receivers above to ship ESXi
     # syslog (powers the Logs tab of the vCenter dashboard):
     # logs:
     #   receivers: [syslog/tcp, syslog/udp]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 
@@ -1067,7 +1070,7 @@ The OneUptime AI agent's own settings are under **OneUptime AI agent**.`
 }
 
 function getConfigurationFilesTopic(context: GuideContext): SetupGuideTopic {
-  const collectorConfig: string = `The \`resource\` processor stamps the \`vmware.vcenter.name\` attribute that registers the vCenter in OneUptime and that every VMware page, monitor and alert template scopes on — keep it in place if you customize the config. The \`batch\` processor deliberately has no \`send_batch_max_size\`: OneUptime reads a whole collection per request to sum inventory counts and infer VM power state, so a collection must never be split across exports:
+  const collectorConfig: string = `The \`resource\` processor stamps the \`vmware.vcenter.name\` attribute that registers the vCenter in OneUptime and that every VMware page, monitor and alert template scopes on — keep it in place if you customize the config. The exporter's \`sending_queue.batch\` deliberately sets \`max_size: 0\` (no cap): OneUptime reads a whole collection per request to sum inventory counts and infer VM power state, so a collection must never be split across exports:
 
 ${codeBlock("yaml", VMWARE_AGENT_COLLECTOR_CONFIG)}`;
 
@@ -1123,7 +1126,7 @@ function getPowerStateTopic(): SetupGuideTopic {
     summary:
       "Inferred from which metrics each VM reported, which is why the batch settings must stay as shipped.",
     markdown:
-      "The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a whole collection at a time, which is why the shipped `batch` processor has a large `send_batch_size` and deliberately no `send_batch_max_size`: a collection split across two exports would zero inventory counts and flip VMs to off. Keep the batch settings as shipped.",
+      "The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a whole collection at a time, which is why the exporter's shipped `sending_queue.batch` has a large `min_size` and deliberately `max_size: 0` (no cap): a collection split across two exports would zero inventory counts and flip VMs to off. Keep the batch settings as shipped.",
   };
 }
 
@@ -1353,7 +1356,7 @@ const PERMISSION_TOPIC: SetupGuideTopic = {
 const POWERED_OFF_TOPIC: SetupGuideTopic = {
   title: "Every VM shows as powered off",
   markdown:
-    "VM power state is inferred from the `vcenter.vm.cpu.*` datapoints arriving in the same collection as the VM's memory and disk datapoints (see **How VM power state is worked out** under Advanced). If you customized the `batch` processor and added a `send_batch_max_size`, a large inventory is split across exports and the CPU datapoints land in a different request — restore the shipped batch settings.",
+    "VM power state is inferred from the `vcenter.vm.cpu.*` datapoints arriving in the same collection as the VM's memory and disk datapoints (see **How VM power state is worked out** under Advanced). If you customized `sending_queue.batch` and set a non-zero `max_size`, a large inventory is split across exports and the CPU datapoints land in a different request — restore the shipped batch settings.",
 };
 
 const SLOW_COLLECTIONS_TOPIC: SetupGuideTopic = {

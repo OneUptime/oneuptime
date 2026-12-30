@@ -157,7 +157,7 @@ flowchart TB
 | `container.restarts.increase` | 自代理程式上一次對該容器取樣以來的重新啟動次數，隨每個樣本傳送。它在一個視窗內的總和就是該視窗內的重新啟動次數，因此請用它而不是累計值來告警。 |
 | `container.pids.count` | 容器中的工作數。cgroup 的 pids 控制器同時計算處理程序和執行緒。 |
 
-`container.cpu.throttling_data.throttled_periods` 不在清單中；請從 **進階** 查詢它。
+`container.cpu.throttling_data.throttled_periods` 不在 **Podman Metric** 清單中；請從 **進階** 查詢它。
 
 ## 監控條件
 
@@ -187,7 +187,7 @@ flowchart TB
 | 2 | 檢查 _監測器名稱_ 是否在線 | 第一個查詢有資料 | 將監測器標記為 **運作中**。 |
 
 > [!IMPORTANT]
-> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
+> 值為 `0` 也是資料，因此經常為零的指標（例如重新啟動次數或錯誤數）不會讓監測器離線。要針對某個值告警，請從範本開始，或新增帶有閾值的條件。當完全沒有資料到達且沒有任何條件符合時，監測器會保持原有狀態，未解決的事件也保持開啟：沉默不等於恢復。單一資源在其他資源仍回報時變得沉默也是如此，直到它重新回報、被封存或已沉默 24 小時。OneUptime 本身未接收資料的時間絕不算作無資料：視窗包含這段時間的檢查會改為等待，詳見 [OneUptime 未接收資料時](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ## 收集的日誌
 

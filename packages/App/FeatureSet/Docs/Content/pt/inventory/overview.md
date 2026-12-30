@@ -28,8 +28,8 @@ flowchart TB
 
 | Origem | Na API | De onde vem | Por quanto tempo fica |
 | --- | --- | --- | --- |
-| **Descoberto** | `discovered` | Atributos de recurso do OpenTelemetry, lidos à medida que a telemetria chega: um serviço, host, objeto do Kubernetes ou máquina virtual que envia telemetria. | Registrado de novo a cada lote. Removido depois de ficar em silêncio por mais tempo que a janela do seu tipo (veja abaixo). |
-| **Replicado** | `inventory` | Um registro que um coletor do OneUptime mantém: dispositivos de rede, recursos de nuvem, dispositivos IoT, funções serverless, aplicações RUM, hosts Docker, hosts Podman e os dispositivos que a conexão de um gerenciador de dispositivos importa. Copiado a cada 15 minutos. Um dispositivo gerenciado, a cada leitura da conexão dele. | Enquanto o seu registro existir. Exclua o registro e o item vai junto. |
+| **Descoberto** | `discovered` | Atributos de recurso do OpenTelemetry, lidos à medida que a telemetria chega: um serviço, host, objeto do Kubernetes ou máquina virtual que envia telemetria. | Registrado de novo a cada lote. Removido depois de ficar em silêncio por mais tempo que a janela do seu tipo, ou arquivado se você escreveu algo nele (veja abaixo). |
+| **Replicado** | `inventory` | Um registro que um coletor do OneUptime mantém: dispositivos de rede, recursos de nuvem, dispositivos IoT, funções serverless, aplicações RUM, hosts Docker, hosts Podman e os dispositivos que a conexão de um gerenciador de dispositivos importa. Copiado a cada 15 minutos. Um dispositivo gerenciado, a cada leitura da conexão dele. | Enquanto o seu registro existir. Exclua o registro e o item vai junto, ou é arquivado se você escreveu algo nele. |
 | **Adicionado por você** | `manual` | Adicionado por você, para algo que o OneUptime não consegue ver: uma API de terceiros, um banco de dados gerenciado por um fornecedor, um appliance em um rack. | Até você excluí-lo. Nada o faz expirar. |
 
 Um item descoberto ou espelhado não pode ser renomeado nem mudar de tipo: a sua origem sobrescreveria a mudança na próxima passagem. A página **Configurações** do item diz onde fazer uma mudança duradoura em vez disso. O que você sempre pode acrescentar a qualquer item, seja qual for a origem, são valores de campos personalizados: veja [Campos personalizados do inventário](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Um item descoberto tem pulsação. Cada vez que chega telemetria para ele, o hor
 | **Recente** | Visto no último dia. |
 | **Desatualizado** | Não visto há mais de um dia. A página **Em silêncio** lista esses itens. |
 
-A cada três horas, o OneUptime remove os itens descobertos que ficaram em silêncio por mais tempo que a janela do seu tipo, inclusive os arquivados, e os valores de campos personalizados deles vão junto. Itens espelhados e os que você adicionou nunca são removidos dessa forma.
+A cada três horas, o OneUptime remove os itens descobertos que ficaram em silêncio por mais tempo que a janela do seu tipo, inclusive os arquivados. Um item que contém algo que você escreveu (um valor de campo personalizado, uma descrição ou uma relação que você adicionou pela API) é arquivado em vez de removido, e volta à lista assim que a telemetria dele chega de novo. Itens espelhados e os que você adicionou nunca são removidos dessa forma.
 
 | Tipo de item | Removido após este tempo sem telemetria |
 | --- | --- |
@@ -145,7 +145,7 @@ O OneUptime encontra o item de um dispositivo pelo nome dele no Esper, depois pe
 
 Um dispositivo Android que não faz check-in há 30 minutos fica **Offline** e mostra há quanto tempo fez o último; um iPhone, iPad ou Apple TV, que faz check-in quando o serviço de push da Apple o acorda, muitas vezes com horas de intervalo, fica **Offline** depois de um dia. O **Status** do item dele segue o último check-in, ou a telemetria quando ela é mais recente, então um dispositivo em silêncio por um dia aparece na página **Em silêncio**.
 
-Um dispositivo removido do Esper é marcado como **Removido**, e o item dele é arquivado: sai da lista e fica aguardando em **Avançado → Arquivado**. Um dispositivo que volta ao Esper volta à lista. 30 dias depois de sair, o dispositivo é excluído, e o item dele também, a menos que a telemetria ou você tenham acrescentado algo a ele.
+Um dispositivo removido do Esper é marcado como **Removido**, e o item dele é arquivado: sai da lista e fica aguardando em **Avançado → Arquivado**. Um dispositivo que volta ao Esper volta à lista. 30 dias depois de sair, o dispositivo é excluído, e o item dele também, a menos que a telemetria também o reporte ou que você tenha escrito algo nele. Um item em que você escreveu algo fica em **Avançado → Arquivado** até você excluí-lo. Se o dispositivo voltar ao Esper mais tarde, esse item volta a ser o dele e está de novo na lista com tudo o que você escreveu.
 
 ### Receber um alerta quando um dispositivo deixar de fazer check-in
 
@@ -187,7 +187,7 @@ Vá para **Produtos → Recursos → Inventário**, depois para **Dispositivos g
 
 Um dispositivo faz check-in no Intune mais ou menos a cada oito horas, e o último check-in dele é a última vez que fez: um dispositivo que não faz há um dia fica **Offline**. Os aplicativos dele são os que o Intune descobriu nele, que o Microsoft Graph só lista na versão beta: num dispositivo pessoal, os aplicativos que o Intune gerencia. Os grupos do Intune são grupos do Microsoft Entra, que essa permissão não lê, então o grupo de um dispositivo é a categoria de dispositivo dele. Nada sobre o usuário de um dispositivo é lido.
 
-O Intune dá a um dispositivo o nome que o dono deu, então dois dispositivos podem ter o mesmo nome: todo iPhone que ninguém renomeou se chama `iPhone`. Um nome que dois dispositivos de uma conexão compartilham não é de nenhum dos dois no inventário: cada um passa a ter o nome do número de série, e recupera o nome assim que nenhum outro dispositivo o tiver.
+O Intune dá a um dispositivo o nome que o dono deu, então dois dispositivos podem ter o mesmo nome: todo iPhone que ninguém renomeou se chama `iPhone`. O inventário põe o número de série depois de um nome que outro dispositivo também tem, venham eles do gerenciador de dispositivos que vierem: `iPhone (F2LXK1ABCD)`. Assim que nenhum outro dispositivo tiver o nome, o dispositivo volta a se chamar só assim.
 
 Para receber um alerta quando um dispositivo parar de fazer check-in, clique em **Configurar alertas** na linha da conexão e crie **Intune Device Stopped Checking In**. Ele abre um alerta para cada dispositivo que não faz check-in no Intune há mais de um dia, com o nome do dispositivo. Um notebook desligado num fim de semana aparece igual, então aumente o limite do monitor se um dia for pouco para os seus. **Intune Security Patch Out of Date** alerta para cada dispositivo Android cujo nível do patch de segurança tenha mais de 90 dias, como o modelo do Esper. **Intune Low Battery**, **Intune Storage Nearly Full** e **Intune Connection Stopped Reading** alertam como os modelos do Esper. O Intune só conhece a bateria de um iPhone ou de um iPad, como estava no último check-in, então o **Intune Low Battery** alerta sobre eles.
 
@@ -206,7 +206,7 @@ Vá para `Groups & Settings`, depois para `Configurations`, depois para `OAuth C
 
 ### Conecte o servidor
 
-Vá para **Produtos → Recursos → Inventário**, depois para **Dispositivos gerenciados**, clique em **Conectar um gerenciador de dispositivos** e escolha **Workspace ONE UEM**. Informe a **URL da REST API**, que `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` mostra, como `https://as1234.awmdm.com`. Mantenha **Cliente OAuth** em **Entrar com**, informe o **Client ID** e o **Client Secret** e escolha a **Região** do serviço de token do seu data center. **Conectar** testa o cliente antes de salvar qualquer coisa: diz quantos dispositivos uma leitura vai importar, ou o que está errado e como corrigir.
+Vá para **Produtos → Recursos → Inventário**, depois para **Dispositivos gerenciados**, clique em **Conectar um gerenciador de dispositivos** e escolha **Workspace ONE UEM**. Informe a **URL da REST API**, que `Groups & Settings`, `All Settings`, `System`, `Advanced`, `API`, `REST API` mostra, como `https://as1234.awmdm.com`. Mantenha **Cliente OAuth** em **Entrar com**, informe o **Client ID** e o **Client Secret** e escolha a **Região** do serviço de token do seu data center. **Conectar** testa o cliente antes de salvar qualquer coisa: diz quantos dispositivos uma leitura vai importar, ou o que está errado e como corrigir. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar a região faz com que ela seja pedida novamente.
 :::
 
 Um servidor do Workspace ONE on-premises não tem serviço de token: escolha **Conta de administrador** em **Entrar com** e informe o **Nome de usuário** e a **Senha** de um administrador com a função somente leitura, e a **Chave da REST API** das mesmas configurações de REST API, onde a autenticação básica precisa estar permitida. O OneUptime Cloud só lê servidores na internet pública, então um servidor em uma rede privada é lido por um OneUptime auto-hospedado.
@@ -280,7 +280,7 @@ Arquivar tira um item da lista enquanto ele mantém a sua identidade, o seu hist
 Para arquivar itens, selecione-os em **Todos os itens** e arquive-os de uma vez, ou abra um item e use o cartão **Arquivar** da página **Configurações** dele. Os itens arquivados ficam em **Inventário → Avançado → Arquivado**, onde você pode selecioná-los e desarquivá-los.
 
 > [!NOTE]
-> Quando um dispositivo espelhado é removido do seu registro de origem, o OneUptime também remove o item dele, a menos que o item tenha valores de campos personalizados que você digitou. Esses valores são a única cópia e não há como desfazer, então o item é arquivado em vez de excluído. Você o encontra em **Avançado → Arquivado** com tudo o que digitou intacto.
+> O OneUptime nunca exclui um item que contém algo que você escreveu: valores de campos personalizados, uma descrição ou uma relação que você adicionou pela API. Essa é a única cópia e não há como desfazer, então, quando o registro do item é excluído ou a telemetria dele para, o item é arquivado em vez de excluído. Você o encontra em **Avançado → Arquivado** com tudo o que digitou intacto, até excluí-lo.
 
 ## Relações e topologia
 

@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekräftar"] -.->|"stoppar resten"| third
 ```
 
-De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och vad som hände med det, så som dess aviseringslogg säger det: **Levererade** för ett SMS som operatören har levererat, **Läst** för ett WhatsApp-meddelande som du har öppnat, och **Ringer** medan ett samtal fortfarande ringer.
+De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourlarm och samtal → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och vad som hände med det, så som dess aviseringslogg säger det: **Levererade** för ett SMS som operatören har levererat, **Läst** för ett WhatsApp-meddelande som du har öppnat, och **Ringer** medan ett samtal fortfarande ringer.
 
 ### Vad ett samtal säger
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trycker du på en knapp som samtalet inte erbjöd, till exempel 3, # eller *, säger samtalet "That key does nothing." och ber dig trycka igen. Det frågar igen högst två gånger, lika många gånger som det säger knapparna när du inte trycker på någon; därefter avslutar ett tryck på fel knapp samtalet, och larmet förblir obekräftat. Knapparna 1 och 2 fungerar som de alltid har gjort.
+Trycker du på en knapp som samtalet inte erbjöd, till exempel 3, # eller *, säger samtalet "That key does nothing." och ber dig trycka igen. Det frågar igen högst två gånger, lika många gånger som det säger knapparna när du inte trycker på någon; därefter avslutar ett tryck på fel knapp samtalet, och larmet förblir obekräftat. Knapparna 1 och 2 fungerar som de alltid har gjort. Ett samtal genom er egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) erbjuder även 3, som löser det som larmet gäller.
 
 Samtalet nämner ditt projekt. Ett samtal som inte hör till ett projekt, till exempel en verifieringskod, nämner OneUptime eller det namn som din självhostade installation använder. En titel på mer än ungefär 100 tecken kortas efter ett helt ord, och OneUptime sparar hela titeln. Bokstäverna i ett nummer som `INC-42` sägs en i taget, så att rösten aldrig läser dem som ett ord.
 
@@ -72,7 +72,7 @@ Klicka på ett stegs tidpunkt, till exempel **Direkt**, och välj en annan, upp 
 Klicka på **Spara ändringar**, som visas så snart något har ändrats. Det skriver samma regler i varje kort på varje flik: de regler du skulle lägga till i varje kort för hand.
 :::
 
-**Testa dina larm**, längst ned på sidan, skickar ett testlarm till dig genom dem.
+**Testa dina larm**, längst ned på sidan, skickar ett testlarm till dig genom dem. Under **Allvarlighetsgrad** väljer du vilka av dem du vill testa: reglerna för incidenter, incidentepisoder, larm eller larmepisoder med en viss allvarlighetsgrad.
 
 När din server inte kan skicka e-post, sms eller telefonsamtal just nu är ett steg av det slaget märkt **Skickas inte just nu**, och sidan säger en gång vem som kan konfigurera det.
 
@@ -97,7 +97,7 @@ En allvarlighetsgrad som ditt projekt har arkiverat kommer efter de andra, marke
 
 ## Reglerna du börjar med
 
-Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig. När ditt projekt har en standardordning följer en metod som du verifierar den i stället: se [Standardordningen](#standardordningen).
+Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig. En allvarlighetsgrad som du har stängt av med avsikt förblir avstängd. När ditt projekt har en standardordning följer en metod som du verifierar den i stället: se [Standardordningen](#standardordningen).
 
 Det är en säker början, och oftast för mycket. Skala ned det till vad varje allvarlighetsgrad förtjänar:
 
@@ -167,7 +167,7 @@ En allvarlighetsgrad som ditt projekt lägger till senare får regler inom någr
 Ett larm som ändå inte hittar någon regel skickas till dina verifierade metoder i alla fall, och du får ett e-postmeddelande om det; se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
 
 :::details Stäng av en allvarlighetsgrad med avsikt
-API:et kan spara en avregistreringsregel, med `isOptOut` satt och utan metod: då larmas du inte alls för den typen av larm och den allvarlighetsgraden, och ingenting tar över. Raden visar **Tystad – aviseringar avstängda för den här regeln**, och att ta bort den slår på larmen igen. En allvarlighetsgrad som läggs till senare blir också tyst när varje regel du har på den fliken är en avregistrering.
+API:et kan spara en avregistreringsregel, med `isOptOut` satt och utan metod: då larmas du inte alls för den typen av larm och den allvarlighetsgraden, och ingenting tar över. Raden visar **Tystad – aviseringar avstängda för den här regeln**, och att ta bort den slår på larmen igen. Tills du tar bort den får en metod som du verifierar senare ingen regel där. En allvarlighetsgrad som läggs till senare blir också tyst när varje regel du har på den fliken är en avregistrering.
 :::
 
 :::details Stäng av reservlösningen för ett helt projekt

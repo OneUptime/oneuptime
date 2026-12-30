@@ -466,6 +466,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 
 ### 云账户上的修复
 
+账户 **设置** 中的 **环境** 不决定修复如何运行：它只限制 [非工作时间计划](/docs/telemetry/cloud-costs#非工作时间计划) 和 [节省 AI 规则](/docs/telemetry/cloud-costs#节省-ai-规则)。标为 **生产** 的账户按其 **AI 代理** 页面的设置进行修复。如果要让人员批准每一项修复，请在那里选择 **请求批准**。
+
 一项更改与读取一样，按 ID 指定一个资源，并且只在账户清单列出的资源上运行，因此 OneUptime AI 从不会更改 OneUptime 不知道其存在的东西。在进行更改之前，代理会读取该更改将替换的值，例如扩缩前的数量或回滚前的版本，OneUptime 据此写出该更改的撤销操作，因此没有起作用的修复会被精确地恢复原状。如果资源的标签表明它由代码声明（CloudFormation 堆栈、Terraform、Pulumi 等），那么在任何模式下，它的修复都只会被提出以供批准，因为下次应用配置时会恢复旧值；计划会写明拥有它的代码。更改的级别取决于它所更改的资源类型：
 
 | 更改 | AWS | Azure | Google Cloud |
@@ -643,7 +645,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修复因 `outside the targets` 或因代理保护了某个目标（`protects`）而被拒绝 | 调整 `ONEUPTIME_AI_WRITE_TARGETS` 或 `ONEUPTIME_AI_PROTECTED_TARGETS`，或把该更改留给人处理。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 代理和 OneUptime 运行的版本不同：请运行与您的服务器匹配的代理镜像版本。 |
 | `pipes and redirects are not supported; run one command` | 这是预期行为：命令从不通过 shell 运行。该拒绝会告诉 OneUptime AI 一次运行一条命令。 |
-| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。 |
+| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。更改仍可能被执行：消息中说明了如何检查。 |
 | Proxmox、vCenter、Ceph 或数据库报出缺少某项权限、角色或 cap 的错误 | 凭据是不可逾越的上限：授予消息中指出的内容（参见 [凭据与最小权限](#凭据与最小权限)），或把该更改留给人处理。 |
 | XCP-ng 资源池的代理什么都不运行，因为其读取令牌属于 Xen Orchestra 管理员（`belongs to a Xen Orchestra administrator`），或属于其角色允许更改的用户 | 只给该令牌的用户一个内置 **Read only** 角色的副本。修复使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，即另一个用户的令牌。 |
 | XCP-ng 资源池的代理无法连接 Xen Orchestra，因为证书没有写明地址（`the certificate names no address`） | Xen Orchestra 使用它为自己生成的证书，无论是否固定，任何 TLS 客户端都无法校验：请为它配置写明其地址的证书（[Xen Orchestra 的证书](/docs/telemetry/xcp-ng#xen-orchestra-的证书)），然后再次运行 XCP-ng 代理的 `install.sh`。 |

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "@jest/globals";
 import { ScheduleTimelineResponse } from "../../../Types/OnCallDutyPolicy/ScheduleTimeline";
 import { TimeInterval } from "../../../Types/OnCallDutyPolicy/ScheduleTimelineLayout";
-import Color from "../../../Types/Color";
-import { DISTINCT_COLORS, getColorHue } from "../../../Utils/DistinctColor";
-import { getColorForUserId } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
+import PersonColors, {
+  ON_CALL_PERSON_COLORS,
+  PersonColor,
+  PersonColorRequest,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
 import TimelineModel, {
   ALL_SCHEDULES_GROUP_KEY,
   ALL_TEAMS,
@@ -510,6 +512,7 @@ describe("collectPeople", () => {
       schedules: ALL,
       window: WINDOW,
       now: NOW,
+      colors: PersonColors.NOBODY,
     });
 
     expect(
@@ -528,7 +531,7 @@ describe("collectPeople", () => {
       ["Bob Berg", 48, 1, false],
     ]);
 
-    expect(people[0]?.color).toBe(getColorForUserId("u-alice"));
+    expect(people[0]?.color).toBe(PersonColors.NOBODY.getColor("u-alice"));
   });
 
   test("one person on two schedules is counted once, with both loads", () => {
@@ -547,6 +550,7 @@ describe("collectPeople", () => {
       ],
       window: WINDOW,
       now: NOW,
+      colors: PersonColors.NOBODY,
     });
 
     expect(people).toHaveLength(1);
@@ -566,6 +570,7 @@ describe("collectPeople", () => {
       ],
       window: WINDOW,
       now: NOW,
+      colors: PersonColors.NOBODY,
     });
 
     expect(
@@ -592,12 +597,135 @@ describe("collectPeople", () => {
         ],
         window: WINDOW,
         now: NOW,
+        colors: PersonColors.NOBODY,
       }),
     ).toEqual([]);
 
     expect(
-      TimelineModel.collectPeople({ schedules: ALL, window: null, now: NOW }),
+      TimelineModel.collectPeople({
+        schedules: ALL,
+        window: null,
+        now: NOW,
+        colors: PersonColors.NOBODY,
+      }),
     ).toEqual([]);
+  });
+});
+
+// Bob has it all week. For Search alone, Carol covers his Thursday.
+const SHARED: TimelineSchedule = schedule("s-shared", "Shared primary", {
+  shifts: [
+    shift("u-bob", "Bob Berg", "2026-09-14T00:00:00Z", "2026-09-21T00:00:00Z"),
+  ],
+  policyLanes: [
+    {
+      policyId: "p-search",
+      policyName: "Search",
+      shifts: [
+        shift(
+          "u-carol",
+          "Carol Chen",
+          "2026-09-17T00:00:00Z",
+          "2026-09-18T00:00:00Z",
+          {
+            override: {
+              originalUserId: "u-bob",
+              originalUserName: "Bob Berg",
+              start: new Date("2026-09-17T00:00:00Z"),
+              end: new Date("2026-09-18T00:00:00Z"),
+              isPolicyScoped: true,
+              isSkip: false,
+            },
+          },
+        ),
+      ],
+    },
+  ],
+});
+
+describe("a policy that pages somebody else than the schedule", () => {
+  function people(schedules: Array<TimelineSchedule>): Array<Array<unknown>> {
+    return TimelineModel.collectPeople({
+      schedules,
+      window: WINDOW,
+      now: NOW,
+      colors: PersonColors.of(TimelineModel.getPersonColorRequest(schedules)),
+    }).map((person: TimelinePerson) => {
+      return [
+        person.userId,
+        person.onCallMilliseconds / 3600000,
+        person.scheduleCount,
+        person.isOnCallNow,
+      ];
+    });
+  }
+
+  test("whoever it pages is found, counted and coloured with the schedule's people", () => {
+    expect(
+      TimelineModel.filterSchedules({
+        schedules: [SHARED, PAYMENTS],
+        teams: TEAMS,
+        filters: { ...DEFAULT_FILTERS, search: "carol" },
+        now: NOW,
+        window: WINDOW,
+      }),
+    ).toEqual([SHARED]);
+    expect(TimelineModel.countPeople(SHARED, WINDOW)).toBe(2);
+    expect(people([SHARED])).toEqual([
+      ["u-bob", 7 * 24, 1, true],
+      ["u-carol", 24, 1, true],
+    ]);
+
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      SHARED,
+    ]);
+
+    expect(request.groups).toEqual([["u-bob", "u-carol"]]);
+    expect(request.handOffs).toEqual([["u-carol", "u-bob"]]);
+  });
+
+  test("time on call in one schedule for more than one policy counts once", () => {
+    const twice: TimelineSchedule = {
+      ...SHARED,
+      policyLanes: [
+        ...(SHARED.policyLanes || []),
+        {
+          policyId: "p-web",
+          policyName: "Web",
+          shifts: [
+            shift(
+              "u-carol",
+              "Carol Chen",
+              "2026-09-17T12:00:00Z",
+              "2026-09-18T12:00:00Z",
+            ),
+          ],
+        },
+      ],
+    };
+
+    expect(people([twice])[1]).toEqual(["u-carol", 36, 1, true]);
+  });
+
+  test("the schedule's own coverage stays what its row says", () => {
+    const uncovered: TimelineSchedule = { ...SHARED, shifts: [] };
+
+    expect(TimelineModel.getOnCallNow(SHARED, NOW)?.userId).toBe("u-bob");
+    expect(TimelineModel.getOnCallNow(uncovered, NOW)).toBeNull();
+    expect(TimelineModel.getGaps(uncovered, WINDOW)).toHaveLength(1);
+    expect(TimelineModel.hasOverrides(SHARED, WINDOW)).toBe(false);
+  });
+
+  test("it is only said to be there inside the window", () => {
+    expect(TimelineModel.hasPolicyShifts(SHARED, WINDOW)).toBe(true);
+    expect(TimelineModel.hasPolicyShifts(PAYMENTS, WINDOW)).toBe(false);
+    expect(TimelineModel.hasPolicyShifts(SHARED, null)).toBe(false);
+    expect(
+      TimelineModel.hasPolicyShifts(SHARED, {
+        start: new Date("2026-09-18T00:00:00Z"),
+        end: new Date("2026-09-21T00:00:00Z"),
+      }),
+    ).toBe(false);
   });
 });
 
@@ -679,22 +807,67 @@ describe("countPeople / hasOverrides", () => {
 });
 
 /*
- * The timeline used to lift a near-black person colour to slate, because the
- * palette people were coloured from started with black. People are now
- * coloured from the shared distinct palette, which has no black and no grey,
- * so the timeline draws each person in exactly the colour the schedule's own
- * pages give them - one colour per person, on every page.
+ * The timeline colours its people together (LayerUserColors, #13789): from
+ * everyone in what was loaded - not only the rows a filter shows - by user
+ * id, keeping apart the people of one schedule, the people who hand over to
+ * each other, and a substitute and the person they cover.
  */
 describe("timeline colours", () => {
-  const PALETTE: Array<string> = DISTINCT_COLORS.map((color: Color): string => {
-    return color.toString();
+  const PALETTE: Array<string> = ON_CALL_PERSON_COLORS.map(
+    (entry: PersonColor): string => {
+      return entry.color;
+    },
+  );
+
+  // Covered by Alice, then Bob, then Alice again; Dan covers Carol's shift.
+  const HANDING_OVER: TimelineSchedule = schedule("s-hand", "Handing over", {
+    shifts: [
+      shift(
+        "u-bob",
+        "Bob Berg",
+        "2026-09-15T00:00:00Z",
+        "2026-09-16T00:00:00Z",
+      ),
+      shift(
+        "u-alice",
+        "Alice Andersson",
+        "2026-09-14T00:00:00Z",
+        "2026-09-15T00:00:00Z",
+      ),
+      shift(
+        "u-alice",
+        "Alice Andersson",
+        "2026-09-16T00:00:00Z",
+        "2026-09-17T00:00:00Z",
+      ),
+      shift(
+        "u-dan",
+        "Dan Diaz",
+        "2026-09-17T00:00:00Z",
+        "2026-09-18T00:00:00Z",
+        {
+          override: {
+            originalUserId: "u-carol",
+            originalUserName: "Carol Chen",
+            start: new Date("2026-09-17T00:00:00Z"),
+            end: new Date("2026-09-18T00:00:00Z"),
+            isPolicyScoped: false,
+            isSkip: false,
+          },
+        },
+      ),
+    ],
   });
 
-  test("each person's colour is the one the schedule's own pages give them", () => {
+  test("each person's colour is the one the page gives them", () => {
+    const colors: PersonColors = PersonColors.of(
+      TimelineModel.getPersonColorRequest(ALL),
+    );
     const people: Array<TimelinePerson> = TimelineModel.collectPeople({
       schedules: ALL,
       window: WINDOW,
       now: NOW,
+      colors,
     });
 
     expect(people.length).toBeGreaterThan(0);
@@ -702,45 +875,156 @@ describe("timeline colours", () => {
     for (const person of people) {
       expect({ userId: person.userId, color: person.color }).toEqual({
         userId: person.userId,
-        color: getColorForUserId(person.userId),
+        color: colors.getColor(person.userId),
       });
+      expect(PALETTE).toContain(person.color);
     }
+
+    // Alice, Bob and Carol: three people, three colours.
+    expect(
+      new Set<string>(
+        people.map((person: TimelinePerson): string => {
+          return person.color;
+        }),
+      ).size,
+    ).toBe(people.length);
   });
 
   test("one person on two schedules is one colour", () => {
+    const schedules: Array<TimelineSchedule> = [
+      schedule("a", "A", {
+        shifts: [
+          shift("u-1", "Uno", "2026-09-14T00:00:00Z", "2026-09-15T00:00:00Z"),
+        ],
+      }),
+      schedule("b", "B", {
+        shifts: [
+          shift("u-1", "Uno", "2026-09-16T00:00:00Z", "2026-09-17T00:00:00Z"),
+        ],
+      }),
+    ];
+    const colors: PersonColors = PersonColors.of(
+      TimelineModel.getPersonColorRequest(schedules),
+    );
     const people: Array<TimelinePerson> = TimelineModel.collectPeople({
-      schedules: [
-        schedule("a", "A", {
-          shifts: [
-            shift("u-1", "Uno", "2026-09-14T00:00:00Z", "2026-09-15T00:00:00Z"),
-          ],
-        }),
-        schedule("b", "B", {
-          shifts: [
-            shift("u-1", "Uno", "2026-09-16T00:00:00Z", "2026-09-17T00:00:00Z"),
-          ],
-        }),
-      ],
+      schedules,
       window: WINDOW,
       now: NOW,
+      colors,
     });
 
     expect(people).toHaveLength(1);
-    expect(people[0]?.color).toBe(getColorForUserId("u-1"));
+    expect(people[0]?.color).toBe(colors.getColor("u-1"));
+    expect(colors.getPeople()).toEqual(["u-1"]);
   });
 
-  test("nobody is drawn black or grey: every colour is one of the shared palette", () => {
-    for (let index: number = 0; index < 500; index++) {
-      const color: string = getColorForUserId(`user-${index}`);
+  test("colours everyone loaded, and everyone an override took a shift from", () => {
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      ...ALL,
+      HANDING_OVER,
+    ]);
 
-      expect({ index, inPalette: PALETTE.includes(color) }).toEqual({
-        index,
-        inPalette: true,
-      });
-      expect({ index, hue: getColorHue(color) }).not.toEqual({
-        index,
-        hue: null,
-      });
+    expect(
+      Array.from(
+        new Set<string>(
+          request.people.map((person: { userId: string }): string => {
+            return person.userId;
+          }),
+        ),
+      ).sort(),
+    ).toEqual(["u-alice", "u-bob", "u-carol", "u-dan"]);
+
+    // The timeline cannot know when anyone joined: user id order decides.
+    for (const person of request.people) {
+      expect(person).toEqual({ userId: person.userId });
+    }
+  });
+
+  test("makes each schedule's people one group", () => {
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      ...ALL,
+      HANDING_OVER,
+    ]);
+
+    expect(request.groups).toEqual([
+      ["u-alice"],
+      ["u-bob", "u-carol"],
+      [],
+      ["u-alice", "u-bob", "u-dan", "u-carol"],
+    ]);
+  });
+
+  test("has each shift's person hand over to the next one's, in time order, and a substitute beside the person they cover", () => {
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      HANDING_OVER,
+    ]);
+
+    expect(request.handOffs).toEqual([
+      ["u-alice", "u-bob"],
+      ["u-bob", "u-alice"],
+      ["u-alice", "u-dan"],
+      ["u-dan", "u-carol"],
+    ]);
+  });
+
+  test("a filter never repaints anyone: the page colours what was loaded, whatever is shown", () => {
+    const colors: PersonColors = PersonColors.of(
+      TimelineModel.getPersonColorRequest([...ALL, HANDING_OVER]),
+    );
+    const everyone: Array<TimelinePerson> = TimelineModel.collectPeople({
+      schedules: [...ALL, HANDING_OVER],
+      window: WINDOW,
+      now: NOW,
+      colors,
+    });
+    const shown: Array<TimelinePerson> = TimelineModel.collectPeople({
+      schedules: [SRE],
+      window: WINDOW,
+      now: NOW,
+      colors,
+    });
+
+    expect(shown.length).toBeGreaterThan(0);
+
+    for (const person of shown) {
+      expect(person.color).toBe(
+        everyone.find((candidate: TimelinePerson): boolean => {
+          return candidate.userId === person.userId;
+        })?.color,
+      );
+    }
+  });
+
+  test("more people than colours: nobody shares a colour with whoever they hand over to", () => {
+    const people: Array<string> = Array.from(
+      { length: 20 },
+      (_value: unknown, index: number): string => {
+        return `user-${index}`;
+      },
+    );
+    const busy: TimelineSchedule = schedule("s-busy", "Busy", {
+      shifts: people.map((userId: string, index: number): TimelineShift => {
+        const start: Date = new Date(
+          Date.UTC(2026, 8, 14) + index * 6 * 3600000,
+        );
+
+        return shift(
+          userId,
+          userId,
+          start.toISOString(),
+          new Date(start.getTime() + 6 * 3600000).toISOString(),
+        );
+      }),
+    });
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      busy,
+    ]);
+    const colors: PersonColors = PersonColors.of(request);
+
+    expect(request.handOffs).toHaveLength(people.length - 1);
+
+    for (const [first, second] of request.handOffs || []) {
+      expect(colors.getColor(first)).not.toBe(colors.getColor(second));
     }
   });
 });

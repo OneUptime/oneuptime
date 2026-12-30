@@ -27,9 +27,11 @@ En post, som en indsendelse oprettede, viser et kort **Opfølgning**: den formul
 ## Hvem kan åbne en anmodning
 
 - **På en formular, som alle kan åbne**, den, der har en persons link. Behandl det som en adgangskode.
-- **På en formular, der beder sine besøgende logge ind**, kun en indlogget besøgende, hvis adresse følger anmodningen: et link alene er ikke nok. De får også **Mine anmodninger**, alle de anmodninger i formularen, de følger.
+- **På en formular, der beder sine besøgende logge ind**, kun en indlogget besøgende, hvis adresse følger anmodningen: et link alene er ikke nok. De får også **Mine anmodninger**, alle de anmodninger i formularen, de følger. Er der mere end 100, viser listen de nyeste og siger det.
 
-En anmodning er underlagt formularens egen beskyttelse: formularen skal modtage indsendelser, være på en plan, der omfatter formularer, og åbnes inden for dens IP-tilladelsesliste. Så længe projektet er under den plan, får ingen, der følger anmodningen, en e-mail, når dens status ændres.
+En anmodning er underlagt formularens egen beskyttelse: formularen skal være på en plan, der omfatter formularer, og åbnes inden for dens IP-tilladelsesliste. Så længe projektet er under den plan, får ingen, der følger anmodningen, en e-mail, når dens status ændres.
+
+Når du slår **Modtager indsendelser** fra, lukker formularen kun for nye anmodninger. De, der følger en anmodning, som formularen allerede har taget imod, kan stadig åbne den, skrive tilbage og holde op med at følge den, og de får stadig e-mails. Slå **Opfølgning** fra for også at lukke de anmodninger.
 
 ## Næste trin
 

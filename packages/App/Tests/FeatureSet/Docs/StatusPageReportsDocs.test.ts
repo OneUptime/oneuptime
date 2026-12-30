@@ -56,7 +56,7 @@ describe("Subscribers & Announcements (English): Email reports", () => {
   it("says where reports are set, by the card's and the switch's own names", () => {
     expect(section).toContain(`**${StatusPageReportsCopy.cardTitle}**`);
     expect(section).toContain(
-      "**Status Pages → your page → Advanced → Reports**",
+      "**Status Pages → your page → Advanced → Sharing & Reports** (on the **Reports** tab)",
     );
     expect(section).toContain(`**${StatusPageReportsCopy.switchTitle}**`);
     expect(section).toContain("saves as soon as you flip it");
@@ -90,6 +90,13 @@ describe("Subscribers & Announcements (English): Email reports", () => {
   it("says turning reports off keeps the schedule, and that the missed report is not sent", () => {
     expect(section).toContain("**Turning reports off** keeps the schedule.");
     expect(section).toContain("does not send the report it missed");
+  });
+
+  it("says a report that did not reach everyone is tried again, and until when", () => {
+    expect(section).toContain(
+      "is tried again every minute until the next one is due, and nobody gets it twice",
+    );
+    expect(section).toContain("The card says which report that is and why");
   });
 
   it("says who gets reports, the test report, and the plan", () => {
@@ -142,24 +149,49 @@ describe("Subscribers & Announcements (English): Email reports", () => {
    * built-in email draws.
    */
   it("says what a resource nothing was measured for reads in the report, as the report builds it (#9030)", () => {
-    const service: string = fs.readFileSync(
+    const reportTypes: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../../Common/Server/Services/StatusPageService.ts",
+        "../../../../Common/Types/StatusPage/StatusPageReport.ts",
+      ),
+      "utf8",
+    );
+    const frozenResources: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../Common/Utils/StatusPage/FrozenMonitorResources.ts",
+      ),
+      "utf8",
+    );
+    const worker: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-workers/src/executors/status_pages.rs",
+      ),
+      "utf8",
+    );
+    const subscriberWorker: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-workers/src/executors/status_page_subscribers/reports.rs",
       ),
       "utf8",
     );
     const template: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../FeatureSet/Notification/Templates/StatusPageSubscriberReport.hbs",
+        "../../../../../rust/crates/ou-notifications/templates/StatusPageSubscriberReport.hbs",
       ),
       "utf8",
     );
 
-    expect(service).toContain("EMPTY_VALUE_MARK");
-    expect(service).toContain("StatusPageReportUptimeText.notMonitoredYet");
-    expect(service).toContain("StatusPageReportUptimeText.notMonitored");
+    expect(reportTypes).toContain("notMonitoredText?: string | undefined;");
+    expect(frozenResources).toContain("overview.notMonitoredYet");
+    expect(frozenResources).toContain("overview.notMonitored");
+    expect(worker).toContain("send_status_page_reports(");
+    expect(subscriberWorker).toContain(
+      "pub async fn send_status_page_reports(",
+    );
     expect(template).toContain("{{this.notMonitoredText}}");
 
     expect(section).toContain(

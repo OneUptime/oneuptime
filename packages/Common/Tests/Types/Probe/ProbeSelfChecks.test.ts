@@ -282,9 +282,15 @@ describe("PingFallbackUtil.read", () => {
       reason: "ICMP ping lacks CAP_NET_RAW / raw socket privileges",
     };
 
-    expect(PingFallbackUtil.read(JSON.parse(JSON.stringify(fallback)))).toEqual(
+    // Without a port in the result of a network device nobody connected to.
+    for (const read of [
       fallback,
-    );
+      { cause: fallback.cause, reason: fallback.reason },
+    ]) {
+      expect(PingFallbackUtil.read(JSON.parse(JSON.stringify(read)))).toEqual(
+        read,
+      );
+    }
   });
 
   test("anything else is no fallback", () => {
@@ -337,6 +343,23 @@ describe("PingFallbackUtil.read", () => {
         reason: "",
       });
     }
+  });
+});
+
+describe("a silent host that answered before (#17751)", () => {
+  test("is read as one only when the result says so exactly", () => {
+    const silent: JSONObject = {
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "",
+    };
+
+    expect(
+      PingFallbackUtil.read({ ...silent, hasAnsweredBefore: true }),
+    ).toEqual({ ...silent, hasAnsweredBefore: true });
+    expect(
+      PingFallbackUtil.read({ ...silent, hasAnsweredBefore: "true" }),
+    ).toEqual(silent);
   });
 });
 

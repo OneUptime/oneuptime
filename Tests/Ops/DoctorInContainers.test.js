@@ -315,7 +315,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
     }
   });
 
-  test("askTheApp runs the script with the app container's own Node.js; the command line holds no key", () => {
+  test("askTheApp runs the distroless oneuptime binary in the app container; the command line holds no key", () => {
     const calls = [];
     const answerLine = `${APP_ANSWER_MARK}${JSON.stringify({ status: 200, body: "{}" })}\n`;
     const result = askTheApp((command, args, options) => {
@@ -326,7 +326,42 @@ describe("the app's own diagnosis, asked inside its container", () => {
     expect(result).toEqual({ status: 200, body: "{}", json: {} });
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toBe("docker");
-    expect(calls[0].args.slice(0, 6)).toEqual([
+    expect(calls[0].args).toEqual([
+      "compose",
+      "exec",
+      "-T",
+      "app",
+      "oneuptime",
+      "in-container",
+      "doctor",
+    ]);
+    expect(calls[0].options).toBeUndefined();
+  });
+
+  test("askTheApp falls back to Node.js only when an older app image lacks the oneuptime binary", () => {
+    const calls = [];
+    const answerLine = `${APP_ANSWER_MARK}${JSON.stringify({ status: 200, body: "{}" })}\n`;
+    const result = askTheApp((command, args, options) => {
+      calls.push({ command: command, args: args, options: options });
+      if (calls.length === 1) {
+        return {
+          status: 127,
+          stdout: "",
+          stderr:
+            'OCI runtime exec failed: exec: "oneuptime": executable file not found in $PATH',
+        };
+      }
+      return ok(answerLine);
+    });
+
+    expect(result).toEqual({ status: 200, body: "{}", json: {} });
+    expect(calls).toHaveLength(2);
+    expect(calls[0].args.slice(4)).toEqual([
+      "oneuptime",
+      "in-container",
+      "doctor",
+    ]);
+    expect(calls[1].args.slice(0, 6)).toEqual([
       "compose",
       "exec",
       "-T",
@@ -334,9 +369,7 @@ describe("the app's own diagnosis, asked inside its container", () => {
       "node",
       "-e",
     ]);
-    expect(calls[0].args[6]).toBe(appDoctorScript());
-    expect(calls[0].args[6]).toContain("process.env.ONEUPTIME_SECRET");
-    expect(calls[0].options).toBeUndefined();
+    expect(calls[1].args[6]).toBe(appDoctorScript());
   });
 
   test("no answer printed - the container could not run it - is no answer", () => {
@@ -823,7 +856,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       finding(
         "valkey-memory",
         "fix",
-        "Valkey is full: it holds 1.94G of the 2.00G it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.",
+        "Valkey is full: it holds 1.94G of the 2.00G it may use (VALKEY_MAX_MEMORY), so OneUptime refuses telemetry, and nobody can sign in once the rest is used.",
         "If the server has memory to spare, raise VALKEY_MAX_MEMORY in config.env, then run npm start.",
       ),
     ]);
@@ -869,7 +902,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       finding(
         "valkey",
         "fix",
-        "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
+        "Valkey does not answer inside its container, so nobody can sign in, and open pages no longer update by themselves.",
         "Read its log with npm run logs -- valkey.",
         ["refused"],
       ),
@@ -1104,9 +1137,9 @@ describe("the disk each datastore's volume is on", () => {
     );
 
     expect(calls).toEqual([
-      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
-      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
-      "docker compose exec -T valkey df -Pk /data",
+      "docker compose exec -T postgres df -Pk -- /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk -- /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk -- /data",
     ]);
     expect(disks).toEqual([
       { service: "postgres", disk: disk("/dev/sda1", 102400, 40960) },

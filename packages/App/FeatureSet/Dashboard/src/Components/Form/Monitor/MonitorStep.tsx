@@ -29,6 +29,7 @@ import TelemetryRuleRecipePicker from "./TelemetryRule/TelemetryRuleRecipePicker
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
 } from "Common/Types/Monitor/TelemetryAlertRule";
+import MetricConditionNames from "Common/Utils/Monitor/MetricConditionNames";
 import { PromQLMonitorComparison } from "Common/Utils/PromQL/PromQLMonitorExpression";
 import MonitorStepMetricViewConfigUtil from "Common/Types/Monitor/MonitorStepMetricViewConfigUtil";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
@@ -168,6 +169,7 @@ import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepStorageArrayMonitor";
 import Link from "Common/UI/Components/Link/Link";
+import { MONITOR_ADDRESS_WORDS, parseMonitorPort } from "./MonitorAddressField";
 import MonitorAddressHelp from "./MonitorAddressHelp";
 import ExceptionMonitorStepForm from "./ExceptionMonitor/ExceptionMonitorStepForm";
 import ProfileMonitorStepForm from "./ProfileMonitor/ProfileMonitorStepForm";
@@ -232,11 +234,13 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import {
   getMonitorDestinationFieldCopy,
   getMonitorTargetAddress,
+  isLdapAnswerOffered,
   MONITOR_TYPES_WITH_ADDRESS,
   MONITOR_PORT_FIELD_DESCRIPTION,
   MonitorDestinationFieldCopy,
   NTP_PORT_FIELD_DESCRIPTION,
   NTP_PORT_FIELD_ERROR,
+  REQUIRE_LDAP_ANSWER_COPY,
 } from "../../../Utils/Form/Monitor/MonitorDestinationFieldCopy";
 import { DEFAULT_NTP_PORT } from "Common/Types/Monitor/NtpMonitor/NtpMonitorUtil";
 import {
@@ -368,6 +372,8 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
    */
   const destinationFieldId: string = useId();
   const destinationDescriptionId: string = `${destinationFieldId}-description`;
+  const portFieldId: string = useId();
+  const portDescriptionId: string = `${portFieldId}-description`;
 
   const isRuleMonitorType: boolean = TelemetryAlertRuleUtil.isRuleMonitorType(
     props.monitorType,
@@ -870,6 +876,18 @@ return {
       },
     );
 
+  // What a metric form changes, with what the criteria compare kept (#20119).
+  const changeMetricQueries: (change: () => void) => void = (
+    change: () => void,
+  ): void => {
+    MetricConditionNames.changeQueries({
+      step: monitorStep.data,
+      monitorType: props.monitorType,
+      change: change,
+    });
+    props.onChange?.(MonitorStep.clone(monitorStep));
+  };
+
   // A Metrics monitor's rule, when its criteria are one (TelemetryAlertRule).
   const metricRule: TelemetryAlertRule | null =
     props.monitorType === MonitorType.Metrics
@@ -944,6 +962,25 @@ return {
   const retriesOnFailureField: MonitorStepFieldHelp = getRetriesOnFailureField(
     props.monitorType,
   );
+
+  /*
+   * The step holds a port only while its box does: the one that stood there
+   * before is not what a person who typed on, or emptied the box, means to
+   * save.
+   */
+  const changePort: (value: string, error: string) => void = (
+    value: string,
+    error: string,
+  ): void => {
+    const port: Port | undefined = parseMonitorPort(value);
+
+    setErrors({ ...errors, port: value.trim() && !port ? error : "" });
+    monitorStep.setPort(port);
+
+    if (props.onChange) {
+      props.onChange(MonitorStep.clone(monitorStep));
+    }
+  };
 
   const renderTimeoutAndRetryFields: () => ReactElement = (): ReactElement => {
     return (
@@ -1201,20 +1238,36 @@ return {
                   <FieldLabelElement
                     title={"Port"}
                     description={MONITOR_PORT_FIELD_DESCRIPTION}
+                    htmlFor={portFieldId}
+                    descriptionId={portDescriptionId}
                     required={true}
                   />
                   <Input
+                    id={portFieldId}
+                    ariaDescribedby={portDescriptionId}
                     initialValue={monitorStep?.data?.monitorDestinationPort?.toString()}
                     placeholder="443"
+                    error={errors["port"]}
                     onChange={(value: string) => {
-                      const port: Port = new Port(value);
-                      monitorStep.setPort(port);
-                      if (props.onChange) {
-                        props.onChange(MonitorStep.clone(monitorStep));
-                      }
+                      changePort(value, MONITOR_ADDRESS_WORDS.portInvalid);
                     }}
                   />
                 </div>
+              )}
+
+            {props.monitorType === MonitorType.Port &&
+              isLdapAnswerOffered(monitorStep) && (
+                <CheckboxElement
+                  initialValue={monitorStep.data?.requireLdapAnswer || false}
+                  title={REQUIRE_LDAP_ANSWER_COPY.title}
+                  description={REQUIRE_LDAP_ANSWER_COPY.description}
+                  onChange={(value: boolean) => {
+                    monitorStep.setRequireLdapAnswer(value);
+                    if (props.onChange) {
+                      props.onChange(MonitorStep.clone(monitorStep));
+                    }
+                  }}
+                />
               )}
 
             {props.monitorType === MonitorType.API && (
@@ -1853,30 +1906,9 @@ return {
                       placeholder={DEFAULT_NTP_PORT.toString()}
                       type={InputType.NUMBER}
                       ariaLabel="Port"
-                      error={errors["ntpPort"] ? errors["ntpPort"] : undefined}
+                      error={errors["port"]}
                       onChange={(value: string) => {
-                        const trimmed: string = value.trim();
-                        const portNumber: number = Number(trimmed);
-                        const isValidPort: boolean =
-                          Number.isInteger(portNumber) &&
-                          portNumber >= 1 &&
-                          portNumber <= 65535;
-
-                        setErrors({
-                          ...errors,
-                          ntpPort:
-                            trimmed && !isValidPort ? NTP_PORT_FIELD_ERROR : "",
-                        });
-
-                        monitorStep.setPort(
-                          trimmed && isValidPort
-                            ? new Port(portNumber)
-                            : undefined,
-                        );
-
-                        if (props.onChange) {
-                          props.onChange(MonitorStep.clone(monitorStep));
-                        }
+                        changePort(value, NTP_PORT_FIELD_ERROR);
                       }}
                     />
                   </div>
@@ -1988,8 +2020,9 @@ return {
               MonitorStepMetricMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepMetricMonitor) => {
-              monitorStep.setMetricMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setMetricMonitor(value);
+              });
             }}
             /*
              * A PromQL expression that ends in a comparison hands it to the
@@ -2036,8 +2069,9 @@ return {
               MonitorStepKubernetesMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepKubernetesMonitor) => {
-              monitorStep.setKubernetesMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setKubernetesMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2063,8 +2097,9 @@ return {
               MonitorStepDockerMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepDockerMonitor) => {
-              monitorStep.setDockerMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setDockerMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2090,8 +2125,9 @@ return {
               MonitorStepHostMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepHostMonitor) => {
-              monitorStep.setHostMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setHostMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2117,8 +2153,9 @@ return {
               MonitorStepPodmanMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepPodmanMonitor) => {
-              monitorStep.setPodmanMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setPodmanMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2144,8 +2181,9 @@ return {
               MonitorStepProxmoxMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepProxmoxMonitor) => {
-              monitorStep.setProxmoxMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setProxmoxMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2170,8 +2208,9 @@ return {
               MonitorStepOpenStackMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepOpenStackMonitor) => {
-              monitorStep.setOpenStackMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setOpenStackMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2197,8 +2236,9 @@ return {
               MonitorStepVMwareMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepVMwareMonitor) => {
-              monitorStep.setVMwareMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setVMwareMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2224,8 +2264,9 @@ return {
               MonitorStepXcpNgMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepXcpNgMonitor) => {
-              monitorStep.setXcpNgMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setXcpNgMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2251,8 +2292,9 @@ return {
               MonitorStepIoTMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepIoTMonitor) => {
-              monitorStep.setIoTMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setIoTMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2278,8 +2320,9 @@ return {
               MonitorStepDockerSwarmMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepDockerSwarmMonitor) => {
-              monitorStep.setDockerSwarmMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setDockerSwarmMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2305,8 +2348,9 @@ return {
               MonitorStepCephMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepCephMonitor) => {
-              monitorStep.setCephMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setCephMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2332,8 +2376,9 @@ return {
               MonitorStepStorageArrayMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepStorageArrayMonitor) => {
-              monitorStep.setStorageArrayMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setStorageArrayMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2431,9 +2476,14 @@ return {
       {props.monitorType === MonitorType.NetworkDevice && (
         <Card
           title="Network Device Monitor Configuration"
-          description="Pick the registered network device this monitor alerts on"
+          description={
+            props.isMonitorTemplate
+              ? "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+              : "Pick the registered network device this monitor alerts on"
+          }
         >
           <NetworkDeviceMonitorStepForm
+            isMonitorTemplate={props.isMonitorTemplate}
             monitorStepNetworkDeviceMonitor={
               monitorStep.data?.networkDeviceMonitor ||
               MonitorStepNetworkDeviceMonitorUtil.getDefault()

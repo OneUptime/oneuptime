@@ -37,7 +37,7 @@ flowchart TB
 
 ## Før du begynner
 
-- **En Prosjekteier eller Prosjektadministrator.** Bare de kan koble til, teste og redigere skykontoer.
+- **En Prosjekteier, Prosjektadministrator eller Skyadministrator.** Bare de kan koble til, teste og redigere skykontoer.
 - **Skyens terminal** (AWS CloudShell, Azure Cloud Shell eller Google Cloud Shell), logget på som noen som kan opprette en IAM-rolle eller -bruker, en appregistrering eller en tjenestekonto.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-OneUptime leser hvert abonnement appen kan lese, opptil 50, med mindre du lister noen under **Abonnementer**. Appens hemmelighet slutter å virke på utløpsdatoen: Fra 30 dager før advarer hver lesing om det. Kjør kommandoen på nytt og lim inn det den skriver ut, for å gi den en ny.
+OneUptime leser hvert abonnement appen kan lese, opptil 50, med mindre du lister noen under **Abonnementer**. Appens hemmelighet slutter å virke på utløpsdatoen: Fra 30 dager før advarer hver lesing om det. Kjør kommandoen på nytt og lim inn det den skriver ut, for å gi den en ny. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres tenanten eller skyen dens, må den oppgis på nytt.
 
 I hvert abonnement viser OneUptime ressursene av hver type den leser målinger fra, med taggene, regionene og ressursgruppene deres, og i tillegg delnettene i hvert virtuelle nettverk og hver nettverkssikkerhetsgruppe med reglene sine. Den registrerer også hvordan de henger sammen: delnettet og det virtuelle nettverket hver virtuelle maskin, nettverksgrensesnitt og skaleringssett kjører i og nettverkssikkerhetsgruppene som beskytter den, på grensesnittene og på delnettet, hvor hver lastbalanserer og application gateway sender trafikk, og nettverket og node-skaleringssettene i hver AKS-klynge. **Monitoring Reader** leser alt dette, så det er ikke noe mer å tildele.
 
@@ -322,7 +322,7 @@ En sak leser en endring bare gjennom en tilkobling som når kontoen endringen bl
 | Leses hvert | 10. minutt | 5. minutt | 5. minutt |
 | En slettet ressurs | Arkiveres når en fullstendig liste ikke lenger har den | Arkiveres når en fullstendig liste ikke lenger har den | Arkiveres når en fullstendig liste ikke lenger har den |
 
-Hver lesing fortsetter der den forrige stoppet, så hvert datapunkt og hver endring skrives én gang. Med **Skyrevisjonslogger** slått på i Sikkerhetshendelser tar de samme lesingene også vare på kontoenes revisjonslogger som [sikkerhetshendelser](/docs/telemetry/security-events#les-revisjonsloggene-til-skykontoene-dine). En ny tilkoblings første lesing starter innen ett minutt og går en time tilbake for målinger og 2 timer tilbake for endringer; etter en pause går en lesing høyst 6 timer tilbake. En ressurs som bare rapporterer målinger, og som ingen liste har, arkiveres etter 7 dager uten målinger. Kostnader leses to ganger om dagen, og måtene å bruke mindre på og forpliktelsene én gang om dagen.
+Hver lesing fortsetter der den forrige stoppet, så hvert datapunkt og hver endring skrives én gang. Med **Skyrevisjonslogger** slått på i Sikkerhetshendelser tar de samme lesingene også vare på kontoenes revisjonslogger som [sikkerhetshendelser](/docs/telemetry/security-events#les-revisjonsloggene-til-skykontoene-dine). En ny tilkoblings første lesing starter innen ett minutt og går en time tilbake for målinger og 2 timer tilbake for endringer; etter en pause går en lesing høyst 6 timer tilbake for de fleste målinger og høyst 24 timer tilbake for endringer. En ressurs som bare rapporterer målinger, og som ingen liste har, arkiveres etter 7 dager uten målinger. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Kostnader leses to ganger om dagen, og måtene å bruke mindre på og forpliktelsene én gang om dagen.
 
 Kallene OneUptime gjør, faktureres skykontoen din, til skyens priser. Å liste ressurser, lese endringer og helsehendelser, lese måtene å bruke mindre på og lese Azures kostnader koster ingenting; å lese målinger gjør det, og det samme gjør det å lese kostnadene til AWS og Google Cloud. Testen anslår kostnaden for det den finner, og å lese sjeldnere koster mindre: Endre **Intervall for lesing av målinger** under **Flere felt**.
 

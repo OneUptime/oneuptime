@@ -91,9 +91,11 @@ Severity is given for Restricted, Confidential, Internal and Public data, in tha
 | Card numbers are stored readable (`card-numbers-readable`) | Every store but telemetry | Full card numbers were found in readable form. PCI DSS requires them to be unreadable wherever they are stored. | High / High / High / High | Tokenize card numbers with your payment provider, or encrypt them at the field level, and delete the readable copies. |
 | Passwords are stored in plain text (`plaintext-passwords`) | Every store but telemetry | A password field holds values that are not password hashes (bcrypt, argon2, scrypt or PBKDF2). | Critical / Critical / Critical / Critical | Hash passwords with bcrypt, scrypt or argon2, migrate the stored ones, and make every account reset its password. |
 | Production data was copied into a non-production store (`production-data-in-non-production`) | Every store but telemetry | Values found in a production store were also found here, in a development, test or staging store. | High / Medium / — / — | Replace the copy with masked or synthetic data, and delete the real data from the non-production store. |
-| Sensitive data nobody has used in 90 days (`stale-sensitive-data`) | Every store but telemetry | The store holds sensitive data and has had no reads or writes for 90 days. | Medium / Low / — / — | Confirm the data is no longer needed, then archive it with a retention date, or delete it. |
+| Sensitive data nobody has used in 90 days (`stale-sensitive-data`) | Every store but telemetry | The store holds sensitive data, and no service has been seen using it for 90 days. | Medium / Low / — / — | Confirm the data is no longer needed, then archive it with a retention date, or delete it. |
 | A new column holds personal data (`new-personal-data-column`) | Every store but telemetry | A column added in the last 14 days has a name that says it holds personal data. | High / High / Medium / Medium | Confirm the column should hold this data, and record why. If it should not, drop it or stop writing to it. |
 | Nobody owns this sensitive store (`no-owner`) | Every store | The store holds sensitive data and has no owner. | Medium / Low / — / — | Add an owner on the store's **Owners** page, or an owner rule that matches its tags. |
+
+Whether a store is still used comes from your services' traces: the last call to it that they show is the **Last Activity** on the store's **Overview**. `stale-sensitive-data` cannot tell for a store that no service was ever seen calling, nor for any store once your traces have shown no call to a database or an outside host for a week.
 
 ### Telemetry
 
@@ -250,7 +252,7 @@ Facts make a group, never OneUptime AI. Issues of one check, on stores of one cl
 | Who created them | The identity the cloud's change log says created them, for stores whose tags name nothing that made them |
 | A name pattern | A part of their names few other stores have, such as `static-site-*` |
 
-A group holds at least two issues, an issue is in one group at most, and an issue stays in its group while its store shares the group's fact. While **Work on new issues** is on under **Data Security → AI**, OneUptime AI names each group from its facts, such as "the static-site module turns off access logs", and a name that says anything its facts do not is not kept. Otherwise a group is named by its fact.
+A group holds at least two issues, an issue is in one group at most, and an issue stays in its group while its store shares the group's fact. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. While **Work on new issues** is on under **Data Security → AI**, OneUptime AI names each group from its facts, such as "the static-site module turns off access logs", and a name that says anything its facts do not is not kept. Otherwise a group is named by its fact.
 
 **Fix the Cause** on a group says what it changes, what it leaves out and why, before anything changes:
 
@@ -283,7 +285,7 @@ The list holds the findings the check counts: those at least Medium sure that a 
 **Data Security → Settings → Checks** lists every check by group, with what it looks for and the severity a failure gets for each sensitivity. Each check can be tuned for the project, and each change saves at once:
 
 - **Its switch** turns the check off, when it does not fit how you work. Its open and accepted issues are resolved, and say that the check no longer runs.
-- **Its severity** is **By sensitivity** as it ships, or one severity that every failure of the check gets, whatever its store holds.
+- **Its severity** is **By sensitivity** as it ships, or one severity that every failure of the check gets, whatever its store holds. It counts for the check's open issues too, and one that becomes Critical by it starts its case and its alert then (see [Data Security Integrations](/docs/data-security/integrations)).
 
 To silence a check on one store only, accept the risk on that store's issue, or mark the issue as not an issue. For a finding that is wrong rather than a problem that does not matter, mark the finding as not sensitive instead (see [Sensitive Data Types](/docs/data-security/data-types#not-sensitive-and-never-sensitive)).
 

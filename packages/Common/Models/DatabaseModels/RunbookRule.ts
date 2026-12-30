@@ -9,8 +9,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,15 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import RunbookRuleTriggerEntity from "../../Types/Runbook/RunbookRuleTriggerEntity";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -64,9 +53,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/runbook-rule"))
-@Entity({
-  name: "RunbookRule",
-})
 @TableMetadata({
   tableName: "RunbookRule",
   singularName: "Runbook Rule",
@@ -102,18 +88,6 @@ export default class RunbookRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +109,12 @@ export default class RunbookRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -174,18 +142,12 @@ export default class RunbookRule extends RuleBaseModel {
       Permission.RunbookAdmin,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this runbook rule.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -219,11 +181,6 @@ export default class RunbookRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this runbook rule.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -250,7 +207,6 @@ export default class RunbookRule extends RuleBaseModel {
       Permission.RunbookAdmin,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -258,11 +214,6 @@ export default class RunbookRule extends RuleBaseModel {
     description: "Whether this rule is enabled.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -285,7 +236,6 @@ export default class RunbookRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -293,11 +243,6 @@ export default class RunbookRule extends RuleBaseModel {
     title: "Trigger Entity Type",
     description:
       "Entity type that triggers this rule on creation: Incident, Alert, or ScheduledMaintenance.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public triggerEntityType?: RunbookRuleTriggerEntity = undefined;
 
@@ -339,24 +284,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only match incidents and maintenance events that affect, and alerts raised by, at least one of these monitors. Leave empty to match any monitor.",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only match incidents and maintenance events that affect, and alerts raised by, at least one of these monitors. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -390,24 +318,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only match incidents with one of these severities. Incident rules only. Leave empty to match any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only match incidents with one of these severities. Incident rules only. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -441,24 +352,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only match alerts with one of these severities. Alert rules only. Leave empty to match any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only match alerts with one of these severities. Alert rules only. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -492,24 +386,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Only match incidents, alerts or maintenance events that carry at least one of these labels. Leave empty to match regardless of their labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only match incidents, alerts or maintenance events that carry at least one of these labels. Leave empty to match regardless of their labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 
@@ -543,24 +420,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only match when a monitor of the incident, alert or maintenance event carries at least one of these labels. Leave empty to match regardless of monitor labels.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
+      "Only match when a monitor of the incident, alert or maintenance event carries at least one of these labels. Leave empty to match regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -593,12 +453,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Title Pattern",
     description:
-      "Case-insensitive regex matched against the entity's title. Leave empty to match any title.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Case-insensitive regex matched against the entity's title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public titlePattern?: string = undefined;
 
@@ -631,12 +486,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Pattern",
     description:
-      "Case-insensitive regex matched against the entity's description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Case-insensitive regex matched against the entity's description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionPattern?: string = undefined;
 
@@ -669,12 +519,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Case-insensitive regex matched against the names of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Case-insensitive regex matched against the names of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -707,12 +552,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Case-insensitive regex matched against the descriptions of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
+      "Case-insensitive regex matched against the descriptions of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -748,23 +588,6 @@ export default class RunbookRule extends RuleBaseModel {
     description:
       "Runbooks to start when this rule matches. Each runbook produces its own execution.",
   })
-  @ManyToMany(
-    () => {
-      return Runbook;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookRuleRunbook",
-    inverseJoinColumn: {
-      name: "runbookId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public runbooks?: Array<Runbook> = undefined;
 
   @ColumnAccessControl({
@@ -794,17 +617,6 @@ export default class RunbookRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -830,11 +642,6 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "User ID who created this object.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

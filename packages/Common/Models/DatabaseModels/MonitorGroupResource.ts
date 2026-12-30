@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -19,7 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("monitorGroup")
@@ -85,9 +83,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * can take out any monitor someone put in it.
  */
 @OwnedThrough("monitorGroupId", MonitorGroup)
-@Entity({
-  name: "MonitorGroupResource",
-})
 export default class MonitorGroupResource extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -118,18 +113,6 @@ export default class MonitorGroupResource extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -153,7 +136,6 @@ export default class MonitorGroupResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +143,6 @@ export default class MonitorGroupResource extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -199,18 +176,6 @@ export default class MonitorGroupResource extends BaseModel {
       "Relation to Monitor Group Resource in which this object belongs",
     example: "b1c2d3e4-f5a6-7b8c-9d0e-1f2a3b4c5d6e",
   })
-  @ManyToOne(
-    () => {
-      return MonitorGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorGroupId" })
   public monitorGroup?: MonitorGroup = undefined;
 
   @ColumnAccessControl({
@@ -234,18 +199,12 @@ export default class MonitorGroupResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Monitor Group ID",
     description: "ID of your Monitor Group resource where this object belongs",
     example: "b1c2d3e4-f5a6-7b8c-9d0e-1f2a3b4c5d6e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorGroupId?: ObjectID = undefined;
 
@@ -285,18 +244,6 @@ export default class MonitorGroupResource extends BaseModel {
     description: "Relation to Monitor Resource in which this object belongs",
     example: "2c3d4e5f-6a7b-8c9d-0e1f-2a3b4c5d6e7f",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -327,18 +274,12 @@ export default class MonitorGroupResource extends BaseModel {
       Permission.EditMonitorGroupResource,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Monitor ID",
     description: "Relation to Monitor ID Resource in which this object belongs",
     example: "2c3d4e5f-6a7b-8c9d-0e1f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -372,17 +313,6 @@ export default class MonitorGroupResource extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "3d4e5f6a-7b8c-9d0e-1f2a-3b4c5d6e7f8a",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -412,11 +342,6 @@ export default class MonitorGroupResource extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "3d4e5f6a-7b8c-9d0e-1f2a-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

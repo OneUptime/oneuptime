@@ -16,7 +16,7 @@
 
 에이전트는 시스템 서비스로 실행됩니다. 30초마다 보고서를 수집해 모니터의 비밀 키로 서명한 뒤 OneUptime URL로 보냅니다. OneUptime은 수치를 모니터의 메트릭으로 저장하고 보고서를 모니터의 기준과 대조합니다.
 
-무응답은 따로 확인합니다. OneUptime은 매분 3분 이상 보고가 없는 모든 서버 / VM 모니터의 **온라인 여부** 기준을 다시 평가하며, 기준이 허용하는 시간(기본값 3분)보다 오래 응답이 없는 서버를 오프라인으로 간주합니다. **온라인 여부** 기준이 없는 모니터는 에이전트가 응답하지 않는다는 이유만으로는 오프라인으로 표시되지 않습니다. 이 무응답에는 OneUptime이 데이터를 받고 있던 시간만 포함됩니다. OneUptime 자체가 재시작, 업그레이드, 밀린 작업 처리 중이던 시간은 포함되지 않으며, 자세한 내용은 [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)에서 설명합니다.
+무응답은 따로 확인합니다. OneUptime은 매분 3분 이상 보고가 없는 모든 서버 / VM 모니터의 **온라인 여부** 기준을 다시 평가하며, 기준이 허용하는 시간(기본값 3분)보다 오래 응답이 없는 서버를 오프라인으로 간주합니다. **온라인 여부** 기준이 없는 모니터는 에이전트가 응답하지 않는다는 이유만으로는 오프라인으로 표시되지 않습니다. 그동안 다른 기준이 연 것은 열린 채로 남습니다. 디스크가 가득 찬 것에 대한 인시던트는 무응답이 아니라 이후의 보고로 해결됩니다. 이 무응답에는 OneUptime이 데이터를 받고 있던 시간만 포함됩니다. OneUptime 자체가 재시작, 업그레이드, 밀린 작업 처리 중이던 시간은 포함되지 않으며, 자세한 내용은 [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)에서 설명합니다.
 
 ```mermaid title="Server / VM 모니터가 데이터를 받는 방식"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - 프로젝트에 있는 서버 / VM 모니터.
 - 모니터를 편집할 수 있는 권한. 비밀 키와 이를 포함한 설정 명령은 모니터를 편집할 수 있는 사람에게만 표시됩니다.
 - 서버의 root 권한(Linux, macOS) 또는 관리자 권한(Windows). 에이전트는 자신을 시스템 서비스로 설치합니다.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 서버에서 OneUptime URL로 나가는 HTTPS 연결(직접 또는 HTTP 프록시를 통해).
 
 ## 에이전트 연결
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-에이전트는 시작할 때 OneUptime에서 비밀 키를 확인하고 바로 첫 보고서를 보냅니다. OneUptime에 연결할 수 없는 동안에는 계속 다시 시도합니다. 5초 뒤에 다시 시도하고, 그다음부터는 매번 두 배씩 간격을 늘려 최대 5분마다 시도합니다.
+에이전트는 시작할 때 OneUptime에서 비밀 키를 확인하고 바로 첫 보고서를 보냅니다. OneUptime에 연결할 수 없는 동안에는 계속 다시 시도합니다. 5초 뒤에 다시 시도하고, 그다음부터는 매번 두 배씩 간격을 늘려 마지막에는 약 일 분마다 시도합니다.
 
 ### 보고되는지 확인
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 에이전트 참조
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### 명령
 
@@ -209,6 +216,8 @@ Linux와 macOS에서는 `sudo`로, Windows에서는 관리자 권한의 **명령
 
 운영 체제가 제공하지 않는 값은 생략되며, 보고서에 없는 값에 대한 조건은 충족되지 않습니다. 빠진 값은 0이 아닙니다. 모니터의 **메트릭** 탭은 가용성, CPU, 메모리, 디스크 사용량과 디스크 I/O, 부하 평균, 스왑, 네트워크 트래픽과 오류, 연결, 가동 시간, 프로세스 수를 차트로 보여 줍니다.
 
+macOS에서는 한 디스크의 볼륨들이 여유 공간을 함께 쓰므로, `/`와 같은 각 볼륨의 사용량은 디스크 전체의 사용량입니다. macOS의 `df`는 그 볼륨의 파일만 사용된 것으로 셉니다.
+
 ## 모니터링 기준
 
 기준은 모니터가 언제 온라인, 성능 저하, 오프라인인지, 그리고 언제 경고나 인시던트를 여는지 정합니다. 기준의 각 필터에는 **필터 유형**, **필터 조건**, 그리고 대부분의 유형에서 값이 있습니다.
@@ -264,7 +273,7 @@ Linux와 macOS에서는 `sudo`로, Windows에서는 관리자 권한의 **명령
 
 :::details 에이전트가 보고하지 않음
 - 서비스가 실행 중인지 확인합니다: `sudo oneuptime-infrastructure-agent status`.
-- 로그를 읽습니다: `sudo oneuptime-infrastructure-agent logs -n 50`. `Metrics successfully pushed to OneUptime server` 줄은 OneUptime이 보고서를 받았다는 뜻일 뿐, 받아들였다는 뜻은 아닙니다. OneUptime은 비밀 키를 확인하기 전에 응답하기 때문입니다. 보고서가 받아들여졌는지는 모니터의 **메트릭** 탭에 서버 차트가 그려지는지로 알 수 있습니다.
+- 로그를 읽습니다: `sudo oneuptime-infrastructure-agent logs -n 50`. `Metrics successfully pushed to OneUptime server` 줄은 OneUptime이 비밀 키를 확인하고 보고서를 받아들였다는 뜻입니다. OneUptime이 그 보고서를 처리하면 모니터의 **메트릭** 탭에 서버 차트가 그려집니다.
 - 에이전트는 시작할 때 비밀 키를 확인하고, OneUptime이 거부하면 `Secret key is invalid`를 로그에 남기고 종료합니다. 키를 모니터의 **설정** 페이지에 있는 **서버 모니터 비밀 키 재설정** 의 키와 비교하세요. OneUptime에 연결할 수 없는 동안에는 에이전트가 `The secret key could not be verified with OneUptime yet`를 로그에 남기고 다시 시도합니다.
 - 서버가 HTTPS로 OneUptime URL에 닿을 수 있는지, 방화벽이 나가는 연결을 막지 않는지 확인합니다.
 :::

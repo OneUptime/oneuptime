@@ -57,7 +57,7 @@ La **Source** décide d'où viennent les valeurs d'une variable, et quels widget
 
 ### Telemetry Attribute
 
-Définissez la **Clé d'attribut**, comme `service.name`, `host.name` ou `k8s.namespace.name` ; le champ suggère les clés que porte votre télémétrie. Le sélecteur propose jusqu'à 100 valeurs de cette clé, lues dans vos métriques de la dernière journée, si bien qu'un nouveau service y apparaît sans que vous modifiiez le tableau de bord.
+Définissez la **Clé d'attribut**, comme `service.name`, `host.name` ou `k8s.namespace.name` ; le champ suggère les clés que porte votre télémétrie. Le sélecteur propose les valeurs de cette clé, lues dans vos métriques de la dernière journée, si bien qu'un nouveau service y apparaît sans que vous modifiiez le tableau de bord. Il affiche les 100 premières par nom ; tapez une partie d'un nom pour trouver les autres.
 
 C'est la source la plus courante, car elle n'a besoin d'aucune liste propre : les valeurs sont celles que vous envoyez déjà.
 

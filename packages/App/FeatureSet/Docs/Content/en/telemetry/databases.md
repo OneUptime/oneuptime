@@ -451,7 +451,7 @@ Its own variables, in the same `.env` (the compose file passes them to the AI ag
 | `ONEUPTIME_AI_DATABASE_USERNAME` | the monitoring login | A login of the AI agent's own, used instead of `DATABASE_USERNAME` / `DATABASE_PASSWORD` when either of these two is set. Written as it is: unlike the collector's login, its `$` are not doubled |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | That login's password; single-quote it |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: the database the agent connects to. MongoDB: the login's authentication database |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | the collector's identity | Registers the AI agent as another database than the collector's: its id in OneUptime, or `<engine>\|<address>:<port>`. Leave it empty |
 | `LOG_LEVEL` | `info` | The AI agent's log level: `debug`, `info`, `warn` or `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lets the agent read this server's databases for Data Observability; anything else leaves it off |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Add it to the `logs` pipeline, before `batch`.
+Add it to the `logs` pipeline.
 
 ## Endpoints and the one-owner rule
 
@@ -651,7 +651,7 @@ A database's **Overview** says the same: its health in its header (_Health Unkno
 
 ## Alerts on a database
 
-A database's **Alerts** and **Incidents** tabs show what the monitors that name it opened. While the database is in an ongoing scheduled maintenance window, those monitors open no new incidents or alerts, unless they also name a resource that is outside the window. Their status still updates, and what they opened before the window still resolves. Databases can also be attached to incidents, alerts and scheduled maintenance by hand, like any other resource: creating one from the database's own **Incidents**, **Alerts** or **Scheduled Maintenance** tab starts with the database already picked.
+A database's **Alerts** and **Incidents** tabs show what the monitors that name it opened. While the database is in an ongoing scheduled maintenance window, those monitors open no new incidents or alerts, unless they also watch something that is outside the window. Their status still updates, and what they opened before the window still resolves. Databases can also be attached to incidents, alerts and scheduled maintenance by hand, like any other resource: creating one from the database's own **Incidents**, **Alerts** or **Scheduled Maintenance** tab starts with the database already picked.
 
 ### Recommended monitors
 
@@ -672,7 +672,7 @@ Grouping by `server.address` attaches nothing: group by `oneuptime.database.serv
 
 ### What to alert on
 
-Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline before `batch`:
+Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 List only the counters you alert on: from then on the database's charts show those metrics per interval. An upgrade replaces the config and keeps your edited copy next to it (see [Upgrading and uninstalling](#upgrading-and-uninstalling)), so re-apply the edit afterwards.
@@ -711,7 +711,6 @@ Self-hosted installations can tune discovery with these environment variables on
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Queries an endpoint needs within the 15-minute window each 10-minute run looks at before traces create a database for it (connection spans such as `pg.connect` do not count) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Live, non-archived discovered databases a project can have before traces, Kubernetes, Docker, Podman and collectors stop creating new ones. Only databases created by hand are exempt; `0` turns automatic creation off |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Days unseen before an untouched discovered database is archived (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutes of collector silence before Engine metrics reads Disconnected (minimum 10) — at least this long after the last data, and up to about 12 minutes more (see [Lifecycle](#lifecycle-archiving-and-retention)) |

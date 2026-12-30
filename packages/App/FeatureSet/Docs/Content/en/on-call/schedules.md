@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"back to the first"| alice
 ```
 
-**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. The question is asked only of people who may add layers.
+**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. That page opens with **Layer 1** ready to fill in, and nothing is saved until you click **Save changes**. The question is asked only of people who may add layers.
 
 Everything else waits under **More fields**, folded until you open it:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Field | What it sets |
 | --- | --- |
 | **Layer name** | What the layer covers, such as "Weekday primary". |
-| **Rotation starts at** | The date and time the layer's rotation begins. |
-| **Rotate every** | How often on-call duty passes to the next person in the layer. |
-| **First hand-off time** | The first hand-off to the next person, at or after the start. Later hand-offs follow every rotation interval. |
-| **Restrictions** | The hours the layer is on call, under **Active hours**: **No Restrictions**, **Specific Times of the Day** or **Specific Times of the Week**, in the schedule's time zone. Outside them, lower layers take over. |
+| **Cadence** | How long each turn lasts: **Daily**, **Weekly**, or **Custom**, set under **Rotate every**. |
+| **Handoff day and time** | When each turn passes to the next person: a day and a time for turns counted in weeks, otherwise only the **Handoff time**. |
+| **Active hours** | The hours the layer is on call, in the schedule's time zone: **24/7**, **Business hours (Mon–Fri, 9:00–17:00)**, **Weeknights & weekends**, **Weekdays only**, or **Custom**, for **Specific Times of the Day** or **Specific Times of the Week**. Outside them, lower layers take over. |
 | **Holidays** | A holiday calendar whose holidays the layer is off on, or **None: on call on holidays too**. See [Holidays](#holidays). |
+| **Effective from** | Under **More fields**: when the first person in the layer goes on call. |
 
 A window of **Specific Times of the Week** runs from the day and time under **From:** to the day and time under **To:**, and the days it shows are the days it is on call. A window whose times fall on other days than it was saved with, such as one written through the API with its times dated on other days, or one saved before its schedule's time zone changed, is marked **Active hours to check** on its layer, and says under it which days it was saved as. It stays on call on the days shown, and **Save changes** keeps it there: pick the days you mean before you save.
 
@@ -91,7 +91,7 @@ Changes to who takes turns wait until you save them, so you can make several and
 
 If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.
 
-Each person keeps one colour everywhere, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**.
+Each person has a colour of their own, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**. On a schedule of up to eight people, no two share a colour, and adding someone to it never changes anyone else's.
 
 ## When someone is away
 
@@ -158,7 +158,7 @@ On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their la
 - Holiday calendars are the `/api/holiday-calendar` resource, and their holidays the `/api/holiday` resource: a holiday's `startsOn` and `endsOn` are dates such as `2026-12-25`, and a calendar's `calendarUrl`, its iCal link, can be written but is never read back. A layer's `holidayCalendarId` is the calendar it is off on; `null` puts it on call on holidays again.
 - A schedule's `coversOnlyActiveHours`, `false` unless set, is `true` when somebody is meant to be on call only during its layers' active hours. `rosterOffHoursUntil` is read-only: while the schedule is in its off hours, it is when its on-call hours begin.
 - A layer's `restrictionTimes`, its active hours, names its type under `restrictionType`: `None` (on call around the clock), `Daily` or `Weekly`. `restictionType`, its older spelling without the second "r", is read too, and every answer carries the type under both, so a client or a Terraform configuration written with either keeps working; the layer is stored with `restrictionType`. `restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.
-- A `Weekly` window, `{"startDay", "startTime", "endDay", "endTime"}`, is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window whose time falls on another day is refused with a `400` that names the window, the day its time falls on, and a time on the named day to send instead. A day left out is the day its time falls on. A window sent back exactly as the layer holds it is not judged again, so a client that reads a layer and writes it back is not refused for it. In a schedule without a time zone, whose times are read in the server's, a time is refused only when it falls on its day in no time zone.
+- A `Weekly` window, `{"startDay", "startTime", "endDay", "endTime"}`, is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window whose time falls on another day is refused with a `400` that names the window, the day its time falls on, and a time on the named day to send instead. A day left out is the day its time falls on. A window sent back exactly as the layer holds it is not judged again, so a client that reads a layer and writes it back is not refused for it. In a schedule without a time zone, whose times are read in UTC, a time is refused only when it falls on its day in no time zone.
 - Upgrading OneUptime moves each stored window whose times fall on other days than it names, and on those days in no time zone, onto the days it names at the same time of day, and works out who is on call again. A window whose times fall on its days in another time zone, as one set in another zone or saved before its schedule's time zone changed can, is left as it pages and marked **Active hours to check**.
 - Changing a schedule's `timezone` from one zone to another moves its layers' `startsAt`, `handOffTime` and `restrictionTimes` to the new zone's clock: each reads the same date, day and time of day there as before. Giving a schedule its first time zone, or taking it away, keeps the moments as they are.
 - A write that would leave a layer on call at no time is refused with a `400` that names the key: a type that is missing, unknown, or different under the two spellings (an update takes the one that differs from the layer's type now); a `Daily` window whose `startTime` and `endTime` are not dates and times (`"09:00"` alone is refused); a `Weekly` restriction without `weeklyRestrictionTimes`; or a window that opens and closes at the same time. A `rotation` whose `intervalType` is not `Hour`, `Day`, `Week`, `Month` or `Year` is refused the same way.

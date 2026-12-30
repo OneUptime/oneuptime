@@ -23,10 +23,9 @@ with its fix, then checks that the chart's ingress gateway serves OneUptime
 for your `host`. It asks from inside the cluster, so it needs no `kubectl
 exec` permission, and it fails on anything to fix. The server's setup steps
 still open, such as email and HTTPS, are listed and do not fail it. So are
-OneUptime's checks that could not run, such as whether a server takes jobs
-from the queues where Valkey does not list its connections: while one could
-not run, it says how many found nothing instead of that they pass. A test
-that passes looks like:
+OneUptime's checks that could not run, such as one whose database took too
+long to answer: while one could not run, it says how many found nothing
+instead of that they pass. A test that passes looks like:
 
 ```console
 Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneuptime.
@@ -221,10 +220,16 @@ The script is **read-only** — it only runs `SELECT` queries and
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
 As it starts, each app, worker, critical-worker, telemetry-writer and ingest
-pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
-it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
-answers 503 with the one it waits for and why. Its log says the same each time
-it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
+pod waits for PostgreSQL until it answers, so Kubernetes does not restart it:
+`/status/live` answers, and `/status/ready` answers 503 with why it waits.
+
+Checks, incidents and on-call paging need no other database, so the pod starts
+without Valkey when it has not answered after 5 seconds, and without ClickHouse:
+`/status/ready` answers 200 and names the one that is away. The pod uses it as
+soon as it answers, without a restart.
+
+The log says the same of each of the three every time the pod tries again,
+after 5, 10 and 20 seconds, then every 30 seconds:
 
 ```text
 Waiting for Valkey at oneuptime-valkey.oneuptime.svc.cluster.local:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
@@ -237,9 +242,10 @@ kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
 ```
 
 Fix what the line names in your values, then run `helm upgrade`. To have a pod
-exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
-milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
-database migration, still ends the pod after three more tries.
+exit when PostgreSQL has not answered after a time, set
+`DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in milliseconds in `extraEnv`. An
+error of PostgreSQL's that waiting cannot fix, one the pod cannot place, still
+ends the pod after three more tries.
 
 An image older than 18.5.0, such as Iron Bank's until it publishes 18.5.0,
 exits instead when PostgreSQL does not answer as it starts. Each of those pods,
@@ -257,63 +263,53 @@ Job (`migrate.enabled: true`, the default), a pod waits for the Job to apply
 the migrations its code needs: `/status/ready` answers 503 with the ones it
 waits for and since when, and the Job's log says how they go.
 
-The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
-profiles) do not wait for ClickHouse: they start without it, as they queue
-what they receive in Valkey. They try ClickHouse again every 10 seconds and
-connect as soon as it answers, without a restart. Until then, a request that
-reads or writes ClickHouse, such as the network flows a probe sends, answers
-503 with `Retry-After`, and the probe sends it again. The log says so once as
-the pod starts, and once when it has connected:
-
-```text
-ClickHouse at oneuptime-clickhouse.oneuptime.svc.cluster.local:8123 is not connected: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). This process (APP_ROLE=ingest) runs on without it: until it connects, its requests that read or write ClickHouse answer 503 with Retry-After. Trying again every 10 s.
-```
-
-To read it:
-
-```console
-kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
-```
+While ClickHouse is away, what is sent to OneUptime is kept on the disk of the
+pod that took it, or refused with 503 and `Retry-After`, so that its sender
+keeps it and sends it again. A request that reads ClickHouse answers 503 with
+`Retry-After` too. The migrate Job waits for ClickHouse, and a pod that applies
+the migrations itself brings ClickHouse's tables to its release as soon as
+ClickHouse answers, and uses them from then on.
 
 ## Pods that restart after an error in OneUptime's code
 
-An error that OneUptime's code does not catch ends the pod's process, and
-Kubernetes starts it again: the process cannot know what the error left half
-done. Before it exits with code 1, it takes up to 10 seconds to finish its
-queue jobs and save the data it holds. Its log has the error, the pod's role,
-the version and where in the code the error happened:
+An error that OneUptime's code does not handle (a panic) ends the request, the
+job or the monitor's check it happened in, and the pod keeps running: the
+request is answered with an error, and the job is tried again like any job that
+failed. A check has failed when the probe's code cannot read what its target
+answered: the probe tries it again as often as the monitor says, then reports
+that it could not read the answer, and its log says where in the code that was.
+Two things restart the container:
+
+- **A server pod** (app, worker, telemetry) or **a probe** exits with code 1
+  when the error ends a part it cannot do without, such as what takes the
+  queued jobs or hands out the checks. It first takes up to 10 seconds to
+  finish its work and save its data.
+- **A Runner** stops at once, on `SIGABRT` (exit code 134).
+
+Either way its log has the lines that say where in the code it happened:
 
 ```text
-Uncaught exception in api (APP_ROLE=worker), version 18.3.1. Exiting with code 1 so Docker or Kubernetes starts it again, after up to 10 s finishing its work and saving its data. Set EXIT_ON_UNCAUGHT_EXCEPTION=false to keep it running instead. TypeError: Cannot read properties of undefined (reading 'id')
-    at ...
+thread '<thread>' panicked at crates/<crate>/src/<file>.rs:<line>:<column>:
+<what went wrong>
 ```
 
-`kubectl get pods -n <namespace>` shows how often each pod restarted. The log
-of the container that exited stays until the next restart:
+`kubectl get pods -n <namespace>` shows how often each pod restarted. Read the
+log of the running container, and with `--previous` that of the one before the
+last restart:
 
 ```console
-kubectl logs <pod> -n <namespace> --previous | grep -A 20 "Uncaught exception"
+kubectl logs <pod> -n <namespace> | grep -A 5 "panicked at"
+kubectl logs <pod> -n <namespace> --previous | grep -A 5 "panicked at"
 ```
 
-Send that log with your bug report. To keep pods running after such an error
-until it is fixed, set this in your values and run `helm upgrade`:
+The support bundle says how many such errors the server went on after, and
+when the last one was (`processFaults`).
 
-```yaml
-extraEnv:
-  - name: EXIT_ON_UNCAUGHT_EXCEPTION
-    value: "false"
-```
-
-A connection's error that nothing listened for, such as `ECONNRESET`, ends that
-connection only: it is logged, and the pod keeps running. A promise rejection
-that nothing handled is logged with its stack, on a line that starts with
-`Unhandled promise rejection`, and the pod keeps running. To have it exit then
-too, set `EXIT_ON_UNHANDLED_REJECTION` to `"true"` in `extraEnv`. The support
-bundle in the Admin Dashboard counts both since the pod started.
-
-A queue worker that stops taking jobs while nothing stopped it makes
-`/status/live` fail, so Kubernetes restarts that pod too. Its log says which
-queue: `Queue worker for <queue> stopped taking jobs`.
+Send that log with your bug report. The Node.js releases could be told to keep
+running after such an error (`EXIT_ON_UNCAUGHT_EXCEPTION`) or to stop after a
+promise rejection nothing handled (`EXIT_ON_UNHANDLED_REJECTION`); the Rust
+server reads neither, and the chart's notes and OneUptime Health name each when
+`extraEnv` still sets it.
 
 ## PostgreSQL queries that wait for a lock
 
@@ -442,6 +438,17 @@ volume expansion.
 
 ```console
 kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
+```
+
+Storage such as `local-path`, which k3s uses, `hostPath` or NFS does not hold a
+volume to its size: the disk under it then has more room than OneUptime counts.
+Tell OneUptime the size of that disk with `extraEnv`, and set it again when you
+grow the disk. The chart then leaves its own size out:
+
+```yaml
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
 ```
 
 A replication slot that nothing uses - a standby that was removed, a backup

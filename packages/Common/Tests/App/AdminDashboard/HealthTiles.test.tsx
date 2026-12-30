@@ -163,6 +163,20 @@ describe("the parts' tiles", () => {
     }
   });
 
+  test("a server that runs without Valkey has no tile for it", async () => {
+    await draw({
+      state: { kind: "answer", findings: [], isWithoutValkey: true },
+    });
+
+    expect(
+      screen.queryByTestId(`health-tile-${InstallationHealthComponent.Valkey}`),
+    ).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(7);
+    expect(statusOf(InstallationHealthComponent.Postgres)).toHaveTextContent(
+      "Healthy",
+    );
+  });
+
   test("a part's worst finding colours its tile, with how many, in the verdict's words", async () => {
     await draw({
       state: {

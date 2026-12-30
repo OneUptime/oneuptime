@@ -1,0 +1,201 @@
+//! What the network pages of the Dashboard are answered, field by field as Node answered them:
+//! `network_pages.json` holds Node's answers about the project of `network_pages.sql`, but for
+//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down.
+
+use axum::body::Body;
+use axum::http::{Method, Request};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    PgService, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_security::rate_limit::ManualClock;
+use ou_testkit::or_skip;
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+pub(super) const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
+pub(super) const OWNER: &str = "11000000-0000-4000-8000-000000000001";
+/// Noon of 1 December 2026, when the pages of the fixture were asked.
+pub(super) const ASKED_AT_MS: u64 = 1_796_126_400_000;
+
+/// One page Node was asked, and what it answered.
+#[derive(Deserialize)]
+struct Page {
+    route: String,
+    body: Value,
+    status: u16,
+    answer: Value,
+}
+
+/// A server that asks `pool`, at the time of the fixture, and its project's owner.
+pub(super) fn server(pool: &PgPool) -> TestResult<(Router, String)> {
+    let people = nobody_yet();
+    let token = sign_in(&people, OWNER, &["ProjectOwner"])?;
+    Ok((server_for(pool, people, None), token))
+}
+
+/// Who may sign in to the project: nobody yet.
+pub(super) fn nobody_yet() -> Arc<InMemoryAuthResolver> {
+    let resolver = Arc::new(InMemoryAuthResolver::new("network-pages-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver
+}
+
+/// Signs a person in who may do in the project what `permissions` say.
+pub(super) fn sign_in(
+    people: &InMemoryAuthResolver,
+    person: &str,
+    permissions: &[&str],
+) -> TestResult<String> {
+    let permissions = permissions.iter().map(|it| UserPermission::allow(*it));
+    sign_in_holding(people, person, permissions.collect())
+}
+
+/// Signs a person in who holds `permissions` in the project.
+pub(super) fn sign_in_holding(
+    people: &InMemoryAuthResolver,
+    person: &str,
+    permissions: Vec<UserPermission>,
+) -> TestResult<String> {
+    people.set_user_global_permissions(
+        person,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJECT.to_string()],
+            global_permissions: vec!["CurrentUser".to_string()],
+        },
+    );
+    people.set_user_tenant_permissions(
+        person,
+        PROJECT,
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    Ok(people.sign_user_jwt(&UserSessionClaims {
+        user_id: person.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?)
+}
+
+/// A server for `people` that asks `pool`, at the time of the fixture.
+pub(super) fn server_for(
+    pool: &PgPool,
+    people: Arc<InMemoryAuthResolver>,
+    records: Option<Arc<PgService>>,
+) -> Router {
+    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+    let mut state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), people, store);
+    state.records = records;
+    state.set_clock(Arc::new(ManualClock::new(ASKED_AT_MS)));
+    build_router(Arc::new(state))
+}
+
+/// What the person of `token` is answered to `body`, posted to `route`.
+pub(super) async fn ask(
+    app: &Router,
+    token: &str,
+    route: &str,
+    body: &Value,
+) -> TestResult<(u16, Value)> {
+    send(app, token, (Method::POST, route), body.to_string()).await
+}
+
+/// What `route` shows the person of `token`.
+pub(super) async fn read(app: &Router, token: &str, route: &str) -> TestResult<(u16, Value)> {
+    send(app, token, (Method::GET, route), String::new()).await
+}
+
+async fn send(
+    app: &Router,
+    token: &str,
+    (method, route): (Method, &str),
+    body: String,
+) -> TestResult<(u16, Value)> {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("/api{route}"))
+        .header("cookie", format!("user-token={token}"))
+        .header(HEADER_PROJECT_ID, PROJECT)
+        .header("content-type", "application/json")
+        .body(Body::from(body))?;
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status().as_u16();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((status, serde_json::from_slice(&bytes)?))
+}
+
+/// What Node answered, but for what a device's row on its map does not hold: Node says `null`
+/// there, and the page, which asks for `undefined`, then shows "0 up / 0 down" of a device whose
+/// ports nobody read. Here it is left out.
+fn expected(page: &Page) -> Value {
+    if page.route == "/network-device/topology" {
+        without_nulls(&page.answer)
+    } else {
+        page.answer.clone()
+    }
+}
+
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => items.iter().map(without_nulls).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(name, value)| (name.clone(), without_nulls(value)))
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+#[tokio::test]
+async fn the_network_pages_are_answered_as_node_answers_them() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    sqlx::raw_sql(include_str!("../fixtures/network_pages.sql"))
+        .execute(&pool)
+        .await?;
+    let (app, token) = server(&pool)?;
+    assert_answered_as_node_does(&app, &token, include_str!("../fixtures/network_pages.json")).await
+}
+
+/// Asks `app` for the `pages` of a fixture, one after the other.
+pub(super) async fn assert_answered_as_node_does(
+    app: &Router,
+    token: &str,
+    pages: &str,
+) -> TestResult {
+    let pages: Vec<Page> = serde_json::from_str(pages)?;
+    let mut wrong = Vec::new();
+    for page in &pages {
+        let (status, answer) = ask(app, token, &page.route, &page.body).await?;
+        let expected = expected(page);
+        if status != page.status || answer != expected {
+            wrong.push(format!(
+                "{} {}\n  here: {status} {answer}\n  Node: {} {expected}",
+                page.route, page.body, page.status
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

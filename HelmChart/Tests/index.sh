@@ -3,7 +3,12 @@ set -euo pipefail
 
 # This script sets up a lightweight Kubernetes cluster (KinD) on GitHub Actions,
 # installs a default storage class, deploys the OneUptime Helm chart, and waits
-# for all pods to become Ready.
+# for all pods to become Ready. It installs twice, first behind an ingress
+# controller and then behind a Gateway, each time with the values configure.sh
+# writes for it, and uses OneUptime through them (lib/way-in.sh).
+
+# shellcheck source=lib/way-in.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/way-in.sh"
 
 # Always collect diagnostics (pod descriptions and logs for all containers)
 # at the end of the run, regardless of success or failure.
@@ -60,10 +65,10 @@ if ! command -v kubectl >/dev/null 2>&1; then
     rm -f kubectl
 fi
 
-# Install kind
+# Install kind. Envoy Gateway's resources need the Kubernetes of a recent one
 if ! command -v kind >/dev/null 2>&1; then
     echo "Installing kind..."
-    curl -sSL -o kind https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64
+    curl -sSL -o kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
     sudo install -m 0755 kind /usr/local/bin/kind
     rm -f kind
 fi
@@ -71,7 +76,7 @@ fi
 # Install Helm
 if ! command -v helm >/dev/null 2>&1; then
     echo "Installing Helm..."
-    curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+    curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 fi
 
 # Create cluster
@@ -91,31 +96,144 @@ kubectl annotate storageclass standard storageclass.kubernetes.io/is-default-cla
 echo "Cluster Nodes:"
 kubectl get nodes -o wide
 
+echo "Installing an ingress controller and a Gateway"
+install_ingress_nginx
+install_envoy_gateway
+make_certificate
+
 echo "Installing OneUptime via Helm"
 kubectl get pods -A || true
 
-# Install OneUptime. Override storageClass to local-path for KinD
+# install_oneuptime <ingress|gateway>: with configure.sh's values for that way
+# in. Override storageClass to local-path for KinD
 install_oneuptime() {
+    write_values "$1"
     helm install oneuptime ../../HelmChart/Public/oneuptime \
         -f ../../HelmChart/Public/oneuptime/values.yaml \
-        -f ./ci-values.yaml
+        -f ./ci-values.yaml \
+        -f "${WORK}/${1}.yaml" -f "${WORK}/${1}-grpc.yaml"
 }
-install_oneuptime
+install_oneuptime ingress
 
 
-# Wait for all pods in the default namespace to be ready, checking up to
-# <max attempts> times, 30 seconds apart. Returns non-zero, after printing
+# Lists workload pods in the default namespace that are not ready yet, one pod
+# name per line. Prints "__NO_WORKLOAD_PODS__" when no non-CronJob workload pods
+# exist yet, and returns non-zero when kubectl fails.
+#
+# Readiness rules:
+#  - Pods owned by a CronJob's Job (for example, the scheduled oneuptime-doctor
+#    CronJob ticking during a cold boot or reinstall) are ignored: a scheduled
+#    run that fails before the app finishes starting stays in Job history even
+#    after all workloads come up and a later tick succeeds.
+#  - Pods owned by a standalone Job (for example, oneuptime-migrate-1) are ready
+#    once their owning Job has condition Complete=True (so an earlier failed
+#    attempt pod superseded by a successful retry does not fail readiness) or
+#    the pod itself is Completed/Succeeded; while the Job is still running or
+#    failed without completing, its pods remain not ready.
+#  - All other pods (Deployments, StatefulSets, DaemonSets, bare pods) are ready
+#    when STATUS is Completed/Succeeded or STATUS is Running with READY x/y
+#    where y > 0 and x == y.
+list_not_ready_workload_pods() {
+    local pods_output pod_owners jobs_info
+
+    pods_output=$(kubectl get pods --no-headers 2>/dev/null) || return 1
+    if [ -z "$pods_output" ]; then
+        printf '%s\n' "__NO_WORKLOAD_PODS__"
+        return 0
+    fi
+
+    pod_owners=$(kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .metadata.ownerReferences[*]}{.kind}{":"}{.name}{","}{end}{"\n"}{end}' 2>/dev/null) || return 1
+    jobs_info=$(kubectl get jobs -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .metadata.ownerReferences[*]}{.kind}{","}{end}{"\t"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}{"\n"}{end}' 2>/dev/null) || return 1
+
+    printf '%s\n' \
+        "---JOBS---" "$jobs_info" \
+        "---OWNERS---" "$pod_owners" \
+        "---PODS---" "$pods_output" | awk '
+        BEGIN { section = ""; workload_pods = 0 }
+        $0 == "---JOBS---"   { section = "jobs"; next }
+        $0 == "---OWNERS---" { section = "owners"; next }
+        $0 == "---PODS---"   { section = "pods"; next }
+        $0 == ""             { next }
+
+        section == "jobs" {
+            n = split($0, f, "\t")
+            job = f[1]
+            owners = (n >= 2 ? f[2] : "")
+            conds = (n >= 3 ? f[3] : "")
+            if (("," owners ",") ~ /,CronJob,/) {
+                cron_job[job] = 1
+            }
+            if (("," conds ",") ~ /,Complete=True,/) {
+                complete_job[job] = 1
+            }
+            next
+        }
+
+        section == "owners" {
+            n = split($0, f, "\t")
+            pod = f[1]
+            owners = (n >= 2 ? f[2] : "")
+            m = split(owners, refs, ",")
+            for (i = 1; i <= m; i++) {
+                if (substr(refs[i], 1, 4) == "Job:") {
+                    pod_job[pod] = substr(refs[i], 5)
+                    break
+                }
+            }
+            next
+        }
+
+        section == "pods" {
+            name = $1
+            ready = $2
+            status = $3
+            if (name in pod_job) {
+                job = pod_job[name]
+                if (job in cron_job) {
+                    next
+                }
+                workload_pods++
+                if (job in complete_job) {
+                    next
+                }
+                if (status == "Completed" || status == "Succeeded") {
+                    next
+                }
+                print name
+                next
+            }
+            workload_pods++
+            if (status == "Completed" || status == "Succeeded") {
+                next
+            }
+            split(ready, arr, "/")
+            if (status == "Running" && (arr[2] + 0) > 0 && arr[1] == arr[2]) {
+                next
+            }
+            print name
+        }
+
+        END {
+            if (workload_pods == 0) {
+                print "__NO_WORKLOAD_PODS__"
+            }
+        }
+    '
+}
+
+# Wait for all workload pods in the default namespace to be ready, checking up
+# to <max attempts> times, 30 seconds apart. Returns non-zero, after printing
 # what is not ready, when they never all are.
 wait_for_pods_ready() {
     local max_attempts="$1"
     local attempt=1
-    local sleep_seconds=30
-    local pods_output not_ready_pods pods_snapshot not_ready_snapshot pod
+    local sleep_seconds="${WAIT_FOR_PODS_SLEEP_SECONDS:-30}"
+    local not_ready_pods not_ready_snapshot pod
 
     echo "Waiting for all pods to be ready..."
     while [ $attempt -le "$max_attempts" ]; do
-        # Get pod list; treat kubectl errors/refusals as not-ready and retry
-        if ! pods_output=$(kubectl get pods --no-headers 2>/dev/null); then
+        # Get not-ready workload pods; treat kubectl errors/refusals as not-ready and retry
+        if ! not_ready_pods=$(list_not_ready_workload_pods); then
             echo "Attempt $attempt/$max_attempts: kubectl not ready yet (connection error)."
             echo "Waiting for $sleep_seconds seconds before rechecking..."
             sleep "$sleep_seconds"
@@ -123,26 +241,14 @@ wait_for_pods_ready() {
             continue
         fi
 
-        # If there are no pods yet, keep waiting
-        if [ -z "$pods_output" ]; then
-            echo "Attempt $attempt/$max_attempts: No pods found yet."
+        # If there are no non-CronJob workload pods yet, keep waiting
+        if [ "$not_ready_pods" = "__NO_WORKLOAD_PODS__" ]; then
+            echo "Attempt $attempt/$max_attempts: No workload pods found yet."
             echo "Waiting for $sleep_seconds seconds before rechecking..."
             sleep "$sleep_seconds"
             attempt=$((attempt + 1))
             continue
         fi
-
-        # Determine pods that are not yet ready:
-        # Ready when:
-        #  - STATUS is Completed/Succeeded (job pods), OR
-        #  - STATUS is Running AND READY is x/y with x==y
-        not_ready_pods=$(echo "$pods_output" | awk '{
-            name=$1; ready=$2; status=$3;
-            if (status=="Completed" || status=="Succeeded") {next}
-            split(ready, arr, "/");
-            if (status=="Running" && arr[1]==arr[2]) {next}
-            print name;
-        }')
 
         if [ -z "$not_ready_pods" ]; then
             echo "All pods are ready."
@@ -151,6 +257,7 @@ wait_for_pods_ready() {
         fi
 
         echo "Attempt $attempt/$max_attempts: Not all pods are ready yet."
+        echo "Waiting on pods: $(printf '%s\n' "$not_ready_pods" | tr '\n' ' ')"
         echo "Current pod status:"
         kubectl get pods -o wide || true
         echo "Waiting for $sleep_seconds seconds before rechecking..."
@@ -166,15 +273,8 @@ wait_for_pods_ready() {
     kubectl get events --sort-by=.metadata.creationTimestamp | tail -n 200 || true
 
     # Recompute not-ready pods for diagnostics
-    pods_snapshot=$(kubectl get pods --no-headers 2>/dev/null || true)
-    if [ -n "$pods_snapshot" ]; then
-        not_ready_snapshot=$(echo "$pods_snapshot" | awk '{
-            name=$1; ready=$2; status=$3;
-            if (status=="Completed" || status=="Succeeded") {next}
-            split(ready, arr, "/");
-            if (status=="Running" && arr[1]==arr[2]) {next}
-            print name;
-        }')
+    not_ready_snapshot=$(list_not_ready_workload_pods || true)
+    if [ -n "$not_ready_snapshot" ] && [ "$not_ready_snapshot" != "__NO_WORKLOAD_PODS__" ]; then
         for pod in $not_ready_snapshot; do
             echo "\nDescribing pod: $pod"
             kubectl describe pod "$pod" || true
@@ -201,6 +301,10 @@ if [ -n "$best_effort_pods" ]; then
 fi
 echo "No pod is BestEffort."
 
+open_way_in ingress
+sign_up
+check_way_in
+
 # Uninstall, and install again under the same name (#12852).
 #
 # helm uninstall keeps the chart's Secrets and the databases' volumes, and
@@ -212,36 +316,6 @@ echo "No pod is BestEffort."
 # an account made before the uninstall has to sign in after it, on a
 # OneUptime that is Ready again on its kept data.
 # suites/secrets-lifecycle.sh checks the same install keeps every value.
-REINSTALL_PORT=18080
-REINSTALL_EMAIL="reinstall-check@example.com"
-REINSTALL_PASSWORD="Reinstall-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
-REINSTALL_ACCOUNT="\"email\":{\"_type\":\"Email\",\"value\":\"${REINSTALL_EMAIL}\"},\"password\":{\"_type\":\"HashedString\",\"value\":\"${REINSTALL_PASSWORD}\"}"
-
-# POSTs JSON to OneUptime through its nginx Service and prints the HTTP status.
-oneuptime_post() {
-    # oneuptime_post <path> <json body>
-    local forward status
-    kubectl port-forward service/oneuptime-nginx "${REINSTALL_PORT}:80" >/dev/null 2>&1 &
-    forward=$!
-    # Until the forward listens. The request itself is sent once.
-    curl --silent --output /dev/null --max-time 10 --retry 30 --retry-delay 2 --retry-connrefused \
-        "http://localhost:${REINSTALL_PORT}/" || true
-    status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 \
-        --header 'Content-Type: application/json' --data "$2" \
-        "http://localhost:${REINSTALL_PORT}$1" || true)
-    kill "$forward" 2>/dev/null || true
-    wait "$forward" 2>/dev/null || true
-    echo "$status"
-}
-
-echo "Signing up an account before the uninstall..."
-signup_status=$(oneuptime_post /api/identity/signup \
-    "{\"data\":{${REINSTALL_ACCOUNT},\"name\":{\"_type\":\"Name\",\"value\":\"Reinstall Check\"},\"companyName\":\"Reinstall Check\",\"companyPhoneNumber\":{\"_type\":\"Phone\",\"value\":\"+15551234567\"}}}")
-if [ "$signup_status" != "200" ]; then
-    echo "Signing up answered ${signup_status}, not 200."
-    exit 1
-fi
-
 echo "Uninstalling OneUptime, keeping its Secrets and volumes..."
 helm uninstall oneuptime
 attempt=1
@@ -258,7 +332,7 @@ kubectl get secrets
 kubectl get pvc
 
 echo "Installing OneUptime again under the same name..."
-reinstall_output=$(install_oneuptime)
+reinstall_output=$(install_oneuptime gateway)
 echo "$reinstall_output"
 if ! grep -qF "Reused the keys and database passwords kept from an earlier install of oneuptime" <<<"$reinstall_output"; then
     echo "The install notes do not say that the kept keys were reused."
@@ -267,10 +341,6 @@ fi
 
 wait_for_pods_ready 40 || exit 1
 
-echo "Signing in with the account made before the uninstall..."
-login_status=$(oneuptime_post /api/identity/login "{\"data\":{${REINSTALL_ACCOUNT}}}")
-if [ "$login_status" != "200" ]; then
-    echo "Signing in after installing again answered ${login_status}, not 200: the install did not keep its keys."
-    exit 1
-fi
-echo "The account made before the uninstall signs in: the install kept its keys and its data."
+echo "Signing in with the account made before the uninstall, which the install lets in when it kept its keys..."
+open_way_in gateway
+check_way_in

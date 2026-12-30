@@ -117,6 +117,40 @@ describe("schema reference", () => {
     expect(monitorDoc).toContain("`Manual`");
   });
 
+  // An attribute that only a create takes, and a record without an update (#18883).
+  test("a page says what a change replaces", () => {
+    const sentence: string =
+      "Changing it makes Terraform replace the resource.";
+    const lineOf: (page: string, name: string) => string = (
+      page: string,
+      name: string,
+    ): string => {
+      return (
+        page.split("\n").find((line: string): boolean => {
+          return line.startsWith(`- \`${name}\` (`);
+        }) || ""
+      );
+    };
+
+    expect(lineOf(monitorDoc, "immutable_region")).toContain(sentence);
+    expect(lineOf(monitorDoc, "name")).not.toContain(sentence);
+    expect(monitorDoc).not.toContain("has no update for this resource");
+
+    expect(lineOf(fileDoc, "name")).toContain(sentence);
+    expect(lineOf(fileDoc, "id")).not.toContain(sentence);
+    expect(fileDoc).toContain(
+      "OneUptime has no update for this resource. When you change an attribute, Terraform deletes the record",
+    );
+    expect(fileDoc).not.toContain("stays in OneUptime");
+
+    // Nor a delete.
+    const statusDoc: string = fs.readFileSync(
+      path.join(outputDir, "docs/resources/monitor_status.md"),
+      "utf-8",
+    );
+    expect(statusDoc).toContain("The old one stays in OneUptime");
+  });
+
   test("no fake tfplugindocs attribution", () => {
     expect(monitorDoc).not.toContain("terraform-plugin-docs");
   });

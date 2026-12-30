@@ -185,11 +185,11 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | Capacity Above 90% | ظرفیت | بحرانی | `powerstore_cap_physical_used_percent`، Max به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۹۰ – یک دستگاه اختصاصی نزدیک رد کردن نوشتن‌هاست؛ در ≤ ۸۱ بهبود می‌یابد |
 | High Read Latency | کارایی | هشدار | `powerstore_perf_avg_read_latency`، Avg به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms)؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
 | High Write Latency | کارایی | هشدار | `powerstore_perf_avg_write_latency`، Avg به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms)؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
-| Drive Failed | سخت‌افزار | بحرانی | `powerstore_hardware_Drive_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک درایو خراب یا برداشته شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Drive Failed | سخت‌افزار | بحرانی | `powerstore_hardware_drive_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک درایو خراب یا برداشته شده است؛ در ≥ ۱ بهبود می‌یابد |
 | Node Unhealthy | سخت‌افزار | بحرانی | `powerstore_hardware_node_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک گره Healthy نیست؛ در ≥ ۱ بهبود می‌یابد |
-| Power Supply Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Power_Supply_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک منبع تغذیه خراب شده یا برقش قطع شده است؛ در ≥ ۱ بهبود می‌یابد |
-| Fan Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Fan_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک فن خراب شده است؛ در ≥ ۱ بهبود می‌یابد |
-| Battery Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Battery_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک ماژول باتری پشتیبان دچار خطا شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Power Supply Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_power_supply_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک منبع تغذیه خراب شده یا برقش قطع شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Fan Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_fan_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک فن خراب شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Battery Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_battery_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک ماژول باتری پشتیبان دچار خطا شده است؛ در ≥ ۱ بهبود می‌یابد |
 | Drive Wearing Out | سخت‌افزار | هشدار | `powerstore_wear_metrics_by_drive`، Min به ازای هر `name`، ۱۵ دقیقه گذشته | < ۱۰ – کمتر از ۱۰٪ از دوام یک درایو باقی مانده است؛ در ≥ ۱۱ بهبود می‌یابد |
 | NAS Server Not Started | سامانه‌های فایل | هشدار | `powerstore_nas_server_operational_status`، Max به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک سرور NAS متوقف شده یا افت کارکرد دارد؛ در ≥ ۱ بهبود می‌یابد |
 | Volume Not Ready | سلامت آرایه | هشدار | `powerstore_volume_state`، Max به ازای هر `name`، ۱۵ دقیقه گذشته | < ۱ – یک حجم آفلاین است؛ در ≥ ۱ بهبود می‌یابد |
@@ -212,7 +212,7 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | قالب | دسته | شدت | چه چیزی را پایش می‌کند | چه وقت فعال می‌شود |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | در دسترس بودن | بحرانی | `netapp_cluster_new_status`، Count، ۱۰ دقیقه گذشته | در تمام پنجره هیچ داده‌ای نیست – عامل یا Harvest متوقف شده، یا خوشه دیگر به Harvest پاسخ نمی‌دهد؛ با رسیدن دوباره داده بهبود می‌یابد |
-| Cluster Not Healthy | سلامت آرایه | هشدار | `netapp_cluster_new_status`، Max، ۱۰ دقیقه گذشته | < ۱ – ONTAP خوشه را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
+| Cluster Not Healthy | سلامت آرایه | هشدار | `netapp_cluster_new_status`، Min، ۱۰ دقیقه گذشته | < ۱ – ONTAP خوشه را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
 | System Health Alert | سلامت آرایه | هشدار | `netapp_health_support_alerts`، Max به ازای هر `name`، ۵ دقیقه گذشته | > ۰ – پایشگر سلامت سامانه در ONTAP هشداری داده است (مسیری ازدست‌رفته به یک قفسه دیسک، مشکل اتصال یک گره). یک حادثه به ازای هر هشدار؛ وقتی ONTAP آن را پاک کند بهبود می‌یابد |
 | Emergency EMS Event | سلامت آرایه | بحرانی | `netapp_ems_events` با فیلتر `severity=emergency`، Max به ازای هر `message`، ۱ ساعت گذشته، هر خوانش | > ۰ – ONTAP رویدادی در سطح emergency ثبت کرده است. یک حادثه به ازای هر رویداد؛ وقتی یک ساعت بی رویدادی دیگر بگذرد بهبود می‌یابد |
 | Alert EMS Event | سلامت آرایه | بحرانی | `netapp_ems_events` با فیلتر `severity=alert`، Max به ازای هر `message`، ۱ ساعت گذشته، هر خوانش | > ۰ – ONTAP رویدادی در سطح alert ثبت کرده است (فنی از کار افتاده)؛ وقتی یک ساعت بی رویدادی دیگر بگذرد بهبود می‌یابد |
@@ -225,22 +225,22 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | High Read Latency | کارایی | هشدار | `netapp_cluster_read_latency`، Avg، ۱۵ دقیقه گذشته | > ۱۰۰۰۰ µs (۱۰ ms)؛ در ≤ ۹۰۰۰ بهبود می‌یابد |
 | High Write Latency | کارایی | هشدار | `netapp_cluster_write_latency`، Avg، ۱۵ دقیقه گذشته | > ۱۰۰۰۰ µs (۱۰ ms)؛ در ≤ ۹۰۰۰ بهبود می‌یابد |
 | Volume Latency Above 20 ms | کارایی | هشدار | `netapp_volume_read_latency`، Avg به ازای هر `volume` و `svm`، ۱۵ دقیقه گذشته | > ۲۰۰۰۰ µs؛ در ≤ ۱۸۰۰۰ بهبود می‌یابد |
-| Node Not Healthy | سخت‌افزار | بحرانی | `netapp_node_new_status`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | < ۱ – ONTAP گره را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
+| Node Not Healthy | سخت‌افزار | بحرانی | `netapp_node_new_status`، Min به ازای هر `node`، ۱۰ دقیقه گذشته | < ۱ – ONTAP گره را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
 | Takeover Not Possible | سخت‌افزار | بحرانی | `netapp_health_ha_alerts`، Max به ازای هر `node`، ۵ دقیقه گذشته | > ۰ – یک گره نمی‌تواند کار شریک HA خود را بر عهده بگیرد، پس یک خرابی ذخیره‌سازی آن شریک را آفلاین می‌کند؛ وقتی دوباره بتواند بهبود می‌یابد |
 | Disk Failed | سخت‌افزار | بحرانی | `netapp_health_disk_alerts` با فیلتر `container_type=broken`، Max به ازای هر `disk`، ۵ دقیقه گذشته | > ۰ – یک دیسک خراب است؛ با تعویض آن بهبود می‌یابد |
 | Shelf Fault | سخت‌افزار | بحرانی | `netapp_health_shelf_alerts` با فیلتر `severity=error`، Max به ازای هر `shelf`، ۵ دقیقه گذشته | > ۰ – ONTAP خطایی روی یک قفسه دیسک گزارش می‌کند (یک منبع تغذیه، یک ماژول، یک مسیر)؛ وقتی ONTAP آن را پاک کند بهبود می‌یابد |
 | Node Fan Failed | سخت‌افزار | هشدار | `netapp_node_failed_fan`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | > ۰ فن خراب؛ در ≤ ۰ بهبود می‌یابد |
 | Node Power Supply Failed | سخت‌افزار | بحرانی | `netapp_node_failed_power`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | > ۰ منبع تغذیه خراب؛ در ≤ ۰ بهبود می‌یابد |
-| Shelf Power Supply Failed | سخت‌افزار | بحرانی | `netapp_shelf_psu_status`، Max به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – منبع تغذیه یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
-| Shelf Fan Failed | سخت‌افزار | هشدار | `netapp_shelf_fan_status`، Max به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – فن یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
+| Shelf Power Supply Failed | سخت‌افزار | بحرانی | `netapp_shelf_psu_status`، Min به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – منبع تغذیه یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
+| Shelf Fan Failed | سخت‌افزار | هشدار | `netapp_shelf_fan_status`، Min به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – فن یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
 | Ethernet Port Down | سخت‌افزار | هشدار | `netapp_health_network_ethernet_port_alerts`، Max به ازای هر `port` و `node`، ۵ دقیقه گذشته | > ۰ – یک پورت Ethernet فعال قطع است؛ وقتی لینکش دوباره برقرار شود بهبود می‌یابد |
 | FC Port Link Failures | سخت‌افزار | هشدار | `netapp_fcp_link_failure`، Max به ازای هر `port` و `node`، ۱۵ دقیقه گذشته | > ۰ – لینک یک پورت Fibre Channel در طول پنجره از کار افتاده است؛ در ≤ ۰ بهبود می‌یابد |
 | SnapMirror Behind Schedule | تکثیر | هشدار | `netapp_snapmirror_lag_time` تقسیم بر `netapp_snapmirror_schedule_seconds`، Max به ازای هر `destination_location`، ۱۵ دقیقه گذشته | > ۱٫۵ – یک رابطه بیش از یک و نیم بازه زمان‌بندی‌اش عقب است (برای زمان‌بندی ساعتی، ۹۰ دقیقه)؛ در ≤ ۱٫۳۵ بهبود می‌یابد |
 | SnapMirror Relationship Unhealthy | تکثیر | بحرانی | `netapp_snapmirror_labels` با فیلتر `healthy=false`، Max به ازای هر `destination_location`، ۵ دقیقه گذشته | > ۰ – ONTAP رابطه را ناسالم گزارش می‌کند، با دلیل آن در برچسب `unhealthy_reason`؛ وقتی ONTAP آن را سالم گزارش کند بهبود می‌یابد |
 | SnapMirror Lag Above 1 Day | تکثیر | هشدار | `netapp_snapmirror_lag_time`، Max به ازای هر `destination_location`، ۱۵ دقیقه گذشته | > ۸۶۴۰۰ s، زمان‌بندی‌اش هرچه باشد؛ در ≤ ۷۷۷۶۰ بهبود می‌یابد |
-| Aggregate Offline | در دسترس بودن | بحرانی | `netapp_aggr_new_status`، Max به ازای هر `aggr`، ۱۰ دقیقه گذشته | < ۱ – یک اگریگیت آنلاین نیست، پس به هیچ‌یک از حجم‌هایش نمی‌توان دسترسی داشت؛ در ≥ ۱ بهبود می‌یابد |
-| Volume Offline | در دسترس بودن | هشدار | `netapp_volume_new_status`، Max به ازای هر `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک حجم آنلاین نیست؛ در ≥ ۱ بهبود می‌یابد |
-| LUN Offline | در دسترس بودن | بحرانی | `netapp_lun_new_status`، Max به ازای هر `lun`، `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک LUN آنلاین نیست، و میزبان‌هایش دیسک را از دست داده‌اند؛ در ≥ ۱ بهبود می‌یابد |
+| Aggregate Offline | در دسترس بودن | بحرانی | `netapp_aggr_new_status`، Min به ازای هر `aggr`، ۱۰ دقیقه گذشته | < ۱ – یک اگریگیت آنلاین نیست، پس به هیچ‌یک از حجم‌هایش نمی‌توان دسترسی داشت؛ در ≥ ۱ بهبود می‌یابد |
+| Volume Offline | در دسترس بودن | هشدار | `netapp_volume_new_status`، Min به ازای هر `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک حجم آنلاین نیست؛ در ≥ ۱ بهبود می‌یابد |
+| LUN Offline | در دسترس بودن | بحرانی | `netapp_lun_new_status`، Min به ازای هر `lun`، `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک LUN آنلاین نیست، و میزبان‌هایش دیسک را از دست داده‌اند؛ در ≥ ۱ بهبود می‌یابد |
 | SVM Stopped | در دسترس بودن | هشدار | `netapp_svm_labels` با فیلتر `state=stopped` و `type=data`، Max به ازای هر `svm`، ۱۰ دقیقه گذشته | > ۰ – یک SVM داده متوقف شده است؛ وقتی دوباره اجرا شود بهبود می‌یابد. SVMهایی که ONTAP برای خودش نگه می‌دارد هرگز پایش نمی‌شوند |
 
 ### PowerMax
@@ -276,7 +276,7 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | Capacity Above 80% | ظرفیت | هشدار | `powerscale_ifs_used_percent`، Max، ۱۵ دقیقه گذشته | > ۸۰، با احتساب فضایی که برای یدک‌های داغ مجازی کنار گذاشته می‌شود؛ در ≤ ۷۲ بهبود می‌یابد |
 | Capacity Above 90% | ظرفیت | بحرانی | `powerscale_ifs_used_percent`، Max، ۵ دقیقه گذشته | > ۹۰ – خوشه نزدیک است که نوشتن‌ها را رد کند؛ در ≤ ۸۱ بهبود می‌یابد |
 | Quota Near Its Limit | ظرفیت | هشدار | `powerscale_quota_used_percent`، Max به ازای هر `quota`، ۱۵ دقیقه گذشته | > ۹۰ از حد سخت آن، یا از حد نرم آن وقتی حد سخت ندارد. یک حادثه به ازای هر سهمیه؛ در ≤ ۸۱ بهبود می‌یابد |
-| Quota Full | ظرفیت | بحرانی | `powerscale_quota_used_percent`، Max به ازای هر `quota`، ۵ دقیقه گذشته | ≥ ۱۰۰ – نوشتن زیر مسیر سهمیه در حد سخت شکست می‌خورد. یک حادثه به ازای هر سهمیه؛ در < ۹۰ بهبود می‌یابد |
+| Quota Full | ظرفیت | بحرانی | `powerscale_quota_used_percent`، Max به ازای هر `quota`، ۱۵ دقیقه گذشته | ≥ ۱۰۰ – نوشتن زیر مسیر سهمیه در حد سخت شکست می‌خورد. یک حادثه به ازای هر سهمیه؛ در < ۹۰ بهبود می‌یابد |
 | High Protocol Latency | کارایی | هشدار | `powerscale_protocol_latency_microseconds`، Max به ازای هر `protocol`، ۱۰ دقیقه گذشته | > ۲۰۰۰۰ µs (۲۰ ms) روی کندترین گره. یک حادثه به ازای هر پروتکل؛ در ≤ ۱۸۰۰۰ بهبود می‌یابد |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `powerstore_volume_state` | — | PowerStore | `count` | 1 تا وقتی یک حجم Ready است، 0 تا وقتی Initializing، Offline یا در حال حذف است. برای یافتن حجمی که میزبان‌ها به آن دسترسی ندارند بر اساس name گروه‌بندی کنید. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | اندازه هر حجم از دید میزبان‌ها، به بایت. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | داده‌ای که میزبان‌ها در هر حجم نوشته‌اند، به بایت، پیش از حذف داده‌های تکراری و فشرده‌سازی. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن هر حجم به میکروثانیه. برای یافتن حجم کند بر اساس volume_id گروه‌بندی کنید، که نام حجم را در خود دارد. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن هر حجم به میکروثانیه. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر حجم. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر حجم. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده‌شده در ثانیه از هر حجم. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های نوشته‌شده در ثانیه در هر حجم. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن هر حجم به میکروثانیه. برای یافتن حجم کند بر اساس volume_id گروه‌بندی کنید، که نام حجم را در خود دارد. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن هر حجم به میکروثانیه. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر حجم. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر حجم. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده‌شده در ثانیه از هر حجم. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های نوشته‌شده در ثانیه در هر حجم. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | ظرفیت تأمین‌شده برای حجم‌های هر گروه حجم، به بایت. بر اساس name گروه‌بندی کنید. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | داده‌ای که میزبان‌ها در حجم‌های هر گروه حجم نوشته‌اند، به بایت، پیش از حذف داده‌های تکراری و فشرده‌سازی. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن در حجم‌های هر گروه حجم، به میکروثانیه. بر اساس volume_group_id گروه‌بندی کنید، که نام گروه را در خود دارد. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن در حجم‌های هر گروه حجم، به میکروثانیه. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه در حجم‌های هر گروه حجم. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن در حجم‌های هر گروه حجم، به میکروثانیه. بر اساس volume_group_id گروه‌بندی کنید، که نام گروه را در خود دارد. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن در حجم‌های هر گروه حجم، به میکروثانیه. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه در حجم‌های هر گروه حجم. |
 | `netapp_svm_new_status` | — | ONTAP | — | ۱ تا وقتی SVM در حال اجراست – بر پایه `svm` گروه‌بندی کنید |
 | `netapp_svm_labels` | `state=stopped`، `type=data` | ONTAP | — | یک سری به ازای هر SVM داده که متوقف شده است |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | سهم فضای هر حجم که در حال استفاده است، آن‌طور که `volume show` گزارش می‌کند – بر پایه `volume` و `svm` گروه‌بندی کنید |
@@ -624,22 +624,22 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | خطاها در ثانیه روی هر رابط Ethernet و Fibre Channel – خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ خراب |
 | `purefb_hardware_health` | — | FlashBlade | — | سلامت هر قطعه سخت‌افزاری (bladeها، ماژول‌های fabric، منابع تغذیه، فن‌ها، ...): ۱ = سالم، ۲ = بی‌استفاده، ۰ = ناسالم. کمینه را به ازای هر `name` بگیرید |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1 تا وقتی گره یک دستگاه اختصاصی Healthy است، 0 در هر وضعیت دیگری که برچسب state آن نام می‌برد (Failed، Disconnected، Initializing...). بر اساس name و appliance_id گروه‌بندی کنید. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1 تا وقتی یک درایو Healthy است، 0 وقتی خراب شده، برداشته شده یا آماده نیست. برای ایجاد یک حادثه به ازای هر درایو بر اساس name گروه‌بندی کنید. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1 تا وقتی یک درایو Healthy است، 0 وقتی خراب شده، برداشته شده یا آماده نیست. برای ایجاد یک حادثه به ازای هر درایو بر اساس name گروه‌بندی کنید. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | سهم باقی‌مانده از دوام نوشتن هر درایو، به درصد. درایوی نزدیک 0 به پایان عمر خود نزدیک است: تعویض آن را برنامه‌ریزی کنید. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1 تا وقتی ماژول فن یک گره Healthy است، 0 وقتی خراب شده یا برداشته شده است. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1 تا وقتی منبع تغذیه یک گره Healthy است، 0 وقتی خراب شده، برق ورودی را از دست داده یا قطع شده است. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1 تا وقتی ماژول باتری پشتیبان یک گره Healthy است، 0 وقتی دچار خطا شده یا قطع شده است. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1 تا وقتی ماژول فن یک گره Healthy است، 0 وقتی خراب شده یا برداشته شده است. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1 تا وقتی منبع تغذیه یک گره Healthy است، 0 وقتی خراب شده، برق ورودی را از دست داده یا قطع شده است. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1 تا وقتی ماژول باتری پشتیبان یک گره Healthy است، 0 وقتی دچار خطا شده یا قطع شده است. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1 تا وقتی لینک یک پورت Fibre Channel برقرار است، 0 تا وقتی قطع است؛ پورتی که کابلی به آن وصل نیست همیشه قطع است. بر اساس fc_port_id گروه‌بندی کنید، که نام پورت را در خود دارد. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1 تا وقتی لینک یک پورت Ethernet برقرار است، 0 تا وقتی قطع است. بر اساس eth_port_id گروه‌بندی کنید، که نام پورت را در خود دارد. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از طریق هر پورت Fibre Channel، به میکروثانیه. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن از طریق هر پورت Fibre Channel، به میکروثانیه. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه از طریق هر پورت Fibre Channel. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده و نوشته‌شده در ثانیه از طریق هر پورت Fibre Channel. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | فریم‌های دریافت‌شده با CRC نامعتبر در ثانیه روی هر پورت Fibre Channel. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | خرابی‌های لینک در ثانیه روی هر پورت Fibre Channel. هر کدام ارزش بررسی کابل، ماژول نوری و سوئیچ پورت را دارد. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | بایت‌های دریافت‌شده در ثانیه روی هر پورت Ethernet. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | بایت‌های ارسال‌شده در ثانیه روی هر پورت Ethernet. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | بسته‌های دریافت‌شده با خطای CRC در ثانیه روی هر پورت Ethernet. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از طریق هر پورت Fibre Channel، به میکروثانیه. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن از طریق هر پورت Fibre Channel، به میکروثانیه. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه از طریق هر پورت Fibre Channel. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده و نوشته‌شده در ثانیه از طریق هر پورت Fibre Channel. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | فریم‌های دریافت‌شده با CRC نامعتبر در ثانیه روی هر پورت Fibre Channel. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | خرابی‌های لینک در ثانیه روی هر پورت Fibre Channel. هر کدام ارزش بررسی کابل، ماژول نوری و سوئیچ پورت را دارد. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | بایت‌های دریافت‌شده در ثانیه روی هر پورت Ethernet. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | بایت‌های ارسال‌شده در ثانیه روی هر پورت Ethernet. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | بسته‌های دریافت‌شده با خطای CRC در ثانیه روی هر پورت Ethernet. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
 | `netapp_node_new_status` | — | ONTAP | — | ۱ تا وقتی ONTAP گره را سالم گزارش می‌کند – بر پایه `node` گروه‌بندی کنید |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | پردازنده‌های هر گره چقدر مشغول‌اند |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | فن‌های خراب هر گره |
@@ -707,16 +707,16 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | فضای فیزیکی که هر سیستم فایل مصرف می‌کند |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | سهمی از اندازه تأمین‌شده هر سیستم فایل که هنوز در دسترس است، از ۰ تا ۱ – نزدیک ۰ یعنی در آستانه پر کردن سهمیه‌اش است |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1 تا وقتی یک سرور NAS در وضعیت Started است، 0 تا وقتی Stopped، Starting، Stopping، failover‌شده یا Degraded (در حال کار بدون گره پشتیبانش) است. بر اساس name گروه‌بندی کنید. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. بر اساس nas_id گروه‌بندی کنید، که نام سرور را در خود دارد. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه که هر سرور NAS پاسخ می‌دهد. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. بر اساس nas_id گروه‌بندی کنید، که نام سرور را در خود دارد. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه که هر سرور NAS پاسخ می‌دهد. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | سهم مصرف‌شده از اندازه هر سامانه فایل، به درصد: مصرف منطقی آن تقسیم بر اندازه تأمین‌شده آن. بر اساس name گروه‌بندی کنید. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | اندازه هر سامانه فایل از دید کلاینت‌ها، به بایت. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | داده‌ای که کلاینت‌ها در هر سامانه فایل نوشته‌اند، به بایت. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از هر سامانه فایل، به میکروثانیه. بر اساس name گروه‌بندی کنید. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن در هر سامانه فایل، به میکروثانیه. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر سامانه فایل. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر سامانه فایل. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از هر سامانه فایل، به میکروثانیه. بر اساس name گروه‌بندی کنید. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن در هر سامانه فایل، به میکروثانیه. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر سامانه فایل. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر سامانه فایل. |
 
 ### باکت‌ها
 
@@ -759,7 +759,7 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | ۲ | بررسی آنلاین بودن _نام مانیتور_ | پرس‌وجوی اول داده دارد | مانیتور را **عملیاتی** علامت می‌زند. |
 
 > [!IMPORTANT]
-> مقدار `0` هم داده است، پس متریکی که اغلب صفر است، مانند راه‌اندازی‌های دوباره یا خطاها، مانیتور را آفلاین نمی‌کند. برای هشدار روی یک مقدار، از یک الگو شروع کنید یا معیاری با آستانه اضافه کنید. وقتی هیچ داده‌ای نمی‌رسد و هیچ معیاری برقرار نیست، مانیتور وضعیتش را نگه می‌دارد و رخدادهای باز، باز می‌مانند: سکوت به معنای بهبود نیست. زمانی که خود OneUptime داده دریافت نمی‌کرد هرگز «بدون داده» به حساب نمی‌آید: بررسی‌ای که بازه‌اش چنین زمانی دارد منتظر می‌ماند، همان‌طور که [وقتی OneUptime داده دریافت نمی‌کند](/docs/monitor/when-oneuptime-is-not-receiving) توضیح می‌دهد.
+> مقدار `0` هم داده است، پس متریکی که اغلب صفر است، مانند راه‌اندازی‌های دوباره یا خطاها، مانیتور را آفلاین نمی‌کند. برای هشدار روی یک مقدار، از یک الگو شروع کنید یا معیاری با آستانه اضافه کنید. وقتی هیچ داده‌ای نمی‌رسد و هیچ معیاری برقرار نیست، مانیتور وضعیتش را نگه می‌دارد و رخدادهای باز، باز می‌مانند: سکوت به معنای بهبود نیست. همین برای منبعی که در حین گزارش دادن بقیه ساکت می‌شود هم برقرار است، تا وقتی که دوباره گزارش دهد، بایگانی شود یا ۲۴ ساعت ساکت بوده باشد. زمانی که خود OneUptime داده دریافت نمی‌کرد هرگز «بدون داده» به حساب نمی‌آید: بررسی‌ای که بازه‌اش چنین زمانی دارد منتظر می‌ماند، همان‌طور که [وقتی OneUptime داده دریافت نمی‌کند](/docs/monitor/when-oneuptime-is-not-receiving) توضیح می‌دهد.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` همان `storage.array.name` آرایه است – همان `STORAGE_ARRAY_NAME` که عامل با آن اجرا شده – نه شناسه OneUptime آن. `storageSystem` یکی از `purestorage.flasharray`، `purestorage.flashblade` یا `netapp.ontap` است. تعیین می‌کند فرم کدام فهرست و قالب‌ها را نشان دهد، و اینکه یک فیلتر حجم یا سخت‌افزار کدام برچسب را بخواند.
+`arrayIdentifier` همان `storage.array.name` آرایه است – همان `STORAGE_ARRAY_NAME` که عامل با آن اجرا شده – نه شناسه OneUptime آن. `storageSystem` یکی از `purestorage.flasharray`، `purestorage.flashblade`، `dell.powerstore`، `dell.powermax`، `dell.powerscale`، `netapp.ontap`، `hpe.3par` یا `hpe.nimble` است. تعیین می‌کند فرم کدام فهرست و قالب‌ها را نشان دهد، و اینکه یک فیلتر حجم یا سخت‌افزار کدام برچسب را بخواند.
 
 ## رفع اشکال
 

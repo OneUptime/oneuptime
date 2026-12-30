@@ -1,6 +1,6 @@
 # 搬移 OneUptime
 
-把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。文中的指令是 OneUptime 18.4、其指令碼和 Helm chart 的指令。
+把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [搬移之前](#搬移之前): 每次搬移都遵循的順序，以及原因。
@@ -23,7 +23,7 @@
 6. **啟動，然後檢查。** 只有當 `ENCRYPTION_SECRET` 是加密其資料時所用的金鑰時，OneUptime 才會啟動。登入、找到你的監測器，並在 Admin Dashboard 中開啟 **OneUptime 健康狀態**：它不會列出任何需要修正的問題。
 7. **切換 DNS，並讓你的探測器指向新安裝。** 讓舊安裝保持停止：同一份資料的兩個安裝都會呼叫你的團隊。
 
-Valkey 只保存快取和佇列：其中沒有任何東西需要搬移。在新安裝依你預期的方式執行幾天之前，請保留舊安裝、它的磁碟區和備份。
+在執行 Valkey 的地方（例如 Kubernetes），它保存快取、計數器和鎖定，其中沒有任何東西會搬移。在新安裝依你預期的方式執行幾天之前，請保留舊安裝、它的磁碟區和備份。
 
 在 Enterprise Edition 上，Admin Dashboard 建立的備份可以在新安裝上還原，無論是在 Docker Compose 還是 Kubernetes 上，因此它們也能把安裝從 Docker Compose 搬到 Helm chart：請參閱 [移轉到新伺服器](/docs/installation/backups#移轉到新伺服器)。它的第一步就是本頁的第一步：金鑰。
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### 啟動新伺服器的資料庫
 
-在新伺服器上，單獨啟動 PostgreSQL、ClickHouse 和 Valkey。PostgreSQL 會以 `config.env` 中的密碼建立資料庫，而該資料庫是空的：
+在新伺服器上，單獨啟動 PostgreSQL 和 ClickHouse。PostgreSQL 會以 `config.env` 中的密碼建立資料庫，而該資料庫是空的：
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### 在新伺服器上還原 ClickHouse
@@ -104,7 +104,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### 在新叢集上安裝相同的版本
 
-在舊叢集上，`helm list -n $NAMESPACE` 會顯示發行所執行的 chart，例如 `oneuptime-18.4.0`。在新叢集上安裝該版本，並暫時關閉 OneUptime 自己的 Pod：
+在舊叢集上，`helm list -n $NAMESPACE` 會顯示發行所執行的 chart，例如 `oneuptime-19.0.0`。在新叢集上安裝該版本，並暫時關閉 OneUptime 自己的 Pod：
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -361,7 +361,7 @@ CREATE DATABASE oneuptimedb OWNER oneuptime;
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`，或 `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

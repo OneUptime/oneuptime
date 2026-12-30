@@ -54,6 +54,15 @@ describe("MonitorStep", () => {
   });
 
   describe("getValidationError", () => {
+    test("errors instead of throwing when value is null or undefined", () => {
+      expect(MonitorStep.getValidationError(null, MonitorType.Ping)).toBe(
+        "Monitor Step is required.",
+      );
+      expect(MonitorStep.getValidationError(undefined, MonitorType.Ping)).toBe(
+        "Monitor Step is required.",
+      );
+    });
+
     test("errors when data is missing", () => {
       const step: MonitorStep = new MonitorStep();
       step.data = undefined;

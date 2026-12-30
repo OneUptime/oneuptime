@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekrefter"] -.->|"stopper resten"| third
 ```
 
-De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
+De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Tilkallinger og anrop → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
 
 ### Hva et anrop sier
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trykker du på en tast anropet ikke tilbød, for eksempel 3, # eller *, sier anropet "That key does nothing." og ber om en tast på nytt. Det spør på nytt høyst to ganger, like mange ganger som det sier tastene når du ikke trykker på noen; etter det avslutter et trykk på feil tast anropet, og tilkallingen forblir ubekreftet. Tastene 1 og 2 virker som de alltid har gjort.
+Trykker du på en tast anropet ikke tilbød, for eksempel 3, # eller *, sier anropet "That key does nothing." og ber om en tast på nytt. Det spør på nytt høyst to ganger, like mange ganger som det sier tastene når du ikke trykker på noen; etter det avslutter et trykk på feil tast anropet, og tilkallingen forblir ubekreftet. Tastene 1 og 2 virker som de alltid har gjort. Et anrop gjennom deres egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) tilbyr også 3, som løser det tilkallingen handler om.
 
 Anropet nevner prosjektet ditt. Et anrop som ikke hører til et prosjekt, for eksempel en verifiseringskode, nevner OneUptime eller navnet den selvhostede installasjonen din bruker. En tittel på mer enn omtrent 100 tegn kortes ned etter et helt ord, og OneUptime tar vare på hele tittelen. Bokstavene i et nummer som `INC-42` sies én om gangen, slik at stemmen aldri leser dem som et ord.
 
@@ -72,7 +72,7 @@ Klikk på tidspunktet til et trinn, for eksempel **Med en gang**, og velg et ann
 Klikk på **Lagre endringer**, som vises så snart noe er endret. Det skriver de samme reglene i hvert kort på hver fane: reglene du ville lagt til hvert kort for hånd.
 :::
 
-**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem.
+**Test oppkallene dine**, nederst på siden, sender deg et testoppkall gjennom dem. Under **Alvorlighetsgrad** velger du hvilke av dem du vil teste: reglene for hendelser, hendelsesepisoder, varsler eller varselepisoder med en bestemt alvorlighetsgrad.
 
 Når serveren din ikke kan sende e-post, SMS eller telefonanrop akkurat nå, er et trinn av den typen merket **Sendes ikke akkurat nå**, og siden sier én gang hvem som kan sette det opp.
 
@@ -97,7 +97,7 @@ En alvorlighetsgrad som prosjektet ditt har arkivert, kommer etter de andre, mer
 
 ## Reglene du starter med
 
-Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
+Hver metode du verifiserer, får en regel på hvert kort på hver fane, sendt så snart du blir tilkalt. Påloggings-e-posten din har dem fra dagen du ble medlem, slik at en tilkalling alltid når deg. Verifiser et telefonnummer for SMS, så sender hver tilkalling deg også en SMS. En alvorlighetsgrad du har slått av med vilje, forblir slått av. Når prosjektet ditt har en standardrekkefølge, følger en metode du verifiserer den i stedet: se [Standardrekkefølgen](#standardrekkefølgen).
 
 Det er en trygg start, og som regel for mye. Kutt det ned til det hver alvorlighetsgrad fortjener:
 
@@ -167,7 +167,7 @@ En alvorlighetsgrad prosjektet legger til senere, får regler innen noen minutte
 En tilkalling som likevel ikke finner noen regel, sendes til de verifiserte metodene dine uansett, og du får en e-post om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå av en alvorlighetsgrad med vilje
-API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
+API-et kan lagre en reservasjonsregel, med `isOptOut` satt og uten metode: da blir du ikke tilkalt i det hele tatt for den typen tilkalling og den alvorlighetsgraden, og ingenting trer inn i stedet. Raden viser **Dempet – varslinger er slått av for denne regelen**, og å slette den slår tilkallingene på igjen. Til du sletter den, får en metode du verifiserer senere, ingen regel der. En alvorlighetsgrad som legges til senere, blir også stum når hver regel du har på den fanen, er en reservasjon.
 :::
 
 :::details Slå av reserveløsningen for et helt prosjekt

@@ -23,7 +23,6 @@ import { MemoryRouter } from "react-router-dom";
 import DataSecurityAiPage from "../../../../App/FeatureSet/Dashboard/src/Pages/DataSecurity/AI";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import {
-  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
@@ -795,10 +794,7 @@ describe("Data Security → AI", () => {
         },
       ],
     });
-    // A pod that still reads the old columns matches nothing by them.
-    expect(saved[0]!.serviceNamePattern).toBe(
-      RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
-    );
+    expect(saved[0]!.serviceNamePattern).toBeUndefined();
   }, 60000);
 
   test("a Security Viewer reads what waits, but not the project's AI rules, which take the AI rule permissions", async () => {

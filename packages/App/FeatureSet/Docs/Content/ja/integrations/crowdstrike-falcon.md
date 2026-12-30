@@ -164,7 +164,7 @@ Falcon が拒否した IOC は、ブロックリストで適用されていな�
 :::details 最終エラーが `CrowdStrike Falcon alerts` で始まる
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: トークンは受け入れられましたが、API クライアントに **Alerts → Read** スコープがありません。**API clients and keys** でクライアントのスコープをオンにして保存します。反映されるのは次のトークンからなので、1 分ほど待ってから再度テストします。
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API がトークンを拒否しました。ほとんどの場合、**Falcon クラウド** がクライアントを発行したクラウドではありません。
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` または `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon がこの API クライアントのレートを制限しています。OneUptime の HTTP クライアントはエラー時に応答ヘッダーを保持しないため、メッセージは値を示す代わりに通常 `the X-RateLimit-RetryAfter header was not available` で終わります。スケジュールされたポーリングは自動的に再試行します。続く場合は、他のツールと共有するのではなく、OneUptime 専用の API クライアントを用意します。
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` または `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon がこの API クライアントのレートを制限しています。メッセージは、Falcon が再びリクエストを受け付ける時刻（1970 年からの秒数）を示す `X-RateLimit-RetryAfter: ...` で終わるか、そのヘッダーを取得できなかったことを示します。スケジュールされたポーリングは自動的に再試行します。続く場合は、他のツールと共有するのではなく、OneUptime 専用の API クライアントを用意します。
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon がクエリを拒否しました。接続は `created_timestamp` に対する固定の FQL フィルターを送信するため、レポートをコピーして OneUptime サポートに送ってください。
 - `CrowdStrike Falcon alerts query returned ...` または `CrowdStrike Falcon alerts fetch returned ...`: Falcon は `200` を返しましたが、本文が JSON でないか、接続が知らない形式でした。誰も読んでいないアラートをカーソルが飛び越えないよう、空の時間枠とは見なさずに報告します。
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: アラートの一覧は取得できましたが、その取得がクエリと同じ理由で失敗しました。ここでの `403` は、2 つの呼び出しの間にスコープが削除されたことを意味します。
@@ -175,7 +175,7 @@ Falcon が拒否した IOC は、ブロックリストで適用されていな�
 :::
 
 :::details 最終エラーに不明なクラウドが表示される
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` は、保存されたクラウドが接続の知らないものであることを意味します。接続を編集し、一覧からクラウドを選びます。
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` は、保存されたクラウドが接続の知らないものであることを意味します。接続を編集し、一覧からクラウドを選びます。
 :::
 
 :::details 実行が部分的

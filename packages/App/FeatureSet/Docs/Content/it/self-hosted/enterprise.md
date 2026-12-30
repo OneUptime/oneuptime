@@ -47,8 +47,8 @@ Questa pagina spiega cosa include ogni edizione, come eseguire la Enterprise Edi
 | Liste di IP consentiti per pagine di stato, dashboard pubbliche e moduli | No | Sì | Piano Scale e superiori |
 | Controlli di accesso delle pagine di stato: per quanto tempo i lettori di una pagina di stato privata restano connessi, e chi può iscriversi | No | Sì | Piano Scale e superiori |
 | Nascondere «Powered by OneUptime» sulle pagine di stato | No | Sì | Piano Scale e superiori |
-| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
-| **Query Console** dell'amministrazione | No | Sì | Non disponibile |
+| Dashboard **Integrità di OneUptime** dell'amministrazione: panoramica dell'istanza, code in background, PostgreSQL, Valkey, cluster ClickHouse e ingestione della telemetria | No | Sì | Non applicabile |
+| **Console di query** dell'amministrazione | No | Sì | Non disponibile |
 | Avvisi sullo stato di salute di PostgreSQL e Valkey (Redis) | No | Sì | Non applicabile |
 | [Backup](/docs/installation/backups) di PostgreSQL e ClickHouse su uno storage di vostra proprietà, secondo una pianificazione, con ripristino | No | Sì | Non applicabile |
 | [Canali di notifica personalizzati](/docs/self-hosted/custom-notification-channels): avvisare le persone tramite un vostro servizio, come l'app della vostra azienda | No | Sì | Non applicabile |
@@ -123,6 +123,14 @@ La licenza si gestisce da **Admin Dashboard > Impostazioni > Licenza**: lì i ma
 
 OneUptime Enterprise acquistato su AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace non richiede una chiave di licenza: l'abbonamento al marketplace ne è la licenza e fattura ogni utente a ore. Vedi [Marketplace cloud](/docs/installation/cloud-marketplaces).
 
+### La pagina della vostra licenza
+
+Quando OneUptime emette la vostra licenza, invia via e-mail a ciascun contatto della licenza un link alla pagina della licenza. Lì vedete la licenza, i suoi utenti e le installazioni che la usano, copiate o scaricate la chiave di licenza, create token di licenza offline e trovate i passaggi per applicare la licenza.
+
+Ogni link è per la persona a cui è stato inviato e funziona per 14 giorni. Per averne uno nuovo, aprite [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) e inserite il vostro indirizzo e-mail: un link viene inviato solo a un contatto di una licenza. Per aggiungere o rimuovere un contatto, scrivete a [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Prima che la licenza scada, OneUptime scrive ai suoi contatti e ai master admin delle installazioni che si sincronizzano con essa: con settimane di anticipo, poi 14 giorni, 7 giorni e 1 giorno prima. Se scade, vengono avvisati il giorno stesso, una settimana prima della fine del periodo di tolleranza e alla sua fine. Ogni promemoria viene inviato una sola volta. Vengono avvisati anche, al massimo una volta a settimana, quando le vostre installazioni hanno più utenti di quanti la licenza ne consenta, e quando la licenza viene rinnovata: un'installazione attivata online recepisce il rinnovo da sola, mentre un'installazione isolata dalla rete ha bisogno di un nuovo token di licenza offline.
+
 ### Attivazione online (chiave di licenza)
 
 :::steps
@@ -140,7 +148,7 @@ Un'installazione senza una rotta verso Internet può usare un **token di licenza
 
 :::steps
 1. Accedete come master admin, aprite **Admin Dashboard > Impostazioni > Licenza**, passate all'attivazione offline e annotate l'**ID dell'istanza**.
-2. Chiedete a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) un token di licenza offline per quell'ID dell'istanza.
+2. Create un token di licenza offline per quell'ID dell'istanza sulla [pagina della vostra licenza](#la-pagina-della-vostra-licenza), oppure chiedetene uno a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)).
 3. Incollate il token nel campo del token e attivatelo.
 :::
 
@@ -228,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Licenza valida** | Ogni funzionalità enterprise funziona. Non si possono aggiungere nuovi utenti oltre il numero di posti in licenza. Gli utenti esistenti non vengono mai rimossi. |
 | **Prova o periodo di tolleranza** (i primi 14 giorni di un'installazione senza licenza, o 30 giorni dopo la scadenza di una licenza), oppure un'installazione con una licenza la cui scadenza non è mai stata registrata | Ogni funzionalità enterprise funziona, e l'etichetta dell'edizione mostra un avviso. Durante il periodo di tolleranza dopo una scadenza, il limite di posti continua ad applicarsi. Un'installazione con una licenza senza scadenza registrata segue la stessa prova di 14 giorni di un'installazione senza licenza, e il limite di posti non viene applicato, perché il record di licenza che contiene è già incompleto. |
-| **Dopo la prova o il periodo di tolleranza** (licenza scaduta, mancante o non valida, oppure una licenza che non include la funzionalità) | Il provisioning SCIM, la registrazione di audit e le sostituzioni della conservazione **si fermano** (vedi sotto). La configurazione enterprise diventa di **sola lettura**: potete vederla ed eliminarla, ma non crearla né modificarla. Una modifica funziona sempre, così potete reagire a un incidente: sostituire un token bearer SCIM. Le pagine delle impostazioni SCIM la offrono mentre tutto il resto è di sola lettura: **Reimposta il token Bearer** su una configurazione SCIM, che mostra il nuovo token una sola volta. Tramite l'API, inviate solo `bearerToken` (almeno 32 caratteri). La registrazione di audit non può essere attivata né estesa. Le dashboard Health enterprise e la Query Console sono bloccate. Il limite di posti non viene più applicato. |
+| **Dopo la prova o il periodo di tolleranza** (licenza scaduta, mancante o non valida, oppure una licenza che non include la funzionalità) | Il provisioning SCIM, la registrazione di audit e le sostituzioni della conservazione **si fermano** (vedi sotto). La configurazione enterprise diventa di **sola lettura**: potete vederla ed eliminarla, ma non crearla né modificarla. Una modifica funziona sempre, così potete reagire a un incidente: sostituire un token bearer SCIM. Le pagine delle impostazioni SCIM la offrono mentre tutto il resto è di sola lettura: **Reimposta il token Bearer** su una configurazione SCIM, che mostra il nuovo token una sola volta. Tramite l'API, inviate solo `bearerToken` (almeno 32 caratteri). La registrazione di audit non può essere attivata né estesa. Le dashboard Integrità di OneUptime di Enterprise e la Console di query sono bloccate. Il limite di posti non viene più applicato. |
 
 Cosa si ferma quando una licenza scade:
 
@@ -236,14 +244,15 @@ Cosa si ferma quando una licenza scade:
 - **La registrazione di audit smette di registrare.** I log di audit registrati finora vengono conservati.
 - **Le sostituzioni della conservazione smettono di applicarsi.** La nuova telemetria viene conservata per la conservazione predefinita del progetto. La telemetria già memorizzata mantiene la conservazione con cui è stata scritta. Potete ancora cancellare una sostituzione tramite l'API, ma non impostarne una.
 - **Le pagine di stato mostrano di nuovo Powered by OneUptime.** Una pagina che nasconde la riga la mostra finché non viene attivata una licenza. L'impostazione viene conservata.
-- **I backup pianificati si fermano.** Non viene creato alcun nuovo backup. I backup già creati restano nella loro destinazione, e potete ancora ripristinarli ed eliminarli.
+- **I backup pianificati e le prove di ripristino si fermano.** Non viene creato alcun nuovo backup. I backup già creati restano nella loro destinazione, e potete ancora ripristinarli ed eliminarli.
 - **I canali personalizzati si fermano.** Nessun avviso né notifica viene inviato a un canale personalizzato, e nessuno viene offerto nelle regole di reperibilità. I canali e le regole che li usano vengono conservati, e potete ancora eliminare un canale.
+- **Gli avvisi sullo stato di salute di PostgreSQL e Valkey si fermano.** Non vengono più inviati via email ai master admin. Le dashboard Integrità di OneUptime di Enterprise e la Console di query sono bloccate.
 - **Aiuto e supporto torna ai valori predefiniti di OneUptime.** Ogni collegamento e messaggio mostra il valore predefinito di OneUptime finché non viene attivata una licenza. Le impostazioni salvate vengono mantenute.
 
 Cosa **non** si ferma:
 
 - **Il single sign-on.** L'accesso SAML e OIDC per progetti, pagine di stato private, l'intera istanza (SSO globale) e le app mobili, e «Require SSO to sign in», fanno parte di ogni edizione. Una licenza scaduta non cambia nulla di tutto ciò, e la configurazione del single sign-on resta modificabile.
-- **Il monitoraggio di base non è mai interessato**: monitor, avvisi, incidenti, reperibilità, pagine di stato e telemetria continuano tutti a funzionare.
+- **Il monitoraggio di base non è mai interessato**: monitor, avvisi, incidenti, reperibilità, pagine di stato e telemetria continuano tutti a funzionare. Gli avvisi vengono ancora inviati tramite email, SMS, chiamata, notifica push e chat.
 - **I master admin possono sempre accedere con la propria password.**
 - **I ruoli personalizzati, le liste di IP consentiti e i controlli di accesso delle pagine di stato continuano ad applicarsi.** Potete rimuoverli, ma non crearli né modificarli.
 - **Le durate della sessione continuano ad applicarsi.** Potete rimuoverle, ma non impostarle né modificarle.
@@ -267,7 +276,7 @@ La vostra configurazione resta nel database. Tornare all'immagine Enterprise rip
 - **Le durate della sessione smettono di applicarsi.** Ogni accesso dura come nella Community Edition. Le durate restano nel database e tornano ad applicarsi quando tornate indietro.
 - **Aiuto e supporto torna ai valori predefiniti di OneUptime.** Le impostazioni salvate restano nel database e si riapplicano quando torni indietro.
 - **Le pagine delle impostazioni enterprise mostrano un invito all'aggiornamento.** Tramite l'API potete ancora leggere ed eliminare la configurazione enterprise e reimpostare un token bearer SCIM, ma non creare né modificare nient'altro. La registrazione di audit non può essere attivata.
-- **Le dashboard Health enterprise, la Query Console e gli avvisi sullo stato di salute di PostgreSQL e Valkey si fermano.** Il monitoraggio della capacità e la pulizia di ClickHouse, lo stato delle migrazioni e il pacchetto di supporto continuano a funzionare.
+- **Le dashboard Integrità di OneUptime di Enterprise, la Console di query e gli avvisi sullo stato di salute di PostgreSQL e Valkey si fermano.** Il monitoraggio della capacità e la pulizia di ClickHouse, lo stato delle migrazioni e il pacchetto di supporto continuano a funzionare.
 
 > [!CAUTION]
 > **Prima di passare all'immagine Community un'installazione il cui provider di identità esegue il deprovisioning degli utenti tramite SCIM, verificate chi ha accesso.** Senza SCIM, le persone che rimuovete dal vostro provider di identità mantengono i loro account OneUptime e, a meno che «Require SSO to sign in» si applichi a loro, chiunque possa ancora raggiungere la casella email di uno di quegli account può impostare una password e accedere. Rimuovete prima quegli utenti.

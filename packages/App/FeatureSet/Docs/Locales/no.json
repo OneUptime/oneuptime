@@ -354,6 +354,7 @@
     "Hosts": "Verter",
     "Hosts Without an Agent": "Verter uten agent",
     "Host OpenTelemetry Collector": "OpenTelemetry-collector på verten",
+    "Active Directory": "Active Directory",
     "Kubernetes Agent": "Kubernetes-agent",
     "Docker Agent": "Docker-agent",
     "IoT Devices": "IoT-enheter",

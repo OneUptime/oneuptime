@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekræfter"] -.->|"stopper resten"| third
 ```
 
-De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
+De fleste beskeder kan bekræfte tilkaldet: e-mails, sms'er og beskeder i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har et bekræftelseslink, og et opkald beder dig trykke 1. Kan du ikke tage et tilkald, kan du eskalere det fra de samme beskeder, og et opkald beder dig trykke 2: politikken tilkalder straks sit næste niveau, og du bliver ikke tilkaldt om det igen. Se [Eskalér et tilkald](/docs/on-call/escalation-rules#eskalér-et-tilkald). Hvert tilkald, du får, står under **Brugerindstillinger → Tilkaldelser og opkald → Vagtlogs**, hvor **Vis tidslinje** viser hver sendt besked, og hvad der blev af den, sådan som dens notifikationslog siger det: **Leveret** for en SMS, som operatøren har leveret, **Læst** for en WhatsApp-besked, du har åbnet, og **Ringer op**, mens et opkald stadig ringer.
 
 ### Hvad et opkald siger
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort.
+Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort. Et opkald gennem jeres egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) tilbyder også 3, som løser det, tilkaldet handler om.
 
 Opkaldet nævner dit projekt. Et opkald, der ikke hører til et projekt, for eksempel en bekræftelseskode, nævner OneUptime eller det navn, din selvhostede installation bruger. En titel på mere end cirka 100 tegn afkortes efter et helt ord, og OneUptime gemmer hele titlen. Bogstaverne i et nummer som `INC-42` siges ét ad gangen, så stemmen aldrig læser dem som et ord.
 
@@ -72,7 +72,7 @@ Klik på et trins tidspunkt, for eksempel **Med det samme**, og vælg et andet, 
 Klik på **Gem ændringer**, som vises, så snart noget er ændret. Det skriver de samme regler i hvert kort på hver fane: de regler, du ville tilføje til hvert kort i hånden.
 :::
 
-**Test dine kald**, nederst på siden, sender dig et testkald gennem dem.
+**Test dine kald**, nederst på siden, sender dig et testkald gennem dem. Under **Alvorlighed** vælger du, hvilke af dem du vil teste: dem for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder med en bestemt alvorsgrad.
 
 Når din server ikke kan sende e-mail, sms eller telefonopkald lige nu, er et trin af den slags markeret **Sendes ikke lige nu**, og siden siger én gang, hvem der kan sætte det op.
 
@@ -97,7 +97,7 @@ En alvorlighed, som dit projekt har arkiveret, kommer efter de andre, markeret m
 
 ## De regler, du starter med
 
-Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
+Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. En alvorlighed, du har slået fra med vilje, forbliver slået fra. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
 
 Det er en sikker start, og som regel for meget. Skær det ned til det, hver alvorlighed fortjener:
 
@@ -167,7 +167,7 @@ En alvorlighed, dit projekt tilføjer senere, får regler inden for få minutter
 Et tilkald, der alligevel ikke finder en regel, sendes til dine bekræftede metoder alligevel, og du får en e-mail om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå en alvorlighed fra med vilje
-API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
+API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. Indtil du sletter den, får en metode, du bekræfter senere, ingen regel der. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
 :::
 
 :::details Slå reserven fra for et helt projekt

@@ -118,7 +118,7 @@ export const PROBE_SELF_CHECKS_COPY: {
   icmpPassing: translationKey("Native"),
   icmpFailing: translationKey("Failing"),
   icmpFallback: translationKey(
-    "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but has nothing on port 80 reads Offline.",
+    "Ping and IP monitors are checked with a TCP connection to port 80 instead, so a host that answers pings but ignores port 80 cannot be checked.",
   ),
   icmpNoFallback: translationKey(
     "Ping and IP monitors cannot be checked on this probe.",
@@ -133,7 +133,7 @@ export const PROBE_SELF_CHECKS_COPY: {
     "Synthetic monitors may fail or time out on this probe.",
   ),
   browserFix: translationKey(
-    "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+    "Synthetic checks run in the oneuptime/browser-runner container beside the probe: start it, set PROBE_BROWSER_RUNNER_URL on the probe to its address, and read its log if it does not answer. A probe older than 18.8 runs the browsers itself and needs at least 512 MiB of /dev/shm.",
   ),
   devShmFree: translationKey("/dev/shm: {{size}} free."),
   clockTitle: translationKey("Clock"),

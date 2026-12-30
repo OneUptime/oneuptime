@@ -175,6 +175,8 @@ Disse beskriver serien som en gruppert monitor åpnet hendelsen for: en pod, en 
 | `seriesResourceBlock` | Hver etikett for serien, som en Markdown-liste. Best i en beskrivelse. |
 | `seriesDebugCommands` | Skrivebeskyttede kommandoer for akkurat denne ressursen, som `kubectl` eller `docker`, som en Markdown-liste. |
 
+Etikettene og kommandoene er for teamet ditt. Det malen din ikke plasserer, legger OneUptime til på slutten av beskrivelsen, under **Affected resource** og **Start here**. En statusside, RSS-strømmen dens og meldingene til abonnentene viser beskrivelsen uten disse to blokkene. Tittelen vises som den er, med navnet på serien.
+
 ## Variabler etter monitortype
 
 ### Nettsted- og API-monitorer

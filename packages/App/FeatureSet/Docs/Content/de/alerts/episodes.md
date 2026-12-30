@@ -123,10 +123,10 @@ Eine Variable, für die die erste Warnung keinen Wert hat, oder eine, die nicht 
 
 Eine Episode durchläuft Ihre Warnungsstatus, dieselbe Liste wie Warnungen, und hat eigene Eigentümer, Notizen, eine eigene Grundursache und eigene Behebungs-Notizen.
 
-- **Ihr Schweregrad steigt mit ihren Warnungen.** Sie beginnt mit dem Schweregrad ihrer ersten Warnung und übernimmt den jeder schwereren Warnung, die ihr beitritt, wobei „schwerer“ heißt: weiter oben unter **Warnungen → Einstellungen → Warnungsschweregrad**.
+- **Ihr Schweregrad steigt mit ihren Warnungen.** Sie beginnt mit dem Schweregrad ihrer ersten Warnung und übernimmt den jeder schwereren Warnung, die ihr beitritt, wobei „schwerer“ heißt: weiter oben unter **Warnungen → Einstellungen → Status & Schweregrade → Warnungsschweregrad**.
 - **Ihr Status bewegt ihre Warnungen.** Bestätigen oder beheben Sie eine Episode oder setzen Sie sie in einen eigenen Status, dann wechselt jede Warnung in ihr mit, außer einer, die schon in diesem Status oder danach ist. Jeder dieser Wechsel steht in der Zeitachse und im Feed der Warnung selbst. In Slack und Microsoft Teams sagt der Statuswechsel der Episode selbst, wie viele ihrer Warnungen mitgewechselt sind: eine Nachricht, nicht eine pro Warnung. Eine Warnung mit einem eigenen Kanal erfährt dort auch von ihrem Wechsel, wie wenn sie allein wechselt. Ein Kanal, in den Ihre Warnungsregeln posten und der nichts von der Episode erfährt, erfährt einmal von den Warnungen, die sie bewegt hat, in einer Nachricht, die sie nennt.
 - **Sie behebt sich selbst**, sobald jede Warnung in ihr behoben ist. **Vor dem Beheben einer Episode warten** hält sie zuvor so viele Minuten offen, falls eine Warnung zurückkommt. Sie bestätigt sich außerdem selbst, sobald jede Warnung in ihr bestätigt oder behoben ist, wodurch ihre Bereitschaftsrichtlinien stoppen.
-- **Sie kann sich wieder öffnen.** Ist **Kürzlich behobene Episoden wieder öffnen** eingeschaltet, öffnet eine passende Warnung, die innerhalb der Minuten nach dem Beheben der Episode eintrifft, sie wieder, statt eine neue zu öffnen. Das ist der einzige Schritt zurück nach oben in der Statusliste, und er öffnet die Warnungen der Episode nicht wieder.
+- **Sie kann sich wieder öffnen.** Ist **Kürzlich behobene Episoden wieder öffnen** eingeschaltet, öffnet eine passende Warnung, die innerhalb der Minuten nach dem Beheben der Episode eintrifft, sie wieder, statt eine neue zu öffnen. Das ist der einzige Schritt zurück nach oben in der Statusliste, und er öffnet die Warnungen der Episode nicht wieder. Ihre Bereitschaftsrichtlinien laufen dann erneut wie bei einer neuen Episode, außer wenn sie flappt.
 - **Hinzukommende Warnungen werden gemeinsam gemeldet.** Die Warnungen, die eine Gruppierungsregel der Episode in den 10 Sekunden nach dem Hinzukommen einer Warnung hinzufügt, werden in einem Eintrag in ihrem Feed genannt, der auf den Zeitpunkt datiert ist, zu dem die erste von ihnen hinzukam, und dieser Eintrag wird einmal in den Slack- oder Microsoft-Teams-Kanal der Episode gepostet. Ein Sturm von tausend Warnungen ist eine Nachricht, nicht tausend. Warnungen, die Sie selbst, über die API oder einen Workflow hinzufügen, werden gepostet, sobald Sie sie hinzufügen.
 - **Ihre Alarmierungen kommen zuerst.** Die Regeln und Alarmierungen einer neuen Episode laufen sofort, auf dem Server, der sie geöffnet hat. Ihre Slack- und Microsoft-Teams-Kanäle und ihre Nachricht **Episode erstellt** laufen danach in einem Hintergrundjob, und jeder Worker führt eine feste Anzahl dieser Jobs gleichzeitig aus (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, standardmäßig 20): In einem Sturm von Warnungen warten sie in der Warteschlange, bis sie an der Reihe sind, Alarmierungen warten dort nie. Eine Episode, die behoben ist, bevor ihr Job läuft, bekommt keinen eigenen Kanal; ihre Nachricht **Episode erstellt** geht trotzdem an die Kanäle, die Ihre Regeln nennen. Stoppt dieser Server mittendrin (ein Deployment oder ein Absturz), übernimmt der Job etwa eine Minute später. Er führt jeden Schritt aus, der nicht fertig wurde, und eine Richtlinie, die bereits alarmiert hat, alarmiert nicht noch einmal.
 
@@ -135,18 +135,18 @@ Eine Episode durchläuft Ihre Warnungsstatus, dieselbe Liste wie Warnungen, und 
 
 ## Wen eine Episode alarmiert
 
-Die eigenen Bereitschaftsrichtlinien einer Warnung laufen, wenn sie erstellt wird, vor dem Gruppieren, egal ob sie einer Episode beitritt. Eine Episode fügt ihre eigenen hinzu:
+Eine neue Warnung wird zuerst gruppiert. Ihre eigenen Bereitschaftsrichtlinien laufen direkt danach, egal ob sie einer Episode beitritt. Eine Episode fügt ihre eigenen hinzu:
 
 ```mermaid title="Eine Warnung, die eine Episode öffnet, alarmiert zweimal; eine, die beitritt, einmal"
 flowchart TB
-    alert["Neue Warnung"] --> own["Die eigenen Richtlinien<br/>der Warnung laufen"]
-    own --> grouped{"Gruppierung"}
-    grouped -->|"Öffnet eine Episode"| ep["Auch die Richtlinien<br/>der Episode laufen"]
-    grouped -->|"Tritt einer Episode bei"| none["Sonst läuft nichts"]
+    alert["Neue Warnung"] --> grouped{"Gruppierung"}
+    grouped -->|"Öffnet eine Episode"| ep["Die Richtlinien<br/>der Episode laufen"]
+    grouped -->|"Tritt einer Episode bei"| own["Die eigenen Richtlinien<br/>der Warnung laufen"]
+    ep --> own
 ```
 
 - **Eine neue Episode** führt die **Bereitschaftsrichtlinien** der Regel aus, dazu die jeder passenden Regel auf dem Tab **Episodenregeln** unter **Warnungen → Regeln → Bereitschaftsregeln**.
-- **Eine Warnung, die einer offenen Episode beitritt,** führt nur ihre eigenen Richtlinien aus. Die der Episode laufen nicht noch einmal.
+- **Eine Warnung, die einer offenen Episode beitritt,** führt nur ihre eigenen Richtlinien aus. Die der Episode laufen nicht noch einmal. Ist **Bei Episode statt jeder einzelnen Warnung benachrichtigen** eingeschaltet, führt weder sie noch die Warnung, die die Episode geöffnet hat, ihre eigenen Richtlinien aus: Nur die Episode alarmiert.
 - **Eine Warnung, die auf weitere Warnungen wartet,** führt ebenfalls nur ihre eigenen Richtlinien aus. Ist **Auf weitere Warnungen warten** eingeschaltet und sind die Richtlinien der Regel die einzigen, die alarmieren, alarmiert eine einzelne Warnung niemanden, bis genug von ihnen laufen.
 - **Wer auf die Alarmierung einer Episode antwortet,** bestätigt die Episode und damit jede Warnung in ihr.
 

@@ -4,6 +4,7 @@ import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import { NETWORK_SITE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkSiteMetricDescriptions";
+import DeviceInterfaceCounts from "../../../Components/NetworkDevice/DeviceInterfaceCounts";
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
   DEVICE_BOUND_MONITOR_SELECT,
@@ -12,24 +13,21 @@ import DeviceStatusUtil, {
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
   NO_MONITOR_QUALIFIER,
-  NO_PROBE_QUALIFIER,
-  NO_SNMP_INTERFACES_LABEL,
   NetworkDeviceStatus,
+  NotCheckedQualifier,
   PROBE_POLLED_DOWN_TOOLTIP,
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
+  getNotPolledQualifier,
   getStaleQualifierTooltip,
-  hasNoSnmpInventory,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
-  isUnpolledProbeDevice,
 } from "../../../Components/NetworkDevice/DeviceStatusUtil";
 import Route from "Common/Types/API/Route";
 import { Gray500, Green, Red500, Yellow500 } from "Common/Types/BrandColors";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
-import { NetworkDeviceMonitoringMethodUtil } from "Common/Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -149,11 +147,12 @@ const NetworkSiteDevices: FunctionComponent<
                * archived: Pending, as the monitor gives no verdict (issue
                * #6965), with a qualifier that says why.
                */
-              const notCheckedQualifier: {
-                text: string;
-                tooltip: string;
-                pendingTooltip: string;
-              } | null = getBoundMonitorNotCheckedQualifier(item);
+              const notCheckedQualifier: NotCheckedQualifier | null =
+                getBoundMonitorNotCheckedQualifier(item);
+
+              // Its polling is off, or it has no probe (issue #20642).
+              const notPolledQualifier: NotCheckedQualifier | null =
+                getNotPolledQualifier(item);
 
               let verdictPill: ReactElement;
 
@@ -196,7 +195,9 @@ const NetworkSiteDevices: FunctionComponent<
                           ? notCheckedQualifier.pendingTooltip
                           : isMonitorBacked
                             ? BOUND_MONITOR_PENDING_TOOLTIP
-                            : NEVER_POLLED_PENDING_TOOLTIP
+                            : notPolledQualifier
+                              ? notPolledQualifier.pendingTooltip
+                              : NEVER_POLLED_PENDING_TOOLTIP
                     }
                   />
                 );
@@ -205,10 +206,10 @@ const NetworkSiteDevices: FunctionComponent<
               /*
                * The qualifiers: second pills beside the verdict, never a
                * fourth verdict — see the qualifier notes in
-               * DeviceStatusUtil. "No monitor" and "No probe" are the two
-               * Pendings that never resolve on their own; "SNMP failing"
-               * qualifies an Up whose walk is not keeping up; "Stale" says
-               * nothing has polled the device lately.
+               * DeviceStatusUtil. "No monitor", "Polling off" and "No
+               * probe" are Pendings that never resolve on their own; "SNMP
+               * failing" qualifies an Up whose walk is not keeping up;
+               * "Stale" says nothing has polled the device lately.
                */
               const qualifierPills: Array<ReactElement> = [];
 
@@ -239,14 +240,14 @@ const NetworkSiteDevices: FunctionComponent<
                 );
               }
 
-              if (!isMonitorBacked && isUnpolledProbeDevice(item)) {
+              if (notPolledQualifier) {
                 qualifierPills.push(
                   <Pill
-                    key="no-probe"
-                    text={NO_PROBE_QUALIFIER.text}
+                    key="not-polled"
+                    text={notPolledQualifier.text}
                     color={Gray500}
                     size={PillSize.Small}
-                    tooltip={NO_PROBE_QUALIFIER.tooltip}
+                    tooltip={notPolledQualifier.tooltip}
                   />,
                 );
               }
@@ -349,58 +350,7 @@ const NetworkSiteDevices: FunctionComponent<
             type: FieldType.Element,
             hideOnMobile: true,
             getElement: (item: NetworkDevice): ReactElement => {
-              /*
-               * Interface counts are written by a successful SNMP walk and
-               * by nothing else. On a monitor-backed device, or on one that
-               * is pinged and never walked, "0 / 0" is not zero interfaces —
-               * it is never collected, which is a different claim (#3447).
-               */
-              if (
-                NetworkDeviceMonitoringMethodUtil.isMonitorBacked(
-                  item.monitoringMethod,
-                )
-              ) {
-                return (
-                  <TableEmptyValue
-                    title={translator.translateText(
-                      "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
-                    )}
-                  />
-                );
-              }
-
-              if (hasNoSnmpInventory(item)) {
-                return (
-                  <span
-                    className="text-sm text-gray-500"
-                    title={NO_SNMP_INTERFACES_LABEL.tooltip}
-                  >
-                    {NO_SNMP_INTERFACES_LABEL.text}
-                  </span>
-                );
-              }
-
-              if (!item.lastPolledAt) {
-                return (
-                  <TableEmptyValue
-                    title={translator.translateText(
-                      "Interfaces are collected by the first successful SNMP walk. This device has not been polled yet.",
-                    )}
-                  />
-                );
-              }
-
-              const up: number = (item.interfacesUp as number) || 0;
-              const down: number = (item.interfacesDown as number) || 0;
-              return (
-                <span className="text-sm font-medium">
-                  <span className="text-emerald-700">{up}</span>
-                  <span className="text-gray-400"> / </span>
-                  <span className={down > 0 ? "text-red-700" : "text-gray-500"}>
-                    {down}
-                  </span>
-                </span>
-              );
+              return <DeviceInterfaceCounts device={item} />;
             },
           },
           {

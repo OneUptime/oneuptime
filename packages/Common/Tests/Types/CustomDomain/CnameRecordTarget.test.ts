@@ -3,7 +3,7 @@ import {
   cnameRecordTargetOf,
   cnameTargetOfHost,
 } from "../../../Types/CustomDomain/CnameRecordTarget";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 
@@ -110,65 +110,5 @@ describe("cnameRecordTargetOf", () => {
     ).toBe("custom-domains.example.net");
     expect(cnameRecordTargetOf("", "oneuptime.example.com")).toBe("");
     expect(cnameRecordTargetOf(undefined, "oneuptime.example.com")).toBe("");
-  });
-});
-
-/*
- * The server reads both settings at module load, so each case sets the
- * environment, resets the module registry and imports afresh.
- */
-describe("EnvironmentConfig", () => {
-  const originalEnv: NodeJS.ProcessEnv = { ...process.env };
-
-  afterEach(() => {
-    process.env = { ...originalEnv };
-    jest.resetModules();
-  });
-
-  async function load(env: Record<string, string>): Promise<{
-    StatusPageCNameRecord: string;
-    DashboardCNameRecord: string;
-    FormCNameRecord: string;
-  }> {
-    delete process.env["FORM_CNAME_RECORD"];
-    Object.assign(process.env, env);
-    jest.resetModules();
-
-    return (await import("../../../Server/EnvironmentConfig")) as unknown as {
-      StatusPageCNameRecord: string;
-      DashboardCNameRecord: string;
-      FormCNameRecord: string;
-    };
-  }
-
-  test("a server started with the placeholders points custom domains at HOST's name, forms too", async () => {
-    const config: {
-      StatusPageCNameRecord: string;
-      DashboardCNameRecord: string;
-      FormCNameRecord: string;
-    } = await load({
-      HOST: "oneuptime.example.com",
-      STATUS_PAGE_CNAME_RECORD: SHIPPED_CNAME_RECORD_PLACEHOLDER,
-      DASHBOARD_CNAME_RECORD: SHIPPED_CNAME_RECORD_PLACEHOLDER,
-    });
-
-    expect(config.StatusPageCNameRecord).toBe("oneuptime.example.com");
-    expect(config.DashboardCNameRecord).toBe("oneuptime.example.com");
-    expect(config.FormCNameRecord).toBe("oneuptime.example.com");
-  });
-
-  test("values of the operator's own are kept", async () => {
-    const config: {
-      StatusPageCNameRecord: string;
-      DashboardCNameRecord: string;
-      FormCNameRecord: string;
-    } = await load({
-      HOST: "oneuptime.example.com",
-      STATUS_PAGE_CNAME_RECORD: "statuspages.example.net",
-      DASHBOARD_CNAME_RECORD: "dashboards.example.net",
-    });
-
-    expect(config.StatusPageCNameRecord).toBe("statuspages.example.net");
-    expect(config.DashboardCNameRecord).toBe("dashboards.example.net");
   });
 });

@@ -1,0 +1,31 @@
+[package]
+name = "ou-oracle-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+futures.workspace = true
+oracledb.workspace = true
+ou-database-agent.workspace = true
+ou-http-kit.workspace = true
+ou-tls.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

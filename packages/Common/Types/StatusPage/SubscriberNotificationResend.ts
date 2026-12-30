@@ -1,19 +1,23 @@
+import { JSONObject } from "../JSON";
 import StatusPageSubscriberNotificationStatus from "./StatusPageSubscriberNotificationStatus";
 
 /*
  * Sending a status page subscriber notification again: an incident public
- * note's, or the notification that an incident was created.
+ * note's, the notification that an incident was created, or any other.
  *
  * A notification is sent again by putting its status back to Pending; the
- * job that sends it picks up Pending rows. What that reaches differs:
+ * job that sends it picks up Pending rows. The server knows who was sent a
+ * notification that failed (#18834), and what sending it again reaches
+ * differs:
  *
- * - a public note (and a state change) is sent to every status page the
- *   incident reaches now, including the pages that were sent it before;
- * - the incident-created notification keeps a record of the pages it was
- *   sent to in full (Incident.statusPagesNotifiedOnCreation). Retry after a
- *   failure resumes after them; Resend after a success, and 'Resend to all
- *   pages' after a failure (IncidentCreatedResend), empty the record so every
- *   page is sent it again.
+ * - Retry after a failure goes on with the subscribers who were not sent it,
+ *   unless the update asks for all of them (toAllSubscribersMiscDataKey).
+ *   What the server knows is kept for 30 days; after that, Retry sends it to
+ *   everybody again, and the notification's message says so;
+ * - Resend after a success sends it to every status page it reaches now;
+ * - the incident-created notification also keeps a record of the pages it
+ *   was sent to in full (Incident.statusPagesNotifiedOnCreation). 'Resend to
+ *   all pages' (IncidentCreatedResend) empties it.
  *
  * Which of the two a settled notification offers is decided here, so the
  * dashboard's buttons and the server's checks cannot drift apart:
@@ -38,6 +42,21 @@ export enum SubscriberNotificationResendAction {
 
 export default class SubscriberNotificationResend {
   /*
+   * The misc data prop with which an update that queues a failed
+   * notification again asks to have it sent to every subscriber, also to
+   * those who already got it.
+   */
+  public static readonly toAllSubscribersMiscDataKey: string =
+    "sendNotificationToAllSubscribersAgain";
+
+  /*
+   * What the server writes at the end of a failed notification's message
+   * while it knows who was not sent it.
+   */
+  public static readonly retryGoesOnMessage: string =
+    "Retry sends it only to the subscribers who were not sent it yet.";
+
+  /*
    * Why the server refuses to send a public note's notification again,
    * shown to whoever asked.
    */
@@ -59,6 +78,27 @@ export default class SubscriberNotificationResend {
 
   public static readonly updateBeingSentMessage: string =
     "This note's update notification is being sent right now. Wait until it has finished, then save your edit with Notify subscribers about this update ticked again - or save it without notifying subscribers.";
+
+  /*
+   * Whether Retry of a failed notification with this message goes on with
+   * the subscribers who were not sent it. Any other goes to everybody again.
+   */
+  public static doesRetryGoOn(message: string | undefined | null): boolean {
+    return Boolean(message && message.includes(this.retryGoesOnMessage));
+  }
+
+  // What the update that queues a notification again carries beside its status.
+  public static getMiscDataProps(data: {
+    isToAllSubscribers: boolean;
+  }): JSONObject | undefined {
+    if (!data.isToAllSubscribers) {
+      return undefined;
+    }
+
+    return {
+      [this.toAllSubscribersMiscDataKey]: true,
+    };
+  }
 
   /*
    * What a notification in `status` offers: Retry after a failure, and

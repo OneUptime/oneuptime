@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import {
   cloudDataStoreKey,
   databaseServerDataStoreKey,
+  getDataStoreNameInCloud,
   readTelemetryDataStoreKeyOwnerId,
   telemetryDataStoreKey,
   tracedDatabaseDataStoreKey,
@@ -11,6 +12,78 @@ import { DataStoreKind } from "../../../Types/DataSecurity/DataStoreKind";
 /*
  * ONE KEY PER STORE, HOWEVER IT WAS FOUND.
  */
+
+describe("getDataStoreNameInCloud", () => {
+  // The server reads an id the same way (ou-domain-platform's kinds.rs).
+  const stores: ReadonlyArray<
+    [DataStoreKind, string | undefined, string | null]
+  > = [
+    [
+      DataStoreKind.AwsS3Bucket,
+      "arn:aws:s3:::acme-prod-7f3a",
+      "acme-prod-7f3a",
+    ],
+    [
+      DataStoreKind.AwsRdsInstance,
+      "arn:aws:rds:eu-west-1:111122223333:db:orders",
+      "orders",
+    ],
+    [
+      DataStoreKind.AwsRdsSnapshot,
+      "arn:aws:rds:eu-west-1:111122223333:snapshot:rds:orders-2026-12-01",
+      "rds:orders-2026-12-01",
+    ],
+    [
+      DataStoreKind.AwsRdsSnapshot,
+      "arn:aws:rds:eu-west-1:111122223333:cluster-snapshot:ledger-copy",
+      "ledger-copy",
+    ],
+    [
+      DataStoreKind.AwsRdsSnapshot,
+      "rds:orders-2026-12-01",
+      "rds:orders-2026-12-01",
+    ],
+    [
+      DataStoreKind.AwsDynamoDbTable,
+      "arn:aws:dynamodb:eu-west-1:111122223333:table/sessions",
+      "sessions",
+    ],
+    [
+      DataStoreKind.AzureStorageAccount,
+      "/subscriptions/0000/resourceGroups/Data/providers/Microsoft.Storage/storageAccounts/acmestore",
+      "acmestore",
+    ],
+    [
+      DataStoreKind.AzureSqlDatabase,
+      "/subscriptions/0000/resourceGroups/Data/providers/Microsoft.Sql/Servers/acme-sql/databases/orders",
+      "acme-sql",
+    ],
+    [
+      DataStoreKind.GcpStorageBucket,
+      "//storage.googleapis.com/acme-exports",
+      "acme-exports",
+    ],
+    [
+      DataStoreKind.GcpCloudSqlInstance,
+      "//cloudsql.googleapis.com/projects/acme/instances/orders",
+      "orders",
+    ],
+    [DataStoreKind.AwsS3Bucket, "acme-prod-7f3a", "acme-prod-7f3a"],
+    [DataStoreKind.AwsS3Bucket, "", null],
+    [DataStoreKind.PostgreSql, undefined, null],
+  ];
+
+  test.each(stores)(
+    "reads what a cloud calls a store: %s, %s",
+    (
+      kind: DataStoreKind,
+      providerResourceId: string | undefined,
+      name: string | null,
+    ) => {
+      expect(getDataStoreNameInCloud({ kind, providerResourceId })).toBe(name);
+    },
+  );
+});
 
 describe("cloudDataStoreKey", () => {
   test("keys a store by its provider, its kind and its provider's id", () => {

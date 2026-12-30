@@ -67,7 +67,7 @@ export const LOCALE_FOLDERS: Readonly<Record<LocaleFolder, string>> = {
   "Sign-in pages": "App/FeatureSet/Accounts/src/Locales",
   "Public dashboards": "App/FeatureSet/PublicDashboard/src/Locales",
   "API reference": "App/FeatureSet/APIReference/Locales",
-  Server: "Common/Server/Locales",
+  Server: "../rust/locales",
 };
 
 export const EVERY_LOCALE_FOLDER: ReadonlyArray<LocaleFolder> = Object.keys(

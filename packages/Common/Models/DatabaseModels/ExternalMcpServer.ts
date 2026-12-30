@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -8,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,14 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ExternalMcpServerAuthType from "../../Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import ExternalMcpServerTransport from "../../Types/AI/ExternalMcpServer/ExternalMcpServerTransport";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  VirtualColumn,
-} from "typeorm";
 
 /*
  * Who adds, changes and removes an external MCP server: project owners and
@@ -124,14 +113,6 @@ export const getHeaderNamesSql: (tableAlias: string) => string = (
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_EXTERNALMCPSERVER_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ExternalMcpServer",
-})
 @TableMetadata({
   tableName: "ExternalMcpServer",
   singularName: "External MCP Server",
@@ -153,18 +134,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Project",
     description: "Relation to the project this MCP server belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -172,18 +141,12 @@ export default class ExternalMcpServer extends BaseModel {
     read: READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this MCP server belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -201,11 +164,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "A name for the server, such as AWS or Azure. OneUptime AI and the people reading what it did see the server by this name.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -220,11 +178,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "What the server is for, such as 'Our production AWS account, read-only'. OneUptime AI reads it to choose the right server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -238,10 +191,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "URL",
     description:
       "The server's MCP address, such as https://mcp.example.com/mcp. Streamable HTTP and SSE servers both work: OneUptime finds out which when it connects. Never put a token in it: use Authentication.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
   })
   public url?: string = undefined;
 
@@ -260,12 +209,6 @@ export default class ExternalMcpServer extends BaseModel {
     defaultValue: ExternalMcpServerAuthType.None,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: ExternalMcpServerAuthType.None,
-  })
   public authType?: ExternalMcpServerAuthType = undefined;
 
   @ColumnAccessControl({
@@ -281,10 +224,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "For BearerToken: the API token, sent as Authorization: Bearer <token>. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public bearerToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -299,10 +238,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Request Headers",
     description:
       "For Headers: the headers sent with every request, as a JSON object of names and values. Each value is encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public headers?: JSONObject = undefined;
 
@@ -324,12 +259,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "The names of the headers the server signs in with, without their values. Worked out from the headers on every read.",
   })
-  @VirtualColumn({
-    type: ColumnType.VeryLongText,
-    query: (alias: string): string => {
-      return getHeaderNamesSql(alias);
-    },
-  })
   public headerNames?: string = undefined;
 
   @ColumnAccessControl({
@@ -344,10 +273,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "For OAuthClientCredentials: the OAuth token endpoint, such as https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-  })
   public oauthTokenUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -360,11 +285,6 @@ export default class ExternalMcpServer extends BaseModel {
     type: TableColumnType.LongText,
     title: "Client ID",
     description: "For OAuthClientCredentials: the OAuth client ID.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public oauthClientId?: string = undefined;
 
@@ -381,10 +301,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "For OAuthClientCredentials: the OAuth client secret. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public oauthClientSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -398,11 +314,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Scope",
     description:
       "For OAuthClientCredentials: the scope to ask for, such as api://<application-id>/.default. Leave empty when the token URL needs none.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public oauthScope?: string = undefined;
 
@@ -418,11 +329,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "For OAuthClientCredentials: the audience to ask for, when the token URL needs one (Auth0 does). Leave empty otherwise.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public oauthAudience?: string = undefined;
 
   @ColumnAccessControl({
@@ -430,7 +336,6 @@ export default class ExternalMcpServer extends BaseModel {
     read: READERS,
     update: ADMINS,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -440,11 +345,6 @@ export default class ExternalMcpServer extends BaseModel {
       "Whether OneUptime AI may use this server. A server that is off is never used, whatever a rule names.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -466,10 +366,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "How long to wait for one tool call on this server, in seconds (1 to 3600). Leave empty for the server default.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public toolCallTimeoutInSeconds?: number = undefined;
 
   // What OneUptime found when it last connected: written by OneUptime alone.
@@ -482,11 +378,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "How the server talks, as OneUptime found out when it last connected: StreamableHttp or Sse.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public transport?: ExternalMcpServerTransport = undefined;
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
@@ -495,11 +386,6 @@ export default class ExternalMcpServer extends BaseModel {
     type: TableColumnType.LongText,
     title: "Server Name",
     description: "What the server called itself when OneUptime last connected.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public serverName?: string = undefined;
 
@@ -511,11 +397,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "The version the server gave when OneUptime last connected, if any.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public serverVersion?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
@@ -526,11 +407,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "The MCP protocol version the server agreed on when OneUptime last connected.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public protocolVersion?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
@@ -540,10 +416,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Tools",
     description:
       "The tools the server offered when OneUptime last connected: each one's name, description and argument names, whether the server marks it read-only or as a change, and the fingerprint of its definition that a Project Admin's read-only mark holds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public tools?: JSONArray = undefined;
 
@@ -556,10 +428,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "When OneUptime last tried to connect to the server. Empty means never.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastCheckedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
@@ -571,10 +439,6 @@ export default class ExternalMcpServer extends BaseModel {
     description:
       "When OneUptime last connected to the server and read its tools.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastConnectedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
@@ -585,10 +449,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Last Error",
     description:
       "Why the last connection failed, with secrets removed. Cleared by the next connection that works.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public lastError?: string = undefined;
 
@@ -604,17 +464,6 @@ export default class ExternalMcpServer extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who added this MCP server.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -626,11 +475,6 @@ export default class ExternalMcpServer extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who added this MCP server.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

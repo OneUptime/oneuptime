@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | 키패드 확인 |
 | POST | `/notification/incoming-call/voice` | 선택: 수신 전화 지침 |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | 선택: 수신 전화 라우팅 결과 |
+| POST | `/notification/incoming-call/ended` | 선택: 수신 전화 종료 |
 
 SMS, 통화 결과, 확인 URL은 OneUptime이 자동으로 만듭니다. 그 토큰을 고정된 웹훅 URL로 바꾸지 마세요. 수신 전화는 [수신 전화 정책](/docs/on-call/incoming-call-policy)을 따르세요. 번호를 연결하면 그 번호의 웹훅이 구성됩니다.
 

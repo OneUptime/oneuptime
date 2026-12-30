@@ -1,0 +1,958 @@
+//! Wave 1 live PostgreSQL + mock-HTTP integration tests for `#16204`:
+//!   legacy static tokens, encrypted secrets with key rotation, stored transcript short-circuit,
+//!   SSRF policy enforcement, oversize refusal, error status classification).
+//! - `rule_run.rs` (`run_pass` for `AddLabels`, `AddOwners`, `MarkPrivate` + refusal paths +
+//!   `run_sync_pass` for `StatusPageMonitorRule`, `StatusPageMonitorGroupRule`,
+//!   `ServiceLevelObjectiveMonitorRule`).
+//! - `link_pages.rs` (`render_acknowledge_page`, `handle_acknowledge_post`, `render_pass_on_page`,
+//!   `handle_pass_on_post` across Incident, Alert, IncidentEpisode, AlertEpisode, TestPage, Observer,
+//!   HTML & JSON, invalid/expired/already-answered/resolved/pass-on multi-level & refusal states).
+
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use chrono::Utc;
+use http_body_util::BodyExt;
+use ou_base_api::InMemoryAuthResolver;
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
+};
+use ou_domain_incidents::escalation::{
+    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
+    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::link_pages::{
+    handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
+    ACKNOWLEDGE_LINK_REFUSED, OBSERVER_LINK_REFUSED, PASS_ON_LINK_REFUSED,
+};
+use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use ou_domain_incidents::rule_run::{
+    run_pass, run_sync_pass, RuleAction, RuleRunPass, SyncRule, SyncRuleRun,
+};
+use ou_domain_incidents::rules::RuleRecordKind;
+use ou_domain_incidents::state::{
+    AlertRecord, DomainError, EpisodeKind, EpisodeRecord, EscalationRuleRecord,
+    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord, IncidentsDomainState,
+    IncidentsSharedParts, OnCallPolicyRecord, PrivacyScope, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, SystemClock,
+    UndeliveredNotificationDispatcher,
+};
+use ou_model_hooks::monitor_rules::slos::SloMonitors;
+use ou_model_hooks::monitor_rules::status_pages::{MONITORS, MONITOR_GROUPS};
+use ou_model_hooks::DashboardUrl;
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+async fn read_body_string(resp: axum::response::Response) -> TestResult<String> {
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ============================================================================
+// 3. rule_run.rs (run_pass + run_sync_pass)
+// ============================================================================
+
+#[tokio::test]
+async fn rule_run_label_owner_privacy_and_sync_passes_pg() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut registry = PgHookRegistry::new();
+    register_base_model_hooks(&mut registry, &ModelHookDeps::default())?;
+    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    register_model_hooks(&mut registry, &deps)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let label_id = Uuid::new_v4();
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let sp_id = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    let slo_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'RRProj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("rr-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "User" ("_id", version, name, email, slug) VALUES ($1, 1, 'Runner', $2, $3)"#)
+        .bind(user_id)
+        .bind(format!("rr-{}@ex.com", user_id.simple()))
+        .bind(format!("u-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, 'Core', $3)"#)
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("t-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, TRUE)"#)
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color) VALUES ($1, 1, $2, 'payments', $3, '#2563eb')"#)
+        .bind(label_id)
+        .bind(project_id)
+        .bind(format!("l-{}", label_id.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState") VALUES ($1, 1, $2, 'Created', 'created', '#ef4444', 1, TRUE)"#)
+        .bind(inc_state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order") VALUES ($1, 1, $2, 'Sev 1', 'sev-1', '#ef4444', 1)"#)
+        .bind(inc_sev_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "isPrivate") VALUES ($1, 1, $2, 'Payments Checkout Failure', 'payments-checkout', $3, $4, 1, '#1', FALSE)"#)
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(inc_state_id)
+        .bind(inc_sev_id)
+        .execute(&pool)
+        .await?;
+
+    let props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+
+    let missing_pass = RuleRunPass {
+        rule: (RuleRecordKind::Incident, RuleAction::AddLabels),
+        rule_id: Uuid::new_v4(),
+        project_id,
+        cursor: None,
+        notify_owners: false,
+        props: props.clone(),
+    };
+    assert!(
+        matches!(run_pass(&pool, &service, &missing_pass).await, Err(DomainError::BadData(m)) if m.contains("Rule not found"))
+    );
+
+    let disabled_lbl_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentLabelRule" ("_id", version, "projectId", name, "isEnabled", "incidentTitlePattern", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Disabled', FALSE, 'Payments.*', NOW(), NOW())"#,
+    )
+    .bind(disabled_lbl_rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        run_pass(&pool, &service, &RuleRunPass { rule_id: disabled_lbl_rule, ..missing_pass.clone() }).await,
+        Err(DomainError::BadData(m)) if m.contains("disabled")
+    ));
+
+    let empty_lbl_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentLabelRule" ("_id", version, "projectId", name, "isEnabled", "incidentTitlePattern", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Empty', TRUE, 'Payments.*', NOW(), NOW())"#,
+    )
+    .bind(empty_lbl_rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        run_pass(&pool, &service, &RuleRunPass { rule_id: empty_lbl_rule, ..missing_pass.clone() }).await,
+        Err(DomainError::BadData(m)) if m.contains("no labels to add")
+    ));
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentLabelRuleLabelToAdd" ("incidentLabelRuleId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(empty_lbl_rule)
+    .bind(label_id)
+    .execute(&pool)
+    .await?;
+    let lbl_res = run_pass(
+        &pool,
+        &service,
+        &RuleRunPass {
+            rule_id: empty_lbl_rule,
+            ..missing_pass.clone()
+        },
+    )
+    .await?;
+    assert_eq!(lbl_res.resources_evaluated, 1);
+    assert_eq!(lbl_res.resources_matched, 1);
+    assert_eq!(lbl_res.resources_updated, 1);
+    assert_eq!(lbl_res.items_added, 1);
+    assert!(lbl_res.next_cursor.is_none());
+    // The audit log says who pressed the button, and the labels before and after: nothing else.
+    let told = audit.updates();
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the labels added: {told:?}").into());
+    };
+    assert_eq!(told.event.table_name, "Incident");
+    assert_eq!(told.event.record_id, inc_id.to_string());
+    assert_eq!(told.event.tenant_id, Some(project_id.to_string()));
+    assert_eq!(told.event.user_id, Some(user_id.to_string()));
+    let labels = serde_json::json!([{ "_id": label_id.to_string(), "name": "payments" }]);
+    assert_eq!(
+        serde_json::json!([told.before, told.after]),
+        serde_json::json!([{ "labels": [] }, { "labels": labels }])
+    );
+
+    let own_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRule" ("_id", version, "projectId", name, "isEnabled", "incidentTitlePattern", "notifyOwners", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Core Own', TRUE, 'Payments.*', TRUE, NOW(), NOW())"#,
+    )
+    .bind(own_rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let own_pass = RuleRunPass {
+        rule: (RuleRecordKind::Incident, RuleAction::AddOwners),
+        rule_id: own_rule,
+        project_id,
+        cursor: None,
+        notify_owners: true,
+        props: props.clone(),
+    };
+    assert!(
+        matches!(run_pass(&pool, &service, &own_pass).await, Err(DomainError::BadData(m)) if m.contains("no owners to add"))
+    );
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRuleOwnerTeam" ("incidentOwnerRuleId", "teamId") VALUES ($1, $2)"#,
+    )
+    .bind(own_rule)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    let own_res = run_pass(&pool, &service, &own_pass).await?;
+    assert_eq!(own_res.resources_matched, 1);
+    assert_eq!(own_res.resources_updated, 1);
+    assert!(own_res.owners_notified);
+
+    let priv_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentPrivacyRule" ("_id", version, "projectId", name, "isEnabled", "incidentTitlePattern", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Payments Privacy', TRUE, 'Payments.*', NOW(), NOW())"#,
+    )
+    .bind(priv_rule)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let priv_pass = RuleRunPass {
+        rule: (RuleRecordKind::Incident, RuleAction::MarkPrivate),
+        rule_id: priv_rule,
+        project_id,
+        cursor: None,
+        notify_owners: false,
+        props: props.clone(),
+    };
+    let priv_res1 = run_pass(&pool, &service, &priv_pass).await?;
+    assert_eq!(priv_res1.resources_matched, 1);
+    assert_eq!(priv_res1.resources_updated, 1);
+    let is_priv: bool =
+        sqlx::query_scalar(r#"SELECT "isPrivate" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(is_priv);
+    let feed_cnt: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'PrivacyRuleExecuted'"#,
+    )
+    .bind(inc_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(feed_cnt, 1);
+    let priv_res2 = run_pass(&pool, &service, &priv_pass).await?;
+    assert_eq!(priv_res2.resources_matched, 1);
+    assert_eq!(priv_res2.resources_updated, 0);
+
+    sqlx::query(r#"INSERT INTO "StatusPage" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, 'Status', $3)"#)
+        .bind(sp_id)
+        .bind(project_id)
+        .bind(format!("sp-{}", sp_id.simple()))
+        .execute(&pool)
+        .await?;
+    let mon_status_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", version, "projectId", name, slug, color, priority, "isArchived") VALUES ($1, 1, $2, 'Operational', 'operational', '#22c55e', 1, FALSE)"#)
+        .bind(mon_status_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "currentMonitorStatusId") VALUES ($1, 1, $2, 'Pay API', $3, 'API', $4)"#)
+        .bind(mon_id)
+        .bind(project_id)
+        .bind(format!("m-{}", mon_id.simple()))
+        .bind(mon_status_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(mon_id)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+
+    let sp_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageMonitorRule" ("_id", version, "projectId", "statusPageId", name, "isEnabled")
+           VALUES ($1, 1, $2, $3, 'Disabled Sync', FALSE)"#,
+    )
+    .bind(sp_rule)
+    .bind(project_id)
+    .bind(sp_id)
+    .execute(&pool)
+    .await?;
+    let slos = SloMonitors::new(Some(pool.clone()), DashboardUrl::default());
+    assert!(matches!(
+        run_sync_pass(&pool, &service, &slos, &SyncRuleRun {
+            sync: SyncRule::Page(&MONITORS),
+            rule_id: Uuid::new_v4(),
+            project_id,
+            props: props.clone(),
+        }).await,
+        Err(DomainError::BadData(m)) if m.contains("Rule not found")
+    ));
+    assert!(matches!(
+        run_sync_pass(&pool, &service, &slos, &SyncRuleRun {
+            sync: SyncRule::Page(&MONITORS),
+            rule_id: sp_rule,
+            project_id,
+            props: props.clone(),
+        }).await,
+        Err(DomainError::BadData(m)) if m.contains("disabled")
+    ));
+    sqlx::query(r#"UPDATE "StatusPageMonitorRule" SET "isEnabled" = TRUE WHERE "_id" = $1"#)
+        .bind(sp_rule)
+        .execute(&pool)
+        .await?;
+    let sp_sync = run_sync_pass(
+        &pool,
+        &service,
+        &slos,
+        &SyncRuleRun {
+            sync: SyncRule::Page(&MONITORS),
+            rule_id: sp_rule,
+            project_id,
+            props: props.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(sp_sync.resources_failed, 0);
+
+    let spg_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageMonitorGroupRule" ("_id", version, "projectId", "statusPageId", name, "isEnabled")
+           VALUES ($1, 1, $2, $3, 'Group Sync', TRUE)"#,
+    )
+    .bind(spg_rule)
+    .bind(project_id)
+    .bind(sp_id)
+    .execute(&pool)
+    .await?;
+    let _ = run_sync_pass(
+        &pool,
+        &service,
+        &slos,
+        &SyncRuleRun {
+            sync: SyncRule::Page(&MONITOR_GROUPS),
+            rule_id: spg_rule,
+            project_id,
+            props: props.clone(),
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective"
+           ("_id", version, "projectId", name, slug, "sliType", "targetPercentage", "atRiskThresholdPercentage", "windowType", "windowDays", "sloStatus", "isEnabled", "isArchived", "deploymentsAllowed", "multiMonitorMode")
+           VALUES ($1, 1, $2, 'Checkout SLO', $3, 'Availability', 99.9, 99.95, 'Rolling', 30, 'Met', TRUE, FALSE, TRUE, 'All')"#,
+    )
+    .bind(slo_id)
+    .bind(project_id)
+    .bind(format!("slo-{}", slo_id.simple()))
+    .execute(&pool)
+    .await?;
+    let slo_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitorRule"
+           ("_id", version, "projectId", "serviceLevelObjectiveId", name, "isEnabled")
+           VALUES ($1, 1, $2, $3, 'SLO Sync', TRUE)"#,
+    )
+    .bind(slo_rule)
+    .bind(project_id)
+    .bind(slo_id)
+    .execute(&pool)
+    .await?;
+    let _ = run_sync_pass(
+        &pool,
+        &service,
+        &slos,
+        &SyncRuleRun {
+            sync: SyncRule::Slo,
+            rule_id: slo_rule,
+            project_id,
+            props,
+        },
+    )
+    .await?;
+
+    Ok(())
+}
+
+// ============================================================================
+// 4. link_pages.rs (render/handle acknowledge & pass-on pages — HTML & JSON)
+// ============================================================================
+
+#[tokio::test]
+async fn link_pages_acknowledge_pass_on_observer_test_page_html_and_json_matrix() -> TestResult {
+    ou_testkit::trace_everything();
+    let signing_key = "link-pages-signing-key-0123456789";
+    let state = IncidentsDomainState::new(
+        Arc::new(InMemoryAuthResolver::new(signing_key)),
+        Arc::new(InMemoryIncidentsStore::new()),
+        Arc::new(InMemoryOnCallStore::new()),
+        Arc::new(ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(UndeliveredNotificationDispatcher),
+        signing_key,
+        Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_token_signing_key(signing_key)?;
+    state.set_public_base_url("https://status.example.com");
+
+    let proj = Uuid::new_v4().to_string();
+    let user_a = Uuid::new_v4().to_string();
+    let user_b = Uuid::new_v4().to_string();
+    let policy_id = Uuid::new_v4().to_string();
+    let l1_id = Uuid::new_v4().to_string();
+    let l2_id = Uuid::new_v4().to_string();
+    let l3_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+
+    let inc_created = Uuid::new_v4().to_string();
+    let inc_acked = Uuid::new_v4().to_string();
+    let inc_resolved = Uuid::new_v4().to_string();
+    for (id, name, ord, c, a, r) in [
+        (&inc_created, "Created", 1, true, false, false),
+        (&inc_acked, "Acknowledged", 2, false, true, false),
+        (&inc_resolved, "Resolved", 3, false, false, true),
+    ] {
+        state
+            .incidents_store
+            .upsert_state(
+                StateTimelineRecordKind::Incident,
+                StateDefinition {
+                    id: id.clone(),
+                    project_id: proj.clone(),
+                    name: name.to_string(),
+                    order: Some(ord),
+                    is_created_state: c,
+                    is_acknowledged_state: a,
+                    is_resolved_state: r,
+                },
+            )
+            .await?;
+    }
+    let alert_created = Uuid::new_v4().to_string();
+    let alert_resolved = Uuid::new_v4().to_string();
+    for (id, name, ord, c, a, r) in [
+        (&alert_created, "Triggered", 1, true, false, false),
+        (&alert_resolved, "Resolved", 2, false, false, true),
+    ] {
+        state
+            .incidents_store
+            .upsert_state(
+                StateTimelineRecordKind::Alert,
+                StateDefinition {
+                    id: id.clone(),
+                    project_id: proj.clone(),
+                    name: name.to_string(),
+                    order: Some(ord),
+                    is_created_state: c,
+                    is_acknowledged_state: a,
+                    is_resolved_state: r,
+                },
+            )
+            .await?;
+    }
+
+    state
+        .oncall_store
+        .upsert_policy(OnCallPolicyRecord {
+            id: policy_id.clone(),
+            project_id: proj.clone(),
+            name: "Primary".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    for (rid, name, ord, uid) in [
+        (&l1_id, "Tier 1", 1, &user_a),
+        (&l2_id, "Tier 2", 2, &user_b),
+        (&l3_id, "", 3, &user_b),
+    ] {
+        state
+            .oncall_store
+            .upsert_escalation_rule(EscalationRuleRecord {
+                id: rid.clone(),
+                project_id: proj.clone(),
+                on_call_duty_policy_id: policy_id.clone(),
+                name: name.to_string(),
+                order: ord,
+                escalate_after_in_minutes: 5,
+                user_ids: vec![uid.clone()],
+                team_ids: Vec::new(),
+                schedule_ids: Vec::new(),
+                next_in_rotation_schedule_ids: Vec::new(),
+            })
+            .await?;
+    }
+
+    let inc_id = Uuid::new_v4().to_string();
+    state
+        .incidents_store
+        .upsert_incident(IncidentRecord {
+            id: inc_id.clone(),
+            project_id: proj.clone(),
+            title: "Checkout Outage".to_string(),
+            description: "500s on checkout".to_string(),
+            current_incident_state_id: inc_created.clone(),
+            incident_severity_id: None,
+            incident_number: 42,
+            incident_number_with_prefix: "INC-42".to_string(),
+            declared_at: Some(now),
+            created_at: now,
+            root_cause: None,
+            postmortem_note: String::new(),
+            postmortem_attachment_ids: Vec::new(),
+            monitor_ids: Vec::new(),
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            status_page_ids: Vec::new(),
+            status_pages_notified_on_creation: Vec::new(),
+            privacy: PrivacyScope::default(),
+            is_visible_on_status_page: true,
+        })
+        .await?;
+    let alert_id = Uuid::new_v4().to_string();
+    state
+        .incidents_store
+        .upsert_alert(AlertRecord {
+            id: alert_id.clone(),
+            project_id: proj.clone(),
+            title: "High Latency".to_string(),
+            description: "p99 > 2s".to_string(),
+            current_alert_state_id: alert_created.clone(),
+            alert_severity_id: None,
+            alert_number: 9,
+            alert_number_with_prefix: String::new(),
+            created_at: now,
+            monitor_id: None,
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            affected_resource_id: None,
+            series_fingerprint: None,
+            privacy: PrivacyScope::default(),
+        })
+        .await?;
+    let ie_id = Uuid::new_v4().to_string();
+    state
+        .incidents_store
+        .upsert_episode(EpisodeRecord {
+            id: ie_id.clone(),
+            project_id: proj.clone(),
+            kind: EpisodeKind::Incident,
+            title: "Payment Storm".to_string(),
+            description: None,
+            title_template: None,
+            description_template: None,
+            current_state_id: inc_created.clone(),
+            grouping_rule_id: None,
+            grouping_key: None,
+            episode_number: 5,
+            episode_number_with_prefix: "IE-5".to_string(),
+            postmortem_note: String::new(),
+            status_page_ids: Vec::new(),
+            is_visible_on_status_page: false,
+            created_at: now,
+            last_activity_at: now,
+            resolved_at: None,
+            reopen_timestamps: Vec::new(),
+            is_flapping: false,
+            privacy: PrivacyScope::default(),
+        })
+        .await?;
+    let ae_id = Uuid::new_v4().to_string();
+    state
+        .incidents_store
+        .upsert_episode(EpisodeRecord {
+            id: ae_id.clone(),
+            project_id: proj.clone(),
+            kind: EpisodeKind::Alert,
+            title: "Alert Burst".to_string(),
+            description: None,
+            title_template: None,
+            description_template: None,
+            current_state_id: alert_resolved.clone(),
+            grouping_rule_id: None,
+            grouping_key: None,
+            episode_number: 6,
+            episode_number_with_prefix: String::new(),
+            postmortem_note: String::new(),
+            status_page_ids: Vec::new(),
+            is_visible_on_status_page: false,
+            created_at: now,
+            last_activity_at: now,
+            resolved_at: Some(now),
+            reopen_timestamps: Vec::new(),
+            is_flapping: false,
+            privacy: PrivacyScope::default(),
+        })
+        .await?;
+
+    let seed_page = |record_kind: TriggeredRecordKind,
+                     record_id: &str,
+                     user_id: &str,
+                     is_observer: bool,
+                     is_test_page: bool| {
+        let state = &state;
+        let proj = proj.clone();
+        let policy_id = policy_id.clone();
+        let l1_id = l1_id.clone();
+        let record_id = record_id.to_string();
+        let user_id = user_id.to_string();
+        async move {
+            let run_id = Uuid::new_v4().to_string();
+            let ulog_id = Uuid::new_v4().to_string();
+            let item_id = Uuid::new_v4().to_string();
+            state
+                .oncall_store
+                .upsert_execution_log(ExecutionLogRecord {
+                    id: run_id.clone(),
+                    project_id: proj.clone(),
+                    on_call_duty_policy_id: policy_id.clone(),
+                    record_kind,
+                    record_id: record_id.clone(),
+                    trigger_title: "Page Title".to_string(),
+                    status: OnCallDutyPolicyStatus::Executing,
+                    status_message: "Paging".to_string(),
+                    last_executed_escalation_rule_order: 1,
+                    last_executed_escalation_rule_id: Some(l1_id.clone()),
+                    last_escalation_rule_executed_at: Some(now),
+                    execute_next_escalation_rule_in_minutes: 5,
+                    executed_policy_repeats: 0,
+                    user_notification_event_count: 1,
+                    wait_until: None,
+                    acknowledged_by_user_id: None,
+                    acknowledged_at: None,
+                    created_at: now,
+                    passed_on_user_ids: Vec::new(),
+                    is_test_page,
+                    test_page_record_kind: None,
+                    test_page_severity_id: None,
+                    started_by_user_id: None,
+                    walks_escalation: false,
+                    is_observer_page: is_observer,
+                    triggered_by_workflow_id: None,
+                    triggered_by_workflow_name: None,
+                    triggered_by_user_id: None,
+                    page_again_number: 0,
+                })
+                .await?;
+            state
+                .oncall_store
+                .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: proj.clone(),
+                    execution_log_id: run_id.clone(),
+                    on_call_duty_policy_id: policy_id,
+                    escalation_rule_id: Some(l1_id.clone()),
+                    escalation_rule_order: Some(1),
+                    alerted_user_id: Some(user_id.clone()),
+                    team_id: None,
+                    schedule_id: None,
+                    is_next_in_rotation: false,
+                    overrided_by_user_id: None,
+                    status: "Notification Sent".to_string(),
+                    status_message: "Paged".to_string(),
+                    is_skipped: false,
+                    created_at: now,
+                })
+                .await?;
+            state
+                .oncall_store
+                .upsert_user_on_call_log(UserOnCallLogRecord {
+                    id: ulog_id.clone(),
+                    project_id: proj.clone(),
+                    execution_log_id: run_id.clone(),
+                    escalation_rule_id: Some(l1_id),
+                    user_id: user_id.clone(),
+                    record_kind,
+                    record_id,
+                    status: UserNotificationExecutionStatus::Executing,
+                    merged_into_user_on_call_log_id: None,
+                    status_message: Some("Sending".to_string()),
+                    seen_at: None,
+                    acknowledged_at: None,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await?;
+            state
+                .oncall_store
+                .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
+                    id: item_id.clone(),
+                    project_id: proj,
+                    execution_log_id: run_id.clone(),
+                    user_on_call_log_id: ulog_id,
+                    user_id,
+                    channel: "SMS".to_string(),
+                    status: "Sent".to_string(),
+                    status_message: "SMS sent".to_string(),
+                    is_observer,
+                    acknowledged_at: None,
+                    created_at: now,
+                })
+                .await?;
+            let tok = sign_page_link_token(signing_key, &item_id, now).ok_or("sign token")?;
+            Ok::<(String, String, String), Box<dyn std::error::Error + Send + Sync>>((
+                run_id, item_id, tok,
+            ))
+        }
+    };
+
+    // 1. Invalid UUID & missing item
+    let bad_get = render_acknowledge_page(&state, "not-uuid", None).await?;
+    assert_eq!(bad_get.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_get.headers().get(header::REFERRER_POLICY),
+        Some(&HeaderValue::from_static("no-referrer"))
+    );
+    let miss_get = render_acknowledge_page(&state, &Uuid::new_v4().to_string(), None).await?;
+    assert_eq!(miss_get.status(), StatusCode::NOT_FOUND);
+    let bad_po = render_pass_on_page(&state, "bad", None).await?;
+    assert_eq!(bad_po.status(), StatusCode::BAD_REQUEST);
+    let miss_po = render_pass_on_page(&state, &Uuid::new_v4().to_string(), None).await?;
+    assert_eq!(miss_po.status(), StatusCode::NOT_FOUND);
+    let html_headers = HeaderMap::new();
+    let mut json_headers = HeaderMap::new();
+    json_headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    assert!(matches!(
+        handle_acknowledge_post(&state, "bad", &html_headers, &HashMap::new()).await,
+        Err(DomainError::BadData(_))
+    ));
+    assert!(matches!(
+        handle_acknowledge_post(
+            &state,
+            &Uuid::new_v4().to_string(),
+            &html_headers,
+            &HashMap::new()
+        )
+        .await,
+        Err(DomainError::NotFound(_))
+    ));
+    assert!(matches!(
+        handle_pass_on_post(&state, "bad", &html_headers, &HashMap::new()).await,
+        Err(DomainError::BadData(_))
+    ));
+    assert!(matches!(
+        handle_pass_on_post(
+            &state,
+            &Uuid::new_v4().to_string(),
+            &html_headers,
+            &HashMap::new()
+        )
+        .await,
+        Err(DomainError::NotFound(_))
+    ));
+
+    // 2. Incident lifecycle
+    let (_inc_run, inc_item, inc_tok) = seed_page(
+        TriggeredRecordKind::Incident,
+        &inc_id,
+        &user_a,
+        false,
+        false,
+    )
+    .await?;
+    let expired_html =
+        read_body_string(render_acknowledge_page(&state, &inc_item, Some("bad-tok")).await?)
+            .await?;
+    assert!(expired_html.contains(ACKNOWLEDGE_LINK_REFUSED));
+    let expired_po_html =
+        read_body_string(render_pass_on_page(&state, &inc_item, None).await?).await?;
+    assert!(expired_po_html.contains(PASS_ON_LINK_REFUSED));
+    assert!(matches!(
+        handle_acknowledge_post(&state, &inc_item, &html_headers, &HashMap::new()).await,
+        Err(DomainError::Forbidden(_))
+    ));
+    assert!(matches!(
+        handle_pass_on_post(&state, &inc_item, &html_headers, &HashMap::new()).await,
+        Err(DomainError::Forbidden(_))
+    ));
+
+    let ack_html =
+        read_body_string(render_acknowledge_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
+    assert!(
+        ack_html.contains("INC-42")
+            && ack_html.contains("Checkout Outage")
+            && ack_html.contains("pass-on-levels")
+    );
+    let po_html =
+        read_body_string(render_pass_on_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
+    assert!(
+        po_html.contains("Tier 2")
+            && po_html.contains("Level\u{a0}3")
+            && po_html.contains("acknowledge-instead")
+    );
+
+    let mut po_fields = HashMap::new();
+    po_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), inc_tok.clone());
+    po_fields.insert("escalationRuleId".to_string(), l2_id.clone());
+    let po_post_html =
+        read_body_string(handle_pass_on_post(&state, &inc_item, &html_headers, &po_fields).await?)
+            .await?;
+    assert!(
+        po_post_html.contains("Incident escalated"),
+        "{po_post_html}"
+    );
+    let po_again_html =
+        read_body_string(render_pass_on_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
+    assert!(
+        po_again_html.contains("Already escalated")
+            || po_again_html.contains("Nothing to escalate")
+    );
+    let po_json =
+        read_body_string(handle_pass_on_post(&state, &inc_item, &json_headers, &po_fields).await?)
+            .await?;
+    assert!(po_json.contains("passedOn") || po_json.contains("passed_on"));
+
+    let mut ack_fields = HashMap::new();
+    ack_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), inc_tok.clone());
+    let ack_post_html = read_body_string(
+        handle_acknowledge_post(&state, &inc_item, &html_headers, &ack_fields).await?,
+    )
+    .await?;
+    assert!(ack_post_html.contains("Acknowledged") && ack_post_html.contains("INC-42"));
+    let already_get =
+        read_body_string(render_acknowledge_page(&state, &inc_item, Some(&inc_tok)).await?).await?;
+    assert!(already_get.contains("Already acknowledged"));
+    let already_post_html = read_body_string(
+        handle_acknowledge_post(&state, &inc_item, &html_headers, &ack_fields).await?,
+    )
+    .await?;
+    assert!(already_post_html.contains("Already acknowledged"));
+    let already_post_json = read_body_string(
+        handle_acknowledge_post(&state, &inc_item, &json_headers, &ack_fields).await?,
+    )
+    .await?;
+    assert!(already_post_json.contains("alreadyAcknowledged"));
+
+    // 3. Alert (JSON ack) + IncidentEpisode + Resolved AlertEpisode
+    let (_a_run, a_item, a_tok) =
+        seed_page(TriggeredRecordKind::Alert, &alert_id, &user_a, false, false).await?;
+    let a_get =
+        read_body_string(render_acknowledge_page(&state, &a_item, Some(&a_tok)).await?).await?;
+    assert!(a_get.contains("High Latency") && a_get.contains("#9"));
+    let mut a_fields = HashMap::new();
+    a_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), a_tok);
+    let a_post_json =
+        read_body_string(handle_acknowledge_post(&state, &a_item, &json_headers, &a_fields).await?)
+            .await?;
+    assert!(a_post_json.contains("\"acknowledged\":true"));
+
+    let (_ie_run, ie_item, ie_tok) = seed_page(
+        TriggeredRecordKind::IncidentEpisode,
+        &ie_id,
+        &user_a,
+        false,
+        false,
+    )
+    .await?;
+    let ie_get =
+        read_body_string(render_acknowledge_page(&state, &ie_item, Some(&ie_tok)).await?).await?;
+    assert!(ie_get.contains("IE-5") && ie_get.contains("Payment Storm"));
+
+    let (_ae_run, ae_item, ae_tok) = seed_page(
+        TriggeredRecordKind::AlertEpisode,
+        &ae_id,
+        &user_a,
+        false,
+        false,
+    )
+    .await?;
+    let ae_get =
+        read_body_string(render_acknowledge_page(&state, &ae_item, Some(&ae_tok)).await?).await?;
+    assert!(ae_get.contains("Already resolved"));
+
+    // 4. Observer page
+    let (_obs_run, obs_item, obs_tok) =
+        seed_page(TriggeredRecordKind::Incident, &inc_id, &user_b, true, false).await?;
+    let obs_exp = read_body_string(render_acknowledge_page(&state, &obs_item, None).await?).await?;
+    assert!(obs_exp.contains(OBSERVER_LINK_REFUSED));
+    let obs_get =
+        read_body_string(render_acknowledge_page(&state, &obs_item, Some(&obs_tok)).await?).await?;
+    assert!(obs_get.contains("Mark as seen"));
+    let obs_po_get =
+        read_body_string(render_pass_on_page(&state, &obs_item, Some(&obs_tok)).await?).await?;
+    assert!(obs_po_get.contains("Nothing to escalate"));
+    let mut obs_fields = HashMap::new();
+    obs_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), obs_tok.clone());
+    let obs_po_html =
+        read_body_string(handle_pass_on_post(&state, &obs_item, &html_headers, &obs_fields).await?)
+            .await?;
+    assert!(obs_po_html.contains("Nothing to escalate"));
+    let obs_po_json =
+        read_body_string(handle_pass_on_post(&state, &obs_item, &json_headers, &obs_fields).await?)
+            .await?;
+    assert!(obs_po_json.contains("passedOn") || obs_po_json.contains("passed_on"));
+    let obs_ack_html = read_body_string(
+        handle_acknowledge_post(&state, &obs_item, &html_headers, &obs_fields).await?,
+    )
+    .await?;
+    assert!(obs_ack_html.contains("Marked as seen"));
+    let obs_ack_json = read_body_string(
+        handle_acknowledge_post(&state, &obs_item, &json_headers, &obs_fields).await?,
+    )
+    .await?;
+    assert!(obs_ack_json.contains("\"isObserver\":true"));
+    let obs_already =
+        read_body_string(render_acknowledge_page(&state, &obs_item, Some(&obs_tok)).await?).await?;
+    assert!(obs_already.contains("Already marked as seen"));
+
+    // 5. TestPage
+    let (_tp_run, tp_item, tp_tok) =
+        seed_page(TriggeredRecordKind::TestPage, "", &user_a, false, true).await?;
+    let tp_get =
+        read_body_string(render_acknowledge_page(&state, &tp_item, Some(&tp_tok)).await?).await?;
+    assert!(tp_get.contains("Acknowledge test page"));
+    let mut tp_fields = HashMap::new();
+    tp_fields.insert(PAGE_LINK_TOKEN_PARAM.to_string(), tp_tok.clone());
+    let tp_post = read_body_string(
+        handle_acknowledge_post(&state, &tp_item, &html_headers, &tp_fields).await?,
+    )
+    .await?;
+    assert!(tp_post.contains("Test page acknowledged"));
+    let tp_done =
+        read_body_string(render_acknowledge_page(&state, &tp_item, Some(&tp_tok)).await?).await?;
+    assert!(tp_done.contains("Test page acknowledged"));
+
+    Ok(())
+}

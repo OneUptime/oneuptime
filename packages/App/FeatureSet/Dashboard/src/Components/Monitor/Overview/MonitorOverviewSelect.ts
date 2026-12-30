@@ -40,6 +40,7 @@ export const MONITOR_OVERVIEW_BASE_SELECT: Select<Monitor> = {
   disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
   isNoProbeEnabledOnThisMonitor: true,
   isAllProbesDisconnectedFromThisMonitor: true,
+  noProbeCanCheckReason: true,
   telemetryMonitorLastMonitorAt: true,
   telemetryMonitorNextMonitorAt: true,
   serverMonitorRequestReceivedAt: true,

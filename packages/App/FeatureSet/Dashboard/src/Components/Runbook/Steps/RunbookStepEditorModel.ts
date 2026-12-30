@@ -628,9 +628,13 @@ export function getHttpHeaderCount(
  * A runbook's stored steps as the editor holds them: every approval before
  * the step it holds back - a runbook an API client wrote with the old
  * approval after a step reads the way it runs (RunbookStepApproval) - in
- * the order they run, numbered from 0, each with an id.
+ * the order they run, numbered from 0, each with an id of its own. The
+ * editor shows no ids, so a step without one, or with that of a step before
+ * it, is given one: a save refuses two steps with the same id.
  */
 export function readStepsForEditor(steps: unknown): Array<RunbookStep> {
+  const takenIds: Set<string> = new Set<string>();
+
   return moveApprovalsBeforeTheirSteps(steps)
     .map((step: RunbookStep, index: number) => {
       return { step, index };
@@ -647,9 +651,14 @@ export function readStepsForEditor(steps: unknown): Array<RunbookStep> {
       },
     )
     .map((entry: { step: RunbookStep; index: number }, order: number) => {
+      const isItsOwn: boolean =
+        Boolean(entry.step.id) && !takenIds.has(entry.step.id);
+      const id: string = isItsOwn ? entry.step.id : UUID.generate();
+      takenIds.add(id);
+
       return {
         ...entry.step,
-        id: entry.step.id || UUID.generate(),
+        id,
         order,
       };
     });

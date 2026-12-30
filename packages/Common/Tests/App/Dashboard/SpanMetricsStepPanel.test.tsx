@@ -38,7 +38,6 @@ import {
   SPAN_METRICS_DOCS_PATH,
   SPAN_METRICS_DURATION_METRIC,
   SPAN_METRICS_ONEUPTIME_EXPORTER,
-  SPAN_METRICS_PROCESSOR,
   SPAN_METRICS_RECEIVER,
 } from "../../../Utils/Metrics/SpanMetricsCollectorStep";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
@@ -313,11 +312,10 @@ describe("the collector step's dialog", () => {
       SPAN_METRICS_STEP_TEST_IDS.restartSentence,
     );
 
-    // Only the connector is new: the receiver, processor and exporter are the reader's own.
+    // Only the connector is new: the receiver and exporter are the reader's own.
     expect(codeNames(add)).toEqual([
       SPAN_METRICS_CONNECTOR,
       SPAN_METRICS_RECEIVER,
-      SPAN_METRICS_PROCESSOR,
       SPAN_METRICS_ONEUPTIME_EXPORTER,
     ]);
     expect(codeNames(restart)).toEqual([

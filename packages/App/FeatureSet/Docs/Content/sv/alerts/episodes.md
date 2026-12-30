@@ -123,10 +123,10 @@ En variabel som det första larmet inte har något värde för, eller en som int
 
 En episod går igenom dina larmtillstånd, samma lista som larm använder, och har egna ägare, anteckningar, rotorsak och åtgärdsanteckningar.
 
-- **Dess allvarlighetsgrad stiger med dess larm.** Den börjar med det första larmets allvarlighetsgrad och tar allvarlighetsgraden från varje allvarligare larm som ansluter till den, där "allvarligare" betyder högre upp i **Larm → Inställningar → Larmallvar**.
+- **Dess allvarlighetsgrad stiger med dess larm.** Den börjar med det första larmets allvarlighetsgrad och tar allvarlighetsgraden från varje allvarligare larm som ansluter till den, där "allvarligare" betyder högre upp i **Larm → Inställningar → Statusar och allvarlighetsgrad → Larmallvar**.
 - **Dess tillstånd flyttar dess larm.** Bekräfta eller lös en episod, eller flytta den till ett eget tillstånd, så flyttas varje larm i den också, utom ett larm som redan är i det tillståndet eller efter det. Varje larms flytt står i larmets egen tidslinje och flöde. I Slack och Microsoft Teams säger episodens egen tillståndsändring hur många av dess larm som flyttades med: ett meddelande, inte ett per larm. Ett larm med en egen kanal får också veta om flytten där, som när det flyttas ensamt. En kanal som dina larmregler publicerar i och som inte hör om episoden får veta om larmen den flyttade en gång, i ett meddelande som nämner dem.
 - **Den löser sig själv** när varje larm i den är löst. **Vänta innan en episod löses** håller den öppen i så många minuter först, ifall ett larm kommer tillbaka. Den bekräftar också sig själv när varje larm i den är bekräftat eller löst, vilket stoppar dess jourpolicyer.
-- **Den kan öppnas igen.** Med **Återöppna nyligen lösta episoder** påslaget öppnar ett matchande larm som kommer inom minuterna efter att episoden löstes den igen, i stället för att öppna en ny. Det är det enda steget tillbaka uppåt i listan över tillstånd, och det öppnar inte episodens larm igen.
+- **Den kan öppnas igen.** Med **Återöppna nyligen lösta episoder** påslaget öppnar ett matchande larm som kommer inom minuterna efter att episoden löstes den igen, i stället för att öppna en ny. Det är det enda steget tillbaka uppåt i listan över tillstånd, och det öppnar inte episodens larm igen. Dess jourpolicyer körs då igen, som för en ny episod, om den inte fladdrar.
 - **Larm som tillkommer meddelas tillsammans.** De larm som en grupperingsregel lägger till i episoden inom 10 sekunder efter att ett har tillkommit nämns i en post i dess flöde, daterad till när det första av dem tillkom, och den posten publiceras en gång i episodens Slack- eller Microsoft Teams-kanal. En storm av tusen larm är ett meddelande, inte tusen. Larm som du lägger till själv, eller via API:t eller ett arbetsflöde, publiceras allteftersom du lägger till dem.
 - **Dess larmningar kommer först.** En ny episods regler och larmningar körs direkt, på servern som öppnade den. Dess Slack- och Microsoft Teams-kanaler och dess meddelande **Episod skapad** körs efter dem i ett bakgrundsjobb, och varje arbetare kör ett fast antal sådana jobb åt gången (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm av larm väntar de på sin tur i kön, medan larmningar aldrig väntar där. En episod som är löst innan dess jobb körs får ingen egen kanal; dess meddelande **Episod skapad** går ändå till kanalerna som dina regler anger. Stoppar den servern halvvägs (en driftsättning eller en krasch) tar jobbet över ungefär en minut senare. Det kör varje steg som inte blev klart, och en policy som redan har larmat larmar inte igen.
 
@@ -135,18 +135,18 @@ En episod går igenom dina larmtillstånd, samma lista som larm använder, och h
 
 ## Vem en episod larmar
 
-Ett larms egna jourpolicyer körs när det skapas, före grupperingen, oavsett om det ansluter till en episod eller inte. En episod lägger till sina egna:
+Ett nytt larm grupperas först. Dess egna jourpolicyer körs direkt därefter, oavsett om det ansluter till en episod eller inte. En episod lägger till sina egna:
 
 ```mermaid title="Ett larm som öppnar en episod larmar två gånger; ett som ansluter larmar en gång"
 flowchart TB
-    alert["Nytt larm"] --> own["Larmets egna<br/>policyer körs"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Öppnar en episod"| ep["Episodens policyer<br/>körs också"]
-    grouped -->|"Ansluter till en episod"| none["Inget mer körs"]
+    alert["Nytt larm"] --> grouped{"Gruppering"}
+    grouped -->|"Öppnar en episod"| ep["Episodens<br/>policyer körs"]
+    grouped -->|"Ansluter till en episod"| own["Larmets egna<br/>policyer körs"]
+    ep --> own
 ```
 
 - **En ny episod** kör regelns **Jourpolicyer**, plus de från varje matchande regel på fliken **Episodregler** under **Larm → Regler → Jourregler**.
-- **Ett larm som ansluter till en öppen episod** kör bara sina egna policyer. Episodens körs inte igen.
+- **Ett larm som ansluter till en öppen episod** kör bara sina egna policyer. Episodens körs inte igen. Med **Avisera om episoden i stället för varje larm** påslaget kör varken det eller larmet som öppnade episoden sina egna policyer: bara episoden larmar.
 - **Ett larm som väntar på fler larm** kör också bara sina egna policyer. När **Vänta på fler larm** är påslaget och regelns policyer är de enda som larmar, larmar ett ensamt larm ingen förrän tillräckligt många av dem pågår.
 - **Att svara på en episods larmanrop** bekräftar episoden, och därmed varje larm i den.
 

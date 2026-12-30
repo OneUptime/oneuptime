@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"tilbage til den første"| alice
 ```
 
-**Hvem skiftes til at have vagt?** er valgfrit. Lader du det stå tomt, starter vagtplanen uden lag: den sætter ingen på vagt, før du tilføjer et lag på dens side **Lag**. Spørgsmålet stilles kun til dem, der må tilføje lag.
+**Hvem skiftes til at have vagt?** er valgfrit. Lader du det stå tomt, starter vagtplanen uden lag: den sætter ingen på vagt, før du tilføjer et lag på dens side **Lag**. Den side åbner med **Layer 1** klar til at blive udfyldt, og intet gemmes, før du klikker på **Gem ændringer**. Spørgsmålet stilles kun til dem, der må tilføje lag.
 
 Alt andet ligger under **Flere felter**, foldet sammen, indtil du åbner det:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Felt | Hvad det angiver |
 | --- | --- |
 | **Lagnavn** | Hvad laget dækker, fx "Primær på hverdage". |
-| **Rotationen starter** | Den dato og det klokkeslæt, lagets rotation begynder. |
-| **Skift hver** | Hvor ofte vagten går videre til den næste person i laget. |
-| **Tidspunkt for første overdragelse** | Den første overdragelse til den næste person, ved eller efter starten. Senere overdragelser følger hvert rotationsinterval. |
-| **Begrænsninger** | De timer, laget har vagt (**Aktive timer**): **Ingen begrænsninger**, **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i ugen**, i vagtplanens tidszone. Uden for dem tager lavere lag over. |
+| **Kadence** | Hvor længe hver tur varer: **Dagligt**, **Ugentligt** eller **Brugerdefineret**, som angives under **Skift hver**. |
+| **Overdragelsesdag og -tidspunkt** | Hvornår hver tur går videre til den næste person: en dag og et tidspunkt for ture, der tælles i uger, ellers kun **Overdragelsestidspunkt**. |
+| **Aktive timer** | De timer, laget har vagt, i vagtplanens tidszone: **24/7**, **Arbejdstid (man–fre, 9:00–17:00)**, **Hverdagsaftener og weekender**, **Kun hverdage** eller **Brugerdefineret**, for **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i ugen**. Uden for dem tager lavere lag over. |
 | **Helligdage** | En helligdagskalender, på hvis helligdage laget har fri, eller **Ingen: også på vagt på helligdage**. Se [Helligdage](#helligdage). |
+| **Gældende fra** | Under **Flere felter**: hvornår den første person i laget får vagt. |
 
 Et tidsrum under **Bestemte tidspunkter i ugen** løber fra dagen og klokkeslættet under **Fra:** til dagen og klokkeslættet under **Til:**, og de dage, det viser, er de dage, det har vagt. Et tidsrum, hvis tider falder på andre dage end dem, det blev gemt med, såsom et, der er skrevet via API'et med tiderne dateret på andre dage, eller et, der blev gemt, før vagtplanens tidszone blev ændret, er markeret med **Aktive timer at tjekke** på sit lag og viser under sig, hvilke dage det blev gemt som. Det har fortsat vagt de viste dage, og **Gem ændringer** holder det dér: vælg de dage, du mener, før du gemmer.
 
@@ -91,7 +91,7 @@ For at ændre, hvilket lag der kommer først, skal du bruge pilene på et lags k
 
 Hvis en anden har ændret lagene, efter du åbnede siden, gemmes dine ændringer ikke oven i deres. Bjælken siger det, og **Genindlæs lag** viser lagene, som de er nu, så du kan foretage dine ændringer igen. Et lag, der tilføjes med **Tilføj lag**, og en ændring af et lags indstillinger venter også på **Gem ændringer**.
 
-Hver person beholder én farve overalt, så du kan følge personen med et blik: i hvert lag, i den endelige vagtplan og dens overrides og på **Tidslinje for vagtplaner**.
+Hver person har sin egen farve, så du kan følge personen med et blik: i hvert lag, i den endelige vagtplan og dens overrides og på **Tidslinje for vagtplaner**. På en vagtplan med op til otte personer har ingen to samme farve, og når du tilføjer nogen, ændrer det aldrig de andres farve.
 
 ## Når nogen er fraværende
 
@@ -158,7 +158,7 @@ Vagtplaner er ressourcen `/api/on-call-duty-policy-schedule`; deres lag og perso
 - Helligdagskalendere er ressourcen `/api/holiday-calendar`, og deres helligdage ressourcen `/api/holiday`: en helligdags `startsOn` og `endsOn` er datoer som `2026-12-25`, og en kalenders `calendarUrl`, dens iCal-link, kan skrives, men læses aldrig tilbage. Et lags `holidayCalendarId` er den kalender, det har fri på; `null` sætter det på vagt på helligdage igen.
 - En vagtplans `coversOnlyActiveHours`, `false` medmindre den sættes, er `true`, når nogen kun skal have vagt i dens lags aktive timer. `rosterOffHoursUntil` er skrivebeskyttet: Mens vagtplanen er uden for vagttid, er det tidspunktet, hvor dens vagttid begynder.
 - Et lags `restrictionTimes`, dets aktive timer, angiver typen under `restrictionType`: `None` (vagt døgnet rundt), `Daily` eller `Weekly`. `restictionType`, den ældre stavemåde uden det andet "r", læses også, og hvert svar angiver typen under begge, så en klient eller en Terraform-konfiguration skrevet med en af dem fortsat virker; laget gemmes med `restrictionType`. `restictionType` i svar er forældet: svar angiver det indtil den første hovedversion, der udgives den 1. juni 2027 eller senere, og skrivninger vil altid læse det. Skriv `restrictionType`.
-- Et `Weekly`-tidsrum, `{"startDay", "startTime", "endDay", "endTime"}`, har vagt de dage, det nævner: dets `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i vagtplanens tidszone. Et tidsrum, hvis tid falder på en anden dag, afvises med en `400`, der nævner tidsrummet, den dag, tiden falder på, og et tidspunkt på den nævnte dag, der kan sendes i stedet. En dag, der udelades, er den dag, tiden falder på. Et tidsrum, der sendes tilbage præcis, som laget har det, vurderes ikke igen, så en klient, der læser et lag og skriver det tilbage, afvises ikke af den grund. I en vagtplan uden tidszone, hvis tider læses i serverens, afvises et tidspunkt kun, når det ikke falder på sin dag i nogen tidszone.
+- Et `Weekly`-tidsrum, `{"startDay", "startTime", "endDay", "endTime"}`, har vagt de dage, det nævner: dets `startTime` og `endTime` skal falde på dets `startDay` og `endDay` i vagtplanens tidszone. Et tidsrum, hvis tid falder på en anden dag, afvises med en `400`, der nævner tidsrummet, den dag, tiden falder på, og et tidspunkt på den nævnte dag, der kan sendes i stedet. En dag, der udelades, er den dag, tiden falder på. Et tidsrum, der sendes tilbage præcis, som laget har det, vurderes ikke igen, så en klient, der læser et lag og skriver det tilbage, afvises ikke af den grund. I en vagtplan uden tidszone, hvis tider læses i UTC, afvises et tidspunkt kun, når det ikke falder på sin dag i nogen tidszone.
 - En opgradering af OneUptime flytter hvert gemt tidsrum, hvis tider falder på andre dage end dem, det nævner, og ikke på de dage i nogen tidszone, over på de dage, det nævner, på samme klokkeslæt, og finder igen ud af, hvem der har vagt. Et tidsrum, hvis tider falder på dets dage i en anden tidszone, som de kan for et tidsrum, der er sat i en anden zone eller gemt, før vagtplanens tidszone blev ændret, lades uændret, så det tilkalder som hidtil, og markeres med **Aktive timer at tjekke**.
 - Ændres en vagtplans `timezone` fra én zone til en anden, flyttes dens lags `startsAt`, `handOffTime` og `restrictionTimes` over på den nye zones ur: hver viser samme dato, dag og klokkeslæt dér som før. Får en vagtplan sin første tidszone, eller fjernes den, bevares tidspunkterne, som de er.
 - En skrivning, der ville give et lag vagt på intet tidspunkt, afvises med en `400`, der nævner nøglen: en type, der mangler, er ukendt eller er forskellig under de to stavemåder (en opdatering tager den, der afviger fra lagets nuværende type); et `Daily`-tidsrum, hvis `startTime` og `endTime` ikke er datoer og klokkeslæt (`"09:00"` alene afvises); en `Weekly`-begrænsning uden `weeklyRestrictionTimes`; eller et tidsrum, der begynder og slutter på samme tidspunkt. En `rotation`, hvis `intervalType` ikke er `Hour`, `Day`, `Week`, `Month` eller `Year`, afvises på samme måde.

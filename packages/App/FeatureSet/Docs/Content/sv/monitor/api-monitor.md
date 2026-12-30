@@ -35,7 +35,7 @@ En sond som har förlorat sin egen nätverksanslutning rapporterar inget resulta
 ## Innan du börjar
 
 - **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
-- **En sond som når API:et.** Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför API:et tillåter du [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Ett API i ett privat nätverk behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, som får nå privata adresser: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
+- **En sond som når API:et.** Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför API:et tillåter du [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Kontrollerna bär `User-Agent` `OneUptime-Probe/<version>`, om inte monitorn anger en egen, så ett botfilter kan släppa in dem på namnet `OneUptime-Probe`. Vilken klient som helst kan skicka det namnet, så gå efter adresserna där du känner till dem. Ett API i ett privat nätverk behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, som får nå privata adresser: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
 - **Inloggningsuppgifter som övervakningshemligheter.** Om API:et behöver en nyckel eller en token sparar du den först som en [övervakningshemlighet](/docs/monitor/monitor-secrets), så att monitorn bara har en referens till den.
 
 ## Skapa en API-monitor
@@ -232,7 +232,7 @@ För att ta dig igenom en omstart slår du på **Utvärdera dessa kriterier öve
 ## Felsökning
 
 :::details API:et svarar på mina begäranden, men monitorn är offline
-Sonden fick ett annat svar än du. Incidentens rotorsak och **Övervakningsloggar** på monitorn visar vad sonden såg. Kontrollera att sonden skickar det API:et förväntar sig: metoden, huvudet `Authorization`, kroppen. En brandvägg eller en hastighetsbegränsare framför API:et kan också blockera sonderna: tillåt [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses).
+Sonden fick ett annat svar än du. Incidentens rotorsak och **Övervakningsloggar** på monitorn visar vad sonden såg. Kontrollera att sonden skickar det API:et förväntar sig: metoden, huvudet `Authorization`, kroppen. En brandvägg eller en hastighetsbegränsare framför API:et kan också blockera sonderna: tillåt [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Ett botfilter kan också släppa in kontrollerna på den `User-Agent` de bär, `OneUptime-Probe/<version>`.
 :::
 
 :::details Monitorn skickar `{{monitorSecrets.NAME}}` bokstavligt

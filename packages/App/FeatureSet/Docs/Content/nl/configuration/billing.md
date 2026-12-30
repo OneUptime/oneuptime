@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Het abonnement | Een prijs per gebruiker per maand, maandelijks of jaarlijks gefactureerd. Iedereen in het project is een plaats. |
 | Telemetrie | $0.10 per opgenomen GB, met 15 dagen bewaring. Langere bewaring kost meer, en bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen: zie [Wat bewaring kost](/docs/telemetry/data-retention#wat-bewaring-kost). |
-| Session replays | $2 per GB, met 15 dagen bewaring. |
+| Session replays | $2 per GB, met 15 dagen bewaring. Alleen vanaf het Growth-abonnement: met een lager abonnement wordt niets opgenomen en niets gefactureerd. |
 | Actieve monitors | $1 per monitor per maand. Elke monitor behalve een handmatige is actief, ook als die is uitgeschakeld. |
 | Sms, oproepen, WhatsApp en Telegram | Betaald uit het saldo van het project terwijl elk bericht wordt verstuurd. |
 | OneUptime AI | Betaald uit de AI-tegoeden van het project, tenzij het op uw eigen LLM-provider draait. |
@@ -65,6 +65,8 @@ Klik op **Wijzigingen opslaan**. Een betaald abonnement wordt gefactureerd vanaf
 
 API-sleutels werken alleen met het Growth-abonnement of een hoger abonnement, en onder het Scale-abonnement verwijderen SCIM-koppelingen alleen nog mensen. Een abonnement dat ze stopt, zegt hoeveel het er betreft voordat u het kiest, en de pagina **Facturering** toont **Niet inbegrepen in dit abonnement** zolang ze gestopt zijn. Er wordt niets verwijderd: met een abonnement dat ze omvat, werken ze weer.
 
+Bewaringsuitzonderingen die nog zijn ingesteld, blijven gelden onder het Scale-abonnement, en telemetrie wordt gefactureerd voor de dagen die ze instellen. U kunt [ze verwijderen](/docs/telemetry/data-retention#als-het-abonnement-of-de-licentie-geen-overschrijvingen-meer-omvat) met elk abonnement.
+
 > [!NOTE]
 > OneUptime gekocht via een wederverkoper of een cloudmarketplace (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace of Vercel Marketplace)? De pagina **Facturering** zegt dat. Een wederverkoper wijzigt uw abonnement voor u, en een marketplace factureert het abonnement en het gebruik van het project via uw cloudrekening.
 
@@ -92,7 +94,7 @@ De kaart **Bedrijfsgegevens / factuuradres** bevat wat uw facturen over u zeggen
 | Stap | Velden |
 | --- | --- |
 | **Factuuradres** | **Bedrijfsgegevens / factuuradres**: de juridische naam van uw bedrijf, het adres en het btw- of belastingnummer. **Land**: uw factuurland. |
-| **Facturen** | **E-mail financiën / boekhouding**: waar facturen, ontvangstbewijzen en factureringsberichten heen gaan, meerdere adressen gescheiden door komma's. **Facturen per e-mail verzenden**: elke factuur daarheen sturen zodra die is uitgegeven. |
+| **Facturen** | **E-mail financiën / boekhouding**: waar facturen, ontvangstbewijzen en factureringsberichten heen gaan, meerdere adressen gescheiden door komma's. **Facturen per e-mail verzenden**: elke factuur daarheen sturen zodra die is uitgegeven, en die van een opwaardering zodra die is betaald. |
 
 ## Facturen
 
@@ -113,7 +115,7 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 | **Dag** | De dag waarop die is verstuurd. |
 | **Service** | De service, of de host, het cluster of de andere resource, die het heeft verstuurd. |
 | **Geïngesteerde gegevens (in GB)** | Hoeveel er aankwam. |
-| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard. |
+| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard: het gemiddelde, als een deel ervan langer wordt bewaard dan de rest. Elk record wordt gefactureerd voor de dagen dat het wordt bewaard. |
 | **Totale kosten** | Wat het kostte, in Amerikaanse dollars. |
 
 Het gebruik van een dag verschijnt zodra de dag voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.
@@ -171,6 +173,8 @@ In OneUptime Cloud hebben deze beheerinstellingen een abonnement nodig. Een pagi
 | Bewaringsuitzonderingen | Scale |
 | Auditlogboeken | Enterprise |
 
+Ook [Sessieherhaling](/docs/telemetry/session-replay) en [Productanalyse](/docs/rum/product-analytics) hebben het Growth-abonnement nodig.
+
 ## Het abonnement opzeggen
 
 Om niet meer voor plaatsen te betalen, zet u het project over op het gratis abonnement. Klik op de kaart **Abonnement opzeggen** op **Overstappen op gratis abonnement**: OneUptime vertelt wat er op het gratis abonnement stopt, en zet het project over wanneer u nogmaals op **Overstappen op gratis abonnement** klikt. Zoals bij elke abonnementswijziging is daarvoor een Projecteigenaar of **Manage Billing** nodig, en een betaalmethode.
@@ -179,7 +183,7 @@ Om niet meer voor plaatsen te betalen, zet u het project over op het gratis abon
 - **Gebruik wordt nog steeds gefactureerd.** Betalen naar gebruik gaat door op het gratis abonnement: de telemetrie die uw services sturen, en elke monitor die geen handmatige monitor is. Stop met het sturen van telemetrie en verwijder de monitors die u niet meer nodig hebt om ook die kosten te stoppen.
 - **Vragen over uw factuur?** Klik op dezelfde kaart op **Contact opnemen met support** om te schrijven naar support@oneuptime.com.
 
-Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
+Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed, de telemetrie binnen een dag: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
 
 ## Problemen oplossen
 
@@ -189,6 +193,13 @@ Een project met het Free-abonnement heeft een betaalmethode nodig voordat het ac
 
 :::details Een rode banner meldt onbetaalde facturen
 Een project met onbetaalde facturen wordt inactief, en wordt verwijderd als ze onbetaald blijven. Open **Facturen** en klik bij elke factuur die nog openstaat op **Factuur betalen**.
+:::
+
+:::details Een rode banner meldt dat de aankoop op een marketplace is beëindigd
+De aankoop op AWS Marketplace, Microsoft Marketplace of Google Cloud Marketplace waarmee het project werd betaald, is opgezegd. Het project is inactief: niets erin wordt bewaakt, en alles erin blijft bewaard. Een Projecteigenaar of iemand met **Manage Billing** kan er op twee manieren mee verder. Het werkt meteen weer, en wat het eerder heeft gebruikt, wordt niet opnieuw gefactureerd.
+
+- **Betalen met kaart.** Voeg op de pagina **Facturering** een betaalmethode toe, klik op de kaart **Huidig abonnement** op **Betalen met kaart**, kies een abonnement en klik op **Wijzigingen opslaan**. Het abonnement wordt vanaf dan via de kaart gefactureerd.
+- **OneUptime opnieuw kopen** op een van deze marketplaces, en dit project kiezen wanneer u de aankoop instelt.
 :::
 
 :::details Abonnement wijzigen opent Add a Payment Method

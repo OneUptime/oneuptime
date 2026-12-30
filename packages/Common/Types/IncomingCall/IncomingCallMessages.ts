@@ -55,6 +55,19 @@ export const INCOMING_CALL_NEXT_ENGINEER_MESSAGE: string = translationKey(
 );
 
 /*
+ * What the SIP voice gateway says by itself while OneUptime does not answer
+ * it, and when it still does not (rust/crates/ou-sip-gateway/src/inbound.rs).
+ * No policy holds them.
+ */
+export const SIP_GATEWAY_HOLD_THE_LINE_MESSAGE: string = translationKey(
+  "Please hold the line.",
+);
+
+export const SIP_GATEWAY_CANNOT_BE_PUT_THROUGH_MESSAGE: string = translationKey(
+  "Your call cannot be put through right now. Please try again later.",
+);
+
+/*
  * Every message of OneUptime's own a policy can hold or say: the defaults
  * above and what the columns store a new policy with. Stored as a policy's
  * own message, one is still OneUptime's English, and the call says it in

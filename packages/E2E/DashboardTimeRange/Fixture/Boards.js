@@ -101,6 +101,31 @@ export const buildConfig = (scenario) => {
   return config;
 };
 
+/*
+ * The metrics one look at the template's board reads, by name: what a test
+ * waits for before it says that every widget has read. Taken from the
+ * template, so a widget added to it or taken out needs no change here. Two
+ * widgets that read one metric over the same window may ask for it once
+ * (Metrics.ts coalesces identical reads), which is why these are names and
+ * not a number of reads.
+ */
+export const boardMetrics = () => {
+  const names = new Set();
+
+  JSON.stringify(
+    getTemplateConfig(DashboardTemplateType.Metrics),
+    (key, value) => {
+      if (key === "metricName" && value) {
+        names.add(String(value));
+      }
+
+      return value;
+    },
+  );
+
+  return [...names];
+};
+
 const MINUTE = 60 * 1000;
 
 // A smooth, repeatable curve: index -> 0..1.

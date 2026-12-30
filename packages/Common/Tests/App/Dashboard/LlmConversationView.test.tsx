@@ -270,6 +270,23 @@ describe("reading a conversation", () => {
     expect(instructions.tagName).toBe("DETAILS");
     expect(instructions).toHaveTextContent("Instructions the AI was given");
     expect(instructions).toHaveTextContent("You are a travel bot.");
+    expect(
+      within(instructions).queryByTestId("llm-step-cut-off"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("below instructions of which only the start was sent it says so", async () => {
+    respondWith(
+      conversationResponse({ ...travelTranscript(), instructionsCutOff: true }),
+    );
+
+    await openConversation();
+
+    expect(
+      within(screen.getByTestId("llm-conversation-instructions")).getByTestId(
+        "llm-step-cut-off",
+      ),
+    ).toHaveTextContent("The rest was cut off before it reached OneUptime.");
   });
 
   test("opens the whole trace in Traces", async () => {

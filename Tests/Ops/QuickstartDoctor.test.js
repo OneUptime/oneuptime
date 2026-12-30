@@ -37,11 +37,7 @@ const ServerFindings = require("../../Scripts/Install/ServerFindings");
 const npmRunDoctor = require("../../Scripts/Install/Doctor");
 const quickstartDoctor = require("../../Scripts/Install/QuickstartDoctor");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
-const {
-  instructions,
-  parseStages,
-  render,
-} = require("./Utils/DockerfileTemplate");
+const { parseStages } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const INSTALL_FOLDER = path.join(REPO_ROOT, "Scripts/Install");
@@ -335,6 +331,37 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
     expect(stdout.trimEnd().split("\n").pop()).toBe("Everything looks right.");
     // The key in the server-secrets volume, as the app compares it.
     expect(app.presented).toEqual([encodeURIComponent(KEY)]);
+  });
+
+  // compose.quickstart.yml starts no Valkey and leaves VALKEY_HOST empty (#17617).
+  test("without Valkey, as the quickstart runs: one line says so, and nothing is wrong", async () => {
+    const without = { VALKEY_HOST: "", REDIS_HOST: "" };
+    app.answer = Object.assign({}, HEALTHY, {
+      checked: ["postgres", "clickhouse", "queue-workers"],
+      valkey: { configured: false },
+    });
+
+    const { code, stdout } = await runDoctor([], envOf(without));
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "  ✓ OneUptime runs without Valkey and keeps its cache itself.\n",
+    );
+    expect(stdout.split("Valkey")).toHaveLength(2);
+    expect(stdout.trimEnd().split("\n").pop()).toBe("Everything looks right.");
+
+    const json = await runDoctor(["--json"], envOf(without));
+
+    expect(json.code).toBe(0);
+    expect(
+      JSON.parse(json.stdout)
+        .findings.filter((entry) => {
+          return entry.component === "valkey";
+        })
+        .map((entry) => {
+          return entry.level;
+        }),
+    ).toEqual(["ok"]);
   });
 
   test("on a broken install: the server's findings, each with its fix, and exit 1", async () => {
@@ -829,7 +856,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
   test("the datastores by their names on the quickstart's network, or where .env points", () => {
     expect(stores).toEqual({
       postgres: { host: "postgres", port: 5432 },
-      valkey: { host: "valkey", port: 6379 },
+      valkey: null,
       clickhouse: { host: "clickhouse", port: 8123 },
     });
     expect(
@@ -843,7 +870,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
   test("a stopped PostgreSQL has no name on the network: it does not answer, with how to start it and why it stopped", () => {
     const findings = quickstartDoctor.datastoreFindingsOf(stores, {
       postgres: { error: { code: "ENOTFOUND" } },
-      valkey: { answer: "+PONG\r\n" },
+      valkey: null,
       clickhouse: { status: 200, body: "Ok.\n" },
     });
 
@@ -861,7 +888,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
         return [entry.id, entry.level];
       }),
     ).toEqual([
-      ["valkey-ok", "ok"],
+      ["valkey-not-used", "ok"],
       ["clickhouse-ok", "ok"],
     ]);
   });
@@ -886,7 +913,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
         }),
     ).toEqual([
       [
-        "Valkey does not answer at cache.internal:6379 (no answer within 5 seconds), so background jobs and live updates stop.",
+        "Valkey does not answer at cache.internal:6379 (no answer within 5 seconds), so nobody can sign in, and open pages no longer update by themselves.",
         "Check that it runs at cache.internal:6379, as VALKEY_HOST in .env says, and that this server reaches it.",
       ],
       [
@@ -1175,8 +1202,9 @@ describe("what it says (QuickstartDoctor.js)", () => {
   });
 
   test("every finding has an id, and the fix of each is the quickstart's", () => {
+    const withValkey = quickstartDoctor.datastoresOf({ VALKEY_HOST: "valkey" });
     const all = quickstartDoctor
-      .datastoreFindingsOf(stores, {
+      .datastoreFindingsOf(withValkey, {
         postgres: { error: { code: "ECONNREFUSED" } },
         valkey: { error: { code: "ECONNREFUSED" } },
         clickhouse: { error: { code: "ECONNREFUSED" } },
@@ -1404,10 +1432,11 @@ describe("compose.quickstart.yml", () => {
     expect(doctor.depends_on).toBeUndefined();
     expect(doctor.ports).toBeUndefined();
     expect(doctor.entrypoint).toEqual([
-      "node",
-      "/usr/src/Scripts/Install/QuickstartDoctor.js",
+      "/usr/local/bin/oneuptime",
+      "doctor",
+      "--quickstart",
     ]);
-    // Docker's init runs it, so Ctrl+C stops it: node as PID 1 ignores the interrupt.
+    // Docker's init runs it, so Ctrl+C stops it cleanly when run as PID 1.
     expect(doctor.init).toBe(true);
   });
 
@@ -1458,29 +1487,22 @@ describe("compose.quickstart.yml", () => {
   });
 });
 
-describe("the App image carries it", () => {
-  const stages = parseStages(
-    render(
-      fs.readFileSync(
-        path.join(REPO_ROOT, "packages", "App", "Dockerfile.tpl"),
-        "utf8",
-      ),
-      "production",
-    ),
-  );
-  const build = stages.find((stage) => {
-    return stage.name === "community-build";
+describe("the quickstart doctor's standalone modules and App image", () => {
+  const EXPECTED_MODULES = [
+    "DoctorFinding.js",
+    "DoctorOutput.js",
+    "DoctorReport.js",
+    "QuickstartDoctor.js",
+    "ServerFindings.js",
+    "StartOutput.js",
+    "UncheckedChecks.js",
+  ];
+  const copies = EXPECTED_MODULES.map((name) => {
+    return {
+      source: `./Scripts/Install/${name}`,
+      target: `/usr/src/Scripts/Install/${name}`,
+    };
   });
-  const copies = instructions(build.body)
-    .map((line) => {
-      return /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/.exec(line);
-    })
-    .filter((match) => {
-      return match && match[2].indexOf("./Scripts/Install/") === 0;
-    })
-    .map((match) => {
-      return { flags: match[1].trim(), source: match[2], target: match[3] };
-    });
 
   // The doctor and every module it requires, and every module they do.
   const modulesOf = (name, found) => {
@@ -1509,50 +1531,40 @@ describe("the App image carries it", () => {
     return seen;
   };
 
-  test("copies the doctor and each module it requires to its own path under /usr/src, root-owned, and nothing else of Scripts/", () => {
+  test("QuickstartDoctor.js requires only its six sibling Install modules and Node built-ins", () => {
     const modules = modulesOf("QuickstartDoctor.js").sort();
 
     // The doctors' one renderer of OneUptime's answer, and how they print it (#12819), among them.
-    expect(modules).toEqual([
-      "DoctorFinding.js",
-      "DoctorOutput.js",
-      "DoctorReport.js",
-      "QuickstartDoctor.js",
-      "ServerFindings.js",
-      "StartOutput.js",
-      "UncheckedChecks.js",
-    ]);
-    expect(
-      copies.slice().sort((a, b) => {
-        return a.source < b.source ? -1 : 1;
-      }),
-    ).toEqual(
-      modules.map((name) => {
-        return {
-          flags: "",
-          source: `./Scripts/Install/${name}`,
-          target: `/usr/src/Scripts/Install/${name}`,
-        };
-      }),
-    );
+    expect(modules).toEqual(EXPECTED_MODULES);
   });
 
-  test("where compose.quickstart.yml runs it", () => {
+  test("the Rust App image ships the oneuptime binary (including oneuptime doctor)", () => {
+    const stages = parseStages(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Dockerfile.app"), "utf8"),
+    );
+    expect(stages.some((stage) => stage.name === "community")).toBe(true);
+    expect(stages.some((stage) => stage.name === "enterprise")).toBe(true);
+    expect(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Dockerfile.app"), "utf8"),
+    ).toContain('ENTRYPOINT ["/usr/local/bin/oneuptime"]');
+  });
+
+  test("where compose.quickstart.yml runs it (native Rust binary, zero node)", () => {
     const compose = yaml.load(fs.readFileSync(COMPOSE_FILE, "utf8"));
 
-    expect(compose.services.doctor.entrypoint[1]).toBe(
-      copies.find((copy) => {
-        return copy.source === "./Scripts/Install/QuickstartDoctor.js";
-      }).target,
-    );
+    expect(compose.services.doctor.entrypoint).toEqual([
+      "/usr/local/bin/oneuptime",
+      "doctor",
+      "--quickstart",
+    ]);
+    expect(compose.services.doctor.entrypoint[0]).not.toBe("node");
   });
 
   /*
-   * As the doctor service runs it there, with only the files the image
-   * copies: a module it requires that the image lacks stops it before it
-   * says anything ("Cannot find module").
+   * Reference JS script stays self-contained with only its six sibling modules
+   * when run standalone under Node.js.
    */
-  test("runs from only what the image copies, as the doctor service runs it", () => {
+  test("QuickstartDoctor.js runs standalone from its seven Install modules", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "quickstart-image-"));
 
     try {
@@ -1563,12 +1575,13 @@ describe("the App image carries it", () => {
         fs.copyFileSync(path.join(REPO_ROOT, copy.source), target);
       }
 
-      const entrypoint = yaml.load(fs.readFileSync(COMPOSE_FILE, "utf8"))
-        .services.doctor.entrypoint;
       // Nothing answers on port 1: the app is down, and it says so.
       const ran = spawnSync(
         process.execPath,
-        [path.join(root, entrypoint[1]), "--json"],
+        [
+          path.join(root, "/usr/src/Scripts/Install/QuickstartDoctor.js"),
+          "--json",
+        ],
         {
           encoding: "utf8",
           // Each of its checks gives up within 5 seconds.
@@ -1589,7 +1602,6 @@ describe("the App image carries it", () => {
         },
       );
 
-      expect(entrypoint[0]).toBe("node");
       expect(ran.stderr).toBe("");
       expect(ran.status).toBe(1);
 

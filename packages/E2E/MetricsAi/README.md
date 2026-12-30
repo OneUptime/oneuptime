@@ -58,7 +58,7 @@ The suite covers, on a laptop and on a phone, light and dark:
 `MetricsInsights.spec.ts` draws the Insights tab's service cards at every
 width - 1440, 1280, 1024 and 768 on the laptop project, 390 on the phone -
 from the reads `Fixture/MetricsInsights.js` answers (`?insights=busy`, the
-default: seven services and the points no service sent; `long`: the names a
+default: seven services and the metrics no service sent; `long`: the names a
 large estate has; `one`; `empty`; and `?fail=metrics`):
 
 - a card each, the busiest first, each one link (to the service's metrics,

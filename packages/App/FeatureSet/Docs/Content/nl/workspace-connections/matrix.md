@@ -74,7 +74,7 @@ Open **Gebruikersinstellingen** > **Werkruimte** > **Matrix**, klik op **Verbind
 
 ### De link openen vanuit je directe berichten in Matrix
 
-OneUptime maakt een kamer voor directe berichten met je aan of hergebruikt er een, en stuurt een verificatielink. Open die link binnen 15 minuten in dezelfde browser.
+OneUptime nodigt je uit in een kamer voor directe berichten en stuurt daar een verificatielink, elke link in een nieuwe kamer. Open die link binnen 15 minuten in dezelfde browser.
 :::
 
 Elke verificatielink werkt maar één keer, is gebonden aan de browsersessie die hem heeft aangevraagd en verloopt na 15 minuten. Niemand kan het Matrix-account van iemand anders koppelen zonder zowel de OneUptime-sessie als het Matrix-account in handen te hebben.
@@ -85,6 +85,7 @@ Matrix-meldingsregels werken in alle zeven producten onder **Werkruimte** > **Ma
 
 - **Bestaande kamers**: vul kamernamen, kameraliassen (`#ops:matrix.internal.gov`) of canonieke kamer-ID's (`!roomid:matrix.internal.gov`) in, gescheiden door komma's.
 - **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoudsgebeurtenis een Matrix-kamer aan met de standaard kamerzichtbaarheid van het project (standaard privé, alleen op uitnodiging), nodigt teamleden uit die hun Matrix-account hebben gekoppeld en voegt op de pagina van het record een knop **Openen in Matrix** toe, plus een ledenkaart **Matrix-kamer**.
+- **Kameronderwerpen**: een kamer die OneUptime aanmaakt voor een incident, een waarschuwing, een episode of een onderhoudsgebeurtenis, zegt in haar onderwerp hoe het record ervoor staat, en verandert mee, zoals het onderwerp van een Slack-kanaal: zie [Kanaalonderwerpen](/docs/workspace-connections/slack#kanaalonderwerpen). Om het onderwerp aan mensen over te laten, schakelt u **Kanaalonderwerp actueel houden** uit onder **Meer velden** in de stap **Bestemming** van de regel.
 - **Opgemaakte berichten**: OneUptime plaatst elke update met zowel `body` in platte tekst als opgeschoonde `org.matrix.custom.html` in `formatted_body`, en neutraliseert `@room` in geciteerde incidenttitels of -beschrijvingen, zodat niet-vertrouwde tekst nooit een melding naar een hele kamer stuurt.
 
 ## Botcommando's en Appservice

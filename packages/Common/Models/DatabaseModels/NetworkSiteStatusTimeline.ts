@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +19,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("site")
@@ -31,7 +29,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * the project, and ("siteId") and ("siteId", "projectId", "startsAt") went
  * (#12209).
  */
-@Index(["siteId", "startsAt"])
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -71,9 +68,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @CrudApiEndpoint(new Route("/network-site-status-timeline"))
 @OwnedThrough("siteId", NetworkSite)
 @TimeOrderedIds()
-@Entity({
-  name: "NetworkSiteStatusTimeline",
-})
 @TableMetadata({
   tableName: "NetworkSiteStatusTimeline",
   singularName: "Network Site Status Event",
@@ -111,18 +105,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,18 +128,12 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -190,18 +166,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description:
       "Relation to Network Site Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return NetworkSite;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "siteId" })
   public site?: NetworkSite = undefined;
 
   @ColumnAccessControl({
@@ -232,11 +196,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     title: "Network Site ID",
     description:
       "Relation to Network Site ID Resource in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public siteId?: ObjectID = undefined;
 
@@ -276,18 +235,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description:
       "Relation to Monitor Status Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorStatusId" })
   public monitorStatus?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -318,7 +265,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
       Permission.EditNetworkSiteStatusTimeline,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -326,14 +272,8 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description:
       "Relation to Monitor Status ID Resource in which this object belongs",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public monitorStatusId?: ObjectID = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -361,14 +301,8 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description: "When did this status change?",
     example: "2024-01-15T15:45:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public startsAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -396,11 +330,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description: "When did this status change end?",
     example: "2024-01-15T16:20:00.000Z",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public endsAt?: Date = undefined;
 
@@ -433,17 +362,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -472,11 +390,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

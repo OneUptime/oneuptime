@@ -158,7 +158,7 @@ Ein Transkript zu lesen ist KI-Arbeit wie eine Untersuchung: Sie läuft nur, sol
 
 Dieser Abschnitt behandelt das Verbinden eines Anbieters mit der Dienstidentität Ihrer eigenen App: einer Zoom-App vom Typ Server-to-Server OAuth, einem Google-Dienstkonto, einer App-Registrierung in Microsoft Entra. Eine Dienstidentität hängt nie an einer Person, also funktioniert sie weiter, wer auch geht. Um stattdessen per Anmeldung zu verbinden, siehe [Mit einem Klick verbinden](#mit-einem-klick-verbinden).
 
-Zugangsdaten werden verschlüsselt gespeichert und nie von der API zurückgegeben. Wenn Sie eine Verbindung bearbeiten, behält ein leer gelassenes Zugangsdatum das gespeicherte.
+Zugangsdaten werden verschlüsselt gespeichert und nie von der API zurückgegeben. Wenn Sie eine Verbindung bearbeiten, behält ein leer gelassenes Zugangsdatum das gespeicherte. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Tenant oder das Konto ändert, gibt sie erneut ein.
 
 **Testmeeting starten** im Verbindungsformular und **Testen** in der Zeile einer Verbindung legen mit den Einstellungen der Verbindung ein echtes Meeting an und zeigen dessen Link. Das ist die eine Prüfung, die zeigt, dass Zugangsdaten, Berechtigung beim Anbieter und Host zusammen funktionieren. Gepostet wird nichts.
 

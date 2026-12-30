@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | وب‌سایت، API، Ping، IP، پورت، گواهی SSL، NTP | URL، نام میزبان یا نشانی IP که باید بررسی شود. به `monitor_destination_type` نیاز دارد. |
 | `monitor_destination_type` | string | همان‌ها | `URL`، `Hostname` یا `IP`، بسته به آنچه نوع مانیتور می‌پذیرد: برای مانیتورهای وب‌سایت، API و گواهی SSL یک URL؛ برای مانیتورهای Ping، IP، پورت و NTP یک نام میزبان یا نشانی IP. |
 | `port` | number | پورت، NTP | پورت TCP برای بررسی، مانند `443`. برای NTP، پورت UDP که سرور زمان روی آن پاسخ می‌دهد: وقتی تعیین نشده باشد `123`. |
+| `require_ldap_answer` | bool | پورت | پس از آنکه پورت اتصال را پذیرفت، [پاسخ LDAP](/docs/monitor/port-monitor#سرورهای-دایرکتوری) هم لازم باشد. |
 | `request_type` | string | وب‌سایت، API | متد HTTP: `GET`، `POST`، `PUT`، `DELETE`، `HEAD` یا `PATCH`. وقتی تعیین نشده باشد سرور `GET` را به کار می‌برد. |
 | `request_headers` | map(string) | وب‌سایت، API | سرآیندهایی که فرستاده می‌شوند: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | بدنهٔ درخواست، به‌صورت متن. |

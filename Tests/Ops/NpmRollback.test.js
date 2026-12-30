@@ -18,7 +18,11 @@
  *     it, naming the backup that release made;
  *   - ONEUPTIME_ROLLBACK_RESTORE puts that backup in the database's place
  *     first, with restore.sh --rollback;
- *   - APP_TAG set back by hand goes back the same way, with the files.
+ *   - APP_TAG set back by hand goes back the same way, with the files;
+ *   - going back before 19.0.0, to a Node.js release, it names the workflow
+ *     runs that wait, which that release cannot go on with (#17074);
+ *   - an update whose release did not start is undone first: the release
+ *     that ran until it is the one to go back to (#20827).
  */
 
 const fs = require("fs");
@@ -27,6 +31,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { run: runUpdate } = require("../../Scripts/Install/Update");
 const { run: runRollback } = require("../../Scripts/Install/Rollback");
+const { recordedVersion } = require("../../Scripts/Install/RunningVersion");
 const {
   MIGRATIONS_FOLDER,
   ROLLING_BACK_URL,
@@ -125,6 +130,9 @@ const RELEASES = {
   "17.3.0": [FIRST],
   "18.3.0": [FIRST, ADDS, DROPS_UNUSED],
   "18.4.0": [FIRST, ADDS, DROPS_UNMARKED, DROPS_UNUSED, DROPS_USED],
+  // The last release on Node.js, and the first that is Rust.
+  "18.7.6": [FIRST, ADDS],
+  "19.0.0": [FIRST, ADDS, DROPS_UNUSED],
 };
 
 const BACKUP_OF_17 = "db-2026-12-01T0215Z-v17.3.0.backup";
@@ -272,12 +280,17 @@ function inInstall(version, options, body) {
     given.config === undefined ? "APP_TAG=release\n" : given.config,
   );
 
-  if (given.previous) {
-    fs.mkdirSync(path.join(directory, ".oneuptime"));
-    fs.writeFileSync(
-      path.join(directory, ".oneuptime", "previous-version"),
-      `${given.previous}\n`,
-    );
+  for (const [file, release] of [
+    ["running-version", given.recorded],
+    ["previous-version", given.previous],
+  ]) {
+    if (release) {
+      fs.mkdirSync(path.join(directory, ".oneuptime"), { recursive: true });
+      fs.writeFileSync(
+        path.join(directory, ".oneuptime", file),
+        `${release}\n`,
+      );
+    }
   }
 
   for (const name of given.backups || []) {
@@ -338,11 +351,17 @@ async function stubbed(script, directory, options) {
       });
       return { status: given.pullFails ? 1 : 0 };
     },
+    // docker compose, where a case's psql answers.
+    runCommand: given.runCommand,
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
     },
     // The disk and the images have their own suite (OldImages.test.js).
     checkBeforeUpdate: () => {
+      diskChecks.push(git.calls.length);
+      return true;
+    },
+    hasRoomToPull: () => {
       diskChecks.push(git.calls.length);
       return true;
     },
@@ -399,6 +418,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
           why: "it drops what OneUptime has not used since 18.0.0, and 17.3.0 is older",
         },
       ],
+      unread: [],
     });
     expect(git.calls).toContain(
       `ls-tree --name-only HEAD -- ${MIGRATIONS_FOLDER}/`,
@@ -422,7 +442,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
     ).toEqual([DROPS_UNMARKED]);
   });
 
-  test("what git cannot list is not checked, and says why; a migration git cannot show is taken to break it", () => {
+  test("what git cannot list is not checked, and says why; a migration git cannot show is one nobody could read, not one that breaks it (#18703)", () => {
     expect(
       checkGoingBack({
         runGit: releaseGit({ cannotList: true }).runGit,
@@ -466,11 +486,14 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
         cwd: "/x",
         from: { version: "18.3.0", ref: "HEAD" },
         to: { version: "17.3.0", ref: "17.3.0" },
-      }).breaking,
-    ).toEqual([
-      { file: ADDS, why: "git could not read it" },
-      { file: DROPS_UNUSED, why: "git could not read it" },
-    ]);
+      }),
+    ).toEqual({
+      checked: true,
+      reason: null,
+      since: 2,
+      breaking: [],
+      unread: [ADDS, DROPS_UNUSED],
+    });
   });
 
   test("lists a release's migrations from a real git checkout of this repository, as it names them", () => {
@@ -503,6 +526,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
       reason: null,
       since: 0,
       breaking: [],
+      unread: [],
     });
   });
 });
@@ -628,6 +652,36 @@ describe("npm run update going back to an older release (#12887)", () => {
           `    Go back with ${BACKUP_OF_17}, the newest backup 17.3.0 made, instead. It takes the database's place, so what was written since that backup is lost:`,
           `       ONEUPTIME_ROLLBACK_RESTORE=${BACKUP_OF_17} npm run rollback`,
           `    Or stay on 18.4.0. How to roll back: ${ROLLING_BACK_URL}`,
+        ]);
+        expect(result.backups).toEqual([]);
+        expect(result.git.moves()).toEqual([]);
+        expect(appTagIn(directory)).toBe("release");
+      },
+    );
+  });
+
+  test("migrations since it that nobody can read stop the update too, and are said to be unread, not to break it (#18703)", () => {
+    return inInstall(
+      "18.3.0",
+      { backups: [BACKUP_OF_17] },
+      async (directory) => {
+        const result = await stubbed(runUpdate, directory, {
+          running: "18.3.0",
+          git: {
+            refuse: { [`show HEAD:${MIGRATIONS_FOLDER}/`]: failure(128) },
+          },
+          env: { ONEUPTIME_UPDATE_TO: "17.3.0", ONEUPTIME_RUN_BACKUP: "true" },
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines.slice(-7)).toEqual([
+          "  ✗ Whether 17.3.0 can use the database as 18.3.0 left it is not known, so nothing was updated or restarted, and the checkout is where it was.",
+          "    These 2 schema migrations since 17.3.0, which the database has, could not be read, so whether 17.3.0 works on what they left is not known:",
+          `      ${ADDS}`,
+          `      ${DROPS_UNUSED}`,
+          `    Go back with ${BACKUP_OF_17}, the newest backup 17.3.0 made, instead. It takes the database's place, so what was written since that backup is lost:`,
+          `       ONEUPTIME_ROLLBACK_RESTORE=${BACKUP_OF_17} npm run rollback`,
+          `    Or stay on 18.3.0. How to roll back: ${ROLLING_BACK_URL}`,
         ]);
         expect(result.backups).toEqual([]);
         expect(result.git.moves()).toEqual([]);
@@ -764,8 +818,11 @@ describe("npm run update going back to an older release (#12887)", () => {
           env: { ONEUPTIME_SKIP_BACKUP: "true" },
         });
 
-        expect(newer.code).toBe(0);
+        // APP_TAG=18.4.0 differs from the 18.3.0 branch, so update stops for
+        // the tag/branch mismatch rather than treating it as a rollback.
+        expect(newer.code).toBe(1);
         expect(newer.out.text()).not.toContain("goes back");
+        expect(newer.out.text()).toContain("APP_TAG in config.env is 18.4.0");
         expect(appTagIn(directory)).toBe("18.4.0");
       },
     );
@@ -1060,6 +1117,221 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
  * restore.sh has stopped OneUptime on the backup - and what to run once
  * Docker can pull.
  */
+/*
+ * The Rust server keeps what wakes a waiting workflow run in PostgreSQL, and
+ * the Node.js releases before 19.0.0 kept it in Valkey.
+ */
+describe("npm run rollback after an update whose release did not start (#20827)", () => {
+  // The update to 19.0.0 moved the files, and its npm start failed: 18.7.6 was the last that ran.
+  const inUpdated = (body) => {
+    return inInstall(
+      "19.0.0",
+      { recorded: "18.7.6", previous: "18.3.0" },
+      body,
+    );
+  };
+  const rolledBack = (directory, options) => {
+    return stubbed(
+      runRollback,
+      directory,
+      Object.assign(
+        {
+          git: { head: "19.0.0" },
+          runCommand: () => {
+            throw new Error("asked for the workflow runs that wait");
+          },
+        },
+        options,
+      ),
+    );
+  };
+
+  test("goes back to the release that serves still, and records whose migrations the database may have", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, { running: "18.7.6" });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines.slice(0, 3)).toEqual([
+        "Rolling OneUptime back:",
+        "  ✓ Going back from 19.0.0 to 18.7.6.",
+        "  ✓ 18.7.6 is older than 19.0.0, whose files are here. Going back leaves the database as 19.0.0 left it, with what was written since: none of the 1 schema migrations since 18.7.6 removes or changes what 18.7.6 uses.",
+      ]);
+      expect(result.git.moves()).toEqual([
+        "-c advice.detachedHead=false checkout --quiet 18.7.6",
+      ]);
+      expect(appTagIn(directory)).toBe("18.7.6");
+      // npm start, which records 18.7.6 next, puts this one in previous-version.
+      expect(recordedVersion(directory)).toBe("19.0.0");
+    });
+  });
+
+  test("goes back to it too when it was stopped for the one that did not start", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "19.0.0",
+        runCommand: () => {
+          return { status: 0, stdout: "" };
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines[1]).toBe("  ✓ Going back from 19.0.0 to 18.7.6.");
+      expect(appTagIn(directory)).toBe("18.7.6");
+    });
+  });
+
+  test("a pull that fails says which release still runs", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "18.7.6",
+        pullFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ 18.7.6's images could not be pulled, so OneUptime 18.7.6 still runs as it was. Once Docker can pull them (it says why above), run npm run rollback again.",
+      ]);
+    });
+  });
+
+  test.each([
+    [
+      "19.0.0",
+      "  ✗ 19.0.0's files are here already, and OneUptime 18.7.6 runs: npm start starts 19.0.0. Nothing was changed.",
+    ],
+    [
+      "19.1.0",
+      "  ✗ 19.1.0 is newer than 19.0.0, whose files are here, and npm run rollback only goes back, so nothing was changed. To go to 19.1.0, run ONEUPTIME_UPDATE_TO=19.1.0 npm run update.",
+    ],
+  ])("ONEUPTIME_ROLLBACK_TO=%s goes nowhere", (named, said) => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "18.7.6",
+        env: { ONEUPTIME_ROLLBACK_TO: named },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([said]);
+      expect(result.git.moves()).toEqual([]);
+    });
+  });
+});
+
+describe("the workflow runs that wait as npm run rollback goes back to a Node.js release (#17074)", () => {
+  const waitingRun = (run) => {
+    return `oneuptime-waiting-run:${JSON.stringify(run)}\n`;
+  };
+
+  // The rollback from `running` to `previous`, with what psql answers, and what psql was asked.
+  const goBack = async (running, previous, psql, options) => {
+    const asked = [];
+    const result = await inInstall(
+      running,
+      Object.assign({ previous: previous }, options),
+      (directory) => {
+        return stubbed(
+          runRollback,
+          directory,
+          Object.assign(
+            {
+              running: running,
+              git: { head: running },
+              runCommand: (command, args, given) => {
+                asked.push({
+                  line: [command].concat(args.slice(0, 4)).join(" "),
+                  sql: given.input,
+                });
+                return psql;
+              },
+            },
+            (options || {}).script,
+          ),
+        );
+      },
+    );
+
+    return Object.assign(result, { asked: asked });
+  };
+
+  test("are named before anything changes, with what to do about them", async () => {
+    const { code, out, asked, git } = await goBack("19.0.0", "18.7.6", {
+      status: 0,
+      stdout: waitingRun({
+        workflow: "Nightly clean-up",
+        project: "Acme",
+        dueAt: "2026-12-24 15:02",
+        all: 1,
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(git.moves()).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].line).toBe("docker compose exec -T postgres");
+    expect(asked[0].sql).toContain(`"workflowStatus" = 'Waiting'`);
+    expect(out.text()).toContain(
+      'A workflow run waits in a Sleep step or for an approval, and OneUptime 18.7.6 cannot go on with it: ten minutes after it is due it ends with "Error", without its remaining steps. Run the workflow again by hand once 18.7.6 runs:\n    Nightly clean-up (project Acme), due 2026-12-24 15:02 UTC\n',
+    );
+  });
+
+  test("ten are named and the others counted, each name on a line of its own", async () => {
+    const { out } = await goBack("19.0.0", "18.7.6", {
+      status: 0,
+      stdout: Array.from({ length: 10 }, (_, index) => {
+        return waitingRun({
+          workflow: index === 0 ? "Clean\n\u001b[2Jup" : `Workflow ${index}`,
+          project: "Acme",
+          dueAt: "2026-12-24 15:02",
+          all: 12,
+        });
+      }).join(""),
+    });
+
+    expect(out.text()).toContain("12 workflow runs wait in a Sleep step");
+    expect(out.lines).toContain(
+      "    Clean [2Jup (project Acme), due 2026-12-24 15:02 UTC",
+    );
+    expect(out.lines).toContain(
+      "    and 2 more: each project's Workflows > Runs lists its own with the status Waiting.",
+    );
+  });
+
+  test("with none, nothing is said; where they cannot be read, why, and the rollback goes on", async () => {
+    const none = await goBack("19.0.0", "18.7.6", { status: 0, stdout: "" });
+
+    expect(none.code).toBe(0);
+    expect(none.out.text()).not.toContain("Sleep step");
+
+    const unread = await goBack("19.0.0", "18.7.6", {
+      status: 1,
+      stdout: "",
+      stderr: 'service "postgres" is not running\n',
+    });
+
+    expect(unread.code).toBe(0);
+    expect(unread.out.text()).toContain(
+      'Which workflow runs wait in a Sleep step or for an approval could not be read (service "postgres" is not running).',
+    );
+    expect(unread.out.text()).toContain(ROLLING_BACK_URL);
+  });
+
+  test("are not looked for between two releases that keep them in the same place, nor where a backup takes the database's place", async () => {
+    const node = await goBack("18.7.6", "18.3.0", { status: 0, stdout: "" });
+    const restored = await goBack(
+      "19.0.0",
+      "17.3.0",
+      { status: 0, stdout: "" },
+      {
+        backups: [BACKUP_OF_17],
+        script: { env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 } },
+      },
+    );
+
+    expect([node.code, node.asked]).toEqual([0, []]);
+    expect([restored.code, restored.asked]).toEqual([0, []]);
+  });
+});
+
 describe("the pull of the release npm run rollback goes back to (#13109)", () => {
   const PULL = "sh ./Scripts/Install/WithConfig.sh docker compose pull";
   const CHECKOUT = "-c advice.detachedHead=false checkout --quiet 17.3.0";
@@ -1408,7 +1680,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
             update: ROOT_PACKAGE.scripts.update,
             rollback: ROOT_PACKAGE.scripts.rollback,
             start:
-              'echo "npm start" >> "$ONEUPTIME_TEST_CALLS" && node ./Scripts/Install/RunningVersion.js --record',
+              'echo "npm start" >> "$ONEUPTIME_TEST_CALLS" && [ -z "$ONEUPTIME_TEST_START_FAILS" ] && node ./Scripts/Install/RunningVersion.js --record',
           },
         }),
       );
@@ -1494,7 +1766,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
    * The install npmRun runs in: a clone of origin at `at`, its config.env,
    * what npm start recorded and its backups, and a docker whose app
    * container runs the release the checkout is at - the one npm start
-   * started last.
+   * started last - or ONEUPTIME_TEST_RUNNING.
    */
   const clone = (directory, install, bin, at, given) => {
     git(directory, [
@@ -1547,7 +1819,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
           : "",
         'case "$*" in',
         '  "compose ps --all --quiet app") echo 0123456789ab ;;',
-        `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$(node -p "require('./package.json').version")"'"],"Labels":{}}}]' ;;`,
+        `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"\${ONEUPTIME_TEST_RUNNING:-$(node -p "require('./package.json').version")}"'"],"Labels":{}}}]' ;;`,
         "esac",
         "exit 0",
         "",
@@ -1605,6 +1877,41 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       "npm start",
     ]);
   });
+
+  test.each([
+    ["still serves", "18.7.6"],
+    ["was stopped for it", ""],
+  ])(
+    "After an update whose release did not start, npm run rollback goes back to the one that ran until then, which %s (#20827)",
+    (_case, serving) => {
+      const update = npmRun("update", "18.7.6", {
+        previous: "18.3.0",
+        env: {
+          ONEUPTIME_UPDATE_TO: "19.0.0",
+          ONEUPTIME_TEST_START_FAILS: "true",
+        },
+      });
+
+      expect(update.status).toBe(1);
+      expect(update.head).toBe(commits["19.0.0"]);
+
+      const rollback = npmRun("rollback", null, {
+        directory: update.directory,
+        env: { ONEUPTIME_TEST_RUNNING: serving },
+      });
+
+      expect(rollback.output).toContain(
+        "  ✓ Going back from 19.0.0 to 18.7.6.",
+      );
+      expect(rollback.status).toBe(0);
+      expect(rollback.head).toBe(commits["18.7.6"]);
+      expect(rollback.appTag).toBe("18.7.6");
+      expect(rollback.calls.slice(-2)).toEqual([
+        "docker compose pull: APP_TAG=18.7.6, # OneUptime 18.7.6's services",
+        "npm start",
+      ]);
+    },
+  );
 
   test("The guide's old way back, APP_TAG set back by hand and npm run update, now does the same", () => {
     const result = npmRun("update", "18.3.0", { config: "APP_TAG=17.3.0\n" });

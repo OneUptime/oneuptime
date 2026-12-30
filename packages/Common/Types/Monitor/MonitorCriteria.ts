@@ -7,7 +7,6 @@ import ObjectID from "../ObjectID";
 import { Translator } from "../Translator";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorType from "./MonitorType";
-import { FindOperator } from "typeorm";
 
 export interface MonitorCriteriaType {
   monitorCriteriaInstanceArray: Array<MonitorCriteriaInstance>;
@@ -101,23 +100,26 @@ export default class MonitorCriteria extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorCriteria,
+    value: MonitorCriteria | null | undefined,
     monitorType: MonitorType,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return "Criteria are required";
     }
 
-    if (value.data.monitorCriteriaInstanceArray.length === 0) {
+    if (
+      !value.data.monitorCriteriaInstanceArray ||
+      value.data.monitorCriteriaInstanceArray.length === 0
+    ) {
       return "Criteria are required";
     }
 
     for (const criteria of value.data.monitorCriteriaInstanceArray) {
-      if (MonitorCriteriaInstance.getValidationError(criteria, monitorType)) {
-        return MonitorCriteriaInstance.getValidationError(
-          criteria,
-          monitorType,
-        );
+      const criteriaError: string | null =
+        MonitorCriteriaInstance.getValidationError(criteria, monitorType);
+
+      if (criteriaError) {
+        return criteriaError;
       }
     }
 
@@ -194,7 +196,7 @@ export default class MonitorCriteria extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorCriteria | FindOperator<MonitorCriteria>,
+    value: MonitorCriteria,
   ): JSONObject | null {
     if (value && value instanceof MonitorCriteria) {
       return (value as MonitorCriteria).toJSON();

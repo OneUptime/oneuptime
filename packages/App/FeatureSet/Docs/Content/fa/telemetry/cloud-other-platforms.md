@@ -29,7 +29,7 @@ flowchart TB
 | Azure App Service | `azure_app_service` | `azureappservice` در Collector، تشخیص‌دهنده‌های `azure` در Node.js و .NET؛ با SDKها `cloud.account.id` با شما | `azure.app_service.instance.id`، وگرنه `service.instance.id`، سپس `host.id` |
 | Azure Container Instances | `azure_container_instances` | شما (بدون تشخیص‌دهنده) | `host.name` |
 
-هر بخش زیر به یک کلید دریافت دادهٔ **سرور** از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** نیاز دارد، و به برنامه‌ای که با یک SDK اپن‌تلمتری ابزارگذاری شده باشد. اگر OneUptime را خودتان میزبانی می‌کنید، `https://oneuptime.com/otlp` را با `https://YOUR-ONEUPTIME-HOST/otlp` جایگزین کنید.
+هر بخش زیر به یک کلید دریافت دادهٔ **سرور** از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** نیاز دارد، و به برنامه‌ای که با یک SDK OpenTelemetry ابزارگذاری شده باشد. اگر OneUptime را خودتان میزبانی می‌کنید، `https://oneuptime.com/otlp` را با `https://YOUR-ONEUPTIME-HOST/otlp` جایگزین کنید.
 
 > [!IMPORTANT]
 > روی همهٔ این بسترها توکن یک راز است. هر بخش انبار راز آن بستر را نام می‌برد. توکنی که در یک متغیر محیطی عادی نوشته شود، برای هر کسی که بتواند پیکربندی برنامه را بخواند خواندنی است.
@@ -62,25 +62,28 @@ processors:
     attributes:
       - key: service.instance.id
         action: delete
-  batch: {}
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     metrics:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [otlp]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resource]
       exporters: [otlphttp/oneuptime]
 ```
 

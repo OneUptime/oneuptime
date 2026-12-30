@@ -185,11 +185,11 @@ Ett kriterium utlöser bara när villkoret gäller för **varje** värde i föns
 | Capacity Above 90% | Kapacitet | Kritisk | `powerstore_cap_physical_used_percent`, Max per `appliance_id`, senaste 15 minuterna | > 90 — en appliance är nära att vägra skrivningar; återhämtar vid ≤ 81 |
 | High Read Latency | Prestanda | Varning | `powerstore_perf_avg_read_latency`, Avg per `appliance_id`, senaste 15 minuterna | > 5000 µs (5 ms); återhämtar vid ≤ 4500 |
 | High Write Latency | Prestanda | Varning | `powerstore_perf_avg_write_latency`, Avg per `appliance_id`, senaste 15 minuterna | > 5000 µs (5 ms); återhämtar vid ≤ 4500 |
-| Drive Failed | Hårdvara | Kritisk | `powerstore_hardware_Drive_state`, Min per `name`, senaste 10 minuterna | < 1 — en disk har gått sönder eller tagits bort; återhämtar vid ≥ 1 |
+| Drive Failed | Hårdvara | Kritisk | `powerstore_hardware_drive_state`, Min per `name`, senaste 10 minuterna | < 1 — en disk har gått sönder eller tagits bort; återhämtar vid ≥ 1 |
 | Node Unhealthy | Hårdvara | Kritisk | `powerstore_hardware_node_state`, Min per `name`, senaste 10 minuterna | < 1 — en nod är inte Healthy; återhämtar vid ≥ 1 |
-| Power Supply Unhealthy | Hårdvara | Varning | `powerstore_hardware_Power_Supply_state`, Min per `name`, senaste 10 minuterna | < 1 — ett nätaggregat har gått sönder eller förlorat ström; återhämtar vid ≥ 1 |
-| Fan Unhealthy | Hårdvara | Varning | `powerstore_hardware_Fan_state`, Min per `name`, senaste 10 minuterna | < 1 — en fläkt har gått sönder; återhämtar vid ≥ 1 |
-| Battery Unhealthy | Hårdvara | Varning | `powerstore_hardware_Battery_state`, Min per `name`, senaste 10 minuterna | < 1 — en batteribackupmodul har fel; återhämtar vid ≥ 1 |
+| Power Supply Unhealthy | Hårdvara | Varning | `powerstore_hardware_power_supply_state`, Min per `name`, senaste 10 minuterna | < 1 — ett nätaggregat har gått sönder eller förlorat ström; återhämtar vid ≥ 1 |
+| Fan Unhealthy | Hårdvara | Varning | `powerstore_hardware_fan_state`, Min per `name`, senaste 10 minuterna | < 1 — en fläkt har gått sönder; återhämtar vid ≥ 1 |
+| Battery Unhealthy | Hårdvara | Varning | `powerstore_hardware_battery_state`, Min per `name`, senaste 10 minuterna | < 1 — en batteribackupmodul har fel; återhämtar vid ≥ 1 |
 | Drive Wearing Out | Hårdvara | Varning | `powerstore_wear_metrics_by_drive`, Min per `name`, senaste 15 minuterna | < 10 — en disk har mindre än 10 % av sin uthållighet kvar; återhämtar vid ≥ 11 |
 | NAS Server Not Started | Filsystem | Varning | `powerstore_nas_server_operational_status`, Max per `name`, senaste 10 minuterna | < 1 — en NAS-server är stoppad eller försämrad; återhämtar vid ≥ 1 |
 | Volume Not Ready | Arrayhälsa | Varning | `powerstore_volume_state`, Max per `name`, senaste 15 minuterna | < 1 — en volym är offline; återhämtar vid ≥ 1 |
@@ -212,7 +212,7 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Mall | Kategori | Allvarlighetsgrad | Bevakar | Utlöser när |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Tillgänglighet | Kritisk | `netapp_cluster_new_status`, Count, senaste 10 minuterna | Inga data under hela fönstret — agenten eller Harvest har stoppat, eller så har klustret slutat svara Harvest; återhämtar när data kommer in igen |
-| Cluster Not Healthy | Arrayhälsa | Varning | `netapp_cluster_new_status`, Max, senaste 10 minuterna | < 1 — ONTAP rapporterar klustret som ej felfritt; återhämtar vid ≥ 1 |
+| Cluster Not Healthy | Arrayhälsa | Varning | `netapp_cluster_new_status`, Min, senaste 10 minuterna | < 1 — ONTAP rapporterar klustret som ej felfritt; återhämtar vid ≥ 1 |
 | System Health Alert | Arrayhälsa | Varning | `netapp_health_support_alerts`, Max per `name`, senaste 5 minuterna | > 0 — ONTAP:s systemhälsoövervakning har skickat ut ett larm (en saknad sökväg till en hylla, ett anslutningsproblem för en nod). En incident per larm; återhämtar när ONTAP rensar det |
 | Emergency EMS Event | Arrayhälsa | Kritisk | `netapp_ems_events` filtrerat till `severity=emergency`, Max per `message`, senaste 1 timmen, minst en avläsning | > 0 — ONTAP har loggat en händelse på nivån emergency. En incident per händelse; återhämtar när en timme går utan någon ny |
 | Alert EMS Event | Arrayhälsa | Kritisk | `netapp_ems_events` filtrerat till `severity=alert`, Max per `message`, senaste 1 timmen, minst en avläsning | > 0 — ONTAP har loggat en händelse på nivån alert (en fläkt har gått sönder); återhämtar när en timme går utan någon ny |
@@ -225,22 +225,22 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | High Read Latency | Prestanda | Varning | `netapp_cluster_read_latency`, Avg, senaste 15 minuterna | > 10000 µs (10 ms); återhämtar vid ≤ 9000 |
 | High Write Latency | Prestanda | Varning | `netapp_cluster_write_latency`, Avg, senaste 15 minuterna | > 10000 µs (10 ms); återhämtar vid ≤ 9000 |
 | Volume Latency Above 20 ms | Prestanda | Varning | `netapp_volume_read_latency`, Avg per `volume` och `svm`, senaste 15 minuterna | > 20000 µs; återhämtar vid ≤ 18000 |
-| Node Not Healthy | Hårdvara | Kritisk | `netapp_node_new_status`, Max per `node`, senaste 10 minuterna | < 1 — ONTAP rapporterar noden som ej felfri; återhämtar vid ≥ 1 |
+| Node Not Healthy | Hårdvara | Kritisk | `netapp_node_new_status`, Min per `node`, senaste 10 minuterna | < 1 — ONTAP rapporterar noden som ej felfri; återhämtar vid ≥ 1 |
 | Takeover Not Possible | Hårdvara | Kritisk | `netapp_health_ha_alerts`, Max per `node`, senaste 5 minuterna | > 0 — en nod kan inte ta över sin HA-partner, så ett fel skulle ta partnerns lagring offline; återhämtar när den kan igen |
 | Disk Failed | Hårdvara | Kritisk | `netapp_health_disk_alerts` filtrerat till `container_type=broken`, Max per `disk`, senaste 5 minuterna | > 0 — en disk är trasig; återhämtar när den har bytts |
 | Shelf Fault | Hårdvara | Kritisk | `netapp_health_shelf_alerts` filtrerat till `severity=error`, Max per `shelf`, senaste 5 minuterna | > 0 — ONTAP rapporterar ett fel på en diskhylla (ett nätaggregat, en modul, en sökväg); återhämtar när ONTAP rensar det |
 | Node Fan Failed | Hårdvara | Varning | `netapp_node_failed_fan`, Max per `node`, senaste 10 minuterna | > 0 trasiga fläktar; återhämtar vid ≤ 0 |
 | Node Power Supply Failed | Hårdvara | Kritisk | `netapp_node_failed_power`, Max per `node`, senaste 10 minuterna | > 0 trasiga nätaggregat; återhämtar vid ≤ 0 |
-| Shelf Power Supply Failed | Hårdvara | Kritisk | `netapp_shelf_psu_status`, Max per `shelf`, senaste 10 minuterna | < 1 — en hyllas nätaggregat är inte i normalt tillstånd; återhämtar vid ≥ 1 |
-| Shelf Fan Failed | Hårdvara | Varning | `netapp_shelf_fan_status`, Max per `shelf`, senaste 10 minuterna | < 1 — en hyllas fläkt är inte i normalt tillstånd; återhämtar vid ≥ 1 |
+| Shelf Power Supply Failed | Hårdvara | Kritisk | `netapp_shelf_psu_status`, Min per `shelf`, senaste 10 minuterna | < 1 — en hyllas nätaggregat är inte i normalt tillstånd; återhämtar vid ≥ 1 |
+| Shelf Fan Failed | Hårdvara | Varning | `netapp_shelf_fan_status`, Min per `shelf`, senaste 10 minuterna | < 1 — en hyllas fläkt är inte i normalt tillstånd; återhämtar vid ≥ 1 |
 | Ethernet Port Down | Hårdvara | Varning | `netapp_health_network_ethernet_port_alerts`, Max per `port` och `node`, senaste 5 minuterna | > 0 — en aktiverad Ethernet-port är nere; återhämtar när dess länk är uppe igen |
 | FC Port Link Failures | Hårdvara | Varning | `netapp_fcp_link_failure`, Max per `port` och `node`, senaste 15 minuterna | > 0 — länken på en Fibre Channel-port föll bort under fönstret; återhämtar vid ≤ 0 |
 | SnapMirror Behind Schedule | Replikering | Varning | `netapp_snapmirror_lag_time` delat med `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, senaste 15 minuterna | > 1.5 — en relation ligger mer än ett och ett halvt schemaintervall efter (för ett schema per timme 90 minuter); återhämtar vid ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikering | Kritisk | `netapp_snapmirror_labels` filtrerat till `healthy=false`, Max per `destination_location`, senaste 5 minuterna | > 0 — ONTAP rapporterar relationen som ej felfri, med orsaken i dess etikett `unhealthy_reason`; återhämtar när ONTAP rapporterar den som felfri |
 | SnapMirror Lag Above 1 Day | Replikering | Varning | `netapp_snapmirror_lag_time`, Max per `destination_location`, senaste 15 minuterna | > 86400 s, oavsett schema; återhämtar vid ≤ 77760 |
-| Aggregate Offline | Tillgänglighet | Kritisk | `netapp_aggr_new_status`, Max per `aggr`, senaste 10 minuterna | < 1 — ett aggregat är inte online, så ingen av dess volymer kan nås; återhämtar vid ≥ 1 |
-| Volume Offline | Tillgänglighet | Varning | `netapp_volume_new_status`, Max per `volume` och `svm`, senaste 10 minuterna | < 1 — en volym är inte online; återhämtar vid ≥ 1 |
-| LUN Offline | Tillgänglighet | Kritisk | `netapp_lun_new_status`, Max per `lun`, `volume` och `svm`, senaste 10 minuterna | < 1 — en LUN är inte online, och dess värdar har förlorat disken; återhämtar vid ≥ 1 |
+| Aggregate Offline | Tillgänglighet | Kritisk | `netapp_aggr_new_status`, Min per `aggr`, senaste 10 minuterna | < 1 — ett aggregat är inte online, så ingen av dess volymer kan nås; återhämtar vid ≥ 1 |
+| Volume Offline | Tillgänglighet | Varning | `netapp_volume_new_status`, Min per `volume` och `svm`, senaste 10 minuterna | < 1 — en volym är inte online; återhämtar vid ≥ 1 |
+| LUN Offline | Tillgänglighet | Kritisk | `netapp_lun_new_status`, Min per `lun`, `volume` och `svm`, senaste 10 minuterna | < 1 — en LUN är inte online, och dess värdar har förlorat disken; återhämtar vid ≥ 1 |
 | SVM Stopped | Tillgänglighet | Varning | `netapp_svm_labels` filtrerat till `state=stopped` och `type=data`, Max per `svm`, senaste 10 minuterna | > 0 — en data-SVM är stoppad; återhämtar när den körs igen. De SVM:ar som ONTAP har för eget bruk bevakas aldrig |
 
 ### PowerMax
@@ -276,7 +276,7 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Capacity Above 80% | Kapacitet | Varning | `powerscale_ifs_used_percent`, Max, senaste 15 minuterna | > 80, inräknat utrymmet som hålls undan för virtuella hot spares; återhämtar vid ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, senaste 5 minuterna | > 90 — klustret är nära att avvisa skrivningar; återhämtar vid ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Varning | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | > 90 av dess hårda gräns, eller av dess mjuka gräns när den saknar en hård. En incident per kvot; återhämtar vid ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 5 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
 | High Protocol Latency | Prestanda | Varning | `powerscale_protocol_latency_microseconds`, Max per `protocol`, senaste 10 minuterna | > 20000 µs (20 ms) på den långsammaste noden. En incident per protokoll; återhämtar vid ≤ 18000 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powerstore_volume_state` | — | PowerStore | `count` | 1 medan en volym är Ready, 0 medan den är Initializing, Offline eller håller på att tas bort. Gruppera efter name för att hitta volymen som värdar inte når. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Storleken på varje volym som värdarna ser den, i byte. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Data som värdar har skrivit till varje volym i byte, före deduplicering och komprimering. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig läslatens för varje volym i mikrosekunder. Gruppera efter volume_id, som innehåller volymens namn, för att hitta den långsamma volymen. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig skrivlatens för varje volym i mikrosekunder. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Läsoperationer per sekund för varje volym. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Skrivoperationer per sekund för varje volym. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Byte lästa per sekund från varje volym. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Byte skrivna per sekund till varje volym. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig läslatens för varje volym i mikrosekunder. Gruppera efter volume_id, som innehåller volymens namn, för att hitta den långsamma volymen. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig skrivlatens för varje volym i mikrosekunder. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Läsoperationer per sekund för varje volym. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Skrivoperationer per sekund för varje volym. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Byte lästa per sekund från varje volym. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Byte skrivna per sekund till varje volym. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Kapacitet tilldelad volymerna i varje volymgrupp, i byte. Gruppera efter name. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Data som värdar har skrivit till volymerna i varje volymgrupp i byte, före deduplicering och komprimering. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig läslatens över volymerna i varje volymgrupp, i mikrosekunder. Gruppera efter volume_group_id, som innehåller gruppens namn. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig skrivlatens över volymerna i varje volymgrupp, i mikrosekunder. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund över volymerna i varje volymgrupp. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig läslatens över volymerna i varje volymgrupp, i mikrosekunder. Gruppera efter volume_group_id, som innehåller gruppens namn. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig skrivlatens över volymerna i varje volymgrupp, i mikrosekunder. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund över volymerna i varje volymgrupp. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1 så länge en SVM körs — gruppera efter `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | En serie per data-SVM som är stoppad |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Andel av varje volyms utrymme som används, så som `volume show` rapporterar det — gruppera efter `volume` och `svm` |
@@ -624,22 +624,22 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Fel per sekund på varje Ethernet- och Fibre Channel-gränssnitt — ihållande fel betyder oftast en dålig kabel, optik eller switchport |
 | `purefb_hardware_health` | — | FlashBlade | — | Hälsan för varje hårdvarukomponent (blad, fabric-moduler, nätaggregat, fläktar, ...): 1 = frisk, 2 = oanvänd, 0 = inte frisk. Ta minimum per `name` |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1 medan en nod i en appliance är Healthy, 0 i alla andra tillstånd, som dess etikett state anger (Failed, Disconnected, Initializing...). Gruppera efter name och appliance_id. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1 medan en disk är Healthy, 0 när den har gått sönder, tagits bort eller inte är redo. Gruppera efter name för att utlösa en incident per disk. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1 medan en disk är Healthy, 0 när den har gått sönder, tagits bort eller inte är redo. Gruppera efter name för att utlösa en incident per disk. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Andelen av varje disks skrivuthållighet som återstår, i procent. En disk nära 0 är nära slutet av sin livslängd: planera utbytet. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1 medan en nods fläktmodul är Healthy, 0 när den har gått sönder eller tagits bort. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1 medan en nods nätaggregat är Healthy, 0 när det har gått sönder, förlorat inkommande ström eller kopplats från. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1 medan en nods batteribackupmodul är Healthy, 0 när den har fel eller är frånkopplad. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1 medan en nods fläktmodul är Healthy, 0 när den har gått sönder eller tagits bort. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1 medan en nods nätaggregat är Healthy, 0 när det har gått sönder, förlorat inkommande ström eller kopplats från. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1 medan en nods batteribackupmodul är Healthy, 0 när den har fel eller är frånkopplad. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1 medan länken på en Fibre Channel-port är uppe, 0 medan den är nere, vilket en port utan kabel alltid är. Gruppera efter fc_port_id, som innehåller portens namn. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1 medan länken på en Ethernet-port är uppe, 0 medan den är nere. Gruppera efter eth_port_id, som innehåller portens namn. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning genom varje Fibre Channel-port, i mikrosekunder. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning genom varje Fibre Channel-port, i mikrosekunder. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund genom varje Fibre Channel-port. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Byte lästa och skrivna per sekund genom varje Fibre Channel-port. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Ramar mottagna med ogiltig CRC per sekund på varje Fibre Channel-port. Ihållande fel betyder oftast en dålig kabel, optik eller switchport. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Länkfel per sekund på varje Fibre Channel-port. Varje fel är värt en titt på portens kabel, optik och switch. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Byte mottagna per sekund på varje Ethernet-port. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Byte skickade per sekund på varje Ethernet-port. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Paket mottagna med CRC-fel per sekund på varje Ethernet-port. Ihållande fel betyder oftast en dålig kabel, optik eller switchport. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning genom varje Fibre Channel-port, i mikrosekunder. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning genom varje Fibre Channel-port, i mikrosekunder. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund genom varje Fibre Channel-port. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Byte lästa och skrivna per sekund genom varje Fibre Channel-port. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Ramar mottagna med ogiltig CRC per sekund på varje Fibre Channel-port. Ihållande fel betyder oftast en dålig kabel, optik eller switchport. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Länkfel per sekund på varje Fibre Channel-port. Varje fel är värt en titt på portens kabel, optik och switch. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Byte mottagna per sekund på varje Ethernet-port. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Byte skickade per sekund på varje Ethernet-port. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Paket mottagna med CRC-fel per sekund på varje Ethernet-port. Ihållande fel betyder oftast en dålig kabel, optik eller switchport. |
 | `netapp_node_new_status` | — | ONTAP | — | 1 så länge ONTAP rapporterar en nod som felfri — gruppera efter `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Hur belastade varje nods processorer är |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Trasiga fläktar på varje nod |
@@ -707,16 +707,16 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | Fysiskt utrymme som varje filsystem använder |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | Andelen av varje filsystems tilldelade storlek som fortfarande är ledig, från 0 till 1 — nära 0 håller filsystemet på att fylla sin kvot |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1 medan en NAS-server är Started, 0 medan den är Stopped, Starting, Stopping, övertagen eller Degraded (körs utan sin reservnod). Gruppera efter name. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning som varje NAS-server betjänar, i mikrosekunder. Gruppera efter nas_id, som innehåller serverns namn. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning som varje NAS-server betjänar, i mikrosekunder. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund som varje NAS-server betjänar. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning som varje NAS-server betjänar, i mikrosekunder. Gruppera efter nas_id, som innehåller serverns namn. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning som varje NAS-server betjänar, i mikrosekunder. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Läs- och skrivoperationer per sekund som varje NAS-server betjänar. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Andelen av varje filsystems storlek som används, i procent: dess logiskt använda utrymme delat med dess tilldelade storlek. Gruppera efter name. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Storleken på varje filsystem som klienterna ser den, i byte. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Data som klienter har skrivit till varje filsystem, i byte. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning från varje filsystem, i mikrosekunder. Gruppera efter name. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning till varje filsystem, i mikrosekunder. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Läsoperationer per sekund för varje filsystem. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Skrivoperationer per sekund för varje filsystem. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en läsning från varje filsystem, i mikrosekunder. Gruppera efter name. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Genomsnittlig latens för en skrivning till varje filsystem, i mikrosekunder. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Läsoperationer per sekund för varje filsystem. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Skrivoperationer per sekund för varje filsystem. |
 
 ### Buckets
 
@@ -759,7 +759,7 @@ En monitor som du inte bygger från en mall börjar med två kriterier:
 | 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Detsamma gäller en enskild resurs som tystnar medan andra rapporterar, tills den rapporterar igen, arkiveras eller har varit tyst i 24 timmar. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` är arrayens `storage.array.name` - det `STORAGE_ARRAY_NAME` som agenten startades med -, inte dess OneUptime-ID. `storageSystem` är `purestorage.flasharray`, `purestorage.flashblade` eller `netapp.ontap`. Det avgör vilken katalog och vilka mallar formuläret visar, och vilken etikett ett volym- eller hårdvarufilter läser.
+`arrayIdentifier` är arrayens `storage.array.name` - det `STORAGE_ARRAY_NAME` som agenten startades med -, inte dess OneUptime-ID. `storageSystem` är `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` eller `hpe.nimble`. Det avgör vilken katalog och vilka mallar formuläret visar, och vilken etikett ett volym- eller hårdvarufilter läser.
 
 ## Felsökning
 

@@ -18,8 +18,6 @@ import {
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -30,15 +28,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * How Cloud shows a project's costs, and when it alerts on its
@@ -110,9 +99,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/cloud-cost-setting"))
-@Entity({
-  name: "CloudCostSetting",
-})
 @TableMetadata({
   tableName: "CloudCostSetting",
   singularName: "Cloud Cost Setting",
@@ -127,7 +113,6 @@ const createOnlyColumnAccess: {
   update: writePermissions,
   delete: writePermissions,
 })
-@Index(["projectId"], { unique: true })
 export default class CloudCostSetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -137,18 +122,6 @@ export default class CloudCostSetting extends BaseModel {
     title: "Project",
     description: "Relation to the project these settings belong to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   // The unique index on the class is the index this column needs.
@@ -159,11 +132,6 @@ export default class CloudCostSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project these settings belong to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,12 +148,6 @@ export default class CloudCostSetting extends BaseModel {
     allowedValues: Object.values(CloudCostBasis),
     example: "amortized",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: CLOUD_COST_DEFAULT_BASIS,
-  })
   public costBasis?: CloudCostBasis = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -198,11 +160,6 @@ export default class CloudCostSetting extends BaseModel {
       "Whether OneUptime alerts before a commitment ends, while one is under-used, and when an account's coverage falls.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isCommitmentAlertsEnabled?: boolean = undefined;
 
@@ -218,12 +175,6 @@ export default class CloudCostSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "90, 30, 7",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: CLOUD_COMMITMENT_DEFAULT_EXPIRY_DAYS_TEXT,
-  })
   public commitmentExpiryAlertDays?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -237,11 +188,6 @@ export default class CloudCostSetting extends BaseModel {
     defaultValue: CLOUD_COMMITMENT_DEFAULT_UTILIZATION_THRESHOLD,
     isDefaultValueColumn: true,
     example: "80",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: CLOUD_COMMITMENT_DEFAULT_UTILIZATION_THRESHOLD,
   })
   public commitmentUtilizationThreshold?: number = undefined;
 
@@ -257,11 +203,6 @@ export default class CloudCostSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "60",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: CLOUD_COMMITMENT_DEFAULT_COVERAGE_THRESHOLD,
-  })
   public commitmentCoverageThreshold?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -272,33 +213,15 @@ export default class CloudCostSetting extends BaseModel {
     title: "Commitment Alert Severity",
     description: "The severity of the alerts commitments raise.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "commitmentAlertSeverityId" })
   public commitmentAlertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Commitment Alert Severity ID",
     description:
       "ID of the severity of the alerts commitments raise. Empty: the project's least severe.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public commitmentAlertSeverityId?: ObjectID = undefined;
 
@@ -309,23 +232,6 @@ export default class CloudCostSetting extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "Commitment On-Call Policies",
     description: "The on-call policies the alerts commitments raise page.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudCostSettingOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudCostSettingId",
-      referencedColumnName: "_id",
-    },
   })
   public commitmentOnCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
@@ -338,23 +244,6 @@ export default class CloudCostSetting extends BaseModel {
     description:
       "People who own the alerts commitments raise, and are told of them.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudCostSettingOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudCostSettingId",
-      referencedColumnName: "_id",
-    },
-  })
   public commitmentAlertOwnerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -365,23 +254,6 @@ export default class CloudCostSetting extends BaseModel {
     title: "Commitment Alert Owner Teams",
     description:
       "Teams who own the alerts commitments raise, and are told of them.",
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudCostSettingOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudCostSettingId",
-      referencedColumnName: "_id",
-    },
   })
   public commitmentAlertOwnerTeams?: Array<Team> = undefined;
 
@@ -401,10 +273,6 @@ export default class CloudCostSetting extends BaseModel {
     title: "Commitment Alert State",
     description:
       "What the commitment alerts last saw of each account's coverage. Used by OneUptime only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public commitmentAlertState?: JSONObject = undefined;
 }

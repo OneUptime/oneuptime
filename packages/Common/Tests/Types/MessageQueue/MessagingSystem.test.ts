@@ -13,7 +13,7 @@ import {
   MessagingSystemDescriptor,
   normalizeMessagingSystem,
 } from "../../../Types/MessageQueue/MessagingSystem";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

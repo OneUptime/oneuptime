@@ -4,15 +4,12 @@ import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * GlobalOIDC is an instance-level (non-tenant) OpenID Connect identity provider.
@@ -34,9 +31,6 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Instance-wide OpenID Connect (OIDC) SSO that can be connected to any project on this OneUptime server",
 })
-@Entity({
-  name: "GlobalOIDC",
-})
 export default class GlobalOIDC extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -50,11 +44,6 @@ export default class GlobalOIDC extends BaseModel {
     description: "Any friendly name of this OIDC provider",
     example: "Okta OIDC (Company-wide)",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -67,10 +56,6 @@ export default class GlobalOIDC extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Friendly description of this OIDC provider",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
   })
   public description?: string = undefined;
 
@@ -87,11 +72,6 @@ export default class GlobalOIDC extends BaseModel {
       "OIDC discovery URL (typically ends in /.well-known/openid-configuration).",
     example: "https://accounts.google.com/.well-known/openid-configuration",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public discoveryURL?: URL = undefined;
 
   @ColumnAccessControl({
@@ -107,10 +87,6 @@ export default class GlobalOIDC extends BaseModel {
       "Expected OIDC issuer URL. Must match the 'iss' claim in the ID token.",
     example: "https://accounts.google.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public issuerURL?: string = undefined;
 
   @ColumnAccessControl({
@@ -124,11 +100,6 @@ export default class GlobalOIDC extends BaseModel {
     title: "Client ID",
     description: "OIDC client ID issued by the identity provider.",
     example: "1234567890-abcdefgh.apps.googleusercontent.com",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public clientId?: string = undefined;
 
@@ -145,10 +116,6 @@ export default class GlobalOIDC extends BaseModel {
       "OIDC client secret issued by the identity provider. Stored encrypted at rest.",
     encrypted: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-  })
   public clientSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -163,11 +130,6 @@ export default class GlobalOIDC extends BaseModel {
     description:
       "Space-separated list of OIDC scopes to request. Must include 'openid'.",
     example: "openid email profile",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public scopes?: string = undefined;
 
@@ -184,11 +146,6 @@ export default class GlobalOIDC extends BaseModel {
       "Claim name in the ID token (or userinfo response) that contains the user's email address.",
     example: "email",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public emailClaimName?: string = undefined;
 
   @ColumnAccessControl({
@@ -203,11 +160,6 @@ export default class GlobalOIDC extends BaseModel {
     description:
       "Claim name in the ID token (or userinfo response) that contains the user's display name.",
     example: "name",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public nameClaimName?: string = undefined;
 
@@ -225,10 +177,6 @@ export default class GlobalOIDC extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public disableSignUpWithSso?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -244,10 +192,6 @@ export default class GlobalOIDC extends BaseModel {
       "When enabled, a login through this provider only satisfies SSO enforcement for the projects attached below. Leave this off (the default) and the provider satisfies SSO enforcement for every project the user is a member of, which is how attachments have always behaved - they are the provisioning allow-list, not an access boundary. Turning this on narrows access for people already signed in.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public restrictToAttachedProjects?: boolean = undefined;
 
@@ -273,10 +217,6 @@ export default class GlobalOIDC extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public signOutOfIdentityProvider?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -291,10 +231,6 @@ export default class GlobalOIDC extends BaseModel {
     description: "Is this OIDC provider enabled?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isEnabled?: boolean = undefined;
 
@@ -320,10 +256,6 @@ export default class GlobalOIDC extends BaseModel {
     description:
       "Internal: when this provider was last turned off. Sign-ins it gave before then no longer count.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public signInsEndedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -340,17 +272,6 @@ export default class GlobalOIDC extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -364,11 +285,6 @@ export default class GlobalOIDC extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

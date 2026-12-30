@@ -33,10 +33,13 @@ const TEMPLATE = fs.readFileSync(
   path.join(REPO_ROOT, "config.example.env"),
   "utf8",
 );
-const FIXTURE = fs.readFileSync(
-  path.join(REPO_ROOT, "Tests", "Ops", "Fixtures", "config.env.14.0.108"),
-  "utf8",
-);
+const fixtureOf = (release) => {
+  return fs.readFileSync(
+    path.join(REPO_ROOT, "Tests", "Ops", "Fixtures", `config.env.${release}`),
+    "utf8",
+  );
+};
+const FIXTURE = fixtureOf("14.0.108");
 
 const TELEMETRY = "TELEMETRY_WAIT_FOR_ASYNC_INSERT";
 const TELEMETRY_WHY =
@@ -101,7 +104,7 @@ describe("the list of defaults changed on purpose", () => {
     const template = readSettings(TEMPLATE);
 
     for (const entry of CHANGED_DEFAULTS) {
-      const shipped = template.get(entry.key);
+      const shipped = template.get(entry.renamedTo || entry.key);
 
       expect({
         key: entry.key,
@@ -112,10 +115,13 @@ describe("the list of defaults changed on purpose", () => {
     }
   });
 
-  test("the 14.0.108 config.env holds an old default of every one", () => {
-    const fixture = readSettings(FIXTURE);
+  test("the 14.0.108 config.env holds an old default of every one, and 12.0.0's that of a setting's older name", () => {
+    const settings = readSettings(FIXTURE);
+    const older = readSettings(fixtureOf("12.0.0"));
 
     for (const entry of CHANGED_DEFAULTS) {
+      const fixture = entry.renamedTo ? older : settings;
+
       expect({ key: entry.key, value: fixture.get(entry.key) }).toEqual({
         key: entry.key,
         value: entry.oldShipped[0],
@@ -199,7 +205,6 @@ describe("npm run update", () => {
         "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
         "DATABASE_RESTORE_PASSWORD=${DATABASE_PASSWORD}",
         "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4",
-        "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
       ].join("\n"),
     );
     const settings = readSettings(result.contents);
@@ -215,7 +220,7 @@ describe("npm run update", () => {
       }),
     ).toEqual([
       "Changed DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env from ${DATABASE_PASSWORD}, the defaults up to OneUptime 18.0.0, to empty",
-      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY and GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES in config.env from 4 and 1610612736, the defaults up to OneUptime 18.4.0, to empty",
+      "Changed GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY in config.env from 4, the default up to OneUptime 18.4.0, to empty",
     ]);
   });
 
@@ -566,5 +571,117 @@ describe("ONEUPTIME_KEEP_OLD_DEFAULTS", () => {
     ],
   ])("%j reads as %j", (text, kept) => {
     expect(keptOf(text)).toEqual(kept);
+  });
+});
+
+/*
+ * VALKEY_HOST=valkey, the default up to 18.7.6, points OneUptime at the
+ * bundled Valkey, which Compose now starts only with the ha profile, or the
+ * scale overlay with a profile. Empty, the app keeps its cache in its own
+ * process, or, with the overlay and a profile, reaches the bundled Valkey
+ * all the same, so npm run update moves it; but where the ha profile or a
+ * tier's runs processes that share the Valkey, or a tier on another server
+ * shares this one's, emptying it could leave the app apart from them: there
+ * it is said, and left. It used to be left with the scale overlay and no
+ * profile too, which pointed the app at a Valkey Compose did not start
+ * (#14660). REDIS_HOST=redis, its name and value before 13.0.0, is treated
+ * the same: npm run update kept it for good (#17210).
+ */
+describe.each([
+  ["VALKEY_HOST", "valkey", "18.7.6"],
+  ["REDIS_HOST", "redis", "12.0.34"],
+])("%s", (VALKEY, OLD_VALUE, LAST_SHIPPED_IN) => {
+  const SCALE_OVERLAY =
+    "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml";
+
+  const configWith = (lines) => {
+    return [`${VALKEY}=${OLD_VALUE}`].concat(lines, [""]).join("\n");
+  };
+
+  test.each([
+    ["the stock install", []],
+    ["the scale overlay alone", [SCALE_OVERLAY]],
+    [
+      "the scale overlay with its pgbouncer profile alone",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=pgbouncer"],
+    ],
+    ["ClamAV's profile", ["COMPOSE_PROFILES=clamav"]],
+    [
+      "PgBouncer on another server",
+      ["ONEUPTIME_TIERS_ON_OTHER_HOSTS=pgbouncer"],
+    ],
+  ])(
+    "with %s, where emptying it leaves no process apart, moves to empty, and says so",
+    (_name, lines) => {
+      const result = update(configWith(lines));
+
+      expect(readSettings(result.contents).get(VALKEY)).toBe("");
+      expect(result.said).toEqual([
+        {
+          level: "ok",
+          text: `Changed ${VALKEY} in config.env from ${OLD_VALUE}, the default up to OneUptime ${LAST_SHIPPED_IN}, to empty: ${entryOf(VALKEY).why}.`,
+        },
+      ]);
+    },
+  );
+
+  // Before 19.0.0 the queues are in that Valkey, which npm start removes once nothing names it.
+  test.each([
+    ["18.7.6", OLD_VALUE],
+    ["19.0.0", ""],
+    [null, ""],
+  ])("an update of a server that runs %s ends with it at %j", (from, value) => {
+    const contents = configWith([]);
+    const result = update(contents, { from: from });
+
+    expect(readSettings(result.contents).get(VALKEY)).toBe(value);
+
+    if (value === "") {
+      expect(result.said[0].text).toContain(`Changed ${VALKEY} in `);
+      return;
+    }
+
+    expect(result.contents).toBe(contents);
+    expect(result.said).toEqual([
+      {
+        level: "ok",
+        text: `Left ${VALKEY} in config.env at ${OLD_VALUE} for this update: the release that runs keeps its queued jobs in that Valkey, and the new one goes on with them. The next npm run update changes it to empty.`,
+      },
+    ]);
+  });
+
+  test.each([
+    ["the ha profile", ["COMPOSE_PROFILES=ha"]],
+    [
+      "the scale overlay's worker profile",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=worker"],
+    ],
+    [
+      "the critical-worker profile beside ClamAV's",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=clamav, critical-worker"],
+    ],
+    [
+      "the telemetry-writer profile",
+      [SCALE_OVERLAY, "COMPOSE_PROFILES=Telemetry-Writer"],
+    ],
+    [
+      "workers on another server that share this one's Valkey",
+      [SCALE_OVERLAY, "ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker"],
+    ],
+    [
+      "telemetry writers on another server",
+      ["ONEUPTIME_TIERS_ON_OTHER_HOSTS=pgbouncer,telemetry-writer"],
+    ],
+  ])("with %s, is said, and left", (_name, lines) => {
+    const contents = configWith(lines);
+    const result = update(contents);
+
+    expect(result.contents).toBe(contents);
+    expect(result.said).toEqual([
+      {
+        level: "warn",
+        text: `${VALKEY} in config.env is ${OLD_VALUE}, the default up to OneUptime ${LAST_SHIPPED_IN}. OneUptime ships it empty now: ${entryOf(VALKEY).why}. It is left, as config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it. To take the new default, empty ${VALKEY} in config.env. To keep ${OLD_VALUE}, add ONEUPTIME_KEEP_OLD_DEFAULTS=${VALKEY} to config.env.`,
+      },
+    ]);
   });
 });

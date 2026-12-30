@@ -33,7 +33,7 @@ Which one to use:
 | [Ping](/docs/monitor/ping-monitor) | A host name or an IP address | You know the host by name; the name is resolved on every check, so the monitor follows DNS changes. |
 
 > [!NOTE]
-> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all checks TCP port `80` on the address instead, so the monitor still says whether it is reachable. Packet loss and jitter are not measured then.
+> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all connects to TCP port `80` on the address instead. An address that accepts or refuses the connection is online, and one that stops answering there is offline. Packet loss and jitter are not measured then.
 
 A probe that has lost its own network connection reports no result, so it cannot mark your address offline.
 
@@ -90,7 +90,7 @@ Criteria decide when the address counts as online, degraded or offline, and whet
 | **Response Time (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The average round-trip time of the replies. |
 | **Packet Loss (in %)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The share of the five echo requests that got no reply. |
 | **Jitter (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The standard deviation of the round-trip times across the packets sent in one check. |
-| **Is Request Timeout** | **True**, **False** | Whether the ping timed out on every attempt. |
+| **Is Request Timeout** | **True**, **False** | Whether the ping timed out on every attempt. This includes a host that is reported as unreachable, but not a ping that the probe could not send. |
 
 With two or more filters, **Match Condition** decides whether **All** of them or **Any** one must match. A criteria's **Actions** decide what it does: change the monitor status, create an alert, declare an incident, or any of these.
 
@@ -102,6 +102,8 @@ A new IP monitor starts with two criteria:
 - **Online** — the address answers. The monitor is marked **Operational**.
 
 Criteria are checked from top to bottom, and the first one that matches decides what happens. When none matches, the monitor shows its default status: **Operational**, unless you pick another under **More fields**, below the criteria.
+
+An address that answers none of the echo requests has a packet loss of 100%, so a criteria on **Packet Loss (in %)** matches it too. Put that one below the criteria on **Is Online**, so that the address is marked offline and not just degraded. If it stands above, OneUptime still checks the one on **Is Online** first when no reply comes back.
 
 ### Evaluating over a period of time
 
@@ -144,12 +146,18 @@ Make the window longer than the monitoring interval, so it holds several checks:
 The address, or a firewall in front of it, does not answer ICMP echo requests from the probe. Allow ICMP echo requests from the probes, or watch a service on that address with a [Port monitor](/docs/monitor/port-monitor) instead. **Network Path at Time of Failure**, on the failed check, shows how far the route got.
 :::
 
+:::details No probe can check this monitor
+None of its probes can send pings, and the address does not answer on TCP port `80` either, so nothing says whether it is up. The monitor's status stays the last one recorded, and after 15 minutes its owners are told. The probe's page says under **Self-Checks** why it cannot ping. Run the monitor on a probe that can, or give this one its pings back: see [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+:::
+
 :::details An IPv6 address always fails
 The probe that ran the check has no IPv6 connectivity; the failure says so. Run the monitor on a probe with IPv6: see [Custom Probes](/docs/probe/custom-probe).
 :::
 
 :::details Packet loss and jitter are empty
-The probe that ran the check cannot send pings, so it checked TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
+If only the jitter is empty, the address answered none of the echo requests: its packet loss is 100%, and without replies there is no jitter.
+
+If both are empty, the probe sent no pings. A probe that cannot send any checks TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
 :::
 
 ## Next steps

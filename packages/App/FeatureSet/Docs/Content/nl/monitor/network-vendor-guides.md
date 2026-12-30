@@ -90,7 +90,7 @@ De eerste twee staan in de lijst van **Waarschuwing maken**; voor de derde open 
 
 ### Traps
 
-Elke Sophos-melding is dezelfde trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), met de gebeurtenis als tekst in `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Om op één soort gebeurtenis te waarschuwen, combineer je **SNMP-trap ontvangen (trap-OID)** Gelijk aan `1.3.6.1.4.1.2604.5.1.8.1.1` met **Varbindwaarde van SNMP-trap** op die varbind, Bevat `IPSec` bijvoorbeeld. Zet de trapbestemming van de firewall op SNMP v2c: de trapontvanger van de sonde neemt v1- en v2c-traps aan.
+Elke Sophos-melding is dezelfde trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), met de gebeurtenis als tekst in `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Om op één soort gebeurtenis te waarschuwen, combineer je **SNMP-trap ontvangen (trap-OID)** Gelijk aan `1.3.6.1.4.1.2604.5.1.8.1.1` met **Varbindwaarde van SNMP-trap** op die varbind, Bevat `IPSec` bijvoorbeeld. Zet de trapbestemming van de firewall op SNMP v2c, of op SNMPv3 met de gebruiker waarmee OneUptime de firewall pollt: de trapontvanger van de sonde neemt v1-, v2c- en v3-traps aan.
 
 ## Extreme Networks (EXOS / Switch Engine en Fabric Engine / VOSS)
 

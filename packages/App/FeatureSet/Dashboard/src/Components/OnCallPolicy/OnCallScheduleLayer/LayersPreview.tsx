@@ -4,7 +4,12 @@ import FinalScheduleSummary from "./FinalScheduleSummary";
 import OnCallHoursSuggestion, {
   OnCallHoursSuggestionProps,
 } from "./OnCallHoursSuggestion";
-import { getColorForUserId } from "./LayerUserColors";
+import PersonColors, {
+  PersonColorRequest,
+  getOverridePeople,
+  getSchedulePeople,
+} from "./LayerUserColors";
+import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
@@ -35,6 +40,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Dictionary from "Common/Types/Dictionary";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 import ScheduleOnCallHours, {
   OnCallHoursWindow,
 } from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
@@ -176,8 +182,9 @@ export interface ComponentProps {
   showFieldLabel?: boolean;
   id?: string | undefined;
   /*
-   * The schedule's IANA timezone; when set the preview resolves restriction
-   * windows in that zone so it matches how the server pages people.
+   * The schedule's IANA timezone, when it has one. The shifts are worked out
+   * in the zone it pages in (getPagedTimezone), so they are the ones the
+   * server pages people by.
    */
   timezone?: string | undefined;
   /*
@@ -212,6 +219,12 @@ export interface ComponentProps {
    * own form, say, has no switch to send anybody to.
    */
   onCallHoursSuggestion?: OnCallHoursSuggestionProps | undefined;
+  /*
+   * Told everyone's colours on this preview whenever they change, for a page
+   * that shows the schedule's people beside it (the Overview's user groups)
+   * in the same colours.
+   */
+  onPersonColorsChange?: ((colors: PersonColors) => void) | undefined;
 }
 
 /*
@@ -285,6 +298,15 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+
+  // The zone the shifts are worked out in, whoever looks.
+  const pagedTimezone: string = getPagedTimezone(props.timezone);
+
+  // The zone they are first shown in: the viewer's own for a schedule without one.
+  const defaultViewTimezone: string = props.timezone
+    ? pagedTimezone
+    : OneUptimeDate.getCurrentTimezone().toString();
+
   /*
    * The range the grid shows, in the grid's own terms: Dates whose
    * browser-local wall clock is the view zone's wall clock, as
@@ -308,7 +330,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       const displayNow: Date =
         OneUptimeDate.getBrowserLocalDateFromWallClockInTimezone(
           OneUptimeDate.getCurrentDate(),
-          props.timezone || OneUptimeDate.getCurrentTimezone().toString(),
+          defaultViewTimezone,
         );
 
       return {
@@ -374,7 +396,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
   }, []);
 
   /*
-   * The timezone the preview is DISPLAYED in. Distinct from props.timezone,
+   * The timezone the preview is DISPLAYED in. Distinct from pagedTimezone,
    * which is the schedule's operating zone used to COMPUTE shift boundaries and
    * must never change here. "View as" defaults to the schedule zone (so the grid
    * and summary show the zone people are actually paged in) but lets a viewer —
@@ -382,15 +404,12 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
    * in their own zone to see how the rotation lands for them. Display only: it
    * never affects who is on call or when.
    */
-  const [viewAsTimezone, setViewAsTimezone] = useState<string>(
-    props.timezone || OneUptimeDate.getCurrentTimezone().toString(),
-  );
+  const [viewAsTimezone, setViewAsTimezone] =
+    useState<string>(defaultViewTimezone);
 
   // Follow the schedule zone when it changes (e.g. edited on the layers page).
   useEffect(() => {
-    setViewAsTimezone(
-      props.timezone || OneUptimeDate.getCurrentTimezone().toString(),
-    );
+    setViewAsTimezone(defaultViewTimezone);
   }, [props.timezone]);
 
   /*
@@ -498,6 +517,51 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     return { ...scheduleUsersById, ...overrideUserInfo };
   }, [scheduleUsersById, overrideUserInfo]);
 
+  /*
+   * Everyone's colour on this preview: the page's, when it coloured the
+   * schedule already (the Layers page), and the schedule's people after it,
+   * then the substitutes the overrides bring - so nobody on the calendar,
+   * the legend, the summary or the overrides card shares a colour while one
+   * is free (LayerUserColors).
+   */
+  const schedulePeople: PersonColorRequest = useMemo(() => {
+    const layerIds: Array<string> = props.layers.map(
+      (layer: OnCallDutyPolicyScheduleLayer): string => {
+        return layer.id?.toString() || "";
+      },
+    );
+
+    for (const layerId in props.allLayerUsers) {
+      if (!layerIds.includes(layerId)) {
+        layerIds.push(layerId);
+      }
+    }
+
+    return getSchedulePeople(
+      layerIds.map(
+        (layerId: string): Array<OnCallDutyPolicyScheduleLayerUser> => {
+          return props.allLayerUsers[layerId] || [];
+        },
+      ),
+    );
+  }, [props.layers, props.allLayerUsers]);
+
+  const overridePeople: PersonColorRequest = useMemo(() => {
+    return getOverridePeople(overrideRecords);
+  }, [overrideRecords]);
+
+  const colors: PersonColors = useExtendedPersonColors(
+    schedulePeople,
+    overridePeople,
+  );
+
+  const onPersonColorsChange: ((colors: PersonColors) => void) | undefined =
+    props.onPersonColorsChange;
+
+  useEffect(() => {
+    onPersonColorsChange?.(colors);
+  }, [colors, onPersonColorsChange]);
+
   const uniqueUsers: Array<UserColorAssignment> = useMemo(() => {
     const seen: Set<string> = new Set<string>();
     const result: Array<UserColorAssignment> = [];
@@ -512,7 +576,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId,
         name: getUserDisplayName(info),
         email: info.email,
-        color: getColorForUserId(userId),
+        color: colors.getColor(userId),
       });
     }
 
@@ -528,7 +592,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId: routeId,
         name: getUserDisplayName(info),
         email: info?.email || "",
-        color: getColorForUserId(routeId),
+        color: colors.getColor(routeId),
         coveringLabel: describeSubstituteCoverage({
           substituteUserId: routeId,
           records: overrideRecords,
@@ -538,7 +602,13 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     }
 
     return result;
-  }, [scheduleUsersById, overrideRecords, overrideUserInfo, allUsersById]);
+  }, [
+    scheduleUsersById,
+    overrideRecords,
+    overrideUserInfo,
+    allUsersById,
+    colors,
+  ]);
 
   /*
    * Build the LayerProps array once from the current layers/users. Shared by
@@ -561,7 +631,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         handOffTime: layer.handOffTime!,
         rotation: layer.rotation!,
         restrictionTimes: layer.restrictionTimes!,
-        timezone: props.timezone,
+        timezone: pagedTimezone,
         holidays: getHolidaysOfLayer(
           layer.holidayCalendarId,
           props.holidaysByCalendar,
@@ -788,7 +858,9 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
 
         previewEvent.shiftUserId = displayedUserId;
         previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
-        previewEvent.color = getColorForUserId(displayedUserId);
+        // The person's colour, and the ink that reads on it (4.5:1 or more).
+        previewEvent.color = colors.getColor(displayedUserId);
+        previewEvent.textColor = colors.getInk(displayedUserId);
 
         if (!meta) {
           /*
@@ -841,7 +913,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           timezone: viewAsTimezone,
           isSkip: UserOverrideUtil.isSkipMeta(meta),
         });
-        previewEvent.accentColor = getColorForUserId(meta.originalUserId);
+        previewEvent.accentColor = colors.getColor(meta.originalUserId);
         previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
         previewEvent.overrideOriginalUserName = originalName;
         previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
@@ -867,6 +939,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     allUsersById,
     policyNameById,
     viewAsTimezone,
+    colors,
   ]);
 
   /*
@@ -874,7 +947,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
    * calendar (react-big-calendar, browser-local localizer) has no timezone
    * concept, so we hand it Dates whose browser-local wall-clock equals the
    * instant's wall-clock in viewAsTimezone. Computation stays in real UTC
-   * anchored to props.timezone; only the display Dates move.
+   * anchored to pagedTimezone; only the display Dates move.
    *
    * These use the BROWSER-zone helpers, not the ones the datetime inputs use
    * (getLocalDateFromWallClockInTimezone). Those build the wall clock in the
@@ -1043,7 +1116,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
    * being viewed in its own zone.
    */
   const scheduleZoneName: string | undefined = props.timezone
-    ? TimezoneAlias.getCanonicalTimezone(props.timezone)
+    ? TimezoneAlias.getCanonicalTimezone(pagedTimezone)
     : undefined;
   const viewZoneName: string =
     TimezoneAlias.getCanonicalTimezone(viewAsTimezone);
@@ -1059,7 +1132,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           { viewZone: viewZoneName, scheduleZone: scheduleZoneName },
         )
     : translator.translateTemplate(
-        "Viewing in {{viewZone}}. This schedule has no timezone set, so it is paged in the server's local time.",
+        "Viewing in {{viewZone}}. This schedule has no timezone set, so it is paged in UTC.",
         { viewZone: viewZoneName },
       );
 
@@ -1199,7 +1272,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     windowWidth: typeof window === "undefined" ? undefined : window.innerWidth,
   });
 
-  return (
+  const preview: ReactElement = (
     <div
       ref={previewRef}
       id={props.id}
@@ -1494,7 +1567,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
                   <span
                     className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: getColorForUserId(shiftUserId),
+                      backgroundColor: colors.getColor(shiftUserId),
                     }}
                   />
                   <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
@@ -1616,6 +1689,8 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       )}
     </div>
   );
+
+  return <PersonColorScope colors={colors}>{preview}</PersonColorScope>;
 };
 
 export default LayersPreview;

@@ -73,7 +73,7 @@ OneUptime lagrer målinger på OpenTelemetry-måten. PromQL leser dem med navnen
 | Et ressursattributt `service.name` | Etiketten `resource_service_name`, og `job` |
 | Et ressursattributt `service.instance.id` | Etiketten `resource_service_instance_id`, og `instance` |
 
-- **Punktum og bindestreker blir understreker** i målings- og etikettnavn. For å angi en måling eller en etikett nøyaktig slik den er lagret, setter du navnet i anførselstegn, slik Prometheus 3 gjør: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punktum og bindestreker blir understreker** i målings- og etikettnavn. For å angi en måling eller en etikett nøyaktig slik den er lagret, setter du navnet i anførselstegn, slik Prometheus 3 gjør: `{"http.requests", "http.route"="/checkout"}`.
 - **Enheten er en del av navnet**, slik Prometheus 3 og OpenTelemetry Collector skriver den: `s` legger til `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` og `%` `_percent`; en gauge i `1` slutter på `_ratio` og en teller på `_total`, og en enhet i krøllparenteser, som `{request}`, legger ikke til noe. Navnet uten enheten finner også målingen, og **Legg til et målingsnavn** viser hver måling med den.
 - **Delta-tellere summeres** fra starten av spørringens tidsintervall, så `rate()` og `increase()` leser dem som en hvilken som helst annen teller.
 - **Eksponentielle histogrammer** har `_count` og `_sum`, men ingen bøtter.
@@ -145,6 +145,8 @@ Hver spørring er avgrenset, slik at et dashbord med mange paneler ikke kan over
 | Punkter i én serie i en intervallspørring | 11 000 |
 | Verdier én spørring kan lese og holde | 5 000 000 |
 | Målepunkter én selektor kan lese | 1 000 000 |
+| Målinger, etiketter eller verdier én liste kan ha | 10 000 |
+| Målepunkter en liste over etiketter eller verdier lages av, de nyeste først | 10 000 000 eller 2 GB |
 | Tid en lesing kan ta | 30 sekunder |
 | Tid evalueringen kan ta | 30 sekunder |
 | Hvor langt tilbake en selektor ser etter den siste verdien i en serie | 5 minutter |

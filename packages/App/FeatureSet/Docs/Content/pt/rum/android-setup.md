@@ -26,7 +26,7 @@ flowchart TB
 ## Antes de começar
 
 - Um aplicativo Android cujo `minSdk` seja 23 ou superior, compilado com `compileSdk` 34 ou superior. Com um `minSdk` abaixo de 26, ative o [desugaring da biblioteca principal](https://developer.android.com/studio/write/java8-support#library-desugaring), com o Android Gradle Plugin 8.3.0 ou posterior e `android.useFullClasspathForDexingTransform=true` em `gradle.properties`.
-- Uma chave de ingestão **Celular**, criada em **Configurações do projeto → Telemetria e APM → Chaves de ingestão** com **Criar chave de ingestão**, com o `service.name` do seu aplicativo em **Nome do serviço fixado**. Uma chave **Navegador** é recusada a partir de um aplicativo: ela é verificada contra o cabeçalho `Origin`, que um aplicativo não envia.
+- Uma chave de ingestão **Celular**, criada em **Configurações do projeto → Telemetria e APM → Chaves de ingestão** com **Criar chave de ingestão**, com o `service.name` do seu aplicativo em **Nome do serviço fixado**. Uma chave **Navegador** é recusada a partir de um aplicativo: ela é verificada contra o cabeçalho `Origin`, que um aplicativo não envia. Para um aplicativo em dispositivos que você possui e quer ver em **Inventário**, crie em vez disso uma chave **Servidor**: veja [Dar nome a cada dispositivo](#dar-nome-a-cada-dispositivo).
 - Estas configurações de OTLP. Se você hospeda o OneUptime por conta própria, troque `https://oneuptime.com` pelo seu próprio host.
 
 | Configuração | Valor |
@@ -105,7 +105,7 @@ O OpenTelemetry Android registra tudo isso por conta própria. Os atributos de d
 | Sessões | `session.id` em cada span e registro, e os eventos `session.start` e `session.end` | **Traços** e **Registros**, pesquisados com `@session.id:` |
 | Mudanças de rede | Um evento `network.change`, e `network.connection.type` em cada span e registro | **Registros** |
 
-Crashes e ANRs chegam a **Exceções** como não tratados, agrupados pelos stack traces deles, com a sessão em que aconteceram. O agente salva um crash em disco enquanto o aplicativo morre e o envia de lá, então um crash que acontece offline ainda chega quando o aplicativo volta a rodar com rede.
+Crashes e ANRs chegam a **Exceções** como não tratados, agrupados pelos stack traces deles, com a sessão em que aconteceram. O agente salva um crash em disco enquanto o aplicativo morre e o envia de lá, então um crash que acontece offline ainda chega quando o aplicativo volta a rodar com rede. Um [monitor de exceções](/docs/monitor/exceptions-monitor) conta um crash ou um ANR quando ele chega, a menos que tenha acontecido mais de um dia antes, e o alerta diz quando aconteceu.
 
 A **Visão geral** da aplicação resume isso para você: **Sessões**, **Sessões sem falhas**, **Falhas**, **ANRs**, **Inicializações do app**, **Inicialização a frio (p95)** e **Quadros congelados**, e cada um abre as exceções, os spans ou os eventos que conta. Enquanto o aplicativo não envia inicializações ou quadros, os gráficos deles dizem o que os ativa. As **Recomendações** dela oferecem monitores para falhas, ANRs, inicializações a frio lentas, quadros congelados, e um aplicativo ou um dos seus dispositivos que para de reportar.
 
@@ -211,7 +211,7 @@ Em **Traços**, filtre pelo nome de uma etapa para ver quanto tempo ela leva e c
 
 ### Dar nome a cada dispositivo
 
-O OneUptime arquiva um aplicativo móvel por aplicação, nunca por dispositivo, então um aplicativo em milhares de celulares nunca lista os celulares dos seus usuários. Para os dispositivos que você possui, dê um nome a cada um em `host.name`. Cada dispositivo aparece então em **Inventário** como um host, ao lado das suas outras máquinas, com a marca, o modelo e a versão do sistema operacional que o agente informa, o que você adiciona abaixo e quando foi visto pela última vez:
+O OneUptime arquiva um aplicativo móvel por aplicação, nunca por dispositivo, então um aplicativo em milhares de celulares nunca lista os celulares dos seus usuários. Para os dispositivos que você possui, dê um nome a cada um em `host.name`. Uma chave **Celular** é pública, então o OneUptime não guarda nenhum `host.name` enviado com ela. Envie com uma chave **Servidor** que o aplicativo lê do seu MDM, como em [Configurar a frota a partir do seu MDM](#configurar-a-frota-a-partir-do-seu-mdm). Cada dispositivo aparece então em **Inventário** como um host, ao lado das suas outras máquinas, com a marca, o modelo e a versão do sistema operacional que o agente informa, o que você adiciona abaixo e quando foi visto pela última vez:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ A telemetria do aplicativo continua com a aplicação RUM dele, e o dispositivo 
 
 ### Saber quando um dispositivo fica em silêncio
 
-As **Recomendações** da aplicação oferecem **Device Stopped Reporting**: um alerta para cada dispositivo que não envia nenhum span por uma hora depois de ter enviado algum na última semana, distinguidos pelo `app.installation.id` que o agente define. O alerta de cada dispositivo o nomeia pelo `host.name` que os últimos spans dele traziam, como em [Dar nome a cada dispositivo](#dar-nome-a-cada-dispositivo), e pelo modelo dele, com a instalação dele ao lado; um dispositivo que não envia nenhum `host.name` é nomeado só pela instalação. Renomear um dispositivo muda apenas o que o alerta dele diz: continua sendo um único dispositivo, com um único alerta, que se resolve assim que o dispositivo volta a reportar. Quando todos os dispositivos ficam em silêncio ao mesmo tempo, como quando a rede de uma loja cai, nenhum dispositivo alerta: **App Stopped Reporting** informa isso uma única vez para o aplicativo inteiro.
+As **Recomendações** da aplicação oferecem **Device Stopped Reporting**: um alerta para cada dispositivo que não envia nenhum span por uma hora depois de ter enviado algum na última semana, distinguidos pelo `app.installation.id` que o agente define. O alerta de cada dispositivo o nomeia pelo `host.name` que os últimos spans dele traziam, como em [Dar nome a cada dispositivo](#dar-nome-a-cada-dispositivo), e pelo modelo dele, com a instalação dele ao lado; um dispositivo que não envia nenhum `host.name` é nomeado pelo modelo, se o envia, e pela instalação. Renomear um dispositivo muda apenas o que o alerta dele diz: continua sendo um único dispositivo, com um único alerta, que se resolve assim que o dispositivo volta a reportar. Quando todos os dispositivos ficam em silêncio ao mesmo tempo, como quando a rede de uma loja cai, nenhum dispositivo alerta: **App Stopped Reporting** informa isso uma única vez para o aplicativo inteiro.
 
 Um quiosque deixado em uma tela não envia nada até alguém usá-lo. Envie um span a cada poucos minutos enquanto o aplicativo roda, para que um quiosque ocioso não seja confundido com um em silêncio:
 
@@ -311,7 +311,7 @@ Um crash é salvo enquanto o aplicativo morre, e um ANR assim que a thread princ
 :::
 
 :::details Um dispositivo não aparece no Inventário
-Só é listado um dispositivo cujo aplicativo define `host.name`. Confira o valor nos atributos de recurso de um span: um valor vazio não nomeia nenhum dispositivo, e dois dispositivos com o mesmo nome são uma única linha.
+Só é listado um dispositivo cujo aplicativo define `host.name` e envia com uma chave **Servidor**. Confira o valor nos atributos de recurso de um span: um valor vazio não nomeia nenhum dispositivo, e dois dispositivos com o mesmo nome são uma única linha.
 :::
 
 ## Próximos passos

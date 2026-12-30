@@ -11,10 +11,7 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -31,7 +28,6 @@ import { DataCheckHealth } from "../../Types/DataObservability/DataObservability
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A CHECK ON THE VALUES OF ONE TABLE.
@@ -135,9 +131,6 @@ const hiddenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/data-check"))
 @OwnedThrough("dataAssetId", DataAsset)
-@Entity({
-  name: "DataCheck",
-})
 @TableMetadata({
   tableName: "DataCheck",
   singularName: "Data Check",
@@ -146,7 +139,6 @@ const hiddenColumnAccess: {
   tableDescription:
     "A check on the values of a table - empty or repeated values, values outside a list or pattern, a query of your own - run on a schedule and written as a metric.",
 })
-@Index(["dataAssetId", "name"], { unique: true })
 export default class DataCheck extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -157,22 +149,9 @@ export default class DataCheck extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -180,11 +159,6 @@ export default class DataCheck extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,18 +171,6 @@ export default class DataCheck extends BaseModel {
     description: "The table the check reads.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataAssetId" })
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -219,15 +181,9 @@ export default class DataCheck extends BaseModel {
     description: "ID of the table the check reads.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public dataAssetId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -235,11 +191,6 @@ export default class DataCheck extends BaseModel {
     title: "Data Store ID",
     description: "ID of the data store the table is in, set from the table.",
     example: "a1b2c3d4-e5f6-4789-a012-3456789abcde",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -251,11 +202,6 @@ export default class DataCheck extends BaseModel {
     description: "What the check is called, as its metric and alerts name it.",
     example: "Orders without a customer",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -265,11 +211,6 @@ export default class DataCheck extends BaseModel {
     title: "Description",
     description: "Why the check matters, and what to do when it fails.",
     example: "Every order must belong to a customer.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -282,11 +223,6 @@ export default class DataCheck extends BaseModel {
     description: "What the check measures.",
     example: "Null Percent",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public checkType?: DataCheckType = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -296,11 +232,6 @@ export default class DataCheck extends BaseModel {
     title: "Column",
     description: "The column the check reads, for a check on one column.",
     example: "customer_id",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public columnName?: string = undefined;
 
@@ -313,11 +244,6 @@ export default class DataCheck extends BaseModel {
       "Run the check once per value of this column - a tenant, a region - one series each, the largest 100.",
     example: "tenant_id",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public segmentColumn?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -327,10 +253,6 @@ export default class DataCheck extends BaseModel {
     title: "Accepted Values",
     description: "For Invalid Percent: the values the column may hold.",
     example: '["pending", "paid", "refunded"]',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public acceptedValues?: Array<string> = undefined;
 
@@ -343,11 +265,6 @@ export default class DataCheck extends BaseModel {
       "For Format Mismatch Percent: the regular expression every value must match.",
     example: "^[^@\\s]+@[^@\\s]+$",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public pattern?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -358,11 +275,6 @@ export default class DataCheck extends BaseModel {
     description:
       "For Format Mismatch Percent: a format everyone wants, instead of writing the pattern.",
     example: "Email",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public formatPreset?: string = undefined;
 
@@ -375,11 +287,6 @@ export default class DataCheck extends BaseModel {
       "Read this percent of the table's rows instead of all of them, for a check that reads a rate.",
     example: "10",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public samplePercent?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -391,11 +298,6 @@ export default class DataCheck extends BaseModel {
       "For Orphan Count: the table the column refers to, as schema.table.",
     example: "public.customers",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public referenceTableKey?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -405,11 +307,6 @@ export default class DataCheck extends BaseModel {
     title: "Referenced Column",
     description: "For Orphan Count: the column of that table it refers to.",
     example: "id",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public referenceColumnName?: string = undefined;
 
@@ -421,10 +318,6 @@ export default class DataCheck extends BaseModel {
     description:
       "For Custom SQL: one read-only SELECT returning a number - or, segmented, a segment and a number per row.",
     example: "SELECT COUNT(*) FROM orders WHERE total < 0",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public customSql?: string = undefined;
 
@@ -438,11 +331,6 @@ export default class DataCheck extends BaseModel {
     defaultValue: DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES,
-  })
   public intervalInMinutes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -453,11 +341,6 @@ export default class DataCheck extends BaseModel {
     description: "Whether the check runs.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -472,11 +355,6 @@ export default class DataCheck extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isManagedByFile?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -489,11 +367,6 @@ export default class DataCheck extends BaseModel {
       "When the check's value should alert: unusually high or low for the hour of the week (learned), or above or below a threshold.",
     example: "Unusually High",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public alertCondition?: DataCheckAlertCondition = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -503,11 +376,6 @@ export default class DataCheck extends BaseModel {
     title: "Alert Threshold",
     description: "The threshold an Above or Below alert compares with.",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public alertThreshold?: number = undefined;
 
@@ -519,18 +387,6 @@ export default class DataCheck extends BaseModel {
     title: "Monitor",
     description: "The Metrics monitor that alerts on the check.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   /*
@@ -538,18 +394,12 @@ export default class DataCheck extends BaseModel {
    * monitor alerts for (DataCheckHealthSync), on every alert of the server.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     computed: true,
     title: "Monitor ID",
     description: "ID of the Metrics monitor that alerts on the check.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -571,11 +421,6 @@ export default class DataCheck extends BaseModel {
       "How the check stands now: Failing while its alert is open, Could Not Run when its query failed, Passing, No Alert, Waiting before its first run, or Off.",
     allowedValues: Object.values(DataCheckHealth),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public health?: DataCheckHealth = undefined;
 
   // Its health's place, worst first (DATA_CHECK_HEALTH_ORDER): what Checks sorts by.
@@ -588,10 +433,6 @@ export default class DataCheck extends BaseModel {
     description:
       "The check's health as a number to sort by, worst first: 0 failing, 1 could not run, 2 passing, 3 no alert, 4 waiting, 5 off.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public healthRank?: number = undefined;
 
   /*
@@ -599,7 +440,6 @@ export default class DataCheck extends BaseModel {
    * relation each way would make the two models need each other first.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -607,11 +447,6 @@ export default class DataCheck extends BaseModel {
     title: "Data Reconciliation ID",
     description:
       "For a check that reads one side of a reconciliation: the reconciliation's ID. Such a check is changed only from its reconciliation.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataReconciliationId?: ObjectID = undefined;
 
@@ -624,10 +459,6 @@ export default class DataCheck extends BaseModel {
     title: "Last Run At",
     description: "When the check last ran.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRunAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -639,11 +470,6 @@ export default class DataCheck extends BaseModel {
     title: "Last Run Status",
     description: "How the last run went: Ran, or Failed.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastRunStatus?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -654,11 +480,6 @@ export default class DataCheck extends BaseModel {
     computed: true,
     title: "Last Run Message",
     description: "Why the last run failed, when it did.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public lastRunMessage?: string = undefined;
 
@@ -672,11 +493,6 @@ export default class DataCheck extends BaseModel {
     description:
       "The value the last run read - the largest segment's, for a segmented check.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public lastValue?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -687,10 +503,6 @@ export default class DataCheck extends BaseModel {
     title: "Failing Rows",
     description:
       "A masked sample of the rows the last run found failing, when the project keeps them.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public failingRowsSample?: Array<JSONObject> = undefined;
 
@@ -703,24 +515,15 @@ export default class DataCheck extends BaseModel {
     title: "Last Segment Count",
     description: "How many segments the last run read.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public lastSegmentCount?: number = undefined;
 
   @ColumnAccessControl(hiddenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
     computed: true,
     title: "Next Run At",
     description: "When the check next runs.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextRunAt?: Date = undefined;
 
@@ -733,11 +536,6 @@ export default class DataCheck extends BaseModel {
     description:
       "For a dbt test, the test's unique id in the dbt project, which each upload of its artifacts is matched by.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public externalId?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -749,17 +547,6 @@ export default class DataCheck extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -768,11 +555,6 @@ export default class DataCheck extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

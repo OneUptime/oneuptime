@@ -276,6 +276,7 @@ Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne
 | Grænse | Standard | Sondeindstilling |
 | --- | --- | --- |
 | Timeout for scriptet | 60 sekunder. Workers, der får timeout, og alle browserens underprocesser afsluttes. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontrol med alle dens kørsler og genforsøg | 15 minutter. En kontrol, der varer længere, er mislykket. En mislykket kørsel gentages kun, så længe der er tid til de kørsler, der mangler. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Hukommelse til en kørsels samlede procestræ | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbart browserlager | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Skærmbilleder, en kontrol gemmer, på tværs af dens browsere og skærmstørrelser | 8 MiB, højst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
@@ -284,9 +285,11 @@ Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne
 
 Overskrides grænsen for hukommelse eller lager, afsluttes den kørsel, og dens midlertidige profil fjernes. Sondeindstillingerne gælder for selvhostede sonder; Helm-chartet sætter de samme værdier pr. sonde (for eksempel `syntheticMonitorScriptTimeoutInMs`).
 
-På en sonde med en hukommelsesgrænse, som en containers, tilpasser sonden hukommelsen til en kørsel og de samtidige kørsler til grænsen, hver når dens indstilling er tom: den beholder 384 MiB til sig selv, en kørsel må bruge resten op til 1,5 GiB, og der kører så mange ad gangen, som der er plads til, op til 4. En sonde med en grænse på 2 GiB kører én ad gangen, og en med 7 GiB kører fire. Sonden logger, hvad den valgte, når den starter, og advarer, når en kørsel får under 1 GiB, da en browser som regel bruger 600 til 900 MiB, eller når de værdier, du har sat, kræver mere hukommelse, end grænsen giver plads til.
+Browserne kører i en container ved siden af sonden, `browser-runner`. Har den en hukommelsesgrænse, tilpasser den hukommelsen til en kørsel og de samtidige kørsler til grænsen, hver når dens indstilling er tom: den beholder 384 MiB til sig selv, en kørsel må bruge resten op til 1,5 GiB, og der kører så mange ad gangen, som der er plads til, op til 4. Med en grænse på 2 GiB kører den én ad gangen, og med 7 GiB fire. Den logger, hvad den valgte, når den starter, og advarer, når en kørsel får under 1 GiB, da en browser som regel bruger 600 til 900 MiB, eller når de værdier, du har sat, kræver mere hukommelse, end grænsen giver plads til.
 
-Browserne følger med i sondens Docker-image, så en selvhostet sonde får nyere browsere, når du opdaterer dens image.
+Browserne følger med i Docker-imaget `oneuptime/browser-runner`, så en selvhostet sonde får nyere browsere, når du opdaterer det image.
+
+Docker Compose, Helm-chartet og sondens installationsscript starter en `browser-runner` ved siden af sonden. En sonde, du kører på en anden måde, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#kør-syntetiske-monitorer). På en sonde, du selv kører, sætter du grænserne ovenfor på begge containere.
 
 ## Fejlfinding
 
@@ -302,8 +305,8 @@ Event listeners kan ikke krydse isolationsgrænsen. Brug `page.waitForEvent(...)
 **Vis flere detaljer** i monitorens resumé viser »Side, da scriptet fik timeout«: den side, scriptet var på, da tiden løb ud. Vent på bestemte elementer med `page.waitForSelector(...)` og en `timeout`, der er kortere end scriptets egen grænse, så kørslen mislykkes på det trin, der er langsomt, med en tydelig fejl.
 :::
 
-:::details En selvhostet sonde siger, at browserens eksekverbare fil ikke blev fundet
-Sonden kører uden for sit Docker-image uden Chromium eller Firefox installeret. Kør sondens image, eller installér browserne på den maskine.
+:::details Ingen sonde kan tjekke denne monitor
+Ingen af dens sonder har en `browser-runner`, der svarer, så dens tjek kører ikke. Sondens side siger hvorfor under **Selvtjek**. Med Docker Compose starter `npm start` den, der hører til `probe-1`. En sonde, du selv kører, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#kør-syntetiske-monitorer).
 :::
 
 ## Næste trin

@@ -224,10 +224,37 @@ const isFileIn = (cwd, fileSystem) => {
 };
 
 /*
+ * Whether `.env` in `cwd` is a link to `configFile` there, as `oneuptime
+ * init` makes it: what `[ -L .env ] && [ .env -ef config.env ]` says in
+ * WithConfig.sh.
+ */
+const isEnvLinkTo = (cwd, configFile, fileSystem) => {
+  const files = fileSystem || fs;
+
+  try {
+    const envFile = path.join(cwd, ".env");
+
+    if (!files.lstatSync(envFile).isSymbolicLink()) {
+      return false;
+    }
+
+    const linked = files.statSync(envFile);
+    const config = files.statSync(path.resolve(cwd, configFile));
+
+    return linked.dev === config.dev && linked.ino === config.ino;
+  } catch (_error) {
+    return false;
+  }
+};
+
+/*
  * The environment Compose runs with under npm start, for `values` (the
  * environment with config.env's settings over it) in the folder `cwd`:
  * COMPOSE_FILE as WithConfig.sh sets it, and removed where it hands Compose
- * none. `fileSystem` replaces fs for the tests.
+ * none; and, while .env is the link to config.env that `oneuptime init`
+ * makes, COMPOSE_DISABLE_ENV_FILE, so Compose does not read config.env a
+ * second time as its .env and stop on a line it reads otherwise (#14015).
+ * `fileSystem` replaces fs for the tests.
  */
 const composeEnvOf = (values, cwd, fileSystem) => {
   const files = composeFilesOf(values, isFileIn(cwd, fileSystem));
@@ -237,6 +264,12 @@ const composeEnvOf = (values, cwd, fileSystem) => {
     delete composeEnv.COMPOSE_FILE;
   } else {
     composeEnv.COMPOSE_FILE = files.composeFile;
+  }
+
+  const configFile = values.ONEUPTIME_CONFIG_FILE || "./config.env";
+
+  if (isEnvLinkTo(cwd, configFile, fileSystem)) {
+    composeEnv.COMPOSE_DISABLE_ENV_FILE = "true";
   }
 
   return composeEnv;
@@ -298,6 +331,7 @@ module.exports = {
   composeFilesOf,
   isFileIn,
   composeEnvOf,
+  isEnvLinkTo,
   overrideFindings,
   overlayFindings,
 };

@@ -21,7 +21,7 @@ flowchart TB
 - **A chave é usada uma vez.** Ela fica criptografada, junto com o API ID, enquanto o OneUptime lê sua conta e é excluída assim que a leitura termina, tenha funcionado ou não. Nunca é mostrada de novo nem gravada em um log.
 - **O OneUptime só lê.** Ele chama apenas a API do Splunk On-Call, `api.victorops.com`. O Splunk On-Call responde a cada tipo de solicitação no máximo duas vezes por segundo, então o OneUptime mantém esse ritmo, e quando o Splunk On-Call pede para ir mais devagar, ele espera e tenta de novo.
 - **Nada é criado até você iniciar a importação.** A pré-visualização mostra, para cada item, se ele é novo, se já está no OneUptime (e é usado como está), se foi trazido por uma importação anterior ou por que não pode ser trazido.
-- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Splunk On-Call. Execute de novo depois de adicionar pessoas ou rotações no Splunk On-Call, e só as novas são criadas.
+- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Splunk On-Call. Execute de novo depois de adicionar pessoas ou rotações no Splunk On-Call, e só as novas são criadas. O que uma importação anterior não conseguiu concluir é oferecido de novo, e a importação adiciona o que falta.
 
 ## Antes de começar
 

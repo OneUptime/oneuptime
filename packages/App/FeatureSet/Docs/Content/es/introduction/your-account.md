@@ -77,9 +77,11 @@ Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene cuat
 3. Haz clic en **Actualizar contraseña**.
 :::
 
-Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, y cualquier enlace de restablecimiento o de inicio de sesión ya enviado deja de funcionar.
+Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, y cualquier enlace de restablecimiento o de inicio de sesión ya enviado deja de funcionar. También cancela un cambio de tu dirección cuyo enlace aún no se ha abierto: si el cambio era tuyo, vuelve a hacerlo.
 
 Todas las páginas que definen una contraseña piden lo mismo: el registro, el enlace de restablecimiento de **¿Olvidó su contraseña?**, esta página y **Definir contraseña** de un administrador del servidor. Una contraseña que definiste antes de esta regla sigue funcionando hasta que la cambies.
+
+Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva.
 
 ### Añadir una llave de acceso
 
@@ -159,7 +161,7 @@ Algunos cambios te piden primero confirmar que eres tú, aunque hayas iniciado s
 - desactives la autenticación de dos factores;
 - elimines tu cuenta.
 
-El cuadro **Confirma que eres tú** te pide tu contraseña y, mientras la autenticación de dos factores esté activada, tu segundo paso: un código de tu aplicación de autenticación, tu llave de seguridad o uno de tus códigos de respaldo. Con una llave de acceso, haz clic en **Usar una llave de acceso** en su lugar. Si solo inicias sesión con el inicio de sesión único, Google o Microsoft, haz clic en **Volver a iniciar sesión**: OneUptime hace que tu proveedor de identidad te pida iniciar sesión de nuevo y luego te devuelve a la página. Después, el cambio se aplica. Si solo inicias sesión con Vercel, que no puede confirmar que eres tú, elige en su lugar **Iniciar sesión de otra forma** e inicia sesión con un enlace que te enviamos por correo electrónico.
+El cuadro **Confirma que eres tú** te pide tu contraseña y, mientras la autenticación de dos factores esté activada, tu segundo paso: un código de tu aplicación de autenticación, tu llave de seguridad o uno de tus códigos de respaldo. Cada código de una aplicación de autenticación funciona una sola vez: si acabas de iniciar sesión con uno, espera al siguiente. Con una llave de acceso, haz clic en **Usar una llave de acceso** en su lugar. Si solo inicias sesión con el inicio de sesión único, Google o Microsoft, haz clic en **Volver a iniciar sesión**: OneUptime hace que tu proveedor de identidad te pida iniciar sesión de nuevo y luego te devuelve a la página. Después, el cambio se aplica. Si solo inicias sesión con Vercel, que no puede confirmar que eres tú, elige en su lugar **Iniciar sesión de otra forma** e inicia sesión con un enlace que te enviamos por correo electrónico.
 
 Una vez que lo confirmas, no se te vuelve a preguntar durante 10 minutos en ese navegador. Cinco intentos fallidos cierran la sesión de ese navegador, pero nunca bloquean tu cuenta: vuelve a iniciar sesión e inténtalo otra vez. OneUptime te envía un correo cuando esto ocurre, y cada vez que un código de respaldo confirma que eres tú.
 
@@ -229,8 +231,12 @@ Tu dirección cambia solo cuando abres el enlace que OneUptime envió a la nueva
 OneUptime envía un correo a la dirección que tenía tu cuenta cada vez que esa dirección cambia: cuando abres el enlace enviado a una dirección nueva, cuando un administrador del servidor la cambia o cuando la cambia el proveedor de identidad de tu organización. Si hiciste tú el cambio, no tienes que hacer nada. Si no, alguien que podía iniciar sesión en tu cuenta la cambió a una dirección propia: desde tu dirección anterior, ponte en contacto con el administrador de tu servidor o, en OneUptime Cloud, con support@oneuptime.com, que pueden devolverla. El correo muestra solo una parte de la nueva dirección y no trae ningún enlace para deshacer el cambio: un enlace así funcionaría para cualquiera que lea tu buzón anterior.
 :::
 
+:::details Recibí un correo sobre un nuevo inicio de sesión
+Cuando alguien inicia sesión solo con tu contraseña, desde un dispositivo o un país desde el que tu cuenta no se ha usado últimamente, OneUptime te escribe cuándo fue, desde dónde y en qué dispositivo. Si fuiste tú, con un teléfono nuevo o de viaje, no tienes que hacer nada. Si no, otra persona conoce tu contraseña: restablécela con el botón del correo, lo que cierra la sesión de tu cuenta en todos los dispositivos. Luego abre **Seguridad → Autenticación de dos factores** y añade un segundo paso, para que tu contraseña por sí sola ya no abra tu cuenta. Un inicio de sesión que pidió algo más que tu contraseña, como un segundo paso, una llave de acceso, un enlace por correo o el inicio de sesión único, no envía este correo.
+:::
+
 :::details Perdí mi aplicación de autenticación
-En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta.
+En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta. Si eres el único, consulta [Dejar entrar de nuevo a un administrador maestro](/docs/self-hosted/hardening#dejar-entrar-de-nuevo-a-un-administrador-maestro).
 :::
 
 :::details Al iniciar sesión me pide esperar antes de probar otro código

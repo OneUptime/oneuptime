@@ -1,17 +1,23 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   CallAndSmsProviderFieldSpec,
+  buildDeliveryReportCallbackUrl,
   extractInitialProviderFormValues,
   getCallProviderCardOptions,
+  getChangedProviderSecrets,
+  getDeliveryReportCallbackPathPrefix,
+  getDeliveryReportSecretFieldKey,
   getProviderFieldSpecs,
   getProviderSummaryText,
   getProvidersByCategory,
   getSmsProviderCardOptions,
+  isProviderMoved,
   splitProviderFormValues,
 } from "../../../../UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
 import { CallAndSmsProviderType } from "../../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioMessageKind } from "../../../../Utils/Project/TwilioAccount";
 import { CardSelectOption } from "../../../../UI/Components/CardSelect/CardSelect";
+import { removeStoredFieldName } from "../../../../Utils/SavedCredentials";
 
 describe("CallAndSmsProviderFormFields", () => {
   test("SMS card options exclude voice-only providers and Call card options exclude SMS-only providers", () => {
@@ -195,5 +201,241 @@ describe("CallAndSmsProviderFormFields", () => {
 
     expect(initial["tokenAuthMode"]).toBe("oauth2-client-credentials");
     expect(initial["oauth2ClientSecret"]).toBeUndefined();
+  });
+});
+
+/*
+ * A saved credential is sent only to the address it was entered for (#18850):
+ * the server refuses an edit that would send it to another one.
+ */
+describe("an edit of a provider's saved settings", () => {
+  const URL: string = "https://sms.example.com/api/messages";
+  const ELSEWHERE: string = "https://sms-2.example.com/api/messages";
+  const TEMPLATE: CallAndSmsProviderType = CallAndSmsProviderType.HttpTemplate;
+
+  type Values = Record<string, string | number | boolean | undefined>;
+
+  function secretsAt(url: string, values: Values = {}): unknown {
+    return getChangedProviderSecrets({
+      providerType: TEMPLATE,
+      savedConfig: { preset: "Custom", url: URL },
+      values: { preset: "Custom", url, ...values },
+    });
+  }
+
+  test("is another address by what the provider is reached at, however it is spelled", () => {
+    const isMoved: (url: string) => boolean = (url: string): boolean => {
+      return isProviderMoved({
+        providerType: TEMPLATE,
+        savedConfig: { url: URL },
+        values: { url, bodyTemplate: "{{message}}" },
+      });
+    };
+
+    expect(isMoved(URL)).toBe(false);
+    expect(isMoved("https://SMS.example.com/api/messages/")).toBe(false);
+    expect(isMoved(ELSEWHERE)).toBe(true);
+    // One that is added has no saved address.
+    expect(
+      isProviderMoved({ providerType: TEMPLATE, values: { url: URL } }),
+    ).toBe(false);
+  });
+
+  test("a gateway's signing secret is not sent to it, and is kept", () => {
+    expect(
+      isProviderMoved({
+        providerType: CallAndSmsProviderType.Gateway,
+        savedConfig: { url: URL },
+        values: { url: ELSEWHERE },
+      }),
+    ).toBe(false);
+  });
+
+  test("at the saved address only what is typed in is sent", () => {
+    expect(secretsAt(URL)).toEqual({});
+    expect(secretsAt(URL, { password: "p" })).toEqual({ password: "p" });
+    expect(
+      secretsAt(URL, { [removeStoredFieldName("authToken")]: true }),
+    ).toEqual({});
+  });
+
+  test("at another one, what is removed or not asked for there is taken away", () => {
+    const hidden: Record<string, null> = secretsAt(ELSEWHERE) as Record<
+      string,
+      null
+    >;
+
+    // Asked for, so they stay with the form until they are answered.
+    expect(hidden).not.toHaveProperty("authToken");
+    expect(hidden).not.toHaveProperty("password");
+    // Its token sign-in is off: the form does not ask for the client secret.
+    expect(hidden).toHaveProperty("oauth2ClientSecret", null);
+
+    expect(
+      secretsAt(ELSEWHERE, {
+        authToken: "t",
+        [removeStoredFieldName("password")]: true,
+      }),
+    ).toEqual({ ...hidden, authToken: "t", password: null });
+  });
+});
+
+describe("AWS and Azure SMS delivery report secret and callback URL", () => {
+  test("AWS End User Messaging, Amazon SNS, and Azure expose optional Delivery Report Secret fields routed to secrets", () => {
+    const awsSpecs: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+      CallAndSmsProviderType.AwsEndUserMessaging,
+      TwilioMessageKind.SMS,
+    );
+    const snsSpecs: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+      CallAndSmsProviderType.AmazonSns,
+      TwilioMessageKind.SMS,
+    );
+    const azureSpecs: Array<CallAndSmsProviderFieldSpec> =
+      getProviderFieldSpecs(
+        CallAndSmsProviderType.AzureCommunicationServices,
+        TwilioMessageKind.SMS,
+      );
+
+    expect(
+      awsSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookVerifyToken";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    expect(
+      snsSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookVerifyToken";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    expect(
+      azureSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookSecret";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    const awsSplit: {
+      providerConfig: Record<string, unknown>;
+      providerSecrets: Record<string, unknown>;
+    } = splitProviderFormValues(CallAndSmsProviderType.AwsEndUserMessaging, {
+      region: "us-east-1",
+      originationIdentity: "+14155550100",
+      webhookVerifyToken: "aws-secret-token",
+    });
+    expect(awsSplit.providerConfig["webhookVerifyToken"]).toBeUndefined();
+    expect(awsSplit.providerSecrets["webhookVerifyToken"]).toBe(
+      "aws-secret-token",
+    );
+
+    const azureSplit: {
+      providerConfig: Record<string, unknown>;
+      providerSecrets: Record<string, unknown>;
+    } = splitProviderFormValues(
+      CallAndSmsProviderType.AzureCommunicationServices,
+      {
+        endpoint: "https://acme.communication.azure.com",
+        fromNumber: "+14155550100",
+        webhookSecret: "azure-secret-token",
+      },
+    );
+    expect(azureSplit.providerConfig["webhookSecret"]).toBeUndefined();
+    expect(azureSplit.providerSecrets["webhookSecret"]).toBe(
+      "azure-secret-token",
+    );
+  });
+
+  test("builds finished AWS and Azure SMS delivery callback URLs with the token alone", () => {
+    expect(
+      getDeliveryReportSecretFieldKey(
+        CallAndSmsProviderType.AwsEndUserMessaging,
+      ),
+    ).toBe("webhookVerifyToken");
+    expect(
+      getDeliveryReportSecretFieldKey(CallAndSmsProviderType.AmazonSns),
+    ).toBe("webhookVerifyToken");
+    expect(
+      getDeliveryReportSecretFieldKey(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe("webhookSecret");
+    expect(getDeliveryReportSecretFieldKey(CallAndSmsProviderType.Telnyx)).toBe(
+      null,
+    );
+
+    expect(
+      getDeliveryReportCallbackPathPrefix(
+        CallAndSmsProviderType.AwsEndUserMessaging,
+      ),
+    ).toBe("/sms/aws-status-callback");
+    expect(
+      getDeliveryReportCallbackPathPrefix(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe("/sms/azure-acs-events");
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification/",
+        providerType: CallAndSmsProviderType.AwsEndUserMessaging,
+        secret: "aws-tok-123",
+      }),
+    ).toBe(
+      "https://status.example.com/notification/sms/aws-status-callback/aws-tok-123",
+    );
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification",
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        secret: "az-sec-456",
+      }),
+    ).toBe(
+      "https://status.example.com/notification/sms/azure-acs-events/az-sec-456",
+    );
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification",
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        secret: "   ",
+      }),
+    ).toBeNull();
+  });
+
+  test("moving Azure endpoint does not null out the inbound delivery report webhookSecret", () => {
+    const changed: Record<string, unknown> = getChangedProviderSecrets({
+      providerType: CallAndSmsProviderType.AzureCommunicationServices,
+      savedConfig: {
+        endpoint: "https://old.communication.azure.com",
+        fromNumber: "+14155550100",
+      },
+      values: {
+        endpoint: "https://new.communication.azure.com",
+        fromNumber: "+14155550100",
+        accessKey: "new-access-key",
+      },
+      kind: TwilioMessageKind.Call,
+    });
+
+    expect(changed).toEqual({ accessKey: "new-access-key" });
+    expect(changed).not.toHaveProperty("webhookSecret");
   });
 });

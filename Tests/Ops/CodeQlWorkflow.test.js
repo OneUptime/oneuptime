@@ -50,7 +50,7 @@ const PRIORITIZE = "Scripts/Release/PrioritizeReleaseRuns.sh";
 const PRODUCT_CODE_GUARD = "packages/Common/Tests/Helpers/CodeScanning.ts";
 // Where code scanning's open alerts in vendored code were (#1722, #1750-#1753).
 const VENDORED_TAILWIND =
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js";
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js";
 // Upper bound on any single JS/TS shard's share of files or lines of code.
 const MAX_SHARD_SHARE = 0.35;
 const SHARD_CONFIG_ALLOWED_KEYS = new Set(["paths", "paths-ignore"]);
@@ -91,6 +91,9 @@ const DEFAULT_SETUP_MATRIX = [
   { language: "python", "build-mode": "none" },
 ];
 
+// Additional languages scanned by advanced setup beyond default setup's baseline.
+const ADDITIONAL_SETUP_MATRIX = [{ language: "rust", "build-mode": "none" }];
+
 /*
  * Languages the repository holds code in that neither setup scans, each with
  * the reason. Default setup tries a language when its code arrives, and
@@ -98,7 +101,7 @@ const DEFAULT_SETUP_MATRIX = [
  */
 const LEFT_OUT_LANGUAGES = {
   "c-cpp":
-    "The Probe's two native helpers for synthetic monitors. Default setup's C/C++ analysis failed on 15 September 2026.",
+    "The Probe's two native helpers for synthetic monitors, and what rust/crates/ou-js-engine adds to QuickJS. Default setup's C/C++ analysis failed on 15 September 2026.",
   csharp:
     "Only the example app in Examples/, which GitHub's language detection counts as documentation, so default setup never tried C#.",
   "java-kotlin":
@@ -479,9 +482,12 @@ describe(WORKFLOW, () => {
     expect(triggers.schedule).toHaveLength(1);
   });
 
-  test("analyses every language default setup did, with the same build modes", () => {
-    // Every language default setup scans, python included: switching loses none.
-    expect(matrixLanguageBuildModes()).toEqual(DEFAULT_SETUP_MATRIX);
+  test("analyses every language default setup did, plus Rust, with the expected build modes", () => {
+    // Every language default setup scans, python included, plus rust (build-mode: none).
+    expect(matrixLanguageBuildModes()).toEqual([
+      ...DEFAULT_SETUP_MATRIX,
+      ...ADDITIONAL_SETUP_MATRIX,
+    ]);
   });
 
   test("uploads under distinct categories, keeping default setup's categories for unsharded languages", () => {
@@ -757,11 +763,8 @@ describe(`${WORKFLOW}: JavaScript/TypeScript path shards`, () => {
   test("future packages, root scripts and prefix-similar paths land in the right shard without gaps or overlaps", () => {
     const syntheticFiles = [
       ["packages/Common/Server/API/UserAPI.ts", "common"],
-      [
-        "packages/Common/Tests/Server/API/UserAPI.test.ts",
-        "common-tests-server",
-      ],
-      ["packages/Common/Tests/UI/Button.test.tsx", "common-tests"],
+      ["packages/Common/Tests/Server/API/UserAPI.test.ts", "common-tests"],
+      ["packages/Common/Tests/UI/Button.test.tsx", "common-tests-ui"],
       ["packages/Common/Tests/ServerExtra/Edge.test.ts", "common-tests"],
       ["packages/Common/TestsExtra/Helper.ts", "common"],
       ["packages/App/FeatureSet/Dashboard/src/App.tsx", "app"],
@@ -854,7 +857,7 @@ describe(CONFIG_FILE, () => {
   });
 
   test("leaves out the third-party browser assets vendored for offline installs, and nothing else", () => {
-    expect(ignoredPaths).toEqual(["packages/Common/Server/Static/Vendor"]);
+    expect(ignoredPaths).toEqual(["packages/Common/Static/Vendor"]);
   });
 
   test("leaves out the vendored Tailwind build, where code scanning's open alerts in vendored code were", () => {
@@ -862,7 +865,7 @@ describe(CONFIG_FILE, () => {
       ignoredPaths.filter((ignored) => {
         return isSkipped(VENDORED_TAILWIND, [ignored]);
       }),
-    ).toEqual(["packages/Common/Server/Static/Vendor"]);
+    ).toEqual(["packages/Common/Static/Vendor"]);
     expect(fs.existsSync(path.join(REPO_ROOT, VENDORED_TAILWIND))).toBe(true);
   });
 
@@ -1086,7 +1089,7 @@ describe("the checks on the languages files hold code in", () => {
         "packages/App/FeatureSet/MobileRecorder/ios/OneUptimeReplayViewTreeModule.m",
         null,
       ],
-      ["packages/Home/Views/index.ejs", null],
+      ["rust/crates/ou-home/templates/index.html.j2", null],
       ["package.json", null],
       ["README.md", null],
     ]) {
@@ -1097,16 +1100,14 @@ describe("the checks on the languages files hold code in", () => {
   test("files code scanning skips hold no language's code, but a path that only begins the same way does", () => {
     expect(
       languagesIn([
-        "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-        "packages/Common/Server/Static/Vendor/highlight/languages/go.min.js",
-        "packages/Common/Server/Static/VendorAssets.js",
-        "packages/Common/Server/Static/Vendor.py",
+        "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
+        "packages/Common/Static/Vendor/highlight/languages/go.min.js",
+        "packages/Common/Static/VendorAssets.js",
+        "packages/Common/Static/Vendor.py",
       ]),
     ).toEqual({
-      "javascript-typescript": [
-        "packages/Common/Server/Static/VendorAssets.js",
-      ],
-      python: ["packages/Common/Server/Static/Vendor.py"],
+      "javascript-typescript": ["packages/Common/Static/VendorAssets.js"],
+      python: ["packages/Common/Static/Vendor.py"],
     });
     // A path naming one file skips that file, and no other.
     expect(

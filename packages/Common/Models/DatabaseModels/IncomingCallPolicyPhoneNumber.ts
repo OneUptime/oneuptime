@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -49,22 +46,6 @@ const readPermissions: Array<Permission> = [
   tableDescription:
     "Phone numbers that route incoming calls to an incoming call policy.",
 })
-@Entity({
-  name: "IncomingCallPolicyPhoneNumber",
-})
-@Index("IDX_INCOMING_CALL_POLICY_PHONE_NUMBER_UNIQUE", ["phoneNumber"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
-@Index(
-  "IDX_INCOMING_CALL_POLICY_PROVIDER_PHONE_NUMBER_UNIQUE",
-  ["projectCallSMSConfigId", "callProviderPhoneNumberId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
-@Index(["incomingCallPolicyId", "projectId"])
 export default class IncomingCallPolicyPhoneNumber extends BaseModel {
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
@@ -74,33 +55,15 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Project",
     description: "Project that owns this incoming call phone number.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project that owns this phone number.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -112,18 +75,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Incoming Call Policy",
     description: "Incoming call policy that receives calls to this number.",
   })
-  @ManyToOne(
-    () => {
-      return IncomingCallPolicy;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incomingCallPolicyId" })
   public incomingCallPolicy?: IncomingCallPolicy = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -133,11 +84,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Incoming Call Policy ID",
     description: "ID of the policy that receives calls to this number.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incomingCallPolicyId?: ObjectID = undefined;
 
@@ -149,33 +95,15 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Project Call/SMS Config",
     description: "Call provider configuration that owns this phone number.",
   })
-  @ManyToOne(
-    () => {
-      return ProjectCallSMSConfig;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectCallSMSConfigId" })
   public projectCallSMSConfig?: ProjectCallSMSConfig = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project Call/SMS Config ID",
     description: "ID of the call provider configuration that owns this number.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectCallSMSConfigId?: ObjectID = undefined;
 
@@ -187,12 +115,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Phone Number",
     description: "Phone number that routes calls to the policy.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public phoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -203,11 +125,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Call Provider Phone Number ID",
     description: "The call provider identifier for this phone number.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public callProviderPhoneNumberId?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -216,11 +133,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Country Code",
     description: "Country code associated with this phone number.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public countryCode?: string = undefined;
 
@@ -231,11 +143,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     title: "Area Code",
     description: "Area code associated with this phone number.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public areaCode?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -244,10 +151,6 @@ export default class IncomingCallPolicyPhoneNumber extends BaseModel {
     type: TableColumnType.Date,
     title: "Purchased At",
     description: "When this phone number was attached to the policy.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public phoneNumberPurchasedAt?: Date = undefined;
 }

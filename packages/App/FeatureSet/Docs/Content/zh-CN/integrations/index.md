@@ -53,17 +53,17 @@ flowchart TB
 | [Huntress](/docs/integrations/huntress) | 入站 | 针对 Huntress 事件报告呼叫值班人员，并在报告关闭时解决事件。 |
 | [Google SecOps](/docs/integrations/google-secops) | 双向 | 把 Google SecOps 检测结果和指标导入安全事件，并把 OneUptime 的发现发送给 Google SecOps。 |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | 双向 | 把 Microsoft Sentinel 事件导入安全事件，并把 OneUptime 的发现发送给 Microsoft Sentinel。 |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 入站 | 把 Microsoft Defender XDR 警报导入安全事件。 |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 入站 | 把 CrowdStrike Falcon 警报导入安全事件。 |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 双向 | 把 Microsoft Defender XDR 警报导入安全事件，并在 Defender 中封禁你的封禁列表上的域名、地址和文件。 |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 双向 | 把 CrowdStrike Falcon 警报导入安全事件，并在 CrowdStrike 中封禁你的封禁列表上的文件。 |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | 双向 | 把 Splunk 重要事件（notable event）导入安全事件，并把 OneUptime 的发现发送给 Splunk。 |
 | [Elastic Security](/docs/integrations/elastic-security) | 双向 | 把 Elastic Security 检测警报导入安全事件，并把 OneUptime 的发现发送给 Elastic Security。 |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | 入站 | 把 AWS Security Hub 发现结果导入安全事件。 |
-| [Okta System Log](/docs/integrations/okta) | 入站 | 把 Okta 登录、账户变更和威胁检测导入安全事件。 |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 入站 | 把 Microsoft Entra ID 登录和目录变更以及 Microsoft 365 审计日志导入安全事件。 |
-| [Google Workspace](/docs/integrations/google-workspace) | 入站 | 把 Google Workspace 登录、管理员变更和 Google 自身的检测导入安全事件。 |
-| [Cloudflare](/docs/integrations/cloudflare) | 入站 | 把 Cloudflare 防火墙拦截、质询和记录的请求导入安全事件，与到达你的应用的请求并排。 |
-| [CrowdSec](/docs/integrations/crowdsec) | 入站 | 把 CrowdSec 警报导入安全事件，并在 CrowdSec 中封禁你封禁的地址。 |
-| [NeuVector](/docs/integrations/neuvector) | 入站 | 把 NeuVector 容器运行时警报和 CVE 扫描报告导入安全事件，并通过剧本隔离受感染的容器。 |
+| [Okta System Log](/docs/integrations/okta) | 双向 | 把 Okta 登录、账户变更和威胁检测导入安全事件，并通过剧本暂停 Okta 用户。 |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 双向 | 把 Microsoft Entra ID 登录和目录变更以及 Microsoft 365 审计日志导入安全事件，并通过剧本暂停 Microsoft Entra ID 用户。 |
+| [Google Workspace](/docs/integrations/google-workspace) | 双向 | 把 Google Workspace 登录、管理员变更和 Google 自身的检测导入安全事件，并通过剧本暂停 Google Workspace 用户。 |
+| [Cloudflare](/docs/integrations/cloudflare) | 双向 | 把 Cloudflare 防火墙拦截、质询和记录的请求导入安全事件，与到达你的应用的请求并排，并在 Cloudflare 中封禁你的封禁列表上的地址。 |
+| [CrowdSec](/docs/integrations/crowdsec) | 双向 | 把 CrowdSec 警报导入安全事件，并在 CrowdSec 中封禁你封禁的地址。 |
+| [NeuVector](/docs/integrations/neuvector) | 双向 | 把 NeuVector 容器运行时警报和 CVE 扫描报告导入安全事件，并通过剧本隔离受感染的容器。 |
 
 ### 工单与 IT 服务管理
 

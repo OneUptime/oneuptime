@@ -1132,6 +1132,86 @@ describe("MonitorOverviewPresentationUtil hero", () => {
     });
   });
 
+  it("a monitor whose probes have no browser, or no pings, says that nothing checks it, and why", () => {
+    const reason: string = "The browser runner did not answer.";
+    const flags: MonitorOverviewPresentationInput["probeFlags"] = {
+      isNoProbeEnabled: false,
+      isAllProbesDisconnected: false,
+      noProbeCanCheckReason: reason,
+    };
+    const unchecked: MonitorOverviewPresentation = build(
+      running(MonitorType.SyntheticMonitor, { probeFlags: flags }),
+    );
+
+    expect(unchecked.tone).toBe("danger");
+    expect(unchecked.badge).toEqual({
+      text: "No Probe Can Check",
+      tone: "danger",
+    });
+    expect(unchecked.headline.text).toBe("No probe can check this monitor");
+    expect(unchecked.explanation).toContain(
+      "The status shown is the last one recorded.",
+    );
+    expect(unchecked.explanation).toContain(reason);
+    expect(unchecked.explanation).toContain("runs in a browser");
+    expect(unchecked.callToAction).toEqual({
+      text: "Check probes",
+      linkKey: "probes",
+    });
+
+    // One that is pinged says it of the pings (#17751).
+    for (const pinged of [
+      MonitorType.Ping,
+      MonitorType.IP,
+      MonitorType.NetworkDevice,
+    ]) {
+      const unpinged: MonitorOverviewPresentation = build(
+        running(pinged, { probeFlags: flags }),
+      );
+
+      expect(unpinged.badge).toEqual(unchecked.badge);
+      // The probe of a network device is not picked on the monitor's page.
+      expect(unpinged.callToAction).toEqual(
+        pinged === MonitorType.NetworkDevice
+          ? undefined
+          : unchecked.callToAction,
+      );
+      expect(unpinged.explanation).toBe(
+        `None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: ${reason}`,
+      );
+    }
+
+    // A probe that is off, or gone, is what to look at first.
+    for (const [probeFlags, badge] of [
+      [{ ...flags, isNoProbeEnabled: true }, "No Probe Enabled"],
+      [{ ...flags, isAllProbesDisconnected: true }, "Probes Disconnected"],
+    ] as Array<[MonitorOverviewPresentationInput["probeFlags"], string]>) {
+      expect(
+        build(running(MonitorType.SyntheticMonitor, { probeFlags })).badge.text,
+      ).toBe(badge);
+    }
+
+    // Paused as well: the badge beside "Paused" still says it.
+    const paused: MonitorOverviewPresentation = build(
+      running(MonitorType.SyntheticMonitor, {
+        probeFlags: flags,
+        pause: {
+          isDisabled: true,
+          byManualIncident: false,
+          byScheduledMaintenance: false,
+        },
+      }),
+    );
+
+    expect(
+      paused.secondaryBadges.map(
+        (badge: MonitorOverviewPresentation["badge"]) => {
+          return badge.text;
+        },
+      ),
+    ).toContain("No Probe Can Check");
+  });
+
   it('unknown probes never produce "No probes are attached"', () => {
     for (const flags of [
       { isNoProbeEnabled: true, isAllProbesDisconnected: false },

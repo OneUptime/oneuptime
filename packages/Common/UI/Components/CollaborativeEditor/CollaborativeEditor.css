@@ -232,6 +232,17 @@
   border-radius: 0.125rem;
 }
 
+/*
+ * The words standing in for a picture while it uploads (ImageUploads): only
+ * its writer sees them, a line for each picture.
+ */
+.collaborative-editor-upload {
+  display: block;
+  color: rgb(107 114 128);
+  font-size: 0.875rem;
+  user-select: none;
+}
+
 .dark .collaborative-editor-content {
   color: rgb(229 231 235);
 }
@@ -273,6 +284,10 @@
 .dark .collaborative-editor-mention {
   background: rgb(49 46 129);
   color: rgb(224 231 255);
+}
+
+.dark .collaborative-editor-upload {
+  color: rgb(156 163 175);
 }
 
 .dark .collaborative-editor-content p.is-editor-empty:first-child::before {

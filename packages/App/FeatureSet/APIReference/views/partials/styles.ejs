@@ -1,5 +1,5 @@
 <style>
-   <%- include('../../../../../Common/Server/Views/Partials/InterFontFaces') -%>
+   <%- include('../../../../../Common/Views/Partials/InterFontFaces') -%>
 
    @font-face {
       font-family: 'JetBrains Mono';
@@ -179,6 +179,15 @@
 
    .prose :where(a):hover {
       color: rgb(var(--ou-accent-strong));
+   }
+
+   /*
+    * A link in a sentence is underlined: its colour alone is too close to the
+    * text's to tell it apart (WCAG 1.4.1).
+    */
+   .prose :where(p, td, bdi, .list-decimal li, .list-disc li) :where(a) {
+      text-decoration: underline;
+      text-underline-offset: 2px;
    }
 
    .prose :where(strong) {

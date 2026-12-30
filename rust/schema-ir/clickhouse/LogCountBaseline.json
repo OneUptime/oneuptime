@@ -1,0 +1,132 @@
+{
+  "className": "LogCountBaseline",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/LogCountBaseline.ts",
+  "tableName": "LogCountBaseline",
+  "singularName": "Log Count Baseline",
+  "pluralName": "Log Count Baselines",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMM(day)",
+  "primaryKeys": [
+    "projectId",
+    "primaryEntityId",
+    "hourOfWeek",
+    "day",
+    "minuteOfHour",
+    "severityText"
+  ],
+  "sortKeys": [
+    "projectId",
+    "primaryEntityId",
+    "hourOfWeek",
+    "day",
+    "minuteOfHour",
+    "severityText"
+  ],
+  "shardingKey": "cityHash64(projectId, primaryEntityId)",
+  "defaultSortColumn": "day",
+  "ttlExpression": "day + INTERVAL 90 DAY",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": null,
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Project ID",
+      "description": "ID of project (tenant key, replicated from LogItemV3)"
+    },
+    {
+      "key": "primaryEntityId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Service ID",
+      "description": "Telemetry service the logs belong to (replicated from LogItemV3)"
+    },
+    {
+      "key": "severityText",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Severity Text",
+      "description": "Log severity (Information, Error, ...). In the key so error-scoped monitors baseline error volume only."
+    },
+    {
+      "key": "day",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Day",
+      "description": "Calendar day this row aggregates (toDate(time)). Drives the table TTL of 90 days."
+    },
+    {
+      "key": "hourOfWeek",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Hour Of Week",
+      "description": "(toDayOfWeek(time, 1) - 1) * 24 + toHour(time), wrapped by toUInt8. Tue 00:00 = 0, Sun 23:00 = 143, Mon 00:00 = 232."
+    },
+    {
+      "key": "minuteOfHour",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Minute Of Hour",
+      "description": "toMinute(time), 0..59. One cell per minute — a per-minute log count is the baseline's raw sample."
+    },
+    {
+      "key": "logCountState",
+      "columnType": "AggregateFunction",
+      "clickhouseType": "AggregateFunction(count)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Log Count (state)",
+      "description": "AggregateFunction(count) state — logs in this minute cell. Read via countMerge(logCountState)."
+    }
+  ],
+  "projections": [],
+  "materializedViews": [
+    "LogCountBaseline_mv"
+  ]
+}

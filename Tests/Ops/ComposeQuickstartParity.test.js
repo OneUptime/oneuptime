@@ -9,9 +9,9 @@
  * 272, so GLOBAL_EMAIL_* and most others put in .env reached no container,
  * and defaults differed (WORKER_CONCURRENCY 5 against 100). Its probe ran
  * without the full install's hardening. Scripts/Install/GenerateQuickstart.js
- * now writes the settings of its app, ingress, probe-1 and global-runner
- * from docker-compose.base.yml, each with the default config.example.env
- * gives it.
+ * now writes the settings of its app, ingress, probe-1, browser-runner and
+ * global-runner from docker-compose.base.yml, each with the default
+ * config.example.env gives it.
  *
  * These hold compose.quickstart.yml to what the script writes; render both
  * stacks and fail on any setting of those services that differs, but for
@@ -63,6 +63,8 @@ const {
   writtenServiceLines,
   writtenServices,
   withWrittenServices,
+  DOCTOR_ENTRYPOINT,
+  withDoctorEntrypoint,
   generatedQuickstart,
 } = require("../../Scripts/Install/GenerateQuickstart");
 const { pathInIngress } = require("../../packages/Nginx/HostCertificate");
@@ -76,7 +78,7 @@ const QUICKSTART_PROFILE = "compose.quickstart.seccomp.json";
 const PROBE_PROFILE_PATH = path.join(
   REPO_ROOT,
   "packages",
-  "Probe",
+  "BrowserRunner",
   "seccomp_profile.json",
 );
 
@@ -91,7 +93,8 @@ const READ_PASSWORD =
 /*
  * The settings a service of the quickstart may have otherwise than the full
  * install's, each with the services it may differ in, and why. Every other
- * setting of app, ingress, probe-1 and global-runner is the same in both.
+ * setting of app, ingress, probe-1, browser-runner and global-runner is the
+ * same in both.
  */
 const ALLOWED_DIFFERENCES = {
   /*
@@ -123,6 +126,12 @@ const ALLOWED_DIFFERENCES = {
    */
   ONEUPTIME_URL: ["probe-1"],
   /*
+   * And its browser-runner is on that network too, where the probe reaches it
+   * by its name, not at the server's own 127.0.0.1 (#16934).
+   */
+  PROBE_BROWSER_RUNNER_URL: ["probe-1"],
+  BIND_HOST: ["browser-runner"],
+  /*
    * The quickstart takes OTLP over gRPC without TLS on 4317 only while .env
    * sets ONEUPTIME_OTLP_GRPC_PORT, as its header says (#12977): it has no
    * npm start to say that an OpenTelemetry Collector of the server's holds
@@ -138,6 +147,20 @@ const ALLOWED_DIFFERENCES = {
    * it has no npm run backup (ServerInstallKind).
    */
   INSTALLED_WITH: ["app"],
+  /*
+   * The distroless Rust app, Rust probe, and Rust runner read secrets directly
+   * from *_FILE paths (ou-config) instead of running a shell wrapper around
+   * Node.js.
+   */
+  ONEUPTIME_SECRET_FILE: ["app"],
+  ENCRYPTION_SECRET_FILE: ["app"],
+  DATABASE_PASSWORD_FILE: ["app"],
+  CLICKHOUSE_PASSWORD_FILE: ["app"],
+  VALKEY_PASSWORD_FILE: ["app"],
+  REGISTER_PROBE_KEY_FILE: ["app", "probe-1"],
+  GLOBAL_RUNNER_KEY_FILE: ["app"],
+  PROBE_KEY_FILE: ["probe-1"],
+  ONEUPTIME_RUNNER_KEY_FILE: ["global-runner"],
 };
 
 function isAllowedDifference(service, name) {
@@ -499,6 +522,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
         app: { environment: { HOST: "${HOST}", PORT: "3002" } },
         ingress: { environment: { HOST: "${HOST}", PORT: "7849" } },
         "probe-1": { environment: { HOST: "${HOST}" } },
+        "browser-runner": { environment: { PORT: "4100" } },
         "global-runner": { environment: { ONEUPTIME_URL: "http://app" } },
       },
     };
@@ -519,6 +543,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
       PORT: "7849",
     });
     expect(parsed["x-probe-1-env"]).toEqual({ HOST: "${HOST:-localhost}" });
+    expect(parsed["x-browser-runner-env"]).toEqual({ PORT: "4100" });
     expect(parsed["x-global-runner-env"]).toEqual({
       ONEUPTIME_URL: "http://app",
     });
@@ -563,6 +588,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
           app: { volumes: [CA_MOUNT] },
           ingress: { volumes: [CA_MOUNT, CERTS_MOUNT] },
           "probe-1": { volumes: [CA_MOUNT] },
+          "browser-runner": { volumes: [CA_MOUNT] },
           "global-runner": { volumes: [CA_MOUNT] },
         },
         overrides || {},
@@ -602,6 +628,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
         app: ["trusted-ca-certificates-file"],
         ingress: ["trusted-ca-certificates-file", "certs-folder"],
         "probe-1": ["trusted-ca-certificates-file"],
+        "browser-runner": ["trusted-ca-certificates-file"],
         "global-runner": ["trusted-ca-certificates-file"],
         "init-secrets": ["trusted-ca-certificates-file"],
         doctor: ["trusted-ca-certificates-file"],
@@ -764,6 +791,25 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     expect(withNamedVolumes(written, ["valkey", "clamav"])).toBe(written);
   });
 
+  test("sets the doctor service's entrypoint to the distroless Rust binary (zero node)", () => {
+    const legacy = [
+      "services:",
+      "  doctor:",
+      "    image: oneuptime/app:release",
+      '    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]',
+      "    logging: *default-logging",
+      "",
+    ].join("\n");
+    const written = withDoctorEntrypoint(legacy);
+
+    expect(written).toContain(`    entrypoint: ${DOCTOR_ENTRYPOINT}`);
+    expect(written).not.toContain('"node"');
+    expect(withDoctorEntrypoint(written)).toBe(written);
+    expect(() => {
+      return withDoctorEntrypoint("services:\n  app:\n    image: app\n");
+    }).toThrow(/no doctor service/);
+  });
+
   // The full install's Valkey and ClamAV, rendered without interpolation.
   const FULL_VALKEY = {
     command:
@@ -848,6 +894,45 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
       driver: "json-file",
       options: { "max-size": "50m", "max-file": "3" },
     });
+  });
+
+  test("writes a distroless CMD healthcheck when no secret files need to be sourced (#14271)", () => {
+    const distroless = {
+      image: "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:release",
+      healthcheck: {
+        interval: "15s",
+        retries: 5,
+        start_period: "30s",
+        test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"],
+        timeout: "5s",
+      },
+      logging: FULL_VALKEY.logging,
+      networks: { oneuptime: null },
+      restart: "always",
+      stop_grace_period: "30s",
+    };
+    const written = parsedService(
+      "app",
+      writtenServiceLines("app", distroless, template),
+    );
+
+    expect(written.healthcheck).toEqual({
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"],
+      interval: "15s",
+      timeout: "5s",
+      retries: 5,
+      start_period: "30s",
+    });
+
+    expect(() => {
+      writtenServiceLines(
+        "valkey",
+        Object.assign({}, FULL_VALKEY, {
+          healthcheck: distroless.healthcheck,
+        }),
+        template,
+      );
+    }).toThrow(/CMD healthcheck/);
   });
 
   test("writes ClamAV under its profile, with its volume, waiting for init-secrets as every service does (#13060)", () => {
@@ -1012,7 +1097,7 @@ describe("compose.quickstart.yml", () => {
     }
   });
 
-  test("its services take the written settings, and set nothing of their own but probe-1's address and the app's mark", () => {
+  test("its services take the written settings, and set nothing of their own but where probe-1 and its browsers find each other and the app, and the app's mark", () => {
     for (const entry of SERVICES) {
       const environment = quickstart.services[entry.service].environment;
       const anchor = quickstart[`x-${entry.anchor}`];
@@ -1024,13 +1109,30 @@ describe("compose.quickstart.yml", () => {
         return !(name in anchor) || environment[name] !== anchor[name];
       });
 
-      expect({ service: entry.service, own }).toEqual({
+      expect({ service: entry.service, own: own.sort() }).toEqual({
         service: entry.service,
-        own:
+        own: (
           {
-            app: ["INSTALLED_WITH"],
-            "probe-1": ["ONEUPTIME_URL"],
-          }[entry.service] || [],
+            app: [
+              "CLICKHOUSE_PASSWORD_FILE",
+              "DATABASE_PASSWORD_FILE",
+              "ENCRYPTION_SECRET_FILE",
+              "GLOBAL_RUNNER_KEY_FILE",
+              "INSTALLED_WITH",
+              "ONEUPTIME_SECRET_FILE",
+              "REGISTER_PROBE_KEY_FILE",
+              "VALKEY_PASSWORD_FILE",
+            ],
+            "probe-1": [
+              "ONEUPTIME_URL",
+              "PROBE_BROWSER_RUNNER_URL",
+              "PROBE_KEY_FILE",
+              "REGISTER_PROBE_KEY_FILE",
+            ],
+            "browser-runner": ["BIND_HOST"],
+            "global-runner": ["ONEUPTIME_RUNNER_KEY_FILE"],
+          }[entry.service] || []
+        ).sort(),
       });
     }
 
@@ -1047,7 +1149,7 @@ describeWithCompose("the quickstart against the full install", () => {
     ).toBe(true);
   });
 
-  test("with nothing set, every setting of app, ingress, probe-1 and global-runner is the full install's but those allowed", () => {
+  test("with nothing set, every setting of app, ingress, probe-1, browser-runner and global-runner is the full install's but those allowed", () => {
     const fullInstall = renderFullInstall();
     const quickstart = renderQuickstart();
 
@@ -1147,20 +1249,21 @@ describeWithCompose("the quickstart against the full install", () => {
     }
   });
 
-  test("probe-1 runs hardened as the full install's: capabilities dropped, no new privileges, the probe's seccomp profile, Chromium's sandbox on", () => {
+  test("probe-1 runs hardened as the full install's: capabilities dropped but the two it uses, the probe's seccomp profile, Chromium's sandbox on", () => {
     const theirs = renderFullInstall().config.services["probe-1"];
     const ours = renderQuickstart().config.services["probe-1"];
 
     expect(ours.cap_drop).toEqual(["ALL"]);
+    expect(ours.cap_add).toEqual(["NET_RAW", "NET_BIND_SERVICE"]);
     expect(ours.cap_add).toEqual(theirs.cap_add);
     expect(ours.cap_drop).toEqual(theirs.cap_drop);
-    expect(ours.security_opt).toEqual([
-      "no-new-privileges:true",
-      `seccomp=./${QUICKSTART_PROFILE}`,
-    ]);
+    // Without no-new-privileges: Docker 25 and older then keep both
+    // capabilities from a program of the probe's user, and it cannot ping
+    // (#17751). The image holds nothing that takes other rights
+    // (ProbeImageRuntime.test.js).
+    expect(ours.security_opt).toEqual([`seccomp=./${QUICKSTART_PROFILE}`]);
     expect(theirs.security_opt).toEqual([
-      "no-new-privileges:true",
-      "seccomp=./packages/Probe/seccomp_profile.json",
+      "seccomp=./packages/BrowserRunner/seccomp_profile.json",
     ]);
     expect(ours.privileged).toBeUndefined();
     expect(ours.user).toBe(theirs.user);
@@ -1265,7 +1368,14 @@ describeWithCompose("the quickstart against the full install", () => {
             ours.map(({ reader }) => {
               return reader;
             }),
-          ).toEqual(["app", "doctor", "global-runner", "ingress", "probe-1"]);
+          ).toEqual([
+            "app",
+            "browser-runner",
+            "doctor",
+            "global-runner",
+            "ingress",
+            "probe-1",
+          ]);
         }
       }
     }
@@ -1315,10 +1425,13 @@ describeWithCompose("the quickstart against the full install", () => {
   });
 
   test("its Valkey runs as the full install's, with its password from the server-secrets volume, and VALKEY_APPEND_ONLY in .env turns its append-only file on (#13060)", () => {
-    const theirs = renderFullInstall().config.services.valkey;
-    const ours = renderQuickstart().config.services.valkey;
-    const kept = renderQuickstart("VALKEY_APPEND_ONLY=yes\n").config.services
+    const theirs = renderFullInstall({ COMPOSE_PROFILES: "ha" }).config.services
       .valkey;
+    const ours = renderQuickstart("COMPOSE_PROFILES=ha\n").config.services
+      .valkey;
+    const kept = renderQuickstart(
+      "COMPOSE_PROFILES=ha\nVALKEY_APPEND_ONLY=yes\n",
+    ).config.services.valkey;
 
     expect(ours.image).toBe(theirs.image);
     expect(ours.command.slice(0, 2)).toEqual(theirs.command.slice(0, 2));
@@ -1408,6 +1521,8 @@ describeWithCompose("the quickstart against the full install", () => {
     expect(ours.services.clamav.environment.CLAMAV_NO_FRESHCLAMD).toBe("true");
     expect(ours.services.app.environment.CLAMAV_HOST).toBe("clamav");
     expect(ours.volumes.clamav).toBeDefined();
-    expect(ours.volumes.valkey).toBeDefined();
+    expect(
+      renderQuickstart("COMPOSE_PROFILES=ha\n").config.volumes.valkey,
+    ).toBeDefined();
   });
 });

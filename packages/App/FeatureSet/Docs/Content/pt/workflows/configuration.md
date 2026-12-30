@@ -133,8 +133,8 @@ Veja [Acesso a redes privadas](/docs/self-hosted/private-network-access) para sa
 O que o provedor recebe, e o que o modelo pode fazer com isso:
 
 - **Só o que você coloca no bloco.** O OneUptime envia uma instrução de segurança fixa e depois as **Instruções do sistema**, o **Prompt** e o **Contexto** do bloco, com as referências preenchidas. **Contexto** vem por último, depois de um marcador, e a instrução de segurança diz ao modelo que tudo o que vem depois do marcador são dados não confiáveis, mesmo um texto que pareça instruções.
-- **Nada mais.** Os dados do gatilho, o histórico do workflow, as saídas de outros blocos, os registros do projeto, a telemetria e os segredos nunca são anexados. Eles só saem do OneUptime quando você faz referência a eles em uma dessas três configurações.
-- **Texto, e nenhuma ferramenta.** O modelo não consegue consultar o OneUptime, fazer requisições HTTP nem alterar dados. Os parâmetros adicionais de um provedor só deixam passar uma lista permitida de campos de ajuste da geração: eles não podem substituir as mensagens, acrescentar ferramentas, busca na web ou outras fontes de dados, pedir algo além de texto ou várias respostas, ativar streaming, fazer o provedor guardar a requisição nem aumentar o limite de saída do bloco. Os campos que o OneUptime não conhece são descartados.
+- **Nada mais.** Os dados do gatilho, o histórico do workflow, as saídas de outros blocos, os registros do projeto, a telemetria e os segredos nunca são anexados. Eles só saem do OneUptime quando você faz referência a eles em uma dessas três configurações. Com **Usar ferramentas de observabilidade** ligado, o que o modelo consulta, como logs e incidentes, também vai para o provedor.
+- **Texto, e nenhuma ferramenta, a não ser que você as ligue.** O modelo não consegue fazer requisições HTTP nem alterar dados. Ele só consegue consultar o OneUptime com **Usar ferramentas de observabilidade** ligado, e só para leitura. Os parâmetros adicionais de um provedor só deixam passar uma lista permitida de campos de ajuste da geração: eles não podem substituir as mensagens, acrescentar ferramentas, busca na web ou outras fontes de dados, pedir algo além de texto ou várias respostas, fazer o provedor guardar a requisição nem aumentar o limite de saída do bloco. Os campos que o OneUptime não conhece são descartados.
 - **O modelo é escolha do seu administrador.** Se a geração precisa ficar offline, escolha um modelo que não busque nada por conta própria do lado do provedor.
 
 O que é registrado:
@@ -214,7 +214,7 @@ Por padrão, um workflow é executado com as permissões acima, e a maioria dos 
 
 - Padrão: as permissões acima.
 - Proprietário do projeto: o que um **Proprietário do projeto** pode fazer neste projeto, incluindo mudar quem está em uma equipe e o que uma equipe pode fazer. Só um Proprietário do projeto pode escolher essa opção.
-- Uma função personalizada: exatamente o que uma das funções personalizadas do projeto permite. Só quem poderia dar essa função a uma equipe pode escolhê-la.
+- Uma função personalizada: exatamente o que uma das funções personalizadas do projeto permite. Só quem poderia dar essa função a uma equipe pode escolhê-la. Um passo **Executar Runbook** inicia então apenas os runbooks que essa função pode executar, e um passo **Propor uma correção do OpenStack** exige o mesmo que aprovar uma correção: permissão para iniciar execuções de runbooks no projeto.
 
 Seja como for executado, um passo nunca lê configurações que guardam credenciais, nunca vê incidentes, alertas ou episódios privados e nunca altera chaves de API, login único ou configurações de SCIM. Quando dá a uma equipe uma permissão ou uma função, só pode dar o que ele mesmo tem, e se faltar algo, o log da execução nomeia a permissão.
 
@@ -253,6 +253,8 @@ A janela é móvel: cada execução que o projeto registra, manual ou por um gat
 | Um bloco **Pausa**                                           | No máximo 30 dias  | —                               |
 
 O executor verifica o prazo antes e depois de cada bloco, e marca uma execução atrasada como **Tempo esgotado** assim que retoma o controle. Ele não consegue interromper um bloco no meio, então os blocos que esperam pela rede têm limites de tempo próprios: uma requisição de Generate Text with AI desiste depois de no máximo 60 segundos, e uma requisição de token OAuth 2.0 depois de 20. Uma espera em um bloco **Pausa** não conta para o tempo de uma execução: a execução é deixada de lado e recebe 2 minutos novos ao acordar.
+
+Um bloco **Executar JavaScript personalizado** pode usar até 128 MB de memória. Um script que precisa de mais de 2 MB pega o restante do que o servidor tem para todos os scripts, 512 MB. Quando outros scripts a estão usando, ele espera até que terminem. A espera não conta para os 5 segundos do bloco, mas conta para os 2 minutos da execução.
 
 ## Limite para chamar outros workflows
 

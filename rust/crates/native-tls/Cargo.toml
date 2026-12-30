@@ -1,0 +1,35 @@
+[package]
+name = "native-tls"
+description = "The interface of native-tls over ou-tls or ou-rustls"
+# Within the 0.2 the libraries ask for: `[patch.crates-io]` puts it in place of the original.
+version = "0.2.18"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Features of the original that libraries switch on. Both are always on here.
+alpn = []
+vendored = []
+# OpenSSL (ou-tls) for the server's programs. The agent and the command line, which are built for
+# Windows, macOS and FreeBSD too, stay on rustls (ou-rustls).
+openssl = ["dep:ou-tls"]
+
+[dependencies]
+http.workspace = true
+ou-connect.workspace = true
+ou-rustls.workspace = true
+ou-tls = { workspace = true, optional = true }
+
+[[test]]
+name = "reqwest"
+required-features = ["openssl"]
+
+[dev-dependencies]
+ou-tls = { workspace = true, features = ["testing"] }
+reqwest = { workspace = true, features = ["http2", "native-tls", "native-tls-alpn"] }
+tempfile.workspace = true
+tokio.workspace = true

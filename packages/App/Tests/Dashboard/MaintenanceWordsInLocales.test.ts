@@ -51,14 +51,14 @@ import path from "path";
  */
 
 const APP_DIR: string = path.resolve(__dirname, "../../FeatureSet");
-const COMMON_DIR: string = path.resolve(__dirname, "../../../Common");
+const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
 
 const LOCALE_DIRS: Record<string, string> = {
   Dashboard: path.join(APP_DIR, "Dashboard/src/Locales"),
   "Status Page": path.join(APP_DIR, "StatusPage/src/Locales"),
   "Admin Dashboard": path.join(APP_DIR, "AdminDashboard/src/Locales"),
   "Docs navigation": path.join(APP_DIR, "Docs/Locales"),
-  Server: path.join(COMMON_DIR, "Server/Locales"),
+  Server: path.join(REPO_ROOT, "rust/locales"),
 };
 
 const DOCS_CONTENT_DIR: string = path.join(APP_DIR, "Docs/Content");

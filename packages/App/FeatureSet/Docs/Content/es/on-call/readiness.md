@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Sí"| delivered{"¿Se entregaron sus<br/>últimos avisos?"}
     delivered -->|"En ningún método"| unreachable
     delivered -->|"En un método, no"| setup
-    delivered -->|"Sí"| rules{"¿Una regla para<br/>cada gravedad?"}
+    delivered -->|"Sí"| rules{"¿Una regla que funcione<br/>para cada gravedad?"}
     rules -->|"No"| setup["Necesita configuración"]
     rules -->|"Sí"| ready["Listo"]
 ```
@@ -30,11 +30,11 @@ Un respondedor es cualquiera a quien una política de guardia puede avisar: una 
 
 | Estado | Qué significa |
 | --- | --- |
-| **Listo** | Tiene un método verificado en un canal que el proyecto tiene activado, y una regla para cada gravedad, en cada pestaña de sus reglas de guardia. |
-| **Necesita configuración** | Se le puede localizar, pero algunas gravedades no tienen regla, o los últimos avisos enviados a uno de sus métodos no se entregaron. La fila cuenta los huecos, o dice **No entregado**. |
+| **Listo** | Tiene un método verificado en un canal que el proyecto tiene activado, y una regla que funciona para cada gravedad, en cada pestaña de sus reglas de guardia. |
+| **Necesita configuración** | Se le puede localizar, pero algunas gravedades no tienen ninguna regla que funcione, o los últimos avisos enviados a uno de sus métodos no se entregaron. La fila cuenta los huecos, o dice **No entregado**. |
 | **Inaccesible** | Nada le llega: no tiene ningún método verificado, cada método verificado está en un canal que el proyecto ha desactivado o sus últimos avisos no se entregaron, o no es miembro del proyecto. |
 
-Un hueco es una gravedad sin regla, en la pestaña de incidentes, episodios de incidentes, alertas o episodios de alertas. Una regla que desactiva una gravedad a propósito no es un hueco. Un aviso que encuentra un hueco llega igualmente a la persona por sus métodos verificados, salvo que el proyecto haya desactivado esa alternativa: consulta [Cuando ninguna regla coincide](/docs/notifications/index#cuando-ninguna-regla-coincide).
+Un hueco es una gravedad sin regla, en la pestaña de incidentes, episodios de incidentes, alertas o episodios de alertas. Una gravedad también es un hueco mientras ninguna de sus reglas pueda avisar a la persona: cada una usa un canal que está desactivado, o un dispositivo que ya no recibe notificaciones. **Cobertura** en su fila nombra entonces el canal y dice quién puede activarlo. Una regla así junto a otra que funciona no es un hueco. Una regla que desactiva una gravedad a propósito no es un hueco. Un aviso que encuentra un hueco llega igualmente a la persona por sus métodos verificados, salvo que el proyecto haya desactivado esa alternativa: consulta [Cuando ninguna regla coincide](/docs/notifications/index#cuando-ninguna-regla-coincide).
 
 Preparación también mira qué pasó con los últimos avisos enviados a cada número de SMS y WhatsApp. Cuando los 3 últimos de los últimos 30 días fallaron todos por un motivo que es del número, como el error 30003 de Twilio (el teléfono está apagado o fuera de cobertura), el 30005 (el número es desconocido) o el 21610 (respondió STOP), ese número deja de contar como una forma de localizar a la persona. **Cobertura** en su fila lo marca como **No entregado** y dice por qué, con el código de error. Se le siguen enviando avisos, y el siguiente que se entregue hace que vuelva a contar. Un fallo que no es del número, como uno de tu cuenta de Twilio, no cuenta. Las llamadas y las notificaciones push no se juzgan así.
 

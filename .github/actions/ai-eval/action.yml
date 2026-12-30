@@ -1,0 +1,37 @@
+name: Build the AI evals
+description: >-
+  Builds rust/target/debug/oneuptime-ai-eval, the program that
+  `npm run ai-benchmark`, `npm run ai-data-security-eval`,
+  `npm run ai-code-agent-benchmark` and `npm run ask-ai-eval` run
+  (Docs/ai/evals.md). Needs the repository checked out.
+
+# A step of its own, so that a step that holds a model's key runs the finished
+# program and nothing else: `npm run` starts cargo, and cargo would hand the
+# key to the build scripts of everything the program is built from.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust build dependencies
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq pkg-config libssl-dev
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    # One cache for the workflows that build this program.
+    - name: Cache Cargo registry & build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: rust -> target
+        shared-key: ai-eval
+
+    - name: Build oneuptime-ai-eval
+      shell: bash
+      env:
+        CARGO_TERM_COLOR: always
+        CARGO_INCREMENTAL: "0"
+        CARGO_PROFILE_DEV_DEBUG: "0"
+      run: cargo build --locked --manifest-path rust/Cargo.toml --bin oneuptime-ai-eval

@@ -73,7 +73,7 @@ export const GLOBAL_RUNNER_SANDBOX_COPY: Record<
   [GlobalRunnerSandboxShortfall.OwnUserNoPrivilege]:
     "Runs JavaScript steps as its own user: let its container switch users (allowPrivilegeEscalation, SETUID and SETGID).",
   [GlobalRunnerSandboxShortfall.OwnUserNotInNodeGroup]:
-    "Runs JavaScript steps as its own user: run its container as the image's own user, node.",
+    "Runs JavaScript steps as its own user: run its container as the image's own user, nonroot.",
   [GlobalRunnerSandboxShortfall.OwnUserNotInstalled]:
     "Runs JavaScript steps as its own user: run the Runner image, not its sources.",
   [GlobalRunnerSandboxShortfall.OwnUserCheckFailed]:
@@ -86,6 +86,8 @@ export const GLOBAL_RUNNER_SANDBOX_COPY: Record<
     "JavaScript steps share its network: its network filter's check failed, and its log says why.",
   [GlobalRunnerSandboxShortfall.NotInstalled]:
     "Runs JavaScript steps as its own user and on its network: run the Runner image, not its sources.",
+  [GlobalRunnerSandboxShortfall.InheritedDescriptors]:
+    "Runs no JavaScript step: it holds file descriptors it inherited without close-on-exec. Start it from a process that hands it none, as Docker and Kubernetes do.",
 };
 
 /*

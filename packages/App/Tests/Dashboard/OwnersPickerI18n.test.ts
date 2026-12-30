@@ -64,9 +64,9 @@ const NEW_STRINGS: Array<string> = [
   "People and teams added as owners of the incident. Owners are notified when the incident is declared.",
   // Templates, episodes and events created by hand.
   "Who owns incidents declared from this template. They are notified when the incident is created or updated.",
-  "Who owns events scheduled from this template. They are notified when the event's status changes.",
+  "Who owns events scheduled from this template. They receive updates they turned on in Notification Settings.",
   "Who owns this episode. They are notified when it is created or updated.",
-  "Who owns this event. They are notified when its status changes.",
+  "Who owns this event. They receive updates they turned on in Notification Settings.",
   // The Owners card, and what the settings pages say on it.
   "No owners yet",
   /*
@@ -81,7 +81,7 @@ const NEW_STRINGS: Array<string> = [
   "Add a teammate or a team so they are alerted when this runner's status changes.",
   "People and teams who own every incident declared from this template. They are added as the incident's owners and notified.",
   "Add a teammate or a team to own every incident declared from this template.",
-  "People and teams who own every event scheduled from this template. They are added as the event's owners and notified.",
+  "People and teams who own every event scheduled from this template. They are added as the event's owners.",
   "Add a teammate or a team to own every event scheduled from this template.",
 ];
 
@@ -93,6 +93,9 @@ const NEW_STRINGS: Array<string> = [
  * in the locales.
  */
 const RETIRED_STRINGS: Array<string> = [
+  "Who owns this event. They are notified when its status changes.",
+  "Who owns events scheduled from this template. They are notified when the event's status changes.",
+  "People and teams who own every event scheduled from this template. They are added as the event's owners and notified.",
   "People and teams who own this probe. They are alerted when its status changes.",
   "Add a teammate or a team so they are alerted when this probe's status changes.",
   "Add a teammate or a team to alert when this probe's status changes or it falls a major release behind. Until then, the Project Owners are alerted.",

@@ -53,7 +53,7 @@ Clique em **Gravar um arquivo de teste** ou **Enviar uma entrada de teste**. Um 
 Clique em **Próximo**, dê um nome à exportação e clique em **Começar a exportar**. As primeiras entradas chegam em poucos minutos.
 :::
 
-A linha da exportação mostra como ela está: **Exportando**, **Com falha**, **Pausado**, **Aguardando entradas** ou **Iniciando**. **Envie um teste** envia um teste com as configurações salvas, e **Editar** as altera: uma credencial que você deixa vazia mantém a que está salva.
+A linha da exportação mostra como ela está: **Exportando**, **Com falha**, **Pausado**, **Aguardando entradas** ou **Iniciando**. **Envie um teste** envia um teste com as configurações salvas, e **Editar** as altera: uma credencial que você deixa vazia mantém a que está salva. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o endereço faz com que ela seja pedida novamente.
 
 ## Destinos
 
@@ -90,6 +90,8 @@ A chave precisa apenas de `s3:PutObject` na pasta:
   ]
 }
 ```
+
+Um bucket com Object Lock e uma retenção padrão também serve: somente com a permissão acima, a chave do OneUptime não pode alterar nem remover um arquivo antes do fim dessa retenção. O OneUptime nunca exclui o que exportou, então o tempo que os arquivos ficam depende da retenção e das regras de ciclo de vida do próprio bucket.
 
 ### Armazenamento compatível com S3
 

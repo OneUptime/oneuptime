@@ -25,7 +25,8 @@ flowchart TB
 - **Checked.** Before a backup counts, the dump at the destination must be the size that was written, `pg_restore` must read the dump's table of contents back from the destination, and ClickHouse's record of its backup must be there. This shows the dump is a whole `pg_dump` archive, not that its data restores: a [restore drill](#restore-drills) shows that. The dump's SHA-256 is kept with the backup, and a restore checks it before it replaces anything. A backup that fails or is cancelled deletes what it wrote, so the destination only holds whole backups.
 - **Encrypted.** Backups travel to the storage over HTTPS, unless you enter an `http://` endpoint. Amazon S3, Google Cloud Storage, Azure Blob Storage and Cloudflare R2 encrypt everything they store; on other storage, turn on the bucket's encryption at rest. The destination's credentials are stored encrypted, and never shown again.
 - **One at a time.** One backup, restore or restore drill runs on the whole installation at a time. The others wait their turn: a scheduled backup that falls due while another runs starts once that one finishes.
-- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, what the backup had written is deleted and the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule.
+- **Run again after a restart.** When OneUptime restarts during a scheduled backup, as an upgrade does, the backup runs again 10 minutes later. It runs again once: if that run is cut short too, the next backup runs on the schedule. What the interrupted backup wrote is deleted once nothing has been added to it for 6 hours, as ClickHouse may still be writing it.
+- **A destination for each installation.** A server that runs on a copy of this installation's database, to try an upgrade for example, has the same backup settings: it backs up to the same destination and deletes old backups there. Turn its scheduled backups off, or give it a destination of its own.
 
 Each backup is a folder of its own inside the destination's folder (`oneuptime/backups/` unless you choose another), named after the time it started, in UTC:
 
@@ -124,6 +125,8 @@ A key for Amazon S3 or another S3-compatible storage needs `s3:PutObject`, `s3:G
 | **Folder** | Under **More fields**. Left empty, backups go to `oneuptime/backups/`. |
 
 Amazon S3 encrypts every file it stores, and OneUptime asks it to (SSE-S3) for every file it writes.
+
+A bucket with Object Lock and a default retention works too: with the permissions above, OneUptime's key cannot change or remove a file before that retention is over, so your backups are safe even from somebody who takes over this server. **Keep backups for (days)** still takes old backups off the list, but in such a bucket it only hides their files. Amazon S3 keeps them, and charges for them, until the bucket's retention is over and a lifecycle rule of the bucket deletes noncurrent versions. To bring a backup back, remove the delete markers of its files in Amazon S3, then choose **Find backups**.
 
 ### Cloudflare R2
 

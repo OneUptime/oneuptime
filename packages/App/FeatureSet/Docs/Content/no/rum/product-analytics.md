@@ -11,6 +11,11 @@ Produktanalyse teller menneskene som bruker en RUM-applikasjon, hvordan øktene 
 - [Brukerlojalitet](#brukerlojalitet): Hvem som kom tilbake, kohort for kohort.
 :::
 
+## Før du begynner
+
+- En RUM-applikasjon med [Øktavspilling](/docs/telemetry/session-replay): opptakeren dens tar opp øktene disse sidene teller, og sender hendelsene.
+- **Growth-abonnementet, på OneUptime Cloud.** På et lavere abonnement åpnes ikke disse sidene, og ingen økt tas opp. Hendelsene appen din sender, tas fortsatt imot og er her når prosjektet er på abonnementet. En selvhostet server trenger ikke noe abonnement.
+
 ## Hvordan personer telles
 
 Sidemenyen til en applikasjon har en seksjon **Produktanalyse**: **Brukere**, **Økter**, **Hendelser**, **Trakter**, **Brukerlojalitet**, **Brukerflyter** og **Analyseinnstillinger**. **Brukere** og **Økter** teller øktene som Øktavspilling tar opp, så de begynner når applikasjonens opptaker gjør det, og en økt som avspillingspolicyen ikke tar opp, telles ikke. På en installasjon som er oppgradert fra en versjon uten Produktanalyse, kopierer oppgraderingen inn øktene Øktavspilling fortsatt lagret, så de begynner med det eldste opptaket som er lagret. Hver økt teller for én person, eller for ingen:

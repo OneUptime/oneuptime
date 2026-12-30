@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,8 +17,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Where data may live: data categories (all personal data when none are
@@ -101,9 +98,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-residency-rule"))
-@Entity({
-  name: "DataSecurityResidencyRule",
-})
 @TableMetadata({
   tableName: "DataSecurityResidencyRule",
   singularName: "Residency Rule",
@@ -118,7 +112,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "name"], { unique: true })
 export default class DataSecurityResidencyRule extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -128,18 +121,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     title: "Project",
     description: "Relation to the project this residency rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -149,11 +130,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this residency rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -165,11 +141,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     title: "Name",
     description: "The rule's name, such as EU personal data stays in the EU.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -179,11 +150,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "What the rule is for.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -195,10 +161,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     description:
       "The categories of data the rule covers. Empty means every kind of personal data.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataCategories?: Array<string> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -209,10 +171,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     description:
       "Only data about people in these countries (ISO 3166-1 alpha-2). Empty means data about anyone.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public subjectCountries?: Array<string> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -222,10 +180,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     title: "Allowed Regions",
     description:
       "The regions the data may live in. A * matches any characters: eu-*, europe-*, westeurope.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
   })
   public allowedRegions?: Array<string> = undefined;
 
@@ -239,11 +193,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -254,17 +203,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this residency rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -272,11 +210,6 @@ export default class DataSecurityResidencyRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this residency rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

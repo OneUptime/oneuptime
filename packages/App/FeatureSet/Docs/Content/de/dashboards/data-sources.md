@@ -25,7 +25,7 @@ flowchart TB
 
 - **Ein Tarif, der sie enthält.** In OneUptime Cloud braucht das Erstellen und Ändern von Datenquellen den Tarif **Growth**. Das Löschen funktioniert in jedem Tarif.
 - **Eine Berechtigung, sie hinzuzufügen.** Projektinhaber und Projektadministratoren können Datenquellen hinzufügen; alle anderen brauchen `CreateDataSource`, dazu `EditDataSource` und `DeleteDataSource`, um sie zu ändern und zu entfernen. Alle, die die Datenquellen des Projekts lesen dürfen, Mitglieder und Betrachter eingeschlossen, sehen die Daten ihrer Widgets.
-- **Ein reines Lesekonto.** Dashboards lesen immer nur. Verbinden Sie Datenbanken mit einem Konto, das nur lesen darf, und HTTP-Quellen mit einem Token, das nur abfragen darf.
+- **Ein reines Lesekonto.** Dashboards lesen immer nur. Verbinden Sie Datenbanken mit einem Konto, das nur lesen darf, und HTTP-Quellen mit einem Token, das nur abfragen darf. Legen Sie den Login in ClickHouse mit `readonly = 2` an, damit auch der Server die [Grenzen](#grenzen) unten einhält. Einer mit `readonly = 1` funktioniert ebenfalls, doch dann kann OneUptime nur aufhören, auf eine Abfrage zu warten, sie aber nicht beenden: Geben Sie diesem Login eine eigene `max_execution_time`.
 - **Ein Weg hinein.** Der API-Server von OneUptime verbindet sich mit Ihrem System, also muss er es erreichen können: Welche Adressen abgelehnt werden, steht unter [Sicherheit](#sicherheit).
 
 ## Unterstützte Systeme
@@ -58,7 +58,7 @@ Geben Sie ihr unter **Grundinformationen** einen **Name**, etwa „Production Pr
 
 ### Angeben, wo sie liegt
 
-Unter **Verbindung** nimmt eine HTTP-Quelle die **URL**, unter der sie antwortet. Eine Datenbank nimmt ihren **Datenbank-Host**, ihren **Datenbank-Port** (leer lassen für 5432, 3306, 1433 oder 8123) und ihren **Datenbankname**.
+Unter **Verbindung** nimmt eine HTTP-Quelle die **URL**, unter der sie antwortet. Eine Datenbank nimmt ihren **Datenbank-Host**, ihren **Datenbank-Port** (leer lassen für 5432, 3306, 1433 oder 8123) und ihren **Datenbankname** (ohne ihn liest PostgreSQL `postgres`).
 
 ### Angeben, wie man sich anmeldet
 
@@ -69,7 +69,7 @@ Geben Sie unter **Authentifizierung** einen **Benutzername** und ein **Passwort*
 Klicken Sie auf **Datenquelle erstellen**, dann auf **Testen** in ihrer Zeile. OneUptime verbindet sich mit den angegebenen Daten und sagt, ob es funktioniert hat oder was schiefging.
 :::
 
-Um eine Datenquelle später zu ändern, öffnen Sie sie aus der Liste. **Bearbeiten** auf **Datenquellen-Details** ändert alles außer ihren Geheimnissen; **Anmeldedaten aktualisieren** ersetzt das Passwort, den Token oder die Header und lässt die Felder, die Sie leer lassen, unverändert; **Testen** prüft sie erneut.
+Um eine Datenquelle später zu ändern, öffnen Sie sie aus der Liste. **Bearbeiten** auf **Datenquellen-Details** ändert alles außer ihren Geheimnissen; **Anmeldedaten aktualisieren** ersetzt das Passwort, den Token oder die Header und lässt die Felder, die Sie leer lassen, unverändert; **Testen** prüft sie erneut. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Typ, die URL oder den Host oder Port der Datenbank ändert, gibt sie erneut ein.
 
 ## In einem Widget verwenden
 

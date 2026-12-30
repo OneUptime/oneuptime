@@ -461,6 +461,34 @@ describe("a finding, in the reader's words, with where to fix it", () => {
           values: { rule: "Payments routes" },
         });
       }),
+      ...[
+        SetupHealthOwnerSubject.GroupingRuleNotInProject,
+        SetupHealthOwnerSubject.GroupingRuleTeamOfAnotherProject,
+      ].map((subject: SetupHealthOwnerSubject): SetupHealthFinding => {
+        return owner(subject, {
+          record: {
+            ...rule,
+            kind: SetupHealthRecordKind.IncidentGroupingRule,
+            name: "Payments outages",
+          },
+          fix: SetupHealthFix.IncidentGroupingRules,
+          values: { rule: "Payments outages" },
+        });
+      }),
+      ...[
+        SetupHealthOwnerSubject.EpisodeOwnerRuleNotInProject,
+        SetupHealthOwnerSubject.EpisodeOwnerRuleTeamOfAnotherProject,
+      ].map((subject: SetupHealthOwnerSubject): SetupHealthFinding => {
+        return owner(subject, {
+          record: {
+            ...rule,
+            kind: SetupHealthRecordKind.IncidentEpisodeOwnerRule,
+            name: "Payments episodes",
+          },
+          fix: SetupHealthFix.IncidentEpisodeOwnerRules,
+          values: { rule: "Payments episodes" },
+        });
+      }),
     ];
 
     expect(
@@ -504,6 +532,10 @@ describe("a finding, in the reader's words, with where to fix it", () => {
       "Open Criteria",
       "Open Network Device",
       "Open Network Device",
+      "Open Owner Rules",
+      "Open Owner Rules",
+      "Open Grouping Rules",
+      "Open Grouping Rules",
       "Open Owner Rules",
       "Open Owner Rules",
     ]);
@@ -595,6 +627,17 @@ describe("a finding, in the reader's words, with where to fix it", () => {
       "",
     ],
     [SetupHealthFix.AlertOwnerRules, PageMap.ALERTS_SETTINGS_OWNER_RULES, ""],
+    // #20122: where an episode's owner no Created email reaches is put right.
+    [
+      SetupHealthFix.IncidentGroupingRules,
+      PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+      "",
+    ],
+    [
+      SetupHealthFix.AlertGroupingRules,
+      PageMap.ALERTS_SETTINGS_GROUPING_RULES,
+      "",
+    ],
   ])(
     "%s opens %s",
     (fix: SetupHealthFix, pageMap: PageMap, recordId: string) => {
@@ -616,6 +659,33 @@ describe("a finding, in the reader's words, with where to fix it", () => {
         ).toString(),
       );
       expect(link!.text.length).toBeGreaterThan(3);
+    },
+  );
+
+  test.each([
+    [
+      SetupHealthFix.IncidentEpisodeOwnerRules,
+      PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+    ],
+    [
+      SetupHealthFix.AlertEpisodeOwnerRules,
+      PageMap.ALERTS_SETTINGS_OWNER_RULES,
+    ],
+  ])(
+    "%s opens the owner rules on their Episode Rules tab",
+    (fix: SetupHealthFix, pageMap: PageMap) => {
+      const link: ReturnType<typeof getSetupHealthFixLink> =
+        getSetupHealthFixLink({
+          finding: { ...POLICY_FINDING, fix: fix, fixRecordId: "" },
+          translator: translator,
+        });
+
+      expect(link).toEqual({
+        route: new Route(
+          `${RouteUtil.populateRouteParams(RouteMap[pageMap] as Route).toString()}?tab=episode-rules`,
+        ),
+        text: "Open Owner Rules",
+      });
     },
   );
 

@@ -29,8 +29,9 @@ tests:
           pattern: "  These services request, at their least: 10 pods, 5\\.5 CPU, 10\\.5 GiB of memory\\.\\n"
       - matchRegexRaw:
           pattern: "  At full scale-out:                       82 pods, 46\\.0 CPU, 87\\.0 GiB of memory\\.\\n"
-      - matchRegexRaw:
-          pattern: "  Valkey \\(queues\\): built in, 1 pod, persisted to a volume \\(valkey\\.queue\\)\\."
+      # The job queues are in PostgreSQL: no Valkey of their own is run.
+      - notMatchRegexRaw:
+          pattern: "Valkey \\(queues\\)"
 
   - it: counts KEDA's range for a tier it scales
     set:

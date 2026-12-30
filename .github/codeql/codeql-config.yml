@@ -21,4 +21,4 @@ paths-ignore:
   # The Tailwind Play CDN build, highlight.js and the Inter font that
   # server-rendered pages load, vendored so that a self-hosted install
   # without internet access still has them.
-  - packages/Common/Server/Static/Vendor
+  - packages/Common/Static/Vendor

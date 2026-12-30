@@ -37,7 +37,7 @@ Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebni
 ## Bevor Sie beginnen
 
 - **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
-- **Eine Sonde, die die Website erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der Website, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Eine Website in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+- **Eine Sonde, die die Website erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der Website, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Die Prüfungen tragen den `User-Agent` `OneUptime-Probe/<version>`, sodass ein Bot-Filter sie am Namen `OneUptime-Probe` einlassen kann. Jeder Client kann diesen Namen senden, gehen Sie also nach den Adressen, wo Sie sie kennen. Eine Website in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
 
 ## Einen Website-Monitor erstellen
 
@@ -219,7 +219,7 @@ Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Die
 :::details Der Monitor ist offline, aber die Website lädt in meinem Browser
 Die Sonde hat eine andere Antwort bekommen als Ihr Browser. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Häufige Ursachen:
 
-- Eine Firewall oder ein Bot-Filter blockiert die Sonden. Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu.
+- Eine Firewall oder ein Bot-Filter blockiert die Sonden. Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Ein Bot-Filter kann die Prüfungen auch an ihrem `User-Agent` einlassen, `OneUptime-Probe/<version>`.
 - Die Website ist nur in Ihrem Netzwerk erreichbar. Verwenden Sie eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) darin.
 - Das Zertifikat ist selbstsigniert oder stammt von einer privaten Zertifizierungsstelle. Schalten Sie **Selbstsignierte Zertifikate zulassen** ein, oder überwachen Sie das Zertifikat eigens mit einem [SSL-Zertifikat-Monitor](/docs/monitor/ssl-certificate-monitor).
 :::

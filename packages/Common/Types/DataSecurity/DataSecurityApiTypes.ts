@@ -1014,6 +1014,8 @@ export enum DataSecurityOccurrenceRecordKind {
 export enum DataSecurityOccurrencesUnavailableReason {
   // The reader may not read the store's telemetry themselves.
   NoTelemetryAccess = "NoTelemetryAccess",
+  // It was found in recorded sessions, which the project's plan does not open.
+  SessionReplayNotInPlan = "SessionReplayNotInPlan",
   // Records cannot be looked up at the finding's location.
   UnreadableLocation = "UnreadableLocation",
   // The service or RUM application the telemetry was sent under is gone.

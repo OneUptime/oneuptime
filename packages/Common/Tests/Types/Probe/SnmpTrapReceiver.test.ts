@@ -1,4 +1,5 @@
 import SnmpTrapReceiverUtil, {
+  ClosedReceiverPort,
   MAX_REPORTED_SNMP_TRAP_REFUSALS,
   MAX_SNMP_TRAP_REFUSAL_DEVICES,
   MAX_SNMP_TRAP_RECEIVER_USER_ADDRESSES,
@@ -68,6 +69,54 @@ describe("normalizeEngineId", () => {
       {},
     ]) {
       expect(SnmpTrapReceiverUtil.normalizeEngineId(value)).toBeNull();
+    }
+  });
+});
+
+describe("the ports the probe's other receivers cannot listen on", () => {
+  const syslog: ClosedReceiverPort = {
+    receiver: "syslog",
+    protocol: "tcp",
+    port: 514,
+    listenError: "EACCES",
+  };
+
+  test("are read whether the trap receiver is on or off", () => {
+    for (const isEnabled of [true, false]) {
+      expect(
+        SnmpTrapReceiverUtil.parseReport({
+          isEnabled,
+          refusals: [],
+          closedPorts: [
+            syslog,
+            { ...syslog, receiver: "flows", protocol: "udp" },
+            { ...syslog, receiver: "mail" },
+            { ...syslog, protocol: "sctp" },
+            { ...syslog, port: 0 },
+            { ...syslog, listenError: "<b>no</b>" },
+            "syslog",
+          ],
+        }),
+      ).toEqual({
+        isEnabled,
+        refusals: [],
+        closedPorts: [
+          syslog,
+          { ...syslog, receiver: "flows", protocol: "udp" },
+        ],
+      });
+    }
+  });
+
+  test("a report that names none has none", () => {
+    for (const closedPorts of [[], undefined, "none", {}]) {
+      expect(
+        SnmpTrapReceiverUtil.parseReport({
+          isEnabled: false,
+          refusals: [],
+          closedPorts,
+        }),
+      ).toEqual({ isEnabled: false, refusals: [] });
     }
   });
 });

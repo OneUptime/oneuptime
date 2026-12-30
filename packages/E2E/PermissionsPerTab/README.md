@@ -10,10 +10,14 @@ Nothing between the pages and the wire is replaced. Their requests go through
 the Dashboard's own `ModelAPI` and API client (`Common/UI/Utils/API`) to the
 fixture server as JSON, with the `tenantid` header naming the tab's project.
 The server answers as OneUptime's API does
-(`Common/Server/Middleware/UserAuthorization`): every answer about a project
-carries the person's permission snapshot in that project and its hash
-(`project-permissions`, `project-permissions-hash`), unless the request's own
-hash says the browser already has it, and their global snapshot the same way.
+(`Common/Server/Middleware/UserAuthorization`). Every answer about a project
+names the person's permission snapshot in that project by its hash
+(`project-permissions-hash`), unless the request's own hash says the browser
+already has it, and names their global snapshot the same way. The browser
+fetches a snapshot it does not have from `GET /api/permission-snapshot`
+(`Common/Server/API/PermissionSnapshotAPI`), which the fixture answers too.
+The snapshots no longer travel in headers, because they grew with every team
+the person is in until a load balancer refused the answer (#13705).
 The person is Project Owner of Acme Production and Viewer of Beta Staging and
 Gamma Sandbox (`Fixture/Projects.js`). Which labels share a name, which the
 Labels page asks with every read of its rows to mark them
@@ -27,7 +31,8 @@ The suite checks, in Chromium:
   that asks the server nothing on its way in, and on one drawn while the
   tab's own answer is still held;
 - each tab's requests send the hash of their own project's snapshot, so the
-  server sends each snapshot once;
+  server names each snapshot only on its first answers, and each tab fetches
+  its project's snapshot once;
 - a tab moved to another project shows that project's role at once, and a
   project this browser has not opened yet offers nothing until its own answer
   comes back - never the previous project's role;

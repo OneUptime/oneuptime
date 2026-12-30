@@ -484,7 +484,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.1"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -504,15 +504,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    # Large enough to hold a whole scrape of a big array. There is
-    # deliberately NO send_batch_max_size: a scrape must never be split
-    # across exports, because OneUptime reads a whole endpoint per request
-    # to rebuild the inventory (volume, host and pod counts, hardware health,
-    # open alerts) — a split scrape would make objects vanish and counts
-    # drop until the next one.
-    send_batch_size: 8192
   memory_limiter:
     check_interval: 1s
     # A FlashArray with thousands of volumes returns a large scrape; 512 MiB
@@ -535,22 +526,32 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      # Each request is a whole scrape (no send_batch_max_size above), so
-      # this holds 64 of them while OneUptime cannot be reached, not the
-      # exporter's default of 1,000.
-      queue_size: 64
+      # Holds up to 64 MiB of whole scrapes while OneUptime cannot be reached.
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold a whole scrape of a big array. max_size is
+      # deliberately 0 (no cap): a scrape must never be split across exports,
+      # because OneUptime reads a whole endpoint per request to rebuild the
+      # inventory (volume, host and pod counts, hardware health, open alerts)
+      # — a split scrape would make objects vanish and counts drop until the
+      # next one.
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # Uncomment together with the syslog receivers above to ship the
     # array's syslog (powers the Logs tab of the storage array):
     # logs:
     #   receivers: [syslog/tcp, syslog/udp]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 
@@ -727,7 +728,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.1"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -747,15 +748,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    # Large enough to hold a whole scrape of a big array. There is
-    # deliberately NO send_batch_max_size: a scrape must never be split
-    # across exports, because OneUptime reads a whole endpoint per request
-    # to rebuild the inventory (volume, host and pod counts, hardware health,
-    # open alerts) — a split scrape would make objects vanish and counts
-    # drop until the next one.
-    send_batch_size: 8192
   memory_limiter:
     check_interval: 1s
     # A FlashArray with thousands of volumes returns a large scrape; 512 MiB
@@ -778,22 +770,32 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      # Each request is a whole scrape (no send_batch_max_size above), so
-      # this holds 64 of them while OneUptime cannot be reached, not the
-      # exporter's default of 1,000.
-      queue_size: 64
+      # Holds up to 64 MiB of whole scrapes while OneUptime cannot be reached.
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold a whole scrape of a big array. max_size is
+      # deliberately 0 (no cap): a scrape must never be split across exports,
+      # because OneUptime reads a whole endpoint per request to rebuild the
+      # inventory (volume, host and pod counts, hardware health, open alerts)
+      # — a split scrape would make objects vanish and counts drop until the
+      # next one.
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # Uncomment together with the syslog receivers above to ship the
     # array's syslog (powers the Logs tab of the storage array):
     # logs:
     #   receivers: [syslog/tcp, syslog/udp]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 
@@ -920,7 +922,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.167.1"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -940,15 +942,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    # Large enough to hold a whole scrape of a big FlashBlade. There is
-    # deliberately NO send_batch_max_size: a scrape must never be split
-    # across exports, because OneUptime reads a whole endpoint per request
-    # to rebuild the inventory (file system and bucket counts, hardware
-    # health, open alerts) — a split scrape would make objects vanish and
-    # counts drop until the next one.
-    send_batch_size: 8192
   memory_limiter:
     check_interval: 1s
     # A FlashBlade with thousands of file systems and buckets returns a
@@ -971,22 +964,32 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      # Each request is a whole scrape (no send_batch_max_size above), so
-      # this holds 64 of them while OneUptime cannot be reached, not the
-      # exporter's default of 1,000.
-      queue_size: 64
+      # Holds up to 64 MiB of whole scrapes while OneUptime cannot be reached.
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold a whole scrape of a big FlashBlade. max_size is
+      # deliberately 0 (no cap): a scrape must never be split across exports,
+      # because OneUptime reads a whole endpoint per request to rebuild the
+      # inventory (file system and bucket counts, hardware health, open alerts)
+      # — a split scrape would make objects vanish and counts drop until the
+      # next one.
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # Uncomment together with the syslog receivers above to ship the
     # FlashBlade's syslog (powers the Logs tab of the storage array):
     # logs:
     #   receivers: [syslog/tcp, syslog/udp]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 
@@ -1462,7 +1465,7 @@ function getCollectorConfigTopic(context: GuideContext): SetupGuideTopic {
     markdown: `- ${source}
 - **One scrape job per endpoint**, each read as often as it is worth: ${intervals}.
 - **Every job labels its series \`scrape_endpoint: <endpoint>\`**, so OneUptime knows which objects a batch is the complete list of — that is how a deleted object leaves the inventory. Keep the labels as shipped.${relabel}
-- **No \`send_batch_max_size\`.** OneUptime rebuilds the inventory from one whole scrape, so the \`batch\` processor never splits one.
+- **No batch size cap (\`max_size: 0\`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's \`sending_queue.batch\` never splits one.
 
 This is the full \`${context.settings.collectorConfigFile}\` the agent runs; the \`.env\` file supplies the \`\${env:...}\` values:
 

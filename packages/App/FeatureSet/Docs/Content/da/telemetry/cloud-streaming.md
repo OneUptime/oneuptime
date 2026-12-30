@@ -30,7 +30,7 @@ flowchart TB
 ## Før du begynder
 
 - **En forbundet AWS-konto.** Forbind den først under **Cloud → Forbind**: se [Forbind en cloudkonto](/docs/telemetry/cloud-accounts).
-- **En Projektejer eller Projektadministrator.** Kun de kan oprette en streamnøgle og stoppe streaming.
+- **En Projektejer, Projektadministrator eller Cloudadministrator.** Kun de kan oprette en streamnøgle og stoppe streaming.
 - **AWS CloudShell i den konto**, logget ind som en, der må oprette CloudFormation-stakke og IAM-roller.
 - **En HTTPS-adresse, på en selvhostet OneUptime.** Firehose leverer kun til `https://`-adresser på port 443, med et certifikat, som AWS stoler på, og adressen skal kunne nås fra AWS.
 
@@ -163,11 +163,11 @@ OneUptime besvarer hver levering, som Firehose forventer:
 | Svar | Hvornår | Hvad Firehose gør |
 | --- | --- | --- |
 | `200` | Leveringen blev taget imod, eller den var taget imod før | Fortsætter |
-| `400` | Det er ikke en Firehose-levering, OneUptime kan læse, f.eks. en med mere end 10.000 poster | Sender den igen i op til en time |
+| `400` | Det er ikke en Firehose-levering, OneUptime kan læse, f.eks. en, hvis indhold ikke er Firehoses JSON | Sender den igen i op til en time |
 | `401` | Nøglen er ikke en af forbindelsens nøgler | Sender den igen i op til en time |
 | `402` | Projektet kan ikke faktureres for telemetri | Sender den igen i op til en time |
 | `403` | Forbindelsen er slået fra, eller projektet kan ikke tage imod telemetri | Sender den igen i op til en time |
-| `413` | Anmodningen er større end 4 MiB, eller fylder pakket ud mere end 32 MiB | Gemmer den i bucketen |
+| `413` | Anmodningen er større end 4 MiB, den fylder pakket ud mere end 32 MiB, eller dens poster fylder mere end 256 MiB i hukommelsen | Gemmer den i bucketen |
 | `429` | Forbindelsens streams sendte mere end 600 leveringer på et minut, eller OneUptime er stadig ved at gemme telemetri, der blev sendt tidligere | Sender den igen senere |
 
 ## Fejlfinding

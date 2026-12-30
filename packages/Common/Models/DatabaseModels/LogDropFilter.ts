@@ -5,9 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
-import { getBigIntDatabaseTransformer } from "../../Types/Database/BigIntColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -32,9 +28,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @TenantColumn("projectId")
 @ListOrderColumn({ column: "sortOrder", scopeColumns: ["projectId"] })
 @CrudApiEndpoint(new Route("/log-drop-filter"))
-@Entity({
-  name: "LogDropFilter",
-})
 @TableMetadata({
   tableName: "LogDropFilter",
   singularName: "Log Drop Filter",
@@ -96,18 +89,6 @@ export default class LogDropFilter extends BaseModel {
     title: "Project",
     description: "Relation to the project this log drop filter belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -128,18 +109,12 @@ export default class LogDropFilter extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this log drop filter belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,11 +147,6 @@ export default class LogDropFilter extends BaseModel {
     title: "Name",
     description: "Friendly name for this drop filter.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -207,11 +177,6 @@ export default class LogDropFilter extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Description of what this drop filter does.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -244,11 +209,6 @@ export default class LogDropFilter extends BaseModel {
     title: "Filter Query",
     description:
       "Filter expression that identifies which logs to drop or sample.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public filterQuery?: string = undefined;
 
@@ -283,12 +243,6 @@ export default class LogDropFilter extends BaseModel {
     description:
       "What to do with matching logs: 'drop' to discard entirely, 'sample' to keep a percentage.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "drop",
-  })
   public action?: string = undefined;
 
   @ColumnAccessControl({
@@ -321,10 +275,6 @@ export default class LogDropFilter extends BaseModel {
     description:
       "When action is 'sample', the percentage of matching logs to keep (1-99).",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public samplePercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -349,7 +299,6 @@ export default class LogDropFilter extends BaseModel {
       Permission.EditProjectLogDropFilter,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -358,11 +307,6 @@ export default class LogDropFilter extends BaseModel {
     description: "Whether this drop filter is active.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -395,11 +339,6 @@ export default class LogDropFilter extends BaseModel {
     canReadOnRelationQuery: true,
     description:
       "Where this filter is evaluated among the project's log drop filters, lowest number first. A new filter is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public sortOrder?: number = undefined;
 
@@ -438,19 +377,6 @@ export default class LogDropFilter extends BaseModel {
       "Total number of logs this filter has discarded since it was created.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.BigPositiveNumber,
-    nullable: false,
-    default: 0,
-    /*
-     * Shared transformer, not an inline one: it has to preserve `undefined`
-     * so this NOT NULL column's DEFAULT 0 is what a create actually gets.
-     * An inline transformer that mapped `undefined` to `null` made every
-     * drop-filter insert fail the not-null constraint. See
-     * Types/Database/BigIntColumnTransformer.
-     */
-    transformer: getBigIntDatabaseTransformer(),
-  })
   public droppedCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -476,10 +402,6 @@ export default class LogDropFilter extends BaseModel {
     description:
       "When this filter most recently discarded a log. Null means it has never matched anything.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastDroppedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -503,17 +425,6 @@ export default class LogDropFilter extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this log drop filter.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -534,11 +445,6 @@ export default class LogDropFilter extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this log drop filter.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

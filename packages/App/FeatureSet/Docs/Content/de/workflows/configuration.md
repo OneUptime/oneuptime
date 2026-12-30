@@ -133,8 +133,8 @@ Wie ein Administrator einer selbst gehosteten Installation diese öffnet, steht 
 Was der Anbieter erhält und was das Modell damit tun kann:
 
 - **Nur, was Sie in den Baustein schreiben.** OneUptime sendet eine feste Sicherheitsanweisung und danach **Systemanweisungen**, **Prompt** und **Kontext** des Bausteins, mit eingesetzten Verweisen. **Kontext** kommt zuletzt, nach einer Markierung, und die Sicherheitsanweisung sagt dem Modell, dass alles nach der Markierung nicht vertrauenswürdige Daten sind, auch Text, der wie Anweisungen aussieht.
-- **Sonst nichts.** Die Daten des Triggers, der Verlauf des Workflows, die Ausgaben anderer Bausteine, Projektdatensätze, Telemetrie und Geheimnisse werden nie angehängt. Sie verlassen OneUptime nur, wenn Sie in einer dieser drei Einstellungen auf sie verweisen.
-- **Text, keine Tools.** Das Modell kann OneUptime nicht abfragen, keine HTTP-Anfragen stellen und keine Daten ändern. Zusätzliche Parameter eines Anbieters lassen nur eine Positivliste reiner Generierungsfelder durch: Sie können die Nachrichten nicht ersetzen, keine Tools, Websuche oder anderen Datenquellen hinzufügen, nichts außer Text und nicht mehrere Antworten anfordern, nicht streamen, die Anfrage nicht beim Anbieter aufbewahren lassen und die Ausgabegrenze des Bausteins nicht anheben. Felder, die OneUptime nicht kennt, werden verworfen.
+- **Sonst nichts.** Die Daten des Triggers, der Verlauf des Workflows, die Ausgaben anderer Bausteine, Projektdatensätze, Telemetrie und Geheimnisse werden nie angehängt. Sie verlassen OneUptime nur, wenn Sie in einer dieser drei Einstellungen auf sie verweisen. Ist **Observability-Werkzeuge verwenden** eingeschaltet, geht auch an den Anbieter, was das Modell nachschlägt, etwa Protokolle und Vorfälle.
+- **Text, und keine Tools, solange Sie sie nicht einschalten.** Das Modell kann keine HTTP-Anfragen stellen und keine Daten ändern. OneUptime abfragen kann es nur, wenn **Observability-Werkzeuge verwenden** eingeschaltet ist, und auch dann nur lesend. Zusätzliche Parameter eines Anbieters lassen nur eine Positivliste reiner Generierungsfelder durch: Sie können die Nachrichten nicht ersetzen, keine Tools, Websuche oder anderen Datenquellen hinzufügen, nichts außer Text und nicht mehrere Antworten anfordern, die Anfrage nicht beim Anbieter aufbewahren lassen und die Ausgabegrenze des Bausteins nicht anheben. Felder, die OneUptime nicht kennt, werden verworfen.
 - **Das Modell wählt Ihr Administrator.** Muss die Generierung offline bleiben, wählen Sie ein Modell, das beim Anbieter nichts von selbst abruft.
 
 Was protokolliert wird:
@@ -214,7 +214,7 @@ Standardmäßig läuft ein Workflow mit den oben beschriebenen Berechtigungen, u
 
 - Standard: die oben beschriebenen Berechtigungen.
 - Projektinhaber: was ein **Projektinhaber** in diesem Projekt darf, einschließlich zu ändern, wer in einem Team ist und was ein Team darf. Nur ein Projektinhaber kann das wählen.
-- Eine benutzerdefinierte Rolle: genau das, was eine der benutzerdefinierten Rollen des Projekts erlaubt. Nur wer diese Rolle einem Team geben könnte, kann sie wählen.
+- Eine benutzerdefinierte Rolle: genau das, was eine der benutzerdefinierten Rollen des Projekts erlaubt. Nur wer diese Rolle einem Team geben könnte, kann sie wählen. Ein Schritt **Runbook ausführen** startet dann nur die Runbooks, die diese Rolle ausführen darf, und ein Schritt **OpenStack-Korrektur vorschlagen** erfordert dasselbe, wie eine Korrektur zu genehmigen: die Berechtigung, im Projekt Runbook-Ausführungen zu starten.
 
 Womit der Workflow auch läuft: Ein Schritt liest nie Einstellungen mit Zugangsdaten, sieht nie private Vorfälle, Warnungen oder Episoden und ändert nie API-Schlüssel, Single Sign-On oder SCIM-Einstellungen. Wenn er einem Team eine Berechtigung oder eine Rolle gibt, kann er nur geben, was er selbst hat, und fehlt ihm etwas, nennt das Protokoll der Ausführung die Berechtigung.
 
@@ -253,6 +253,8 @@ Das Fenster rollt: Jede Ausführung, die das Projekt aufzeichnet, von Hand oder 
 | Ein **Pause**-Baustein          | höchstens 30 Tage  | —                               |
 
 Der Runner prüft die Frist vor und nach jedem Baustein und markiert eine überfällige Ausführung als **Zeitüberschreitung**, sobald er wieder die Kontrolle hat. Er kann einen Baustein nicht mittendrin unterbrechen, daher haben Bausteine, die auf das Netz warten, eigene Zeitgrenzen: Eine Anfrage von Generate Text with AI gibt nach höchstens 60 Sekunden auf, eine OAuth-2.0-Token-Anfrage nach 20. Das Warten an einem **Pause**-Baustein zählt nicht zur Zeit einer Ausführung: Die Ausführung wird beiseitegelegt und bekommt beim Aufwachen frische 2 Minuten.
+
+Ein **Eigenes JavaScript ausführen**-Baustein kann bis zu 128 MB Speicher verwenden. Ein Skript, das mehr als 2 MB braucht, nimmt den Rest aus dem, was der Server für alle Skripte hat, 512 MB. Wenn andere Skripte diesen Speicher belegen, wartet es, bis sie fertig sind. Das Warten zählt nicht zu den 5 Sekunden des Bausteins, aber zu den 2 Minuten der Ausführung.
 
 ## Grenze beim Aufrufen anderer Workflows
 

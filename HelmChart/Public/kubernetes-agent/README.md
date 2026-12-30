@@ -133,7 +133,7 @@ If you try the default `standard` preset on a cluster that blocks hostPath, the 
 
 When an incident or alert is raised on this cluster, OneUptime AI investigates it. The **Kubernetes AI agent** gives it a terminal: it runs read-only `kubectl` the way an on-call engineer would (describe the failing pod, read its events, tail the crashing container's logs, check node capacity) and shows every command it ran on the incident page.
 
-**It is off unless `aiAgent.enabled` is set, and read-only.** Every install command in this README sets it, and `profile=full` turns it on too. It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
+**It is off unless `aiAgent.enabled` is set, and read-only.** Every install command in this README sets it, and `profile=full` turns it on too. It is one small pod (image `oneuptime/agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
 
 To add it to an existing install, refresh the chart index first and then upgrade:
 
@@ -207,7 +207,7 @@ In every mode, bypass-approval included, a write in **kube-system**, **kube-publ
 
 Two layers bound what the agent can do, and they do different jobs:
 
-- **The command policy** — evaluated by the server and re-checked by the agent before it spawns `kubectl` — refuses some commands outright, in every mode and even with a human approving them: `exec`, `attach`, `cp`, `port-forward`, `proxy`, `debug`, `run`, `edit`, `apply`, `replace`, `diff`, kubectl plugins and any verb not on its list, any file input or file-reading output format (`-f`, `-k`, `-o jsonpath-file=…`, `-o go-template-file=…`, `-o custom-columns-file=…`, `--template`, or a bare `-o jsonpath` with no inline template), credential, impersonation (`--as`, `--as-group`, `--as-uid`, `--as-user-extra`), cluster-selection, `--kuberc`, raw-API and verbose-logging flags, Secret objects in any verb (OneUptime AI never reads, changes, deletes or creates a Secret — `create secret`, `create token` and `set env --resolve` included), anything that grants RBAC (`create role`, `clusterrole`, `rolebinding` or `clusterrolebinding`, `set subject`), `certificate approve`, `set serviceaccount`, `create deployment`, `create cronjob` or `create job` with `--image` (`create job --from=cronjob/…` stays a riskier change), `expose --overrides` or `--override-type` (the override can make kubectl create a Job, a ClusterRoleBinding or any other kind of object instead of a Service), a `patch` body that is not JSON (kubectl would read it as YAML, whose tags can spell a field no check sees), patches that change a pod template's ServiceAccount, volumes or security settings (host ports, the user-namespace opt-out `hostUsers` and the runtime class `runtimeClassName` included), patches that replace a whole part of a pod template instead of setting fields in it (a strategic-merge `$patch: replace`, a merge patch that sets a whole `containers` list, or a JSON patch that replaces or removes the pod spec), a label or annotation on Namespace objects picked by `--all` or a selector instead of by name, any write — `patch`, `label`, `annotate`, `set` — to RBAC objects, CustomResourceDefinitions, APIServices, admission webhook configurations or admission policies, writes across `--all-namespaces`, `delete --all`, and deleting namespaces, nodes, volumes, CRDs or cluster roles. Flags are parsed the way kubectl parses them — combined short flags are split so `-As` is caught, `--cascade`/`--dry-run`/`--validate` never swallow the next word, and only `-n`/`--namespace`, `--request-timeout` and `--match-server-version` may precede the verb (or the subcommand of `rollout`/`set`/`create`/`auth`/`cluster-info`/`top`) — so a denied flag or kind cannot hide behind another. The agent ships its own pinned kubectl (v1.36.7) and turns kuberc off, so a kuberc file cannot rewrite a command after the policy has checked it.
+- **The command policy** — evaluated by the server and re-checked by the agent before it spawns `kubectl` — refuses some commands outright, in every mode and even with a human approving them: `exec`, `attach`, `cp`, `port-forward`, `proxy`, `debug`, `run`, `edit`, `apply`, `replace`, `diff`, kubectl plugins and any verb not on its list, any file input or file-reading output format (`-f`, `-k`, `-o jsonpath-file=…`, `-o go-template-file=…`, `-o custom-columns-file=…`, `--template`, or a bare `-o jsonpath` with no inline template), credential, impersonation (`--as`, `--as-group`, `--as-uid`, `--as-user-extra`), cluster-selection, `--kuberc`, raw-API and verbose-logging flags, Secret objects in any verb (OneUptime AI never reads, changes, deletes or creates a Secret — `create secret`, `create token` and `set env --resolve` included), anything that grants RBAC (`create role`, `clusterrole`, `rolebinding` or `clusterrolebinding`, `set subject`), `certificate approve`, `set serviceaccount`, `create deployment`, `create cronjob` or `create job` with `--image` (`create job --from=cronjob/…` stays a riskier change), `expose --overrides` or `--override-type` (the override can make kubectl create a Job, a ClusterRoleBinding or any other kind of object instead of a Service), a `patch` body that is not JSON (kubectl would read it as YAML, whose tags can spell a field no check sees), patches that change a pod template's ServiceAccount, volumes or security settings (host ports, the user-namespace opt-out `hostUsers` and the runtime class `runtimeClassName` included), patches that replace a whole part of a pod template instead of setting fields in it (a strategic-merge `$patch: replace`, a merge patch that sets a whole `containers` list, or a JSON patch that replaces or removes the pod spec), a label or annotation on Namespace objects picked by `--all` or a selector instead of by name, any write — `patch`, `label`, `annotate`, `set` — to RBAC objects, CustomResourceDefinitions, APIServices, admission webhook configurations or admission policies, writes across `--all-namespaces`, `delete --all`, and deleting namespaces, nodes, volumes, CRDs or cluster roles. Flags are parsed the way kubectl parses them — combined short flags are split so `-As` is caught, `--cascade`/`--dry-run`/`--validate` never swallow the next word, and only `-n`/`--namespace`, `--request-timeout` and `--match-server-version` may precede the verb (or the subcommand of `rollout`/`set`/`create`/`auth`/`cluster-info`/`top`) — so a denied flag or kind cannot hide behind another. The agent ships its own pinned kubectl (v1.38.0) and turns kuberc off, so a kuberc file cannot rewrite a command after the policy has checked it.
 - **The RBAC in this chart.** Read-only mode grants only get/list/watch (plus pod logs and the access reviews `kubectl auth can-i` needs), cluster-wide. `aiAgent.fixes` (any level but `off`) adds a separate role with patch/update on Deployments, StatefulSets, DaemonSets, ReplicaSets and their scale subresource, Jobs, CronJobs, Pods and HPAs; create on Jobs (`create job --from=cronjob/…`) and HPAs; and delete on **Pods and Jobs only**. With `aiAgent.remediation.nodeOperations` (on unless you turn it off) a third role adds patch on nodes and create on `pods/eviction` for cordon, uncordon, taint and drain; with it off, that role is not rendered and the chart tells the agent (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`), which refuses cordon, uncordon, drain, taint and label/annotate/patch on a node before it spawns `kubectl` — and OneUptime, which the agent tells, refuses such a fix already when it is proposed or approved. No role grants secrets, `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, ServiceAccount tokens, impersonation, CRDs, RBAC writes or wildcards, so a plan that deletes any other kind (a Deployment, say), or labels a Service, is refused by the API server with `Forbidden` even after a human approves it. The layers are not copies of each other: to RBAC, `kubectl apply` on an existing Deployment, `edit`, `replace`, `--all-namespaces` writes and `delete --all` are ordinary patch, update and delete calls, and only the policy stops them.
 
 ### What the write access amounts to
@@ -228,10 +228,10 @@ With `aiAgent.remediation.namespaces` empty, the remediation role is bound with 
 | `remediation.enabled` | `false` | Deprecated by `fixes`, and read only while `fixes` is unset: grants the write verbs, and the agent's default fixes are then `ask-for-approval`. The agent refuses writes locally without write access. |
 | `remediation.namespaces` | `[]` | Bind the write role only in these namespaces (one RoleBinding each); a write elsewhere is refused when it is proposed or approved, and by the agent. Each must already exist, or the install or upgrade fails. Empty binds it cluster-wide; `--set-json 'aiAgent.remediation.namespaces=[]'` resets a stored list. |
 | `remediation.nodeOperations` | `true` | With `remediation.enabled`, also grant cordon/uncordon/taint/drain, cluster-wide. `false` grants no node RBAC and tells the agent to refuse node operations; they are then refused when proposed or approved too. |
-| `image.repository` / `image.tag` | `oneuptime/kubernetes-ai-agent` / chart release (`release` from source) | The agent image. A published chart runs its own release tag so the agent stays on the same release as the chart and server; pin a version to override it, or point `repository` at a mirror. |
+| `image.repository` / `image.tag` | `oneuptime/agent` / chart release (`release` from source) | The agent image. A published chart runs its own release tag so the agent stays on the same release as the chart and server; pin a version to override it, or point `repository` at a mirror. |
 | `image.pullPolicy` | `Always` for `release`, `IfNotPresent` for a pinned tag | Leave empty for that default. `Always` keeps a node's cached agent — and its policy re-check — from outliving an upgrade. |
 | `imagePullSecrets` | `[]` | Pull secrets (`[{name: …}]`) for a private registry or mirror. |
-| `resources` | `50m` / `64Mi` → `500m` / `256Mi` | The agent idles between commands. |
+| `resources` | `25m` / `32Mi` → `250m` / `128Mi` | The agent idles between commands. |
 | `extraEnv` | `[]` | Extra `EnvVar` objects for the agent container — e.g. `HTTPS_PROXY` / `NO_PROXY` when the cluster reaches OneUptime through an egress proxy. Names the chart sets itself (`ONEUPTIME_URL`, `ONEUPTIME_API_KEY`, `ONEUPTIME_KUBERNETES_CLUSTER_NAME`, `ONEUPTIME_KUBECTL_ALLOW_WRITES`, `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`, `ONEUPTIME_AI_AGENT_POD_NAMESPACE`, `ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`, …) fail the render instead of silently replacing the chart's value. `--set-json 'aiAgent.extraEnv=[]'` clears a list carried over from `aiAccess.extraEnv` (`--set` passes `[]` as a string, which the schema rejects). |
 
 ## Keep the ingestion key in a Secret
@@ -263,14 +263,14 @@ Every component the agent ships has its own `resources` block in [`values.yaml`]
 | --- | --- | --- | --- | --- |
 | Metrics & events collector (Deployment) | `deployment.resources` | `200m` / `1Gi` | `1000m` / `4Gi` | always on |
 | Pod log collector — DaemonSet | `logs.resources` | `50m` / `256Mi` | `200m` / `512Mi` | when `logs.mode: daemonset` |
-| Pod log tailer — API mode | `logs.api.resources` | `100m` / `256Mi` | `1000m` / `1Gi` | when `logs.mode: api` |
-| eBPF auto-instrumentation (DaemonSet) | `ebpf.resources` | `100m` / `256Mi` | `1000m` / `1Gi` | opt-in (`ebpf.enabled=true`, or `profile=full`), except on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets |
+| Pod log tailer — API mode | `logs.api.resources` | `50m` / `64Mi` | `500m` / `256Mi` | when `logs.mode: api` |
+| eBPF auto-instrumentation (DaemonSet) | `ebpf.resources` | `100m` / `512Mi` | `2000m` / `2Gi` | opt-in (`ebpf.enabled=true`, or `profile=full`), except on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets |
 | Continuous profiler (DaemonSet) | `profiling.resources` | `200m` / `512Mi` | `2000m` / `2Gi` | opt-in (`profiling.enabled=true`) |
 | Bundled kube-state-metrics (Deployment) | `kubeStateMetrics.resources` | `50m` / `128Mi` | `200m` / `256Mi` | opt-in (`kubeStateMetrics.enabled=true`) |
-| Cost allocation poller (Deployment) | `cost.agent.resources` | `50m` / `64Mi` | `200m` / `256Mi` | opt-in: `cost.enabled=true` on any preset; `cost.enabled=auto` or `profile=full` except on the `gke-autopilot` and `eks-fargate` presets |
+| Cost allocation poller (Deployment) | `cost.agent.resources` | `25m` / `32Mi` | `200m` / `128Mi` | opt-in: `cost.enabled=true` on any preset; `cost.enabled=auto` or `profile=full` except on the `gke-autopilot` and `eks-fargate` presets |
 | Bundled OpenCost engine (Deployment) | `cost.opencost.resources` | `50m` / `128Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
 | Bundled cost Prometheus (Deployment) | `cost.prometheus.resources` | `50m` / `256Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
-| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `50m` / `64Mi` | `500m` / `256Mi` | opt-in (`aiAgent.enabled=true`, which every install command in this README sets, or `profile=full`) |
+| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `25m` / `32Mi` | `250m` / `128Mi` | opt-in (`aiAgent.enabled=true`, which every install command in this README sets, or `profile=full`) |
 
 CPU is in cores (`500m` = half a core). Memory is in bytes (`Mi` = mebibytes, `Gi` = gibibytes). These map straight to the standard Kubernetes [resource requests and limits](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) on the underlying pods.
 
@@ -464,7 +464,7 @@ logs:
     limits:
       cpu: 1000m
       memory: 1Gi
-  # Only relevant in API mode — shard the tailer across replicas
+  # Only relevant in API mode: the log tailers share the pods among them
   api:
     replicas: 4
 
@@ -506,7 +506,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 - **Large clusters (1000+ pods):** raise `deployment.resources.limits.memory` first — the metrics collector batches every series in memory, and an OOM there leaves gaps in your dashboards. `2–8Gi` is typical for production.
 - **eBPF DaemonSet restarting or throttled:** raise `ebpf.resources.limits`. Confirm with `kubectl top pod -n oneuptime-agent` and check the OBI pod's restart count.
-- **API-mode log tailer falling behind:** shard first with `--set logs.api.replicas=2` (or more) — one replica handles a few thousand containers. Only raise per-pod limits if a single replica is still saturated after sharding.
+- **API-mode log tailer falling behind:** run more of them with `--set logs.api.replicas=2` (or more). They share the pods among them, so each line is still sent once; one tailer reads a few thousand containers. Only raise per-pod limits if one is still saturated with its share.
 - **Profiling on dense nodes:** raise `profiling.resources.limits`. Flame-graph stack unwinding is the heaviest workload the agent runs.
 - **Bundled kube-state-metrics on large clusters:** scale `kubeStateMetrics.resources` with object count — KSM holds the whole cluster state in memory.
 
@@ -781,7 +781,7 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 | `ebpf.contextPropagation` | `true` | OBI injects a W3C `traceparent` into outbound traffic so requests crossing service boundaries link into a single trace, on another node too, no SDK required. **On by default** — see the warning below for when to turn it off. Works on the same kernels as the rest of the agent; there is no version at which it is inert. A values file without the key counts as off. |
 | `ebpf.contextPropagationMode` | `headers` | How OBI injects the `traceparent`; only read when `contextPropagation` is true. `headers` — HTTP/1.1 request headers; narrowest blast radius, but *not* packet-free (see below). `tcp` — a TCP option injected via Linux Traffic Control; covers non-HTTP and encrypted traffic, but is often stripped by middleboxes and must chain with other TC programs (Cilium, Calico). `all` — both; most coverage and most rewriting, and the TCP-option half can break service-mesh proxies (linkerd2-proxy, envoy) by corrupting bytes they validate. The legacy `ip` value was removed upstream and is rejected by this chart. |
 | `ebpf.trackRequestHeaders` | `true` | Kernel-side header tracking so propagation works for plain HTTP servers (non-Go, non-TLS). Only effective when `contextPropagation` is true. |
-| `ebpf.logToTraceCorrelation` | `false` | **Off by default — opt in.** OBI injects `trace_id` / `span_id` into **JSON-formatted** log lines from instrumented processes (existing fields preserved); the filelog DaemonSet lifts them onto the LogRecord so clicking a span in the trace view jumps to its logs. Plain-text logs pass through unchanged. **Do NOT enable** in clusters running LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana) — the log enricher's in-process buffer rewrite races with those agents' `write()` wrappers and crashes the application (typically SIGSEGV / exit 139 in .NET). See [APM agent compatibility](#application-pods-crash-with-sigsegv-after-enabling-log-trace-correlation) below. |
+| `ebpf.logToTraceCorrelation` | `false` | **Off by default — opt in.** OBI injects `trace_id` / `span_id` into **JSON-formatted** log lines from instrumented processes (existing fields preserved); the filelog DaemonSet lifts them onto the LogRecord so clicking a span in the trace view jumps to its logs. Plain-text logs pass through unchanged. Every line a matched process writes, JSON or not, then stands twice in the container's log file, once as zero bytes: see [Zero bytes in the containers' logs](#the-containers-logs-hold-lines-of-zero-bytes) below. **Do NOT enable** in clusters running LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana) — the log enricher's in-process buffer rewrite races with those agents' `write()` wrappers and crashes the application (typically SIGSEGV / exit 139 in .NET). See [APM agent compatibility](#application-pods-crash-with-sigsegv-after-enabling-log-trace-correlation) below. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | OBI GlobAttributes selector for which processes get the log enricher (only consulted when `logToTraceCorrelation: true`). Each entry can match by `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports`, or `cmd_args`. Narrow this when enabling log enrichment alongside an APM agent — list only the workloads you want enriched (OBI's log_enricher does not support `exclude_services`). |
 | `ebpf.logEnricher.plainText` | `false` | With `logToTraceCorrelation: true`, put trace ids on plain-text log lines too: OBI appends ` trace_id=… span_id=…` to every line of a non-JSON write, and the node collector lifts the ids onto the log record and strips them from its body. The line in the container's log file (what `kubectl logs` prints) keeps the annotation. |
 
@@ -807,9 +807,9 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `logs.api.image.repository` | `oneuptime/kubernetes-log-tailer` | Image for the log tailer Deployment. |
-| `logs.api.image.tag` | `""` (tracks chart `appVersion` — the OneUptime product version at release time) | Override to pin to a specific tag. |
-| `logs.api.replicas` | `1` | Number of log-tailer replicas. One replica handles a few thousand containers; shard by namespace for larger clusters. |
+| `logs.api.image.repository` | `oneuptime/agent` | Image for the log tailer Deployment. |
+| `logs.api.image.tag` | `""` (the tag `release`, which moves on with every OneUptime version) | Set a OneUptime version, such as `11.6.1`, to stay on it. |
+| `logs.api.replicas` | `1` | How many log tailers share the pods among them. One handles a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own. |
 | `logs.api.batchMaxRecords` | `500` | Flush after this many log records. |
 | `logs.api.batchMaxMs` | `5000` | Flush after this many milliseconds. |
 | `logs.api.exportMaxRetries` | `5` | Max OTLP export retries before dropping a batch. |
@@ -890,7 +890,7 @@ Add any `--set` you need to either command: it overrides what the release had.
 
 > **The agent grants `nodes/proxy` only where a node needs it.** Charts before this one granted it on every cluster, so every cluster running the agent failed CIS Kubernetes Benchmark 5.1.10 on the cluster's Compliance page. Nothing to do: on Kubernetes 1.36 and later the upgrade drops it, and `kubeletstats` reads each node's pod list with `nodes/pods` instead; the bundled cost Prometheus now reads cAdvisor from each node's kubelet (`nodes/metrics`), except on the `eks-fargate` preset. On an older cluster the role keeps `nodes/proxy` for kubelets older than 1.33, which allow the pod list only with it; once every node runs 1.33 or later, upgrade with `--set kubeletstats.nodesProxy=false` to drop it, or, on the Amazon EKS add-on, add `{"kubeletstats": {"nodesProxy": false}}` to its configuration values. The cluster's Compliance page says which of these applies. See [`kubeletstats.nodesProxy` and `cost.prometheus.nodesProxy`](#common).
 
-> **The collectors' components carry the names collector 0.166.0 gives them.** `kubelet_stats`, `k8s_attributes`, `k8s_objects`, `host_metrics`, `file_log`, `resource_detection` and `cumulative_to_delta`, and the `otlp_http` exporter, replace the aliases collector 0.166.0 still takes but warns about at startup (`kubeletstats`, `k8sattributes`, `k8sobjects`, `hostmetrics`, `filelog`, `resourcedetection`, `cumulativetodelta`, `otlphttp`), which a later collector will drop. Nothing to do: each is renamed only on a collector that knows its new name, so a release that keeps an older collector image (an upgrade with `--reuse-values`, or a pinned `image.tag`) keeps the old names. No state is kept under a component's name: the node collector reads pod logs from the end of each file when it starts (`start_at: end`), so, as on any upgrade, lines written while its pods restart are not read, and nothing else is lost.
+> **The collectors' components carry the names collector 0.167.0 gives them.** `kubelet_stats`, `k8s_attributes`, `k8s_objects`, `host_metrics`, `file_log`, `resource_detection` and `cumulative_to_delta`, and the `otlp_http` exporter, replace the aliases collector 0.167.0 still takes but warns about at startup (`kubeletstats`, `k8sattributes`, `k8sobjects`, `hostmetrics`, `filelog`, `resourcedetection`, `cumulativetodelta`, `otlphttp`), which a later collector will drop. Nothing to do: each is renamed only on a collector that knows its new name, so a release that keeps an older collector image (an upgrade with `--reuse-values`, or a pinned `image.tag`) keeps the old names. No state is kept under a component's name: the node collector reads pod logs from the end of each file when it starts (`start_at: end`), so, as on any upgrade, lines written while its pods restart are not read, and nothing else is lost.
 
 > ⚠️ **Job Failures reads `k8s.job.failed_pods.increase`, which an agent from an older chart does not send.** Upgrade the agent first: a monitor made from the template against an older agent never fires. A monitor made from the template before the upgrade keeps reading how much `k8s.job.failed_pods` grew within each minute, which misses about half of a Job's failures: delete it and create it again from the template. See [Job failures](#job-failures).
 
@@ -914,7 +914,7 @@ Add any `--set` you need to either command: it overrides what the release had.
 This chart runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) — one new, read-only pod — when `aiAgent.enabled` is true, as every install command in this README sets it, or with `profile=full`. An upgrade with `--reuse-values` from an older chart turns it on too: those charts either had no `aiAgent.enabled`, which this chart reads as on, or had it on by default. Before you upgrade:
 
 - **Self-hosted OneUptime: upgrade the OneUptime server first.** The agent needs a server of this chart's version or newer. Against an older server it only logs that the server has no Kubernetes AI agent API and keeps retrying; the AI agent itself does not affect telemetry (but see [Upgrading](#upgrading) for the eBPF tracer).
-- **The new pod pulls `docker.io/oneuptime/kubernetes-ai-agent` (at this chart's release tag).** If the cluster cannot pull from Docker Hub, or you upgrade with `--wait` / `--atomic`, Terraform or Flux behind an image allowlist, mirror the image (`--set aiAgent.image.repository=<your-registry>/oneuptime/kubernetes-ai-agent`, plus `aiAgent.imagePullSecrets` if the mirror needs a login) or pass `--set aiAgent.enabled=false`. Otherwise the upgrade can wait on a pod that never starts.
+- **The new pod pulls `docker.io/oneuptime/agent` (at this chart's release tag).** If the cluster cannot pull from Docker Hub, or you upgrade with `--wait` / `--atomic`, Terraform or Flux behind an image allowlist, mirror the image (`--set aiAgent.image.repository=<your-registry>/oneuptime/agent`, plus `aiAgent.imagePullSecrets` if the mirror needs a login) or pass `--set aiAgent.enabled=false`. Otherwise the upgrade can wait on a pod that never starts.
 - **To go back to an older chart, use `helm rollback <release> <revision>`**, not `helm upgrade --version <older> --reuse-values`: the stored values now include `aiAgent`, which an older chart's schema rejects.
 - **This is not the "AI Agent" retired in OneUptime 12.** That was part of the OneUptime server chart (it became the Runner); this is a new pod in the Kubernetes agent chart.
 
@@ -1032,6 +1032,30 @@ ebpf:
       - service:
           - languages: "python,go,nodejs,ruby"
 ```
+
+### The containers' logs hold lines of zero bytes
+
+With `ebpf.logToTraceCorrelation` on (it is off by default), each line that a matched process writes stands twice in its container's log file on the node: once as zero bytes of the same length, and once with the trace ids. OBI's log enricher cannot stop a write. It overwrites what the process wrote with zero bytes, up to 8 KiB of it, and then writes the line again itself. It does so for every line, JSON or not, with a trace to link or without, and whether `ebpf.logEnricher.plainText` is on or off. No OBI release up to 1.0.1 has an option against it.
+
+The node collector drops the zero bytes, so OneUptime shows each line once. On the node:
+
+- The container's log file fills, and rotates, about twice as fast.
+- `grep` takes the file, or what `kubectl logs` prints, for a binary one. Give it `-a`.
+- Another log collector on the node has to drop these lines too: `^[\x00\s]*$` matches them. In Fluent Bit that is a `grep` filter with `Exclude log ^[\x00\s]*$`.
+
+Match only the services whose logs you link, as each other service pays the same price for nothing:
+
+```yaml
+ebpf:
+  logToTraceCorrelation: true
+  logEnricher:
+    services:
+      - service:
+          - k8s_pod_labels:
+              app: "checkout"
+```
+
+Services that send their logs over OpenTelemetry have the trace ids on them already, and so have OneUptime's own pods where `openTelemetryExporter` is set in OneUptime's chart: leave those out.
 
 ### Application pods fail or restart after enabling the agent (service mesh)
 
@@ -1189,11 +1213,25 @@ attack surface), so **turn it back off** once you're done:
 `--set 'debug.securityContext.capabilities.add[0]=NET_RAW'`. See the `debug.*`
 keys in [`values.yaml`](values.yaml) for all options.
 
-> The `api`-mode log tailer (`logs.mode: api`) runs a Node.js image that already
-> has `bash`, so you can `kubectl exec` into it directly — though it ships no
-> `curl`; use `node -e "fetch('https://…').then(r=>console.log(r.status))"`.
+**The log tailer (`logs.mode: api`).** Its image is OneUptime's own agent and has
+no shell either, and the debug sidecar is not added to its pod. Use an ephemeral
+debug container there:
+
+```bash
+POD=$(kubectl get pod -n oneuptime-agent \
+  -l component=log-collector -o name | head -1)
+
+kubectl debug -it "$POD" -n oneuptime-agent \
+  --image=nicolaka/netshoot --target=log-tailer -- bash
+# then, from the shell:
+curl -v https://oneuptime.example.com/otlp/v1/logs
+```
+
+Any HTTP status in the answer, also `405`, shows that the pod reaches OneUptime.
+What OneUptime says to the logs themselves is in the tailer's own log
+(`kubectl logs "$POD" -n oneuptime-agent`).
 
 ## Source
 
 - Chart: [`HelmChart/Public/kubernetes-agent/`](https://github.com/OneUptime/oneuptime/tree/main/HelmChart/Public/kubernetes-agent)
-- Log-tailer image: [`agents/KubernetesLogTailer/`](https://github.com/OneUptime/oneuptime/tree/main/agents/KubernetesLogTailer)
+- Agent image (log tailer, cost agent and AI agent): [`rust/crates/ou-agent/`](https://github.com/OneUptime/oneuptime/tree/main/rust/crates/ou-agent)

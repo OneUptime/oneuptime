@@ -6,6 +6,7 @@ import {
   isExcludeFacetKey,
 } from "Common/Types/Telemetry/FacetExcludeKey";
 import { isResourceFacetKey } from "Common/Types/Telemetry/ResourceEntityFacet";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import { getExceptionChipFacetKey } from "./ExceptionsFacetCounts";
 
 /*
@@ -98,16 +99,18 @@ export const readExceptionExclusions: (data: {
       );
 
       if (attributeKey.length > 0) {
-        const values: Array<string> = exclusions.attributes[attributeKey] || [];
+        const values: Array<string> =
+          readOwnValue(exclusions.attributes, attributeKey) || [];
         addValue(values, chip.value);
-        exclusions.attributes[attributeKey] = values;
+        writeOwnValue(exclusions.attributes, attributeKey, values);
       }
       continue;
     }
 
-    const values: Array<string> = exclusions.columns[baseKey] || [];
+    const values: Array<string> =
+      readOwnValue(exclusions.columns, baseKey) || [];
     addValue(values, chip.value);
-    exclusions.columns[baseKey] = values;
+    writeOwnValue(exclusions.columns, baseKey, values);
   }
 
   return exclusions;

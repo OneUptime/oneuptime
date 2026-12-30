@@ -26,7 +26,7 @@ flowchart TB
 När en kontroll misslyckas spårar sonden också vägen till värden och slår upp dess namn, och bifogar det den hittade till resultatet som **Nätverksväg vid felet**, så att du ser var vägen bröts.
 
 > [!NOTE]
-> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls kontrollerar i stället TCP-port `80` på värden, så att monitorn ändå säger om värden kan nås. Paketförlust och jitter mäts då inte.
+> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls ansluter i stället till TCP-port `80` på värden. En värd som accepterar eller avvisar anslutningen är online, och en som slutar svara där är offline. Paketförlust och jitter mäts då inte.
 
 En sond som har förlorat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din värd som offline.
 
@@ -85,7 +85,7 @@ Kriterier avgör när värden räknas som online, försämrad eller offline, och
 | **Svarstid (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Svarens genomsnittliga tur och retur-tid. |
 | **Paketförlust (i %)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Andelen av de fem ekobegäranden som inte fick svar. |
 | **Jitter (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Standardavvikelsen för tur och retur-tiderna över paketen i en kontroll. |
-| **Är begärandetimeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. |
+| **Är begärandetimeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. Det gäller även en värd som rapporteras som onåbar, men inte en ping som sonden inte kunde skicka. |
 
 Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste matcha eller om **Valfri** av dem räcker. Ett kriteriums **Åtgärder** avgör vad det gör: ändrar monitorns status, skapar ett larm, deklarerar en incident eller flera av dessa.
 
@@ -97,6 +97,8 @@ En ny ping-monitor börjar med två kriterier:
 - **Uppe** — värden svarar. Monitorn markeras som **Fungerar**.
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. När inget matchar visar monitorn sin standardstatus: **Fungerar**, om du inte väljer en annan under **Fler fält** under kriterierna.
+
+En värd som inte svarar på någon av ekobegärandena har en paketförlust på 100 %, så ett kriterium för **Paketförlust (i %)** matchar också. Sätt det under kriteriet för **Är online**, så att värden markeras som offline och inte bara som försämrad. Om det står ovanför kontrollerar OneUptime ändå kriteriet för **Är online** först när inget svar kommer tillbaka.
 
 ### Utvärdering över en tidsperiod
 
@@ -140,7 +142,11 @@ För att bara larma när latensen förblir hög slår du på **Utvärdera dessa 
 :::details Värden är uppe, men monitorn säger offline
 Värden, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Många servrar och molnnätverk släpper ping som standard. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på värden med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
 
-Om kontrollens resultat visar **Kontrolleras med** kunde sonden inte skicka ping och kontrollerade i stället TCP-port `80`, så en värd som svarar på ping men inte har något på port `80`, till exempel en router, visas som offline. Kör monitorn på en sond som kan skicka ping.
+Om kontrollens resultat visar **Kontrolleras med** kunde sonden inte skicka ping och anslöt i stället till TCP-port `80`. En värd som har svarat där förut och nu är tyst visas som offline. Kör monitorn på en sond som kan skicka ping.
+:::
+
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder kan skicka ping, och värden svarar inte heller på TCP-port `80`, så ingenting säger om den är uppe. Monitorns status förblir den senast registrerade, och efter 15 minuter får ägarna besked. Sondens sida säger under **Självkontroller** varför den inte kan skicka ping. Kör monitorn på en sond som kan det, eller se till att den här sonden kan skicka ping igen: se [vad en sond behöver för att skicka ping](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga).
 :::
 
 :::details Kontrollen misslyckas med "This probe could not resolve" för värden
@@ -148,9 +154,11 @@ Sondens DNS-server känner inte till värdnamnet. Kontrollera namnet, eller ange
 :::
 
 :::details Paketförlust och jitter är tomma
-Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+Om bara jittret är tomt svarade värden inte på någon av ekobegärandena: paketförlusten är 100 %, och utan svar finns inget jitter.
 
-Kontrollens resultat säger det under **Kontrolleras med**, med sondens orsak. För att ge en [anpassad sond](/docs/probe/custom-probe) tillbaka dess ping ger du dess container `CAP_NET_RAW` eller anger `net.ipv4.ping_group_range` och startar sedan om den; där dess nätverk blockerar ICMP tillåter du utgående ICMP från den. Sondens sida visar under **Självkontroller** om den kan skicka ping. En global sond körs av den som driver din OneUptime-server, inte av ditt projekt, så dess resultat ger ingen orsak: välj en annan sond under **Konfiguration → Sonder och intervall**, till exempel en anpassad sond som kan skicka ping.
+Om båda är tomma skickade sonden inga ping. En sond som inte kan skicka ping kontrollerar i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+
+Kontrollens resultat säger det under **Kontrolleras med**, med sondens orsak. För att ge en [anpassad sond](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga) tillbaka dess ping ger du dess container `CAP_NET_RAW` eller anger `net.ipv4.ping_group_range` och startar sedan om den; där dess nätverk blockerar ICMP tillåter du utgående ICMP från den. Sondens sida visar under **Självkontroller** om den kan skicka ping. En global sond körs av den som driver din OneUptime-server, inte av ditt projekt, så dess resultat ger ingen orsak: välj en annan sond under **Konfiguration → Sonder och intervall**, till exempel en anpassad sond som kan skicka ping.
 :::
 
 ## Nästa steg

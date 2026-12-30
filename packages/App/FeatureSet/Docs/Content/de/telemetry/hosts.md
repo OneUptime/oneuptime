@@ -33,7 +33,7 @@ Jeder Host führt eine Konfiguration aus, gewählt in dieser Reihenfolge:
 | Die erste der **Collector-Konfigurationen**, die für ihn gilt | Eine Konfiguration gilt, wenn sie für das System des Hosts ist und, falls sie Beschriftungen nennt, der Host eine davon hat. |
 | Den OneUptime-Standard für sein System | Keine Konfiguration gilt. |
 
-Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger, Dateisysteme, Netzwerk und Prozesse; unter Linux das Journal und systemd-Units, wo der Host sie hat; unter Windows die Ereignisprotokolle System, Application und Security, die Protokolle von Sysmon, Microsoft Defender und PowerShell, wo der Host sie hat, sowie die Windows-Dienste; und unter macOS die Install- und WLAN-Logs in `/var/log`. Er lässt die Dateisysteme aus, die konstruktionsbedingt voll sind, etwa snap-Pakete und `/dev` unter macOS, sodass sie die Vorlage High Filesystem Usage nie dauerhaft auslösen. Er folgt den Releases von OneUptime, sodass ein Host mit dem Standard die Verbesserungen von OneUptime daran erhält.
+Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger, Dateisysteme, Netzwerk und Prozesse; unter Linux das Journal und systemd-Units, wo der Host sie hat; unter Windows die Ereignisprotokolle System, Application und Security, die Protokolle von Sysmon, Microsoft Defender und PowerShell, wo der Host sie hat, sowie die Windows-Dienste; und unter macOS die Install- und WLAN-Logs in `/var/log`. Auf einem Domänencontroller liest er auch die Ereignisprotokolle und Zahlen des Verzeichnisses. Er lässt die Dateisysteme aus, die konstruktionsbedingt voll sind, etwa snap-Pakete und `/dev` unter macOS, sodass sie die Vorlage High Filesystem Usage nie dauerhaft auslösen. Er folgt den Releases von OneUptime, sodass ein Host mit dem Standard die Verbesserungen von OneUptime daran erhält.
 
 ## Bevor Sie beginnen
 
@@ -100,7 +100,7 @@ Darunter sagt der **Status** jedes Hosts in einem Wort, wie es ihm geht, mit dem
 | **Fehlerfrei** | Er meldet, und nichts an ihm muss geprüft werden. |
 | **Beeinträchtigt** | Etwas sollte geprüft werden: ein Dateisystem oder seine Inodes zu mehr als 85 % voll, Arbeitsspeicher zu mehr als 90 % belegt, Swap zu mehr als 80 % belegt, ein 15-Minuten-Lastdurchschnitt über dem Doppelten seiner Kerne, eine fehlgeschlagene Systemd-Unit oder eine Collector-Konfiguration, die nicht gestartet ist. |
 | **Fehlerhaft** | Etwas ist kritisch: ein Dateisystem oder seine Inodes zu mehr als 95 % voll oder Arbeitsspeicher zu mehr als 95 % belegt. |
-| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
+| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen, oder zwei Messungen hintereinander fehlen, wenn eine Sonde ihn seltener als alle 5 Minuten liest. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
 | **Wird gestartet** | Sein Collector hat sich in den letzten zehn Minuten registriert, und seine ersten Metriken sind unterwegs. Ein Host, der danach nichts gesendet hat, zeigt **Noch keine Daten**. |
 | **Meldet** | Er meldet, sendet aber keinen der Werte, die diese Regeln beurteilen, etwa ein Host, dessen Collector ohne `hostmetrics` konfiguriert wurde. |
 
@@ -149,7 +149,9 @@ Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie g
 
 Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Jede Zeile zeigt, wie viele Hosts die Konfiguration ausführen und auf wie vielen sie fehlgeschlagen ist. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt, und wie viele Hosts das tun. Um das für ein System zu ändern, wählen Sie bei seinem Standard **Konfiguration anzeigen** und dann **Konfiguration daraus erstellen**.
 
-Der OneUptime-Standard für Windows liest aus dem Ereignisprotokoll Security nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: Anmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Netzwerk- und Dienstanmeldungen, Abmeldungen und Kerberos-Tickets, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers, bleiben auf dem Host. Um das ganze Protokoll zu senden, erstellen Sie eine Konfiguration aus dem Windows-Standard und setzen in deren Receiver `windows_event_log/security` den Eintrag `channel: Security` an die Stelle der `query`: Der Receiver nimmt das eine oder das andere, nicht beides.
+Der OneUptime-Standard für Windows liest aus dem Ereignisprotokoll Security nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: An- und Abmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Von einem Domänencontroller kommen Änderungen an Gruppenrichtlinien, Vertrauensstellungen und der Kennwortrichtlinie hinzu, Kopien der Kennworthashes der Domäne sowie Kerberos-Tickets in RC4, die sich knacken lassen. Netzwerk- und Dienstanmeldungen und alle übrigen Kerberos-Tickets, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers, bleiben auf dem Host. Um das ganze Protokoll zu senden, erstellen Sie eine Konfiguration aus dem Windows-Standard und setzen in deren Receiver `windows_event_log/security` den Eintrag `channel: Security` an die Stelle der `query` und der `operators`: Der Receiver nimmt einen Kanal oder eine Abfrage, nicht beides.
+
+Von einem Domänencontroller sendet der OneUptime-Standard für Windows auch die Fehler und Warnungen der Ereignisprotokolle Directory Service, DFS Replication und DNS Server, jeweils mit ihrem Protokoll und ihrer Ereignis-ID in den Attributen `winlog.channel` und `winlog.event_id`, und fünf Zahlen des Verzeichnisses: LDAP-Sitzungen, Bindungen und Suchen pro Sekunde, die Dauer der letzten erfolgreichen Bindung und die wartenden Replikationsvorgänge. Andere Windows-Hosts senden, was sie von den drei Protokollen haben, etwa das eines DNS-Servers. Ein Host ohne sie sendet nichts zusätzlich, und das Log seines Collectors nennt beim Start die fehlenden. Ihre eigene Collector-Konfiguration bleibt, wie sie ist: Um sie dort aufzunehmen, kopieren Sie die vier Receiver aus **Konfiguration anzeigen** des Windows-Standards und nennen Sie sie in den Pipelines der Konfiguration. Die Anleitung [Active Directory](/docs/telemetry/active-directory) macht daraus ein Dashboard, Warnungen und Sicherheitsregeln.
 
 ### Versionen und Wiederherstellen
 
@@ -215,9 +217,10 @@ Führen Sie den Befehl erneut aus, um eine davon zu ändern oder auf ein neueres
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Wo OneUptime ist. |
 | `--key KEY` | `-Key KEY` | Ein Telemetrie-Ingestion-Schlüssel Ihres Projekts. |
+| `--host-name NAME` | `-HostName NAME` | Welcher Host in OneUptime die Maschine ist, angegeben mit dessen **Hostname (host.name)**, egal wie sich die Maschine selbst nennt. Der Befehl auf der eigenen Seite **Collector** eines Hosts enthält die Option. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Beschriftet den Host. Wiederholen Sie sie für weitere Beschriftungen; unter Windows listen Sie sie mit Kommas auf. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gibt dem Collector eine Umgebungsvariable, für Konfigurationen, die `${env:NAME}` lesen. |
-| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.166.0. |
+| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.167.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Lädt die Releases von einem Spiegel mit derselben Ordnerstruktur wie bei GitHub. |
 | `--proxy URL` | `-Proxy URL` | Leitet die Downloads und den gesamten Verkehr des Collectors über einen HTTP-Proxy. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | Wie viel Arbeitsspeicher der Collector höchstens belegen darf, in MiB: standardmäßig 1024, mindestens 512, oder 0 für keine Grenze. Unter Linux wird der Collector neu gestartet, wenn er mehr belegt. |
@@ -270,7 +273,7 @@ OneUptime hat seit mehr als 15 Minuten nichts vom Supervisor des Hosts gehört. 
 :::
 
 :::details CPU, Arbeitsspeicher oder Datenträger eines Hosts zeigen einen Strich
-OneUptime zeigt lieber keine Zahl als eine alte: Der Host hat seit 15 Minuten nicht gemeldet, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
+OneUptime zeigt lieber keine Zahl als eine alte: Der Host gilt als **Meldet nicht**, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Nächste Schritte

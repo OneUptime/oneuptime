@@ -29,7 +29,7 @@ Every message counts in `notification.send.count`, on every channel, not only on
 
 ## Turn them on
 
-Nothing is recorded until OneUptime has an OpenTelemetry exporter: without one, the metrics cost nothing and are kept nowhere. Point it at a OneUptime project, with a Server [ingestion key](/docs/telemetry/ingestion-keys) of that project, or at any backend that takes OTLP over HTTP. With or without one, the Delivery page under OneUptime Health in the Admin Dashboard counts every project's messages of the last day, and why they failed.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Point it at a OneUptime project, with a Server [ingestion key](/docs/telemetry/ingestion-keys) of that project, or at any backend that takes OTLP over HTTP. With or without one, the Delivery page under OneUptime Health in the Admin Dashboard counts every project's messages of the last day, and why they failed.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime needs both the endpoint and the headers: it sends nothing without a he
 
 ### Send deltas to a OneUptime project
 
-OneUptime sends counters and histograms the way OpenTelemetry does by default: each point holds the running total since that server process started. The metrics explorer adds up the points in each step of a chart, so it reads the counts and percentiles of a time range exactly only from deltas, points that hold what happened since the previous one. When the metrics go to a OneUptime project, send deltas:
+OneUptime sends counters and histograms the way OpenTelemetry does by default: each point holds the running total since that server process started. The metrics explorer adds up the points of a counter in each step of a chart, so it counts what happened in a time range only from deltas, points that hold what happened since the previous one. When the metrics go to a OneUptime project, send deltas:
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ A message to a status page subscriber's own webhook counts once, however many ti
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Until the SIP Voice Gateway reports the status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Not timed: a receipt says whether Apple or Google took the push, not when |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Until Meta reports the status |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Until the mail service reports it |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Until the mail service reports it |
 
-A call that rang out, was busy or was declined is `not_answered`. A push to an app that is gone is `undelivered`, a WhatsApp message read counts as delivered, and an email that bounced for good is `undelivered`. An email marked as spam is counted for the complaint rate only: it arrived. `notification.provider.config` is `project` only for SMS and calls on a project's own SMS and call provider.
+A call that rang out, was busy or was declined is `not_answered`. A push to an app that is gone is `undelivered`, a WhatsApp message read counts as delivered, and an email that bounced for good is `undelivered`. An email that the mail service did not send, or stopped trying to deliver, is `failed`. An email marked as spam is counted for the complaint rate only: it arrived. `notification.provider.config` is `project` only for SMS and calls on a project's own SMS and call provider.
 
 Statuses arrive only where the provider can report them:
 
@@ -272,7 +272,7 @@ The formula `$b / $a * 100` is the share not delivered. Carriers and phones that
 Check that `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` and `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` are both set, and in Docker Compose that `DISABLE_TELEMETRY_FOR_APP` is `false`, then restart OneUptime. As it starts, OneUptime logs a warning when it cannot read a header, or when it sends nothing. A metric appears only once something is recorded, so send a notification first.
 :::
 
-:::details A count only ever grows, or a percentile barely moves
+:::details A count only ever grows
 The metrics arrive as running totals. Send deltas: see [Send deltas to a OneUptime project](#send-deltas-to-a-oneuptime-project).
 :::
 

@@ -53,11 +53,11 @@
          <%= t('pages.masterAdminApis.authentication') %>
       </h2>
       <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
             <p class="text-ink-muted leading-relaxed"><%- t('pages.masterAdminApis.authenticationBody') %></p>
             <p class="text-ink-muted leading-relaxed"><%- t('pages.masterAdminApis.authenticationSession') %></p>
          </div>
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0 2xl:sticky 2xl:top-20">
             <%- include('../partials/code', {
                title: t('pages.masterAdminApis.exampleRequestTitle'),
                requestUrl: "",
@@ -117,6 +117,14 @@
                   <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                   <%# Drawn raw, like the page's other strings with markup: every description comes from the locale files, and some hold <code>. -%>
                   <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%- t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>
+                  <% if(endpoint.parameters.length > 0){ %>
+                  <dt class="text-sm text-ink-muted"><%= t('pages.pagination.queryParameters') %></dt>
+                  <dd class="flex flex-wrap items-center gap-2">
+                     <% endpoint.parameters.forEach(function(parameter){ %>
+                     <code class="inline-code"><%= parameter %></code>
+                     <% }) %>
+                  </dd>
+                  <% } %>
                </dl>
             </li>
             <% }) %>
@@ -124,6 +132,11 @@
       </div>
 
       <p class="text-ink-muted leading-relaxed mt-6"><%- t('pages.masterAdminApis.queueNamesBody') %></p>
+      <div class="flex flex-wrap items-center gap-2">
+         <% pageData.queueNames.forEach(function(queue){ %>
+         <code class="inline-code"><%= queue %></code>
+         <% }) %>
+      </div>
 
       <h2 id="editions" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
          <%= t('pages.masterAdminApis.editions') %>
@@ -135,11 +148,11 @@
          <%= t('pages.masterAdminApis.exampleResponse') %>
       </h2>
       <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
             <p class="text-ink-muted leading-relaxed"><%- t('pages.masterAdminApis.exampleResponseBody') %></p>
             <p class="text-ink-muted leading-relaxed"><%= t('pages.masterAdminApis.exampleResponseNote') %></p>
          </div>
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0 2xl:sticky 2xl:top-20">
             <%- include('../partials/code', {
                title: t('pages.masterAdminApis.exampleResponseTitle'),
                requestUrl: pageData.basePath + "/overview",
@@ -150,8 +163,8 @@
                      clickhouse: { connected: true },
                      redis: { connected: true, usedMemoryInBytes: 52428800, maxMemoryInBytes: 268435456 },
                      queues: {
-                        totalQueues: 4,
-                        healthyQueues: 4,
+                        totalQueues: 13,
+                        healthyQueues: 13,
                         failingQueues: 0,
                         unavailableQueues: 0,
                         failedJobs: 0,

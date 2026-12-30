@@ -500,13 +500,21 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "true",
     );
-    await expect(
-      page.getByRole("link", { name: /^Kubernetes/ }),
-    ).toBeInViewport();
+    await expect(sectionToggle(page, "Infrastructure")).toBeInViewport();
+    /*
+     * Hosts is the first product inside Infrastructure (under its first hub,
+     * Hosts & Network), so it is revealed in the viewport on both desktop and
+     * narrow phone screens; Kubernetes sits further down in the second hub.
+     */
+    await expect(page.getByRole("link", { name: /^Hosts/ })).toBeInViewport();
+    await expect(page.getByRole("link", { name: /^Kubernetes/ })).toHaveCount(
+      1,
+    );
     await expect(page.getByRole("combobox")).toBeFocused();
 
     // A second click folds it again.
     await sectionToggle(page, "Infrastructure").click();
+    await expect(page.getByRole("link", { name: /^Hosts/ })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /^Kubernetes/ })).toHaveCount(
       0,
     );

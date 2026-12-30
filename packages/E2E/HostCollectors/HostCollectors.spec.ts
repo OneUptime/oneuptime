@@ -1491,7 +1491,9 @@ test("a managed host: its collector's state, its config and the commands on the 
   ).toBeVisible();
   await expect(install.getByRole("radio")).toHaveCount(0);
   await expect(page.getByTestId("add-host-kubernetes-note")).toHaveCount(0);
-  await expect(install.getByText(LINUX_COMMAND, { exact: true })).toBeVisible();
+  await expect(
+    install.getByText(`${LINUX_COMMAND} --host-name web-01`, { exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId("host-connection-waiting")).toContainText(
     "Waiting for the new collector to connect. This step updates by itself.",
   );
@@ -1640,7 +1642,12 @@ test("a host set up by hand: the one command hands it over, and the manual guide
     page.getByText("Let OneUptime manage this collector", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText(`${LINUX_COMMAND} --replace-existing`, { exact: true }),
+    page.getByText(
+      `${LINUX_COMMAND} --host-name legacy-01 --replace-existing`,
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   // Its system is known: only its command, no system to pick.
   await expect(

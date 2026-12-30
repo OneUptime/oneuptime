@@ -19,6 +19,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ProfileUtil from "../../Utils/ProfileUtil";
+import { FLAME_TRUNCATED } from "./ProfileCopy";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -663,11 +664,7 @@ const DiffFlamegraph: FunctionComponent<DiffFlamegraphProps> = (
             icon={IconProp.Alert}
             className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-amber-500"
           />
-          <span>
-            {translator.translateText(
-              "Data is truncated to the largest stacks — the sample limit was hit. Percentages are of the sampled subset, not the full comparison windows.",
-            )}
-          </span>
+          <span>{translator.translateText(FLAME_TRUNCATED)}</span>
         </div>
       )}
 

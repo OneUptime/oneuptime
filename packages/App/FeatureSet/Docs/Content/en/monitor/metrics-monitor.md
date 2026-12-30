@@ -67,7 +67,7 @@ Click **Create Monitor**. The monitor opens on its **Overview** page, and its fi
 | **Filter by attributes** (under **Filters & grouping**) | Only series whose attributes match these conditions. | No filter |
 | **Group by** (under **Filters & grouping**) | One series per unique value of these attributes — see [Per-Series Alerting](#per-series-alerting-group-by). | One series |
 
-Each query and formula gets a variable — `a`, `b`, `c` and so on — in the order you add them.
+Each query and formula gets a variable — `a`, `b`, `c` and so on — in the order you add them. A criteria names the query or formula it compares by that variable, and is not saved when the monitor has none of that name. A monitor saved before OneUptime checked this can still hold one: it is judged by the first query instead, and the monitor's page and the log of its checks say so until you choose another one.
 
 ### Formulas
 
@@ -110,7 +110,7 @@ The longer the window, the wider each time bucket, so one data point stands for 
 | Any value (at any point) | Any Value | every data point: one of them meeting the condition is enough |
 
 - **Criteria from top to bottom.** On a monitor without Group By, the first criteria that matches decides, so put the most severe one first. A grouped monitor checks every criteria for every series — see [Criteria evaluation differs](#criteria-evaluation-differs).
-- **No data is not zero.** When the query returns no data points in the time range, the rule does what **If there is no data** says, under **More fields** in **When to alert**: **Nothing** (the default — the rule does not match), **Count it as zero**, or **Alert, as if it matched**.
+- **No data is not zero.** When the query returns no data points in the time range, the rule does what **If there is no data** says, under **More fields** in **When to alert**: **Nothing** (the default — the rule does not match), **Count it as zero**, or **Alert, as if it matched**. The average and the percentiles of a histogram have no data point while nothing is measured: a service without requests has no response time.
 - **A series that ends is no data.** When a collector's Prometheus receiver can no longer read a series, because its scrape failed or the series is gone, it sends a stale marker: a data point with no value. The series ends there. A marker is never a value of 0: a time bucket that holds only markers has no data point, and a marker beside real values changes none of them. So a failed scrape never fires a rule that alerts below a threshold, and a rule that alerts on silence fires once the time range holds nothing else.
 - **Every value needs the whole time range.** A series meets a rule measured as **Every value (the whole window)** only once its data points cover the time range, from its start to now, with no gap of more than one missing data point. Data that keeps arriving late — from CloudWatch, or from a collector whose clock runs behind — counts as far as it reaches, and the alert or incident says how late it arrives. A host, container or deployment that only just started reporting, or that went quiet for a while, waits until it has a whole time range of data, and the evaluation log says how far it has got: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. A series whose alert or incident is already open is judged on its data points alone, so a short gap in its data does not resolve it. When the metric reports less often than the time range is long, a lone data point counts for the whole range once it is a few minutes old; to judge how long a value lasts, make the time range at least two reporting intervals long.
 - **OneUptime's own downtime is not silence.** While the time range holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved, whatever **If there is no data** says. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -143,14 +143,14 @@ What a data point is compared with depends on the query:
 
 - **Its services.** A monitor that names services is compared with those services alone. One that names none is compared with every service that reports the metric.
 - **An average, minimum, maximum or percentile of a plain metric** is compared with the metric's samples, as far back as the **Baseline Window** goes.
-- **A Sum or a Count, and any query on a histogram,** is compared with the query's own data points. Those are kept as long as your metrics are, so the comparison reaches back no further than that: 15 days unless you changed it.
-- **A query filtered or grouped by an attribute** is compared with its own data points, each series with its own, so a host is judged by what that host does. Those reach back as far as your metrics are kept. If that is under two weeks, an average, minimum, maximum or percentile is compared with every series of its services instead, which only notices a change large enough to leave the range of them all, and a Sum, a Count or a query on a histogram stays learning. A percentile of a histogram always stays learning. A monitor split into more than 5,000 series is treated as if your metrics were kept for under two weeks.
+- **A Sum or a Count, and any query on a histogram,** is compared with the query's own data points, and so is a percentile of the `_bucket` metric of a Prometheus histogram. Those are kept as long as your metrics are, so the comparison reaches back no further than that: 15 days unless you changed it.
+- **A query filtered or grouped by an attribute** is compared with its own data points, each series with its own, so a host is judged by what that host does. Those reach back as far as your metrics are kept. If that is under two weeks, an average, minimum, maximum or percentile is compared with every series of its services instead, which only notices a change large enough to leave the range of them all, and a Sum, a Count or a query on a histogram stays learning. A percentile of a histogram, unless it is of a Prometheus `_bucket` metric, always stays learning. A monitor split into more than 5,000 series is treated as if your metrics were kept for under two weeks.
 
 A Sum or a Count only counts as low on a complete data point with another complete one after it, because the newest are still filling. So a one-minute window can only find one that is high.
 
 A Metrics monitor made in Create Monitor starts on one rule, on its first query: **The average** over **Last 5 minutes**, **Above** the **Value** you enter, and **Create an alert**.
 
-A new Metrics monitor created through the API or Terraform without criteria starts with two criteria on its first query, both with the **Any Value** aggregation:
+A new Metrics monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two on its first query are a start, both with the **Any Value** aggregation:
 
 | Criteria | Condition | Effect |
 | --- | --- | --- |
@@ -194,6 +194,10 @@ Without Group By, the same monitor is a single scalar: the query collapses every
 ### Independent resolution
 
 Each per-group alert tracks its own group. When host A drops back under the threshold its alert resolves on its own, and host B's alert stays open until host B recovers. One group recovering never closes another group's alert.
+
+A group that sends nothing has not recovered. When its labels name a host, a cluster, a database or another resource that OneUptime lists, and nothing is heard of that resource while others report, its alert stays open and the monitor keeps a status it has from it. The evaluation in the monitor's logs names the resource and says since when it has been silent. The alert resolves once the resource reports again and is well, is archived, or has been silent for 24 hours. A group that ends while its resource still reports, such as a deleted pod or an unmounted disk, resolves on its own. With **If No Data** on **Treat As Zero** a silent group counts as 0, so its alert resolves unless 0 meets the criteria as well.
+
+A monitor grouped by host, cluster or another listed resource also notices one that stops sending, when its criteria says what missing data means. It expects at most 10,000 resources to report, the first ones by name. When there are more, one of the others can go silent without an alert, and the evaluation says so.
 
 ### Many groups at once
 
@@ -247,11 +251,11 @@ Type it, such as `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, 
 
 ### Set the rule
 
-In **When to alert**, pick how each series is **Measured as**, a **Time window**, a **Condition** and a **Value**, as for metric queries. The expression is evaluated at every minute of the window, so **Every value (the whole window)** over **Last 5 minutes** asks a series to breach for five minutes, as `for: 5m` does in a Prometheus alert rule.
+In **When to alert**, pick how each series is **Measured as**, a **Time window**, a **Condition** and a **Value**, as for metric queries. The expression is evaluated at every minute of the window, so **Every value (the whole window)** over **Last 5 minutes** asks a series to breach for five minutes, as `for: 5m` does in a Prometheus alert rule. A window longer than an hour is evaluated 30 to 60 times instead, at equal distances, a day's every 24 minutes: what happens between two of them is not seen.
 :::
 
-- **A comparison in the expression** keeps only the series it holds true for: `rate(errors_total[5m]) > 0.1` returns the series above 0.1, and no other. Click **Move to When to alert** to make it the rule's, so the chart shows every series and the rule judges each one.
-- **At most 100 series a check.** When the expression returns more, a check judges 100: first the series with an alert or incident open, then the others in the order of their labels. The rest are not judged on that check, so nothing opens or resolves for them, and the editor says the expression returns too many. Aggregate it with `sum by (...)`, or add label matchers.
+- **A comparison in the expression** keeps only the series it holds true for: `rate(errors_total[5m]) > 0.1` returns the series above 0.1, and no other. Click **Move to When to alert** to make it the rule's, so the chart shows every series and the rule judges each one. As long as the comparison is in the expression, **Every value (the whole window)** asks that it holds at every minute that is evaluated. A minute at which it does not, although the data is there, starts the wait again and resolves the alert, as in Prometheus, and the monitor's log names that minute. A minute without data does neither.
+- **Every series is judged on every check.** One check keeps up to 60,000 data points, such as those of 1,000 series over an hour or of 12,000 over 5 minutes. When the expression returns more, it keeps the series with an alert or incident open first, then those that meet a criteria. Only when these alone are too many are some of them left out: nothing opens or resolves for them on that check, and the monitor's log says how many they are. Then aggregate the expression with `sum by (...)`, add label matchers, or shorten the time window.
 - **The limits of every PromQL query hold**, over the metrics of the services the monitor names, or of the whole project when it names none.
 - **Its charts draw the expression.** The card at the top of the monitor's **Overview** page charts every series the expression returns, and an incident or alert it opens charts the one series that opened it, with the criteria's value as a line and the side that alerts shaded. They read it as you may read it, with the same limits as the [PromQL](/docs/telemetry/promql) page.
 - **Its status changes link to the series' logs and traces.** **View Cause** on the monitor's **Status Timeline**, and the notification of the change, end with links to the logs and the traces of the series that set the status. They filter by the attributes the series' labels came from, as logs and spans keep them: `resource_host_name` is `resource.host.name`, and `job` is its service's name. A label that no one attribute made is left out: one the expression made, as `label_replace` does, one only metrics have, such as `le` and `quantile`, and one that two differently named attributes made. Each link says what it filters by and what it leaves out.
@@ -272,7 +276,7 @@ The query has no **Group by**, so every host is collapsed into one number. Group
 :::
 
 :::details An anomaly criteria never fires
-It is still learning: the hour of the week it compares against does not have two weeks of history yet. A query filtered or grouped by an attribute learns from its own series, so a new host or pod has to learn, however long the metric has been reporting. A percentile of a histogram stays learning for good, and so does a Sum, a Count or a query on a histogram filtered or grouped by an attribute if your metrics are kept for under two weeks: there is no history to compare them with.
+It is still learning: the hour of the week it compares against does not have two weeks of history yet. A query filtered or grouped by an attribute learns from its own series, so a new host or pod has to learn, however long the metric has been reporting. A percentile of a histogram, unless it is of a Prometheus `_bucket` metric, stays learning for good, and so does a Sum, a Count or a query on a histogram filtered or grouped by an attribute if your metrics are kept for under two weeks: there is no history to compare them with.
 :::
 
 ## Next steps

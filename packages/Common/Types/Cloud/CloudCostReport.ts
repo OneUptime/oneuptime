@@ -284,15 +284,24 @@ export interface CloudCostReportLine {
   previousAmount: number;
 }
 
-// A budget the report's spend counts towards: its month so far, or all of it.
+/*
+ * A budget for what the report is of, or for a group of the cost view it is
+ * of, as the budget's own page says it on the report's last day (#18756).
+ */
 export interface CloudCostReportBudgetLine {
   name: string;
-  // The month's amount, in the budget's currency (the report's).
+  // The group it is for, in a cost view's report.
+  groupName?: string | undefined;
+  /*
+   * What its period may cost, or this month's share of a year split by
+   * month, in the budget's currency (the report's).
+   */
   amount: number;
-  // What its month cost through the report's last day, on the budget's basis.
+  // What that cost through the report's last day, on the budget's basis.
   spent: number;
-  // The month, "2026-11".
+  // Its first and its last month, "2026-10" and "2026-12"; a month's has one.
   month: string;
+  lastMonth: string;
   basis: string;
 }
 

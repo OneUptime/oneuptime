@@ -2,12 +2,12 @@ import AppLink from "../AppLink/AppLink";
 import { RouteUtil } from "../../Utils/RouteMap";
 import OnCallTestPageApi from "./OnCallTestPageApi";
 import {
-  ACKNOWLEDGED_BY_SENTENCES,
   CHANNEL_NAMES,
   DELIVERY_STATUS_WORDS,
   OnCallTestPageFixLink,
   RESULT_STATUS_WORDS,
   STEP_STATUS_WORDS,
+  getAcknowledgedSentence,
   getFixLink,
   getResultLineSentence,
 } from "./OnCallTestPageWords";
@@ -18,6 +18,7 @@ import {
   OnCallTestPageDelivery,
   OnCallTestPageDeliveryStatus,
   OnCallTestPageLine,
+  OnCallTestPageRecordKind,
   OnCallTestPageResult,
   OnCallTestPageStatus,
   OnCallTestPageStep,
@@ -69,26 +70,6 @@ export interface ComponentProps {
   onResult?: ((result: OnCallTestPageResult) => void) | undefined;
   // For tests: how often to ask again.
   pollIntervalInMs?: number | undefined;
-}
-
-// "14 seconds", "3 minutes": how long acknowledging took.
-export function describeAnswerTime(
-  translator: Translator,
-  seconds: number,
-): string {
-  const whole: number = Math.max(0, Math.round(seconds));
-
-  if (whole < 120) {
-    return translator.translatePlural(
-      { one: "{{count}} second", other: "{{count}} seconds" },
-      whole,
-    );
-  }
-
-  return translator.translatePlural(
-    { one: "{{count}} minute", other: "{{count}} minutes" },
-    Math.round(whole / 60),
-  );
 }
 
 /*
@@ -157,40 +138,6 @@ function isRunLineShown(result: OnCallTestPageResult): boolean {
 }
 
 /*
- * Who acknowledged a test, by what and how fast: "Ana Lopez acknowledged it
- * by SMS after 14 seconds." - or, with no message of the test that records
- * the answer, only who. The result's own sentence, and each policy's line of
- * a monitor's last fire drill (#9386).
- */
-export function getAcknowledgedSentence(
-  translator: Translator,
-  result: Pick<
-    OnCallTestPageResult,
-    "acknowledgedByName" | "acknowledgedChannel" | "acknowledgedAfterSeconds"
-  >,
-): string {
-  const name: string =
-    result.acknowledgedByName || translator.translateText("Someone") || "";
-
-  if (
-    result.acknowledgedChannel &&
-    typeof result.acknowledgedAfterSeconds === "number"
-  ) {
-    return translator.translateTemplate(
-      ACKNOWLEDGED_BY_SENTENCES[result.acknowledgedChannel],
-      {
-        name: name,
-        time: describeAnswerTime(translator, result.acknowledgedAfterSeconds),
-      },
-    );
-  }
-
-  return translator.translateTemplate("{{name}} acknowledged it.", {
-    name: name,
-  });
-}
-
-/*
  * The sentence under the result's headline. A test that ended or failed
  * says why, in the reader's words when the server sent the line's code.
  */
@@ -248,7 +195,11 @@ export const TEST_PAGE_DELIVERY_STATUS_TEST_ID: string =
 
 const DeliveryLine: FunctionComponent<{
   delivery: OnCallTestPageDelivery;
-}> = (props: { delivery: OnCallTestPageDelivery }): ReactElement => {
+  recordKind: OnCallTestPageRecordKind;
+}> = (props: {
+  delivery: OnCallTestPageDelivery;
+  recordKind: OnCallTestPageRecordKind;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const delivery: OnCallTestPageDelivery = props.delivery;
   const status: { text: string; color: Color } =
@@ -258,7 +209,11 @@ const DeliveryLine: FunctionComponent<{
       CHANNEL_NAMES[delivery.channel]
     : translator.translateText("Notification rule") || "";
   const fix: OnCallTestPageFixLink | null = delivery.fix
-    ? getFixLink({ fix: delivery.fix, channel: delivery.channel })
+    ? getFixLink({
+        fix: delivery.fix,
+        channel: delivery.channel,
+        recordKind: props.recordKind,
+      })
     : null;
   const isFailed: boolean = delivery.status === "Failed";
   // A call that rang out or met a busy line: how it ended, under it (#11524).
@@ -352,7 +307,11 @@ const DeliveryLine: FunctionComponent<{
 
 const StepBlock: FunctionComponent<{
   step: OnCallTestPageStep;
-}> = (props: { step: OnCallTestPageStep }): ReactElement => {
+  recordKind: OnCallTestPageRecordKind;
+}> = (props: {
+  step: OnCallTestPageStep;
+  recordKind: OnCallTestPageRecordKind;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   const step: OnCallTestPageStep = props.step;
   const status: { text: string; color: Color } = STEP_STATUS_WORDS[step.status];
@@ -423,7 +382,13 @@ const StepBlock: FunctionComponent<{
       {step.deliveries.length > 0 ? (
         <ul className="mt-1 divide-y divide-gray-100">
           {step.deliveries.map((delivery: OnCallTestPageDelivery) => {
-            return <DeliveryLine key={delivery.id} delivery={delivery} />;
+            return (
+              <DeliveryLine
+                key={delivery.id}
+                delivery={delivery}
+                recordKind={props.recordKind}
+              />
+            );
           })}
         </ul>
       ) : (
@@ -472,7 +437,13 @@ export const TestPageResultView: FunctionComponent<{
       {result.steps.length > 0 ? (
         <div className="flex flex-col gap-2">
           {result.steps.map((step: OnCallTestPageStep) => {
-            return <StepBlock key={step.id} step={step} />;
+            return (
+              <StepBlock
+                key={step.id}
+                step={step}
+                recordKind={result.recordKind}
+              />
+            );
           })}
         </div>
       ) : (

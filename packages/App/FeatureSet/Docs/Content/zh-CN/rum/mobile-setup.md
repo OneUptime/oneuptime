@@ -246,13 +246,13 @@ curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
 :::
 
 > [!NOTE]
-> Apple 会在应用之后的某次启动时把 MetricKit 的诊断交给应用：在 iOS 15 及更高版本上立即交付，更早的版本则每天一次。因此崩溃或卡顿可能在发生几分钟或一天后才到达，并在到达时才被计数。iOS 应用概览上的“过去一小时 0 次崩溃”还不算好消息。诊断带有的是上报它的会话，而不是它所结束的会话。
+> Apple 会在应用之后的某次启动时把 MetricKit 的诊断交给应用：在 iOS 15 及更高版本上立即交付，更早的版本则每天一次。因此崩溃或卡顿可能在发生几分钟或一天后才到达。[异常监视器](/docs/monitor/exceptions-monitor)会在它到达时计数，除非它发生在一天多以前，警报会说明它是何时发生的。iOS 应用概览上的“过去一小时 0 次崩溃”还不算好消息。诊断带有的是上报它的会话，而不是它所结束的会话。
 
 opentelemetry-swift 不会在应用启动时记录 span，因此在你的应用自己记录一个之前， **应用启动** 和 **冷启动（p95）** 磁贴会一直为空：这个 span 名为 `AppStart` ， `start.type` 设为 `cold` 、 `warm` 或 `hot` ，时间范围从进程启动到第一个屏幕准备就绪。
 
 ### 当 KSCrash 也上报崩溃时
 
-opentelemetry-swift 也可以通过 KSCrash 上报崩溃，KSCrash 会在应用下次打开时，把报告作为一条 `device.crash` 日志记录发送，并带上应用崩溃的时间。同时注册了两者的应用会把每次崩溃上报两次：KSCrash 在下次启动时上报，MetricKit 在下次启动时或最多一天后上报。OneUptime 只把这样的崩溃计数一次：先到达的报告就是这次出现，第二份报告作为同一次崩溃的证据，保存在同一个异常中它的旁边，不计入任何磁贴、图表或监视器。在异常的 **发生次数** 中，这次出现会显示 **报告了两次** 。
+opentelemetry-swift 也可以通过 KSCrash 上报崩溃，KSCrash 会在应用下次打开时，把报告作为一条 `device.crash` 日志记录发送，并带上应用崩溃的时间。监视器会在崩溃到达时计数。同时注册了两者的应用会把每次崩溃上报两次：KSCrash 在下次启动时上报，MetricKit 在下次启动时或最多一天后上报。OneUptime 只把这样的崩溃计数一次：先到达的报告就是这次出现，第二份报告作为同一次崩溃的证据，保存在同一个异常中它的旁边，不计入任何磁贴、图表或监视器。在异常的 **发生次数** 中，这次出现会显示 **报告了两次** 。
 
 只有当以下条件全部满足时，两份报告才会被视为同一次崩溃：
 
@@ -298,7 +298,7 @@ React Native 应用可以使用 `@oneuptime/react-native-replay` 录制会话。
 :::details 密钥检查返回 401，或密钥被拒绝
 `401` 表示密钥未知、已撤销、已关闭或已过期：请创建一个移动端密钥，并用它重新构建应用。
 
-Browser 密钥能通过检查，但移动应用的每次导出都会被拒绝，返回 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。请使用 **移动端** 密钥。移动端密钥通过 gRPC 发送、从网页发送，或发送 `appIdentifier` 不是其 **固定的服务名称** 的会话回放时，也会以 `422` 被拒绝：请通过 OTLP/HTTP 导出，并把密钥的固定名称交给回放 SDK。
+Browser 密钥能通过检查，但移动应用的每次导出都会被拒绝，返回 `422` 和 `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` 。请使用 **移动端** 密钥。移动端密钥通过 gRPC 发送或从网页发送时，也会以 `422` 被拒绝；发送 `appIdentifier` 不是其 **固定的服务名称** 的会话回放时，会以 `403` 被拒绝：请通过 OTLP/HTTP 导出，并把密钥的固定名称交给回放 SDK。
 :::
 
 :::details 应用出现在服务下，而不是真实用户监控下

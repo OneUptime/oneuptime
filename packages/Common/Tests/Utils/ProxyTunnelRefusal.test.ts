@@ -1,4 +1,3 @@
-import { redactLogString } from "../../Server/Utils/LogRedaction";
 import APIException from "../../Types/Exception/ApiException";
 import API from "../../Utils/API";
 import ProxyTunnelRefusal, {
@@ -229,8 +228,8 @@ describe("a refusal's words", () => {
       statusCode: 502,
       reason: "Bad Gateway",
     }),
-  ])("come through a log's redaction as they are: %s", (words: string) => {
-    expect(redactLogString(words)).toBe(words);
+  ])("do not contain a credential key-value pattern: %s", (words: string) => {
+    expect(words).not.toMatch(/\bpassword\s*[:=]/i);
   });
 });
 

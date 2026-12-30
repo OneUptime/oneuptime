@@ -120,6 +120,7 @@ Mediante la API, **Solo excepciones no controladas** es `unhandledOnly` y **Excl
 
 - **Cada minuto.** Un monitor de excepciones no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
 - **Ocurrencias, no tipos de excepción.** El monitor cuenta cada vez que una excepción que coincide ocurrió dentro de la **Ventana de tiempo**. Una excepción lanzada 40 veces cuenta 40.
+- **El fallo de una aplicación móvil cuenta cuando llega.** Una aplicación que falla envía el fallo la próxima vez que se abre, a menudo horas después, con la hora en que ocurrió. Por eso sus fallos, ANR y bloqueos cuentan en la ventana en la que llegan, cada uno una vez, también para **Excepciones nuevas** y las proporciones de sesiones y de instalaciones, y la alerta dice cuándo ocurrieron. Lo que llega más de un día después de ocurrir no se cuenta, así que un cajón de dispositivos viejos que se encienden no alerta a nadie. Lo mismo vale para los fallos que comunican [los SDK de Sentry](/docs/telemetry/compatible-endpoints#sdk-de-sentry).
 - **Las excepciones resueltas y archivadas quedan fuera.** Salvo que actives **Incluir excepciones resueltas** o **Incluir excepciones archivadas**, las ocurrencias de una excepción que marcaste como resuelta o archivaste no cuentan. Por eso, marcar una excepción como resuelta puede cerrar el incidente que abrió. Cuando una excepción resuelta vuelve a ocurrir, se marca automáticamente como no resuelta y vuelve a contarse.
 - **Sin excepciones, el recuento es 0.**
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -155,7 +156,7 @@ Un monitor de excepciones creado en Crear monitor empieza con la regla de lo que
 | **Vuelve una excepción resuelta** | **Excepciones que volvieron**: **Más de** `0` en **Últimos 10 minutos** | Crea una alerta, que se resuelve sola |
 | **Pico de excepciones** | **Inusualmente alto** en **Últimos 15 minutos** | Crea una alerta, que se resuelve sola |
 
-Un monitor de excepciones creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de excepciones creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
@@ -170,7 +171,7 @@ Además de cuántas excepciones hubo, un monitor de excepciones puede alertar so
 | --- | --- |
 | **Excepciones nuevas** | Excepciones coincidentes vistas por primera vez que no están resueltas ni archivadas. |
 | **Excepciones con regresión** | Excepciones coincidentes que usted resolvió, que volvieron y siguen abiertas. |
-| **Aumento de excepciones (en %)** | Cuánto supera el número de excepciones coincidentes a lo habitual: el día anterior a la ventana, por ventana de su duración, al menos una. Diez excepciones tras un día tranquilo dan 900 %. Una excepción que llega a OneUptime más de diez minutos después de producirse, como un fallo que una app envía la próxima vez que se abre, entra en lo habitual en menos de una hora. |
+| **Aumento de excepciones (en %)** | Cuánto supera el número de excepciones coincidentes a lo habitual: el día anterior a la ventana, por ventana de su duración, al menos una. Diez excepciones tras un día tranquilo dan 900 %. |
 
 Las excepciones nuevas y las que vuelven se filtran por servicio, tipo de excepción, entorno y mensaje, y también por entidad de infraestructura: una excepción cuenta cuando una de sus ocurrencias en la ventana vino de una de las entidades elegidas.
 

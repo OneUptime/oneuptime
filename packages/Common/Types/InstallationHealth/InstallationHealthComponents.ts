@@ -142,6 +142,8 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
     InstallationHealthComponent.Clickhouse,
   [InstallationHealthFindingId.QueueBacklog]:
     InstallationHealthComponent.BackgroundQueues,
+  [InstallationHealthFindingId.EarlierReleaseJobsNotRead]:
+    InstallationHealthComponent.BackgroundQueues,
   [InstallationHealthFindingId.BackgroundJobsFailing]:
     InstallationHealthComponent.BackgroundQueues,
   // "could not be stored in ClickHouse", retried once ClickHouse accepts them.
@@ -194,13 +196,15 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
   // Every project refused: the queue's Valkey is out of memory.
   [InstallationHealthFindingId.TelemetryRefusedAll]:
     InstallationHealthComponent.Valkey,
-  // A project with too much waiting in the telemetry queue.
-  [InstallationHealthFindingId.TelemetryRefusedProject]:
-    InstallationHealthComponent.BackgroundQueues,
-  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]:
-    InstallationHealthComponent.BackgroundQueues,
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]:
     InstallationHealthComponent.BackgroundQueues,
+  // The processes' own telemetry buffer on disk, and the projects filling it.
+  [InstallationHealthFindingId.TelemetryRefusedBuffer]:
+    InstallationHealthComponent.Processes,
+  [InstallationHealthFindingId.TelemetryRefusedBufferProject]:
+    InstallationHealthComponent.Processes,
+  [InstallationHealthFindingId.TelemetryRefusedBufferMoreProjects]:
+    InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.ClockSkew]:
     InstallationHealthComponent.Processes,
   [InstallationHealthFindingId.ClockSkewUnchecked]:
@@ -299,6 +303,8 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
   [InstallationHealthFindingId.TlsCertificateExpiry]:
     InstallationHealthComponent.Network,
   [InstallationHealthFindingId.TlsServedCertificate]:
+    InstallationHealthComponent.Network,
+  [InstallationHealthFindingId.CustomDomainCertificatesNotRenewed]:
     InstallationHealthComponent.Network,
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: null,
   [InstallationHealthFindingId.ExtendedSendingChannelFailing]:
@@ -430,6 +436,7 @@ export const INSTALLATION_HEALTH_CHECK_COMPONENTS: Readonly<
     InstallationHealthComponent.Delivery,
   [InstallationHealthCheck.Version]: null,
   // The checklist's steps are about several parts, each its own.
+  [InstallationHealthCheck.WorkspaceApps]: null,
   [InstallationHealthCheck.ServerSetup]: null,
 };
 

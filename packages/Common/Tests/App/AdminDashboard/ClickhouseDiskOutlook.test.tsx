@@ -171,7 +171,7 @@ describe("ClickHouse's disks, each with when it fills", () => {
     ).toBe("Last 30\u00A0days: from 72% to 80% of its limit.");
   });
 
-  test("a disk its retention holds says where it settles, with no line before its samples", async () => {
+  test("a disk its retention holds says where telemetry leaves it, with no line before its samples", async () => {
     await drawInEnglish();
 
     const held: HTMLElement = (
@@ -182,7 +182,9 @@ describe("ClickHouse's disks, each with when it fills", () => {
       withoutIsolateMarks(
         within(held).getByTestId("clickhouse-disk-forecast").textContent || "",
       ),
-    ).toBe("At its retention, it settles at about 165\u00A0GB of 300\u00A0GB.");
+    ).toBe(
+      "Telemetry stops growing at its retention. The disk then holds about 165\u00A0GB of 300\u00A0GB, if nothing else on it grows.",
+    );
     expect(within(held).queryByTestId("capacity-trend")).toBeNull();
   });
 });

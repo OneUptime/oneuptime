@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69679,
-    "untranslated": 7359
+    "keys": 70193,
+    "untranslated": 7373
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -511,7 +511,6 @@
     "p95 {{latency}}",
     "p99 (ms)",
     "payments, search, platform-*",
-    "per GB",
     "persistent volume",
     "persistent volume claim",
     "pod",

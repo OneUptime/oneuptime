@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,15 +20,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Version from "../../Types/Version";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 export enum RunnerConnectionStatus {
   Connected = "connected",
@@ -42,9 +31,6 @@ export enum RunnerConnectionStatus {
 @CrudApiEndpoint(new Route("/runner"))
 @AccessControlColumn("labels")
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "Runner",
-})
 /*
  * The table name stays Runner (renaming it would churn every FK and
  * index for a cosmetic gain); the product name is OneUptime Runner.
@@ -116,18 +102,6 @@ export default class Runner extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -156,18 +130,12 @@ export default class Runner extends BaseModel {
    * creates gets its project here from the tenant it is created in, and
    * RunnerService refuses a Runner that is neither (GlobalRunnerRow).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -205,11 +173,6 @@ export default class Runner extends BaseModel {
       'Friendly name for this agent. Names starting with "kubernetes-agent/" are reserved for the in-cluster Runners the Kubernetes agent chart registers, and such a Runner cannot be renamed.',
     example: "prod-eu-west-1-agent",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -245,11 +208,6 @@ export default class Runner extends BaseModel {
     description: "Optional description for this agent",
     example: "Runs in the production EU cluster; can reach internal services.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -273,11 +231,6 @@ export default class Runner extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -333,11 +286,6 @@ export default class Runner extends BaseModel {
     description:
       "Secret key the agent presents on every request. Anyone who can read this key can claim work as this Runner and receive its secrets in plaintext. Never share it; reset it to revoke the agent. Leave it out and OneUptime generates one.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: true,
-  })
   public key?: string = undefined;
 
   @ColumnAccessControl({
@@ -367,12 +315,6 @@ export default class Runner extends BaseModel {
     description:
       "Self-reported version of the Runner binary. Updated on each heartbeat.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Version,
-    length: ColumnLength.Version,
-    transformer: Version.getDatabaseTransformer(),
   })
   /*
    * The label reads "Runner Version", but the property — and therefore the
@@ -408,10 +350,6 @@ export default class Runner extends BaseModel {
     description: "Most recent heartbeat from this agent.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastAlive?: Date = undefined;
 
   @ColumnAccessControl({
@@ -443,11 +381,6 @@ export default class Runner extends BaseModel {
     description: "Connected if the agent has heartbeated recently.",
     canReadOnRelationQuery: true,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    unique: false,
   })
   public connectionStatus?: RunnerConnectionStatus = undefined;
 
@@ -481,10 +414,6 @@ export default class Runner extends BaseModel {
     description:
       "While the Runner is offline, when OneUptime last found it silent. Empty while it is online.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public markedOfflineAt?: Date = undefined;
 
@@ -534,11 +463,6 @@ export default class Runner extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public canRunRunbooks?: boolean = undefined;
 
   /*
@@ -579,11 +503,6 @@ export default class Runner extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public canRunAiCommands?: boolean = undefined;
 
   /*
@@ -618,10 +537,6 @@ export default class Runner extends BaseModel {
     title: "Takes AI Code Fixes",
     description:
       "Whether this Runner takes OneUptime AI's code fixes, as it said on its last heartbeat. Empty for a Runner of a release that does not say.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
   })
   public takesCodeFixes?: boolean = undefined;
 
@@ -667,11 +582,6 @@ export default class Runner extends BaseModel {
       "For a global Runner: whether it takes OneUptime AI's code fixes, with a token for each repository. On by default; a master admin turns it off.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public canRunCodeFixes?: boolean = undefined;
 
   /*
@@ -711,12 +621,6 @@ export default class Runner extends BaseModel {
     description:
       "Whether OneUptime runs this Runner for every project. Global Runners run JavaScript steps in a sandbox that can reach the internet but not your network. Only a master admin creates them.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isGlobalRunner?: boolean = undefined;
 
@@ -774,12 +678,6 @@ export default class Runner extends BaseModel {
       "Whether this is the project's default Runner: runbook steps that pick no Runner run on it instead of the Global Runner.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isProjectDefault?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -802,10 +700,6 @@ export default class Runner extends BaseModel {
     title: "Host Info",
     description:
       "Self-reported host info (hostname, OS, arch). Updated on each heartbeat.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public hostInfo?: JSONObject = undefined;
 
@@ -837,17 +731,6 @@ export default class Runner extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -875,11 +758,6 @@ export default class Runner extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -915,23 +793,6 @@ export default class Runner extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunnerLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runnerId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 }

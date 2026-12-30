@@ -86,7 +86,7 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 ### Cuando el plan o la licencia ya no incluye anulaciones
 
 - **En una instalación autoalojada**, las anulaciones dejan de aplicarse cuando termina la prueba Enterprise o el periodo de gracia sin una licencia. La telemetría nueva se conserva según el valor predeterminado del proyecto, las tarjetas pasan a ser de solo lectura y no se elimina nada de lo que definió: active una licencia y vuelven a aplicarse. Consulte [Edición Enterprise](/docs/self-hosted/enterprise#cuando-una-licencia-caduca-o-falta).
-- **En OneUptime Cloud**, una anulación que dejó definida una prueba sigue aplicándose por debajo del plan Scale. Su página la muestra bajo la tarjeta de mejora de plan, con un botón **Quitar anulación** que funciona en todos los planes. Volver a definir una anulación requiere el plan Scale.
+- **En OneUptime Cloud**, una anulación que dejó definida una prueba o un plan superior sigue aplicándose por debajo del plan Scale, y la telemetría se factura por los días que fija. Puede quitarla en todos los planes: haga clic en **Quitar anulación** bajo la tarjeta de mejora de plan. La del proyecto está en **Más ajustes** de **Retención de datos**, y la de un servicio o recurso, en **Más ajustes** de su página **Ajustes**. Mediante la API, ponga `telemetryRetentionConfig` en `null` y, en un servicio o recurso, también `retainTelemetryDataForDays`. Volver a definir una anulación, también con menos días, requiere el plan Scale.
 
 ## Otros datos con su propia retención
 
@@ -114,7 +114,7 @@ El tiempo de actividad, las páginas de estado y los SLO se calculan a partir de
 
 ## Lo que cuesta la retención
 
-- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. **Ajustes del proyecto → Telemetría y APM → Uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
+- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. Cada entrada se factura por los días que se conserva: un tipo de telemetría, una gravedad de registro, un estado de span o un servicio que conserve más tiempo cuesta más que el resto, y lo que conserve menos tiempo cuesta menos. Una excepción no cuesta más cuando se conserva más tiempo junto con el registro o el span del que salió. Una anulación que dejó definida una prueba o un plan superior también cuenta, hasta que [la quite](#cuando-el-plan-o-la-licencia-ya-no-incluye-anulaciones). **Ajustes del proyecto → Telemetría y APM → Uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
 - **Si usa autoalojamiento**, la telemetría vive en ClickHouse, y la retención multiplica su disco. Consulte [Dimensionamiento](/docs/installation/sizing#la-retención-y-cómo-afecta-al-almacenamiento).
 
 La telemetría que no necesita no cuesta nada si nunca se guarda: los [Filtros de descarte y reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules) la descartan al llegar.

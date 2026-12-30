@@ -150,6 +150,7 @@ describe("the Profiler's AI section", () => {
 
     expect(find!.title).toBe("Find slow code");
     expect(find!.description).toContain("Changes no code.");
+    // The server's scan looks for slow code once an hour.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.title).toBe("Fix slow code with pull requests");
@@ -493,6 +494,7 @@ describe("Traces' AI section", () => {
     expect(find!.title).toBe("Find slow and failing operations");
     expect(find!.description).toContain("missing tracing");
     expect(find!.description).toContain("Changes no code.");
+    // The server's scan looks through traces once an hour.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticTraceRemediation");
@@ -683,6 +685,7 @@ describe("Exceptions' AI section", () => {
     expect(find!.title).toBe("Find new and rising exceptions");
     expect(find!.description).toContain("no stack trace");
     expect(find!.description).toContain("Changes no code.");
+    // New and rising exceptions and missing stack traces are all looked for.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticExceptionRemediation");
@@ -910,7 +913,7 @@ describe("Logs' AI section", () => {
     const words: string = "repeated errors, unlogged failures and noisy lines";
 
     expect(copy.insightsIntro).toBe(
-      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     );
     expect(copy.insightsIntro).toContain(words);
     expect(
@@ -968,6 +971,7 @@ describe("Logs' AI section", () => {
     expect(find!.description).toContain("unlogged failures");
     expect(find!.description).toContain("noisy lines");
     expect(find!.description).toContain("Changes no code.");
+    // The server's scan checks the logs once an hour.
     expect(find!.note).toBeUndefined();
 
     expect(fix!.column).toBe("enableAutomaticLogRemediation");

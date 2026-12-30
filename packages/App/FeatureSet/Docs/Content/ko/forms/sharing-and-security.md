@@ -45,7 +45,7 @@
 
 ### 양식 끄기
 
-양식을 삭제하지 않고 제출 받기를 멈추려면 **제출 받기** 를 끄세요. 그러면 링크에 "이 양식을 사용할 수 없습니다. 양식이 꺼졌거나 링크가 오래되었을 수 있습니다." 가 표시되고, **공유 링크** 카드는 양식이 꺼져 있다는 것을 알려 줍니다. 다시 켜면 같은 링크가 다시 작동합니다. 양식이 꺼져 있는 동안에는 양식의 사용자 정의 도메인에도 같은 메시지가 표시됩니다.
+양식을 삭제하지 않고 제출 받기를 멈추려면 **제출 받기** 를 끄세요. 그러면 링크에 "이 양식을 사용할 수 없습니다. 양식이 꺼졌거나 링크가 오래되었을 수 있습니다." 가 표시되고, **공유 링크** 카드는 양식이 꺼져 있다는 것을 알려 줍니다. 다시 켜면 같은 링크가 다시 작동합니다. 양식이 꺼져 있는 동안에는 양식의 사용자 정의 도메인에도 같은 메시지가 표시됩니다. 이미 받은 요청은 [팔로우하는 사람](/docs/forms/follow-ups)이 계속 열 수 있습니다.
 
 ### 감사 메시지
 
@@ -162,7 +162,7 @@ sequenceDiagram
 | --- | --- | --- |
 | IPv4 주소 | `203.0.113.7` | |
 | IPv6 주소 | `2001:db8::7` | 대문자로 쓰든 0 을 모두 적든 어떻게 쓰든 일치합니다. |
-| CIDR 표기의 IPv4 범위 | `10.0.0.0/8` | IPv6 범위는 지원하지 않습니다. IPv6 주소는 한 줄에 하나씩 적으세요. |
+| CIDR 표기의 IPv4 또는 IPv6 범위 | `10.0.0.0/8`, `2001:db8::/32` | `/0` 범위는 거부됩니다. 모든 네트워크를 허용하려면 목록을 비워 두세요. |
 
 IPv4 주소는 IPv4 로 써야 합니다. `::ffff:203.0.113.7` 처럼 IPv6 방식으로 쓰면 거부됩니다. 목록은 저장할 때마다 (대시보드, API, Terraform, 워크플로 어디에서든) 확인되며, 절대 일치할 수 없는 줄은 그 줄을 알려 주는 메시지와 함께 거부됩니다. 모든 네트워크를 허용하려면 목록을 비워 두세요. 항목이 하나라도 있으면, 주소를 확인할 수 없는 요청은 거부됩니다.
 
@@ -210,7 +210,7 @@ OneUptime 인스턴스에서 hCaptcha 가 켜져 있으면 양식에 캡차가 �
 
 자체 호스팅 설치에서는 사람들이 보내는 모든 파일을 저장하기 전에 ClamAV로 악성 코드를 검사할 수 있습니다. 양식의 파일과, 로그인한 사람이나 API 키로 업로드하는 파일이 대상입니다. `CLAMAV_HOST`(와 `CLAMAV_PORT`, 기본값 `3310`)를 ClamAV 데몬으로 설정하세요. Docker Compose에서는 `config.env`의 `COMPOSE_PROFILES=clamav`와 `CLAMAV_HOST=clamav`로 OneUptime에 포함된 ClamAV가 시작되고, Helm에서는 `clamav.enabled`를 켭니다. ClamAV가 탐지한 파일은 어떤 파일인지 알려 주며 거부되고, 제출된 내용은 아무것도 저장되지 않습니다. ClamAV가 응답하지 않는 동안에는 모든 파일이 "지금은 파일의 바이러스 검사를 할 수 없어 파일이 접수되지 않았습니다. 몇 분 후에 다시 시도해 주세요." (503)으로 거부되므로, 검사하지 않은 파일은 저장되지 않습니다. `CLAMAV_HOST`가 없으면 이전처럼 파일을 검사하지 않습니다.
 
-OneUptime에 포함된 ClamAV는 시작할 때 `database.clamav.net`에서 시그니처를 내려받고 최신 상태로 유지합니다. 이는 네트워크 밖으로 나가는 연결입니다. 인터넷에 연결되지 않은 네트워크에서는 `CLAMAV_HOST`(Helm 차트에서는 `clamav.host`)를 그 네트워크 안의 미러로 최신 상태를 유지하는 자체 ClamAV 데몬으로 설정하세요. 자세한 내용은 [에어갭 설치](/docs/installation/air-gapped#여전히-외부로-연결하는-것)를 참고하세요. You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+OneUptime에 포함된 ClamAV는 시작할 때 `database.clamav.net`에서 시그니처를 내려받고 최신 상태로 유지합니다. 이는 네트워크 밖으로 나가는 연결입니다. 인터넷에 연결되지 않은 네트워크에서는 `clamav.privateMirror`(Docker Compose에서는 `CLAMAV_PRIVATE_MIRROR`)를 설정해 내부 CVD 시그니처 미러에서 받거나(내부 CA를 쓰는 HTTPS 미러에는 `ssl.trustedCaBundle` 또는 `TRUSTED_CA_CERTIFICATES_FILE`도 함께), 미리 넣어 둔 시그니처를 `clamav.existingSignaturesPvc`에 두고 `clamav.disableFreshclam: true`(`CLAMAV_DISABLE_FRESHCLAM=true`)를 설정하거나, `CLAMAV_HOST`(Helm 차트에서는 `clamav.host`)를 자체 ClamAV 데몬으로 설정하세요. 자세한 내용은 [에어갭 설치](/docs/installation/air-gapped#여전히-외부로-연결하는-것)를 참고하세요.
 
 ## 문제 해결
 
@@ -265,7 +265,7 @@ OneUptime에 포함된 ClamAV는 시작할 때 `database.clamav.net`에서 시�
 :::
 
 :::details 아무도 호출되지 않음
-양식의 인시던트는 다른 인시던트와 마찬가지로 설정과 템플릿이 지정한 온콜 정책과, 온콜 규칙이 추가하는 것을 실행하고, 양식의 경고는 설정이 지정한 정책과, 경고 온콜 규칙이 추가하는 것을 실행합니다. 그중 아무것도 없으면 아무도 호출되지 않습니다. **인지됨** 같은 이후 상태로 시작하는 경고는 의도적으로 아무도 호출하지 않습니다. 양식의 **제출 시** 페이지에서 온콜 정책을 추가하거나, 양식의 인시던트나 경고와 일치하는 온콜 규칙 (예: 양식이 항상 추가하는 레이블 기준) 을 작성하세요.
+양식의 인시던트는 다른 인시던트와 마찬가지로 설정이 지정한 온콜 정책(지정한 것이 없으면 템플릿의 정책)과, 온콜 규칙이 추가하는 것을 실행하고, 양식의 경고는 설정이 지정한 정책과, 경고 온콜 규칙이 추가하는 것을 실행합니다. 그중 아무것도 없으면 아무도 호출되지 않습니다. **인지됨** 같은 이후 상태로 시작하는 경고는 의도적으로 아무도 호출하지 않습니다. 양식의 **제출 시** 페이지에서 온콜 정책을 추가하거나, 양식의 인시던트나 경고와 일치하는 온콜 규칙 (예: 양식이 항상 추가하는 레이블 기준) 을 작성하세요.
 :::
 
 ## 다음 단계

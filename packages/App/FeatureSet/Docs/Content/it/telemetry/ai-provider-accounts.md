@@ -25,7 +25,7 @@ L'utilizzo di un account è ciò che gli è stato addebitato, un giorno alla vol
 
 ## Prima di iniziare
 
-- Il ruolo Proprietario del progetto o Amministratore del progetto. Solo loro possono collegare, modificare o rimuovere un account; chi legge la telemetria del progetto vede le connessioni e l'utilizzo.
+- Il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore dell'IA / LLM. Solo loro possono collegare, modificare o rimuovere un account; chi legge la telemetria del progetto vede le connessioni e l'utilizzo.
 - Una credenziale per l'account, da chi lo amministra. La sezione di ogni provider, più sotto, dice quale e dove si crea.
 - Niente da installare: OneUptime chiama l'API del provider dai propri server.
 
@@ -38,7 +38,7 @@ Apri **Prodotti → IA / LLM → Collega**. In **I tuoi account dei provider di 
 
 ### Incolla la credenziale
 
-In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**.
+In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tenant o il suo cloud la richiede di nuovo.
 
 ### Provala
 

@@ -223,18 +223,20 @@ return {
 
 | 名称 | 说明 |
 | --- | --- |
-| `axios` | 基于 Promise 的 HTTP 客户端：可以调用 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。请求和响应的大小有限制（各 10 MB），不跟随重定向，也不使用探测器的代理。 |
-| `crypto` | `createHash` 和 `createHmac`（先调用一次 `update()`，再调用 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模块：没有加密算法和签名。 |
+| `axios` | 基于 Promise 的 HTTP 客户端：可以调用 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。一次运行的所有请求合计不超过 10 MB，所有响应合计也不超过 10 MB，不跟随重定向，也不使用探测器的代理。 |
+| `crypto` | `createHash` 和 `createHmac`（每段数据调用一次 `update()`，再调用 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模块：没有加密算法和签名。 |
 | `http`、`https` | 只有它们的 `Agent` 类，用于传给 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。没有 `request` 或 `get`。 |
 | `console.log` | 记录用于调试的数据。只有 `console.log`，没有 `console.error` 等其他方法。 |
 | `oneuptime.captureMetric` | 记录自定义指标。请参阅[自定义指标](#自定义指标)。 |
 | `oneuptime.getTotpCode` | 生成一次性验证码密钥的当前验证码：`await oneuptime.getTotpCode("NAME")`。请参阅[使用监控密钥](#使用监控密钥)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在脚本中等待。延迟永远不会超过脚本的超时时间。 |
 
+语言本身是完整的：当前 JavaScript 的所有功能都可以使用，`Intl` 支持所有语言和时区。有意省去的是 `Temporal`、`WebAssembly`、`Atomics` 和模块（`import`）。`Intl.Segmenter` 用自己的词典把中文、日文、泰文、老挝文、高棉文和缅甸文的文本切分成词，因此少见的词的切分位置可能与浏览器不同。
+
 ## 注意事项
 
 - **超时。** 运行超过 60 秒的脚本会被停止，检查失败并报告 "Script execution timed out"。在自托管的探测器上，可以用 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 修改该限制。
-- **内存。** 每次运行都有自己的沙箱，内存上限为 128 MB。
+- **内存。** 每次运行都有自己的沙箱，内存上限为 128 MB。需要超过 2 MB 的运行，其余部分从探测器为所有脚本准备的 512 MB 中获取。当其他运行占用这部分内存时，它会等到它们结束，这段等待不计入它的时间限制。
 - **重定向。** `axios` 不跟随重定向，因此会重定向的 URL 会导致请求失败。请使用最终的 URL。
 
 ## 故障排除

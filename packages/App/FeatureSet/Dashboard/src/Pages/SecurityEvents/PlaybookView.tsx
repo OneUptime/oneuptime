@@ -559,6 +559,7 @@ const SecurityPlaybookViewPage: FunctionComponent<
         {stepsError ? <ErrorMessage message={stepsError} /> : <></>}
 
         <SecurityPlaybookStepsEditor
+          playbookId={playbookId}
           steps={steps}
           lookup={lookupWithCaseValues}
           connections={connections}

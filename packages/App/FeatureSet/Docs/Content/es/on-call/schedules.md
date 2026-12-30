@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"vuelta a la primera"| alice
 ```
 
-**¿Quiénes se turnan?** es opcional. Si lo dejas vacío, la programación empieza sin capas: no pone a nadie de guardia hasta que añadas una capa en su página **Capas**. La pregunta solo se hace a quienes pueden añadir capas.
+**¿Quiénes se turnan?** es opcional. Si lo dejas vacío, la programación empieza sin capas: no pone a nadie de guardia hasta que añadas una capa en su página **Capas**. Esa página se abre con **Layer 1** lista para completar, y no se guarda nada hasta que haces clic en **Guardar cambios**. La pregunta solo se hace a quienes pueden añadir capas.
 
 Todo lo demás espera en **Más campos**, plegado hasta que lo abras:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Campo | Qué define |
 | --- | --- |
 | **Nombre de la capa** | Lo que cubre la capa, por ejemplo «Principal entre semana». |
-| **La rotación empieza el** | La fecha y hora en que empieza la rotación de la capa. |
-| **Rotar cada** | Cada cuánto pasa la guardia a la siguiente persona de la capa. |
-| **Hora del primer relevo** | El primer relevo a la siguiente persona, en el inicio o después. Los relevos posteriores siguen cada intervalo de rotación. |
-| **Restricciones** | Las horas en que la capa está de guardia (**Horas activas**): **Sin restricciones**, **Horas específicas del día** u **Horas específicas de la semana**, en la zona horaria de la programación. Fuera de ellas, toman el relevo las capas inferiores. |
+| **Frecuencia** | Cuánto dura cada turno: **Diaria**, **Semanal** o **Personalizado**, que se fija en **Rotar cada**. |
+| **Día y hora de relevo** | Cuándo pasa cada turno a la siguiente persona: un día y una hora para turnos contados en semanas; si no, solo la **Hora de relevo**. |
+| **Horas activas** | Las horas en que la capa está de guardia, en la zona horaria de la programación: **24/7**, **Horario laboral (lun–vie, 9:00–17:00)**, **Noches laborables y fines de semana**, **Solo días laborables** o **Personalizado**, para **Horas específicas del día** u **Horas específicas de la semana**. Fuera de ellas, toman el relevo las capas inferiores. |
 | **Festivos** | Un calendario de festivos en cuyos festivos la capa no está de guardia, o **Ninguno: de guardia también en festivos**. Consulta [Festivos](#festivos). |
+| **Vigente desde** | En **Más campos**: cuándo entra de guardia la primera persona de la capa. |
 
 Una franja de **Horas específicas de la semana** va del día y la hora de **Desde:** al día y la hora de **Hasta:**, y los días que muestra son los días en que está de guardia. Una franja cuyas horas caen en días distintos de aquellos con los que se guardó, como una escrita mediante la API con sus horas fechadas en otros días, o una guardada antes de que cambiara la zona horaria de su programación, se marca con **Horas activas por revisar** en su capa, y debajo indica con qué días se guardó. Sigue de guardia los días mostrados, y **Guardar cambios** la deja ahí: elige los días que quieres antes de guardar.
 
@@ -91,7 +91,7 @@ Los cambios en quién se turna esperan a que los guardes, así que puedes hacer 
 
 Si otra persona cambió las capas después de que abrieras la página, tus cambios no se guardan encima de los suyos. La barra lo indica, y **Recargar capas** muestra las capas como están ahora, para que vuelvas a hacer tus cambios. Una capa añadida con **Añadir capa** y un cambio en los ajustes de una capa también esperan a **Guardar cambios**.
 
-Cada persona conserva un mismo color en todas partes, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**.
+Cada persona tiene su propio color, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**. En una programación de hasta ocho personas no hay dos con el mismo color, y añadir a alguien nunca cambia el color de los demás.
 
 ## Cuando alguien está ausente
 
@@ -158,7 +158,7 @@ Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`
 - Los calendarios de festivos son el recurso `/api/holiday-calendar`, y sus festivos, el recurso `/api/holiday`: el `startsOn` y el `endsOn` de un festivo son fechas como `2026-12-25`, y el `calendarUrl` de un calendario, su enlace iCal, se puede escribir pero nunca se devuelve al leerlo. El `holidayCalendarId` de una capa es el calendario en cuyos festivos no está de guardia; `null` la vuelve a poner de guardia en festivos.
 - El `coversOnlyActiveHours` de una programación, `false` salvo que se indique, es `true` cuando solo debe haber alguien de guardia durante las horas activas de sus capas. `rosterOffHoursUntil` es de solo lectura: mientras la programación está fuera de horario, indica cuándo empieza su horario de guardia.
 - Los `restrictionTimes` de una capa, sus horas activas, nombran su tipo en `restrictionType`: `None` (de guardia a todas horas), `Daily` o `Weekly`. También se lee `restictionType`, su grafía antigua sin la segunda "r", y cada respuesta lleva el tipo en ambas, así que un cliente o una configuración de Terraform escritos con cualquiera de ellas siguen funcionando; la capa se guarda con `restrictionType`. `restictionType` en las respuestas está obsoleto: las respuestas lo llevan hasta la primera versión principal publicada el 1 de junio de 2027 o después, y las escrituras siempre lo leerán. Escribe `restrictionType`.
-- Una franja `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, está de guardia los días que nombra: su `startTime` y su `endTime` deben caer en su `startDay` y su `endDay` en la zona horaria de la programación. Una franja cuya hora cae en otro día se rechaza con un `400` que nombra la franja, el día en que cae su hora y una hora del día nombrado para enviar en su lugar. Un día que se omite es el día en que cae su hora. Una franja que se devuelve exactamente como la tiene la capa no se vuelve a juzgar, así que un cliente que lee una capa y la vuelve a escribir no se rechaza por ello. En una programación sin zona horaria, cuyas horas se leen en la del servidor, una hora solo se rechaza cuando no cae en su día en ninguna zona horaria.
+- Una franja `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, está de guardia los días que nombra: su `startTime` y su `endTime` deben caer en su `startDay` y su `endDay` en la zona horaria de la programación. Una franja cuya hora cae en otro día se rechaza con un `400` que nombra la franja, el día en que cae su hora y una hora del día nombrado para enviar en su lugar. Un día que se omite es el día en que cae su hora. Una franja que se devuelve exactamente como la tiene la capa no se vuelve a juzgar, así que un cliente que lee una capa y la vuelve a escribir no se rechaza por ello. En una programación sin zona horaria, cuyas horas se leen en UTC, una hora solo se rechaza cuando no cae en su día en ninguna zona horaria.
 - Al actualizar OneUptime, cada franja guardada cuyas horas caen en días distintos de los que nombra, y en ninguna zona horaria en esos días, se mueve a los días que nombra a la misma hora del día, y se vuelve a calcular quién está de guardia. Una franja cuyas horas caen en sus días en otra zona horaria, como puede pasar con una fijada en otra zona o guardada antes de que cambiara la zona horaria de su programación, se deja como está, avisando como hasta ahora, y se marca con **Horas activas por revisar**.
 - Cambiar la `timezone` de una programación de una zona a otra lleva los `startsAt`, `handOffTime` y `restrictionTimes` de sus capas al reloj de la nueva zona: cada uno marca allí la misma fecha, el mismo día y la misma hora del día que antes. Dar a una programación su primera zona horaria, o quitársela, mantiene los instantes como están.
 - Una escritura que dejaría una capa de guardia en ningún momento se rechaza con un `400` que nombra la clave: un tipo que falta, desconocido o distinto en las dos grafías (una actualización toma el que difiere del tipo actual de la capa); una franja `Daily` cuyos `startTime` y `endTime` no son fechas y horas (`"09:00"` solo se rechaza); una restricción `Weekly` sin `weeklyRestrictionTimes`; o una franja que empieza y termina a la misma hora. Una `rotation` cuyo `intervalType` no es `Hour`, `Day`, `Week`, `Month` ni `Year` se rechaza del mismo modo.

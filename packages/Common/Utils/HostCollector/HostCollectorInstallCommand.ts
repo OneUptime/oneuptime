@@ -15,14 +15,22 @@ import {
  * docs show the same command with placeholders.
  *
  * Linux and macOS pipe install.sh into a root shell; Windows runs
- * install.ps1 from an elevated PowerShell. Both take the same three things:
- * where OneUptime is, the key, and any labels for the host.
+ * install.ps1 from an elevated PowerShell. Both take the same things: where
+ * OneUptime is, the key, any labels for the host, and, from the page of a
+ * host that is there already, which host the machine is.
  */
 
 export interface HostCollectorInstallCommandOptions {
   osType: HostCollectorOsType;
   oneuptimeUrl: string;
   ingestionKey: string;
+  /*
+   * The identifier of the host whose page gives the command: the collector
+   * reports into that host, whatever the machine calls itself. A host that
+   * was added by its full name or its address is called otherwise there, and
+   * would come up a second time. Left out, the host is the machine's name.
+   */
+  hostIdentifier?: string | undefined;
   // key=value pairs the host is labelled with (env=production).
   labels?: Array<HostCollectorLabel> | undefined;
   /*
@@ -159,9 +167,27 @@ function quoteForShell(value: string): string {
   return isPlain ? value : `'${value.split("'").join("'\\''")}'`;
 }
 
-// A PowerShell string literal: single quotes, a ' inside doubled.
+/*
+ * A PowerShell string literal: single quotes, a ' inside doubled. PowerShell
+ * reads the typographic ones as ' too.
+ */
 function quoteForPowerShell(value: string): string {
-  return `'${value.split("'").join("''")}'`;
+  return `'${value.replace(/['\u2018-\u201B]/g, "$&$&")}'`;
+}
+
+/*
+ * The host a command is for, when the installer takes its name (is_host_name
+ * in install.sh): one line, not blank.
+ */
+function getHostName(
+  options: Omit<HostCollectorInstallCommandOptions, "osType">,
+): string | null {
+  const name: string = options.hostIdentifier?.trim() || "";
+  const isOneLine: boolean = name.split("").every((char: string): boolean => {
+    return char >= " " && char !== "\u007F";
+  });
+
+  return name && isOneLine ? name : null;
 }
 
 // The URL without the slashes it may end with: https://oneuptime.com.
@@ -202,6 +228,11 @@ export function getHostCollectorShellInstallCommand(
     `--key ${quoteForShell(options.ingestionKey)}`,
   ];
 
+  const hostName: string | null = getHostName(options);
+  if (hostName) {
+    words.push(`--host-name ${quoteForShell(hostName)}`);
+  }
+
   for (const label of getValidLabels(options.labels)) {
     words.push(`--label ${quoteForShell(`${label.key}=${label.value}`)}`);
   }
@@ -231,6 +262,11 @@ export function getHostCollectorPowerShellInstallCommand(
     `-Url ${quoteForPowerShell(trimHostCollectorUrl(options.oneuptimeUrl))}`,
     `-Key ${quoteForPowerShell(options.ingestionKey)}`,
   ];
+
+  const hostName: string | null = getHostName(options);
+  if (hostName) {
+    parameters.push(`-HostName ${quoteForPowerShell(hostName)}`);
+  }
 
   const labels: Array<HostCollectorLabel> = getValidLabels(options.labels);
   if (labels.length > 0) {

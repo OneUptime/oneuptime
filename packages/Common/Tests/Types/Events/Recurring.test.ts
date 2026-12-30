@@ -591,18 +591,16 @@ describe("Recurring", () => {
     });
   });
 
-  describe("getDatabaseTransformer (toDatabase / fromDatabase)", () => {
+  describe("toDatabase / fromDatabase", () => {
     test("to/from round-trips a single Recurring instance", () => {
-      const transformer: ReturnType<typeof Recurring.getDatabaseTransformer> =
-        Recurring.getDatabaseTransformer();
-
-      const stored: unknown = transformer.to(
-        makeRecurring(EventInterval.Month, 4),
-      );
+      const stored: JSONObject | Array<JSONObject> | null =
+        Recurring.toDatabase(makeRecurring(EventInterval.Month, 4));
 
       expect((stored as { _type: string })["_type"]).toBe(ObjectType.Recurring);
 
-      const restored: Recurring = transformer.from(stored) as Recurring;
+      const restored: Recurring = Recurring.fromDatabase(
+        stored as JSONObject,
+      ) as Recurring;
 
       expect(restored).toBeInstanceOf(Recurring);
       expect(restored.intervalType).toBe(EventInterval.Month);
@@ -610,18 +608,16 @@ describe("Recurring", () => {
     });
 
     test("to/from round-trips an array of Recurrings", () => {
-      const transformer: ReturnType<typeof Recurring.getDatabaseTransformer> =
-        Recurring.getDatabaseTransformer();
-
-      const stored: unknown = transformer.to([
-        makeRecurring(EventInterval.Day, 1),
-        makeRecurring(EventInterval.Year, 3),
-      ] as unknown as Recurring);
+      const stored: JSONObject | Array<JSONObject> | null =
+        Recurring.toDatabase([
+          makeRecurring(EventInterval.Day, 1),
+          makeRecurring(EventInterval.Year, 3),
+        ]);
 
       expect(Array.isArray(stored)).toBe(true);
 
-      const restored: Array<Recurring> = transformer.from(
-        stored,
+      const restored: Array<Recurring> = Recurring.fromDatabase(
+        stored as Array<JSONObject>,
       ) as Array<Recurring>;
 
       expect(restored.length).toBe(2);
@@ -631,11 +627,8 @@ describe("Recurring", () => {
     });
 
     test("to returns null and from returns null for nullish values", () => {
-      const transformer: ReturnType<typeof Recurring.getDatabaseTransformer> =
-        Recurring.getDatabaseTransformer();
-
-      expect(transformer.to(null as unknown as Recurring)).toBeNull();
-      expect(transformer.from(null as unknown as JSONObject)).toBeNull();
+      expect(Recurring.toDatabase(null as unknown as Recurring)).toBeNull();
+      expect(Recurring.fromDatabase(null as unknown as JSONObject)).toBeNull();
     });
   });
 

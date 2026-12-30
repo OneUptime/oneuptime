@@ -28,11 +28,13 @@ Every edition is the public chart (HelmChart/Public/oneuptime) with:
       aws           the chart, ready for `helm package` and `helm push` to
                     the Marketplace ECR repository;
       azure         the CNAB layout container-package-app builds: manifest.yaml,
-                    createUIDefinition.json, mainTemplate.json and the chart;
+                    createUIDefinition.json, mainTemplate.json, the chart, and
+                    the build context of each image built rather than copied
+                    (BUILT_IMAGES);
       google-cloud  the deployer image's build context: Dockerfile,
                     schema.yaml, the chart with its Application resource, and
                     the tester; and the build context of each image Google
-                    gets built rather than copied (GOOGLE_CLOUD_BUILT_IMAGES).
+                    gets built rather than copied (BUILT_IMAGES).
 
 It also writes images.json: each image's source and where it goes, for
 mirror-images.sh, and the build context of an image built rather than
@@ -101,12 +103,32 @@ DOUBLE_QUOTED: re.Pattern = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 # Azure fills these in when it installs the extension; the chart ships placeholders.
 AZURE_PLACEHOLDER: str = "DONOTMODIFY"
 
-# The images of the Google Cloud edition built rather than copied, by key: each FROM its
-# source, with google-cloud/<key>.Dockerfile, which build.py puts in the edition's <key>/
-# directory (mirror-images.sh builds it). Google's vulnerability scan refuses the official
-# PostgreSQL image: it steps down from root with gosu, and every gosu release is built with a
-# Go toolchain whose standard library the scan flags (gosu 1.19 and 1.20: Go 1.24.6).
-GOOGLE_CLOUD_BUILT_IMAGES: Tuple[str, ...] = ("postgres",)
+# Third-party Alpine datastore images whose upstream layers can ship OS
+# packages (busybox, zlib, openssl) behind Alpine's latest security fixes.
+ALPINE_UPGRADED_IMAGES: Tuple[str, ...] = ("postgres", "clickhouse", "valkey")
+
+# Per-marketplace images built FROM their source with Docker Buildx instead of
+# copied with crane (by image key -> Dockerfile). build.py puts each Dockerfile
+# in <out>/<Dockerfile stem>/Dockerfile and records that stem in images.json's
+# "build" field for mirror-images.sh:
+#
+#   - azure: postgres, clickhouse and valkey use alpine-upgrade.Dockerfile
+#     (`apk upgrade --no-cache`) so stale upstream Alpine OS packages do not
+#     fail Microsoft Partner Center's 400.3.2 vulnerability scan;
+#   - google-cloud: postgres uses google-cloud/postgres.Dockerfile (which both
+#     runs `apk upgrade --no-cache` and replaces gosu with Alpine's C su-exec,
+#     since Google's scan flags gosu's Go standard library); clickhouse and
+#     valkey use alpine-upgrade.Dockerfile.
+BUILT_IMAGES: Dict[str, Dict[str, Path]] = {
+    "azure": {
+        key: HERE / "alpine-upgrade.Dockerfile" for key in ALPINE_UPGRADED_IMAGES
+    },
+    "google-cloud": {
+        "postgres": HERE / "google-cloud" / "postgres.Dockerfile",
+        "clickhouse": HERE / "alpine-upgrade.Dockerfile",
+        "valkey": HERE / "alpine-upgrade.Dockerfile",
+    },
+}
 
 # Google's deployer hands Helm every property of schema.yaml as a value, the app's name and
 # namespace among them; the chart reads neither, but its schema, closed at its root, must take them.
@@ -458,21 +480,61 @@ def load_json(path: Path) -> Dict[str, Any]:
         return json.load(file)
 
 
+def chart_uses_browser_runner(chart: Path) -> bool:
+    """True when the chart runs the browser-runner sidecar (the Rust probe releases)."""
+    return (chart / "templates" / "_browser-runner.tpl").is_file()
+
+
+GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK: "re.Pattern[str]" = re.compile(
+    r"    browser-runner:\n"
+    r"      properties:\n"
+    r"        image\.overrides\.browser-runner:\n"
+    r"          type: FULL\n"
+)
+
+
+def render_google_cloud_schema(schema: str, include_browser_runner: bool) -> str:
+    """
+    Google's schema.yaml, omitting browser-runner when building a released chart
+    from before the browser-runner sidecar (18.7.x and earlier), whose release
+    publishes no browser-runner image.
+    """
+    if include_browser_runner:
+        return schema
+
+    rendered, removed = GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK.subn("", schema, count=1)
+
+    if removed != 1:
+        raise ValueError(
+            "google-cloud/schema.yaml has no browser-runner image block to omit. "
+            "Update GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK in build.py with schema.yaml."
+        )
+
+    return rendered
+
+
 def plan_images(
-    marketplace: str, version: str, edition: Dict[str, Any]
+    marketplace: str,
+    version: str,
+    edition: Dict[str, Any],
+    include_browser_runner: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Where each image goes in the marketplace's registry. OneUptime's images
     are tagged with the release; third-party images keep their own version,
     except on Google Cloud, which needs every image of a release tagged with
-    it (and with its track, major.minor), and gets some built rather than
-    copied (GOOGLE_CLOUD_BUILT_IMAGES: the entry names its build context).
+    it (and with its track, major.minor). Images listed in BUILT_IMAGES for
+    the marketplace get a "build" context so mirror-images.sh builds them
+    FROM their source rather than copying them as-is.
     """
     images: Dict[str, Any] = load_json(HERE / "images.json")["images"]
     track: str = ".".join(version.split(".")[:2])
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
+        if not include_browser_runner and key == "browser-runner":
+            continue
+
         source: str = image["source"].replace("{version}", version)
         _, source_tag = split_reference(source)
         tag: str = version if image["oneuptime"] else source_tag
@@ -502,8 +564,9 @@ def plan_images(
             "extraTags": extra_tags,
         }
 
-        if marketplace == "google-cloud" and key in GOOGLE_CLOUD_BUILT_IMAGES:
-            entry["build"] = key
+        built_dockerfile: Optional[Path] = BUILT_IMAGES.get(marketplace, {}).get(key)
+        if built_dockerfile is not None:
+            entry["build"] = built_dockerfile.stem
 
         plan.append(entry)
 
@@ -602,9 +665,11 @@ def reference_values(
 
 
 def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("aws", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "aws", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     if AWS_IMAGE_FORM not in (chart / "templates" / "_helpers.tpl").read_text(encoding="utf-8"):
         raise ValueError(
@@ -624,10 +689,33 @@ def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str
     return plan
 
 
+def write_build_contexts(
+    marketplace: str, out: Path, plan: List[Dict[str, Any]]
+) -> None:
+    """Copies each built image's Dockerfile into <out>/<context>/Dockerfile."""
+    dockerfiles: Dict[str, Path] = BUILT_IMAGES.get(marketplace, {})
+    written: Set[str] = set()
+
+    for entry in plan:
+        if "build" not in entry:
+            continue
+
+        context_name: str = entry["build"]
+        if context_name in written:
+            continue
+
+        context: Path = out / context_name
+        context.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(dockerfiles[entry["key"]], context / "Dockerfile")
+        written.add(context_name)
+
+
 def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("azure", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "azure", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -668,6 +756,7 @@ def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[s
         .replace("{namespace}", edition["namespace"])
     )
     (out / "manifest.yaml").write_text(manifest, encoding="utf-8")
+    write_build_contexts("azure", out, plan)
 
     return plan
 
@@ -675,9 +764,12 @@ def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[s
 def build_google_cloud(
     out: Path, version: str, edition: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("google-cloud", version, edition)
     chart: Path = out / "chart" / "oneuptime"
     copy_chart(chart, version)
+    include_browser_runner: bool = chart_uses_browser_runner(chart)
+    plan: List[Dict[str, Any]] = plan_images(
+        "google-cloud", version, edition, include_browser_runner=include_browser_runner
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -717,13 +809,13 @@ def build_google_cloud(
     shutil.copyfile(google / "logo.png", chart / "logo.png")
     # Kept as deployer.Dockerfile: the repository ignores files named Dockerfile.
     shutil.copyfile(google / "deployer.Dockerfile", out / "Dockerfile")
-    shutil.copyfile(google / "schema.yaml", out / "schema.yaml")
+    schema_text: str = (google / "schema.yaml").read_text(encoding="utf-8")
+    (out / "schema.yaml").write_text(
+        render_google_cloud_schema(schema_text, include_browser_runner=include_browser_runner),
+        encoding="utf-8",
+    )
 
-    for entry in plan:
-        if "build" in entry:
-            context: Path = out / entry["build"]
-            context.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(google / f"{entry['build']}.Dockerfile", context / "Dockerfile")
+    write_build_contexts("google-cloud", out, plan)
 
     # Only the tester's template: in a verification run (mpdev verify, Google's review) the
     # deployer lays the tester's files over the chart's, so a Chart.yaml would replace the chart's.
@@ -745,28 +837,65 @@ def plan_addon_images(
     repositories, read from the agent chart's values.yaml: a third-party image
     at the version the chart pins, and OneUptime's own, which the chart runs at
     the moving `release` tag, at the release.
+
+    Each image is planned once, with every values path that runs it: the agent
+    chart runs one OneUptime image (oneuptime/agent) as its log tailer, cost
+    poller and AI agent. OneUptime's images keep their own names in the add-on's
+    repositories (oneuptime/agent at <registry>/agent), so the add-on carries
+    the very image its chart runs, which the chart checks by name: it refuses to
+    run the removed Node images (kubernetes-log-tailer, kubernetes-cost-agent,
+    kubernetes-ai-agent) as the agent. A release from before the agent (18.7.0
+    and earlier) runs a Node image under each path instead, and ships each, as
+    it always did, to the repository named after it.
     """
     images: Dict[str, Any] = load_json(EKS_ADDON_DIR / "images.json")["images"]
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
-        path: List[str] = image["values"].split(".")
-        repository: str = values.get_value(path + ["repository"])
-        tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
+        by_source: Dict[str, Dict[str, Any]] = {}
 
-        if not repository or not tag or tag == "latest":
-            raise ValueError(
-                f"The agent chart's values.yaml gives {image['values']} no repository or no pinned tag."
-            )
+        for values_path in image["values"]:
+            path: List[str] = values_path.split(".")
+            repository: str = values.get_value(path + ["repository"])
+            tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
 
-        plan.append(
-            {
+            if not repository or not tag or tag == "latest":
+                raise ValueError(
+                    f"The agent chart's values.yaml gives {values_path} no repository or no pinned tag."
+                )
+
+            source: str = f"{docker_reference(repository)}:{tag}"
+
+            if source in by_source:
+                by_source[source]["values"].append(values_path)
+                continue
+
+            name: str = repository.rsplit("/", 1)[-1] if image["oneuptime"] else image["name"]
+            by_source[source] = {
                 "key": key,
-                "values": image["values"],
-                "source": f"{docker_reference(repository)}:{tag}",
-                "target": f"{edition['registry']}/{image['name']}:{tag}",
+                "values": [values_path],
+                "source": source,
+                "target": f"{edition['registry']}/{name}:{tag}",
                 "extraTags": [],
             }
+
+        entries: List[Dict[str, Any]] = list(by_source.values())
+
+        # Paths that run different images (a release from before the agent): each its own,
+        # keyed by its repository's name.
+        if len(entries) > 1:
+            for entry in entries:
+                entry["key"] = split_reference(entry["target"])[0].rsplit("/", 1)[-1]
+
+        plan.extend(entries)
+
+    targets: List[str] = [entry["target"] for entry in plan]
+    twice: List[str] = sorted({target for target in targets if targets.count(target) > 1})
+
+    if twice:
+        raise ValueError(
+            f"Different images of the agent chart would go to {', '.join(twice)}: "
+            "aws-eks-addon/images.json must give each its own repository."
         )
 
     return plan
@@ -983,9 +1112,10 @@ def build_aws_eks_addon(
     # form AWS checks, and the one it rewrites for every other Region.
     for entry in plan:
         repository, tag = split_reference(entry["target"])
-        path: List[str] = entry["values"].split(".")
-        editor.set(path + ["repository"], repository)
-        editor.set(path + ["tag"], tag)
+        for image_values in entry["values"]:
+            path: List[str] = image_values.split(".")
+            editor.set(path + ["repository"], repository)
+            editor.set(path + ["tag"], tag)
 
     # Off, and with no image to run: the add-on ships no image it does not offer.
     for feature in ("profiling", "debug"):

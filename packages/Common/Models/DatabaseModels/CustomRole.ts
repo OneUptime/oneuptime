@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -9,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -23,7 +20,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A CUSTOM ROLE: A SET OF PERMISSIONS NAMED ONCE AND GIVEN TO TEAMS AND API
@@ -103,14 +99,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_CUSTOMROLE_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "CustomRole",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -153,18 +141,6 @@ export default class CustomRole extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "My Production Project",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -186,7 +162,6 @@ export default class CustomRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -194,11 +169,6 @@ export default class CustomRole extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "a3f9c8e2-d4b6-4a7c-9e5f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -225,7 +195,6 @@ export default class CustomRole extends BaseModel {
       Permission.EditProjectTeamPermissions,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -235,11 +204,6 @@ export default class CustomRole extends BaseModel {
     description:
       "What the role is called, such as Incident Responder. Unique in the project, and never the name of a built-in role.",
     example: "Incident Responder",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -273,11 +237,6 @@ export default class CustomRole extends BaseModel {
     description: "What the role is for, in a sentence or two.",
     example: "Declares, works and resolves incidents and alerts.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -302,12 +261,6 @@ export default class CustomRole extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -348,11 +301,6 @@ export default class CustomRole extends BaseModel {
     defaultValue: 0,
     example: 6,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public permissionCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -383,17 +331,6 @@ export default class CustomRole extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "admin@company.com",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -421,11 +358,6 @@ export default class CustomRole extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c8f5e0a2-d4b7-4a8d-9e3f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import AlertSeverity from "./AlertSeverity";
@@ -10,8 +9,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -25,7 +22,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ThreatIntelFeedType from "../../Types/SecurityEvent/ThreatIntelFeedType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Part of the SIEM, so it reads and is administered through the Security
@@ -108,14 +104,6 @@ const updatePermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_THREATINTELFEED_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ThreatIntelFeed",
-})
 @TableMetadata({
   tableName: "ThreatIntelFeed",
   singularName: "Threat Intel Feed",
@@ -149,18 +137,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Project",
     description: "Relation to the project this feed belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -168,18 +144,12 @@ export default class ThreatIntelFeed extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this feed belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -196,11 +166,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Name",
     description: "Friendly name for this feed, e.g. 'Corporate MISP'.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -213,11 +178,6 @@ export default class ThreatIntelFeed extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "What this feed carries and why it is subscribed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -237,12 +197,6 @@ export default class ThreatIntelFeed extends BaseModel {
     defaultValue: ThreatIntelFeedType.Taxii,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: ThreatIntelFeedType.Taxii,
-  })
   public feedType?: ThreatIntelFeedType = undefined;
 
   @ColumnAccessControl({
@@ -258,11 +212,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "TAXII API Root URL",
     description:
       "The TAXII 2.1 API root, e.g. https://taxii.example.com/api1/. Collections are addressed beneath it. For a CrowdSec feed: the Local API's URL, as a bouncer's api_url, e.g. http://127.0.0.1:8080.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public apiRootUrl?: string = undefined;
 
@@ -280,11 +229,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "For a list feed: the https address of the list, one IP address, domain, URL or file hash a line.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public listUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -301,10 +245,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "For a list or a CrowdSec feed: how sure its source is, 1 to 100, given to each of its indicators. It sets the severity of a match.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public indicatorConfidence?: number = undefined;
 
   @ColumnAccessControl({
@@ -320,18 +260,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "For a Google SecOps feed: the connection whose key reads Google SecOps's indicator matches.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityEventConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityEventConnectionId" })
   public securityEventConnection?: SecurityEventConnection = undefined;
 
   @ColumnAccessControl({
@@ -339,7 +267,6 @@ export default class ThreatIntelFeed extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -348,11 +275,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Google SecOps Connection ID",
     description:
       "For a Google SecOps feed: the ID of the connection whose key reads Google SecOps's indicator matches.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityEventConnectionId?: ObjectID = undefined;
 
@@ -369,11 +291,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Collection ID",
     description: "ID of the TAXII collection to poll for indicator objects.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public collectionId?: string = undefined;
 
   @ColumnAccessControl({
@@ -389,10 +306,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "Bearer token for token-authenticated collections, or a CrowdSec feed's bouncer API key. Encrypted at rest and never returned by the API. Leave empty for anonymous or basic-auth collections.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public apiToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -406,11 +319,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Basic Auth Username",
     description:
       "Username for a basic-auth collection, or a list behind a sign-in. Leave empty for anonymous or token-authenticated feeds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public basicAuthUsername?: string = undefined;
 
@@ -427,10 +335,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "Password for a basic-auth collection, or a list behind a sign-in. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public basicAuthPassword?: string = undefined;
 
   @ColumnAccessControl({
@@ -438,7 +342,6 @@ export default class ThreatIntelFeed extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -447,11 +350,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description: "Whether this feed is polled and matched.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -469,11 +367,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description: "How often the collection is polled for new indicators.",
     defaultValue: 60,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 60,
   })
   public pollIntervalInMinutes?: number = undefined;
 
@@ -493,11 +386,6 @@ export default class ThreatIntelFeed extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public minimumConfidence?: number = undefined;
 
   @ColumnAccessControl({
@@ -514,11 +402,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description: "Whether indicator matches open OneUptime alerts.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldCreateAlert?: boolean = undefined;
 
@@ -537,11 +420,6 @@ export default class ThreatIntelFeed extends BaseModel {
       "Whether matches also write a Detection Finding security event back into the events table.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldWriteDetectionFinding?: boolean = undefined;
 
@@ -567,11 +445,6 @@ export default class ThreatIntelFeed extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public shouldCreateIncident?: boolean = undefined;
 
   // On by default, like a detection rule's: see DetectionRule.shouldCreateCase.
@@ -591,11 +464,6 @@ export default class ThreatIntelFeed extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldCreateCase?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -611,18 +479,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "Severity of alerts opened by this feed. Defaults from the indicator's STIX confidence, mapped onto this project's severities, when unset.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -634,11 +490,6 @@ export default class ThreatIntelFeed extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Alert Severity ID",
     description: "ID of the alert severity for alerts opened by this feed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -655,18 +506,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "Severity of incidents opened by this feed. Defaults from the indicator's STIX confidence, mapped onto this project's incident severities, when unset.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -679,11 +518,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Incident Severity ID",
     description:
       "ID of the incident severity for incidents opened by this feed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -704,10 +538,6 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     description: "When this feed was last polled. Null means it has never run.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastPolledAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -723,11 +553,6 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     description:
       "Poll cursor: for a TAXII feed the added_after timestamp already ingested, for a list feed the hash of the list last written and when, for a Google SecOps feed the end of the window last read.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public cursor?: string = undefined;
 
@@ -750,10 +575,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "Resume token for a poll that ended mid-pagination on a server that sends no X-TAXII-Date-Added-Last header. Cleared once the collection drains or the cursor advances.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public nextPageToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -770,11 +591,6 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     description:
       "What the most recent successful poll did: objects fetched, indicators ingested, unsupported patterns skipped.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public lastPollSummary?: string = undefined;
 
@@ -800,10 +616,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "The most recent poll error, if any. Cleared on the next successful poll.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastError?: string = undefined;
 
   /*
@@ -826,10 +638,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "When the matcher last evaluated security events against this feed's indicators. Null means it has never run.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastEvaluatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -846,10 +654,6 @@ export default class ThreatIntelFeed extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     description:
       "When this feed's indicators most recently matched security events. Null means they never have.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastMatchAt?: Date = undefined;
 
@@ -872,10 +676,6 @@ export default class ThreatIntelFeed extends BaseModel {
     description:
       "The most recent matcher error, if any. Cleared on the next successful evaluation.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastMatchError?: string = undefined;
 
   @ColumnAccessControl({
@@ -890,17 +690,6 @@ export default class ThreatIntelFeed extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this feed.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -912,11 +701,6 @@ export default class ThreatIntelFeed extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this feed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

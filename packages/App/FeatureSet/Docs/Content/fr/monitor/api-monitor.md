@@ -35,7 +35,7 @@ Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, e
 ## Avant de commencer
 
 - **Un rôle qui peut créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé avec l'autorisation Create Monitor.
-- **Une sonde qui peut joindre l'API.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège l'API, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Une API sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau, autorisée à joindre des adresses privées : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
+- **Une sonde qui peut joindre l'API.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège l'API, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Les vérifications portent le `User-Agent` `OneUptime-Probe/<version>`, sauf si le moniteur définit le sien : un filtre anti-bots peut donc les laisser passer sur le nom `OneUptime-Probe`. N'importe quel client peut envoyer ce nom, fiez-vous donc aux adresses là où vous les connaissez. Une API sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau, autorisée à joindre des adresses privées : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
 - **Des identifiants en secrets de moniteur.** Si l'API a besoin d'une clé ou d'un jeton, stockez-le d'abord comme [secret de moniteur](/docs/monitor/monitor-secrets), pour que le moniteur ne contienne qu'une référence vers lui.
 
 ## Créer un moniteur d'API
@@ -232,7 +232,7 @@ Pour traverser un redémarrage, activez **Évaluer ce critère sur une période 
 ## Dépannage
 
 :::details L'API répond à mes requêtes, mais le moniteur est hors ligne
-La sonde a reçu une autre réponse que vous. La cause racine de l'incident, et **Journaux de surveillance** sur le moniteur, montrent ce que la sonde a vu. Vérifiez que la sonde envoie ce que l'API attend : la méthode, l'en-tête `Authorization`, le corps. Un pare-feu ou un limiteur de débit devant l'API peut aussi bloquer les sondes : autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses).
+La sonde a reçu une autre réponse que vous. La cause racine de l'incident, et **Journaux de surveillance** sur le moniteur, montrent ce que la sonde a vu. Vérifiez que la sonde envoie ce que l'API attend : la méthode, l'en-tête `Authorization`, le corps. Un pare-feu ou un limiteur de débit devant l'API peut aussi bloquer les sondes : autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Un filtre anti-bots peut aussi laisser passer les vérifications sur le `User-Agent` qu'elles portent, `OneUptime-Probe/<version>`.
 :::
 
 :::details Le moniteur envoie `{{monitorSecrets.NAME}}` tel quel

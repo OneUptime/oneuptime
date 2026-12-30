@@ -273,7 +273,7 @@ export function describeOnCallPassOnRefusalInLanguage(
           );
     case OnCallPassOnRefusal.AlreadyPassedOn:
       return translator.translateTemplate(
-        "You escalated it already, so you will not be paged again for it.",
+        "You escalated it already, so this policy will not page you again for it.",
       );
     case OnCallPassOnRefusal.PageOver:
       return translator.translateTemplate(
@@ -283,6 +283,10 @@ export function describeOnCallPassOnRefusalInLanguage(
     case OnCallPassOnRefusal.LevelNotAvailable:
       return translator.translateTemplate(
         "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level.",
+      );
+    case OnCallPassOnRefusal.ObserverPage:
+      return translator.translateTemplate(
+        "You're paged as an observer, so there is nothing to escalate.",
       );
     case OnCallPassOnRefusal.NotPaged:
     case OnCallPassOnRefusal.InvalidLink:

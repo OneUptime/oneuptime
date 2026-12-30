@@ -21,7 +21,7 @@ flowchart TB
 - **Der Schlüssel wird einmal verwendet.** Er wird verschlüsselt aufbewahrt, solange OneUptime Ihr Konto einliest, und gelöscht, sobald das Einlesen endet, ob es funktioniert hat oder nicht. Er wird nie wieder angezeigt und nie in ein Protokoll geschrieben.
 - **OneUptime liest nur.** Es ruft ausschließlich die API von incident.io auf, `api.incident.io`. Wenn incident.io um eine Pause bittet, wartet es und versucht es erneut.
 - **Nichts wird erstellt, bevor Sie den Import starten.** Die Vorschau zeigt für jedes Element, ob es neu ist, bereits in OneUptime ist (und unverändert verwendet wird), von einem früheren Import übernommen wurde oder warum es nicht übernommen werden kann.
-- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der incident.io-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in incident.io Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt.
+- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der incident.io-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in incident.io Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
 
 ## Bevor Sie beginnen
 
@@ -63,7 +63,7 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | Incident roles | Vorfallsrollen | Die leitende Rolle entspricht dem Vorfall-Kommandanten von OneUptime, die anderen Rollen werden erstellt. OneUptime erfasst, wer jeden Vorfall gemeldet hat, daher wird die Reporter-Rolle nicht gebraucht. |
 | Custom fields | Benutzerdefinierte Vorfall-Felder | Single-Select-Felder werden zu Auswahllisten, Multi-Select-Felder zu Mehrfachauswahllisten, Text- und Link-Felder zu Text und numerische Felder zu Zahlen, mit ihren Optionen. |
 
-Eine Rotation mit mehreren Personen gleichzeitig in Bereitschaft wird zu einem OneUptime-Plan pro Person in Bereitschaft, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
+Eine Rotation mit mehreren Personen gleichzeitig in Bereitschaft wird zu einem OneUptime-Plan pro Person in Bereitschaft, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon. Ein Schritt, der nur eine Rotation eines Plans alarmiert, alarmiert nur die OneUptime-Pläne, zu denen diese Rotation wurde, und die Vorschau sagt, wenn auch andere Rotationen zu demselben Plan gehören.
 
 ## Was nicht übernommen wird
 

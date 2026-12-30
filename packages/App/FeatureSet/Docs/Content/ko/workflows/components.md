@@ -109,7 +109,7 @@ System Instructions, Prompt, 직렬화된 Context는 합쳐서 50,000자로 제�
 
 ## Slack
 
-수신 웹훅을 통해 Slack 채널에 메시지를 게시합니다.
+프로젝트의 Slack 연결이나 수신 웹훅을 통해 Slack 채널에 메시지를 게시합니다.
 
 | 설정                           | 하는 일                                                                                                                                                                                                      |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ System Instructions, Prompt, 직렬화된 Context는 합쳐서 50,000자로 제�
 | **재시도** | **추가 필드** 아래, 선택 사항. 일시적인 오류로 요청이 실패할 때의 재시도 횟수(0~5). 기본값은 0입니다. |
 | **재시도 지연 (ms)** | **추가 필드** 아래, 선택 사항. 첫 재시도 전 초기 지연 시간(밀리초, 시도마다 두 배). 기본값은 1000입니다. |
 
-**성공**은 Slack이 메시지를 받아들였을 때, **오류**는 Slack이 거부했을 때 발생하며, Slack의 이유가 **오류**에 담깁니다. 이 블록들은 프로젝트의 Slack 연결이 아니라 설정에 있는 웹훅을 통해 게시합니다.
+**성공**은 Slack이 메시지를 받아들였을 때, **오류**는 Slack이 거부했을 때 발생하며, Slack의 이유가 **오류**에 담깁니다. **연결된 Slack 채널**을 지정하면 블록이 프로젝트의 Slack 연결을 통해 게시하고, 지정하지 않으면 설정에 있는 웹훅을 통해 게시합니다.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Microsoft Teams 채널에 메시지를 게시합니다. 블록 이름은 **Teams
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **연결된 Teams 팀** | 선택 사항. 연결된 Microsoft Teams 워크스페이스의 팀 또는 팀 ID로, 연결된 Teams 채널과 함께 사용합니다. |
 | **연결된 Teams 채널** | 선택 사항. 연결된 Microsoft Teams 워크스페이스의 채널 또는 채널 이름·ID입니다. 아래의 Teams Incoming Webhook URL을 사용하려면 비워 두세요. |
-| **Teams 수신 웹훅 URL** | 게시할 채널의 웹훅으로, `office.com`, `office365.com`, `logic.azure.com`, `environment.api.powerplatform.com` 의 `https` URL입니다. Microsoft 가이드에서 [Teams Workflows로 만드는 방법](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)을 볼 수 있습니다. |
+| **Teams 수신 웹훅 URL** | 게시할 채널의 웹훅으로, `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us`, `environment.api.powerplatform.com` 의 `https` URL입니다. Microsoft 가이드에서 [Teams Workflows로 만드는 방법](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)을 볼 수 있습니다. |
 | **메시지 텍스트**               | 보낼 텍스트. 수신 웹훅이 받는 크기(보내는 형태로 약 12,000자)보다 큰 메시지는 잘리고 "… (truncated — see OneUptime for the full text)"로 끝납니다.                                                                                             |
 | **재시도** | **추가 필드** 아래, 선택 사항. 일시적인 오류로 요청이 실패할 때의 재시도 횟수(0~5). 기본값은 0입니다. |
 | **재시도 지연 (ms)** | **추가 필드** 아래, 선택 사항. 첫 재시도 전 초기 지연 시간(밀리초, 시도마다 두 배). 기본값은 1000입니다. |
@@ -295,7 +295,7 @@ return {
 
 이후 블록은 짧은 제목을 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 로 읽습니다.
 
-코드는 `args`, `console.log`(실행의 로그에 기록됨), HTTP 요청용 `axios`, `crypto`, `sleep` 이 있는 샌드박스에서 실행됩니다. 파일 시스템도 프로세스도 없으며, 요청에는 API 블록과 같은 주소 규칙이 적용됩니다. 기본적으로 5초가 주어지며, 셀프 호스팅 설치에서는 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 로 바꿉니다.
+코드는 `args`, `console.log`(실행의 로그에 기록됨), HTTP 요청용 `axios`, `crypto`, `sleep` 이 있는 샌드박스에서 실행됩니다. 파일 시스템도 프로세스도 없으며, 요청에는 API 블록과 같은 주소 규칙이 적용됩니다. 기본적으로 5초가 주어지며, 셀프 호스팅 설치에서는 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 로 바꿉니다. 언어 자체는 [의도적으로 뺀 것](/docs/monitor/custom-code-monitor#스크립트에서-사용할-수-있는-모듈)을 제외하면 완전합니다.
 
 **성공**은 반환된 **값**과 함께 발생하고, **오류**는 코드가 예외를 던지거나 시간이 다 되었을 때 메시지를 **오류**에 담아 발생합니다. 더 무거운 스크립트에는 대신 [Runbook](/docs/runbooks/index)을 사용하세요.
 
@@ -725,7 +725,7 @@ Create One의 **JSON 객체**, Create Many의 **JSON 배열**, Update 구성 요
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-열이 아닌 키는 거부되지 않고 무시됩니다. 실행의 로그에 버려진 키가 나오므로, 필드가 반영되지 않으면 거기를 확인하세요. Find 구성 요소와 트리거의 **넘겨줄 필드**는 목록에서 고릅니다. 그 **JSON으로 편집**에는 같은 열 키가 값 `true` 와 함께 표시됩니다: `{"_id": true, "name": true}`. 관련 레코드의 필드는 `{"monitor": {"name": true}}` 처럼 그 키 아래에 둡니다. `{"monitor": true}` 는 ID만 넘깁니다.
+Create 구성 요소에서는 열이 아닌 키가 생략되고 실행의 로그에 그 키가 나오므로, 필드가 반영되지 않으면 거기를 확인하세요. 그런 키가 있는 Update는 거부되며, 실행의 로그에 그 키가 나옵니다. Find 구성 요소와 트리거의 **넘겨줄 필드**는 목록에서 고릅니다. 그 **JSON으로 편집**에는 같은 열 키가 값 `true` 와 함께 표시됩니다: `{"_id": true, "name": true}`. 관련 레코드의 필드는 `{"monitor": {"name": true}}` 처럼 그 키 아래에 둡니다. `{"monitor": true}` 는 ID만 넘깁니다.
 
 **사용자 지정 필드**는 하나의 열 `customFields` 로, 각 사용자 지정 필드의 값을 그 필드 이름 아래에 담습니다. Update 구성 요소는 지정한 사용자 지정 필드만 바꾸고, 나머지는 값을 유지합니다.
 

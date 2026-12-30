@@ -1,20 +1,20 @@
 {{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $workerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "worker" "Configured" $.Values.worker.resources) | fromYaml }}
-{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $) }}
-{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $) }}
+{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $ "TelemetryWal" "worker") }}
+{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $ "TelemetryWal" "worker") }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
 {{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
-{{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv "Root" $) }}
+{{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv "Root" $ "TelemetryWal" "worker") }}
 {{- $workerHpaActive := and (not $.Values.worker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.worker.autoscaling)) "true") }}
 {{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "worker")) }}
 # OneUptime worker Deployment
 #
-# Runs the SAME image as `app` (App/Index.ts) but as the "worker" role: it
-# registers the BullMQ queue consumers (telemetry ingestion processing, the
-# general Worker/cron jobs, Workflow and Runbook) so that heavy queue
+# Runs the SAME image as `app` but as the "worker" role: it works the job
+# queues kept in PostgreSQL (telemetry ingestion processing, the general
+# Worker/cron jobs, Workflow and Runbook) so that heavy queue
 # processing never competes with API request handling on the app pods. The
 # app pods set DISABLE_QUEUE_WORKERS=true (wired to worker.enabled) and stop
 # consuming. The worker takes no external ingress traffic; it only exposes an
@@ -62,7 +62,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6 "TelemetryWal" "worker") }}
       {{- if $.Values.worker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.worker.hostAliases | nindent 8 }}
@@ -104,7 +104,7 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "worker" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "worker"  }}
-          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.worker.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
+          {{- include "oneuptime.preStopLifecycle" (dict "Sleep" (list "/usr/local/bin/oneuptime" "sleep") "ServiceSeconds" $.Values.worker.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:
@@ -142,7 +142,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.worker.logLevel "ExtraEnv" $workerExtraEnv) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "worker")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "EnterpriseLicenseTokenFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.worker.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "ExtraEnv" $workerExtraEnv "PostgresPasswordFile" true "EnterpriseLicenseTokenFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.worker.databaseMaxOpenConnections))) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key" "register-probe-key")) }}
             {{- . | trim | nindent 12 }}
@@ -195,8 +195,6 @@ spec:
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.worker.disableTelemetryCollection)) }}
             {{- . | nindent 12 }}
             {{- end }}
-            - name: ENABLE_PROFILING
-              value: {{ $.Values.worker.enableProfiling | quote }}
             - name: TELEMETRY_CONCURRENCY
               value: {{ $.Values.worker.telemetryConcurrency | default 100 | squote }}
             # AI investigations one worker pod runs at once.
@@ -213,8 +211,8 @@ spec:
             - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS
               value: {{ $.Values.worker.clickhouseIngestMaxOpenConnections | default ($.Values.worker.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
+            {{- include "oneuptime.env.workerTelemetryWalHandoffUrl" . | nindent 12 }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
-            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.worker.nodeMaxHeapMb "Resources" $workerEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.worker.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.worker.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $workerExtraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $workerExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $workerExtraEnv }}

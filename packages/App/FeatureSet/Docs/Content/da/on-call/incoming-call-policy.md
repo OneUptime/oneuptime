@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | En Twilio-konto med dens Account SID og Auth Token | Politikkens numre og opkald kører på den, og Twilio fakturerer dem til den. |
 | Planen **Growth** på OneUptime Cloud | Et projekt skal have den for at få sin egen Twilio-konfiguration. |
-| En OneUptime-server, som Twilio kan nå, hvis du selv hoster den | Twilio sender hvert opkald til `https://<your host>/notification/incoming-call/voice` og udfaldet af hver opringning til `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server, som Twilio kan nå, hvis du selv hoster den | Twilio sender hvert opkald til `https://<your host>/notification/incoming-call/voice`, udfaldet af hver opringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et opkald er slut, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slået til i projektet | Hver ingeniørs nummer bekræftes med en kode, der sendes via SMS. |
-| Et bekræftet nummer for hver ingeniør | En regel ringer kun til personer, der har tilføjet og bekræftet et nummer til indgående opkald i projektet. |
+| Et bekræftet nummer for hver ingeniør | En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i projektet, eller ellers på det, personen har bekræftet til vagtopkald. Den springer alle over, der ikke har nogen af dem. |
 
 ## Opsæt en politik
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Stiller<br/>opkalderen<br/>igennem
 ```
 
-En regel springes over, uden at der ringes til nogen, når der lige nu ikke er nogen at ringe til for den: dens vagtplan har ingen på vagt, personen har intet bekræftet nummer til indgående opkald i dette projekt, eller personen er ikke længere medlem af projektet. Når ingen regel har nogen at ringe til, hører opkalderen **Besked ved ingen tilgængelige**. Med **Besvar opkald** slået fra besvarer en politik hvert opkald med "Sorry, this service is currently disabled." og lægger på.
+En regel springes over, uden at der ringes til nogen, når der lige nu ikke er nogen at ringe til for den: dens vagtplan har ingen på vagt, personen har intet bekræftet nummer i dette projekt, hverken til indgående opkald eller til vagtopkald, eller personen er ikke længere medlem af projektet. Når ingen regel har nogen at ringe til, hører opkalderen **Besked ved ingen tilgængelige**. Med **Besvar opkald** slået fra besvarer en politik hvert opkald med "Sorry, this service is currently disabled." og lægger på.
 
 OneUptime kontrollerer Twilios signatur på hver forespørgsel med Twilio-konfigurationens Auth Token og afviser en forespørgsel, den ikke kan verificere.
 
@@ -142,7 +142,7 @@ Et nummer, der allerede sender sine opkald et andet sted hen, siger "Currently h
 3. Klik på **Reserver** ud for et nummer, og bekræft med **Reserver**. Twilio opkræver nummeret på din Twilio-konto.
 :::
 
-OneUptime sætter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice`, bygget ud fra `HOST` og `HTTP_PROTOCOL` på en selvhostet installation. For at flytte en politik til en anden Twilio-konto skal du først frigive dens numre: kontoen kan kun ændres, mens politikken ikke har nogen.
+OneUptime sætter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice` og dets webhook for ændringer i opkaldsstatus til `https://<your host>/notification/incoming-call/ended`, begge bygget ud fra `HOST` og `HTTP_PROTOCOL` på en selvhostet installation. For at flytte en politik til en anden Twilio-konto skal du først frigive dens numre: kontoen kan kun ændres, mens politikken ikke har nogen.
 
 For at frigive et nummer skal du klikke på **Frigiv nummer** ud for det og bekræfte med **Frigiv nummer**.
 
@@ -151,12 +151,12 @@ For at frigive et nummer skal du klikke på **Frigiv nummer** ud for det og bekr
 
 ## Ingeniørernes telefonnumre
 
-En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i dette projekt, og springer alle over, der ikke har et. Hver person tilføjer sit eget:
+En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i dette projekt. Den, der ikke har et, ringes op på det nummer, personen har bekræftet til vagtopkald under **Telefonnumre til opkaldsnotifikationer**. Den, der ikke har nogen af dem, springes over. Hver person tilføjer sit eget:
 
 :::steps
 1. Åbn **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre**. **Tilkaldelser og opkald** er et afsnit i sidemenuen, der starter foldet sammen.
-2. Klik i kortet **Telefonnumre til indgående opkaldsrouting** på **Tilføj Telefonnummer til indgående opkaldsrouting**, og indtast nummeret med landekode, fx `+15551234567`.
-3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny.
+2. Kortet **Telefonnummer til indgående opkald** siger, hvilken af dine telefoner der ringer. Klik på **Tilføj telefonnummer**, eller på **Brug et andet nummer**, hvis det nu er dit nummer til vagtopkald, der ringer, og indtast nummeret med landekode, fx `+15551234567`.
+3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny. Et nummer, du allerede har bekræftet til vagtopkald, kræver ingen kode.
 :::
 
 Hver person kan have ét bekræftet nummer pr. projekt. For at skifte det skal du først slette det gamle nummer. Disse numre er adskilt fra telefonnumrene under **Notifikationsmetoder**, som vagttilkald bruger. Se [Notifikationsmetoder](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Hvert opkald står på politikkens side **Opkaldslogs** under **Grundlæggende**
 | **Startet**, **Eskaleret** | Opkaldet er stadig i gang: det kom ind, og en telefon ringer, eller det gik videre til en senere regel. |
 | **Fuldført** | Nogen svarede, og opkalderen blev stillet igennem. |
 | **Intet svar** | Alle eskaleringsregler blev prøvet, og ingen svarede. Opkalderen hørte din **Besked ved intet svar**. |
-| **Den, der ringede, lagde på** | Opkalderen lagde på, mens en ingeniørs telefon ringede. |
-| **Mislykkedes** | Der kunne ikke ringes til nogen: ingen eskaleringsregel havde en bruger på vagt med et bekræftet nummer til indgående opkald (opkalderen hørte din **Besked ved ingen tilgængelige**), eller **Besvar opkald** er slået fra. |
+| **Den, der ringede, lagde på** | Opkalderen lagde på, før nogen svarede. |
+| **Mislykkedes** | Der kunne ikke ringes til nogen: ingen eskaleringsregel havde en bruger på vagt med et bekræftet nummer til indgående opkald eller vagtopkald (opkalderen hørte din **Besked ved ingen tilgængelige**), eller **Besvar opkald** er slået fra. |
 
 ## Ubesvarede opkald
 
@@ -269,7 +269,11 @@ En politiks beskeder er dens `greetingMessage`, `noAnswerMessage` og `noOneAvail
 :::
 
 :::details Opkaldet besvares, men der ringes ikke til nogen
-Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** i dette projekt. Regler ringer kun til projektets medlemmer.
+Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** eller, til vagtopkald, under **Brugerindstillinger** > **Notifikationsmetoder** i dette projekt. Regler ringer kun til projektets medlemmer.
+:::
+
+:::details En opkalder lagde på, og opkaldsloggen siger det først en dag senere
+Nummeret blev tilføjet, før OneUptime bad Twilio om at melde, når et opkald er slut. Åbn nummeret i Twilio Console, og sæt **Call status changes** til `https://<your host>/notification/incoming-call/ended` med HTTP POST. Uden den bliver et opkald, hvor opkalderen lægger på, mens en besked læses op, stående som **Startet** eller **Eskaleret** i 26 timer. Derefter afslutter OneUptime det i opkaldsloggen og giver politikkens ejere besked.
 :::
 
 :::details Opkald ender på telefonsvareren

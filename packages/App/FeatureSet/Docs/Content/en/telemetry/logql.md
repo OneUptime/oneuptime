@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## What LogQL covers
 
-- **Log queries**: stream selectors with `=`, `!=`, `=~` and `!~`; line filters `|=`, `!=`, `|~` and `!~`, with `or`; the `json` and `logfmt` parsers; label filters on text, numbers, durations and sizes, with `and`, `or` and `__error__`; `line_format` with `{{.label}}`; `drop`, `keep` and `decolorize`.
+- **Log queries**: stream selectors with `=`, `!=`, `=~` and `!~`; line filters `|=`, `!=`, `|~` and `!~`, with `or`; the `json` and `logfmt` parsers; label filters on text, numbers, durations and sizes, with `and`, `or` and `__error__`; `line_format` with `{{.label}}` and `{{__line__}}`; `drop`, `keep` and `decolorize`.
 - **Metric queries**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` and `absent_over_time`; over a label taken with `unwrap` (with `duration()` or `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` and `quantile_over_time`; and `offset`.
 - **Around them**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` and `bottomk`, with `by` or `without`; arithmetic, comparisons (with `bool`), `and`, `or` and `unless`, with `on`, `ignoring`, `group_left` and `group_right`; `sort`, `sort_desc`, `label_replace` and `vector()`.
 
-The `pattern`, `regexp` and `unpack` parsers, `label_format`, `json` with named fields, `ip()` filters, and `line_format` templates beyond `{{.label}}` are not available yet. A query that uses one is refused with a message that names it.
+The `pattern`, `regexp` and `unpack` parsers, `label_format`, `json` and `logfmt` with named fields or flags, `drop` and `keep` with a value, `ip()` filters, and `line_format` templates beyond `{{.label}}` and `{{__line__}}` are not available yet. A query that uses one is refused with a message that names it.
 
 ## The API
 
@@ -122,6 +122,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Logs a log query reads, when filters past its parsers drop some | 20,000 |
 | Logs a metric query reads itself, when ClickHouse cannot count them | 100,000 |
 | Series a metric query answers | 500 |
+| Labels or values one list holds | 10,000 |
+| Logs a list of labels, values or series is made from, the newest first | 10,000,000, or 2 GB |
 | Points in one series of a range query | 11,000 |
 | Logs one read hands back | 64 MB |
 | Time a read may take | 30 seconds |

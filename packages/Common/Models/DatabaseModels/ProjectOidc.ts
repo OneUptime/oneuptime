@@ -9,8 +9,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -20,15 +18,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Scale,
@@ -76,9 +65,6 @@ import {
   icon: IconProp.Lock,
   tableDescription: "Manage OpenID Connect (OIDC) SSO for your project",
 })
-@Entity({
-  name: "ProjectOIDC",
-})
 export default class ProjectOIDC extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -109,18 +95,6 @@ export default class ProjectOIDC extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -144,7 +118,6 @@ export default class ProjectOIDC extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -152,11 +125,6 @@ export default class ProjectOIDC extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -193,11 +161,6 @@ export default class ProjectOIDC extends BaseModel {
     description: "Any friendly name of this object",
     example: "Okta OIDC Integration",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -232,10 +195,6 @@ export default class ProjectOIDC extends BaseModel {
     canReadOnRelationQuery: true,
     example: "Single Sign-On via OpenID Connect with company identity provider",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -262,11 +221,6 @@ export default class ProjectOIDC extends BaseModel {
     description:
       "OIDC discovery URL (typically ends in /.well-known/openid-configuration). Used to discover authorization, token, JWKS and userinfo endpoints.",
     example: "https://accounts.google.com/.well-known/openid-configuration",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public discoveryURL?: URL = undefined;
 
@@ -295,10 +249,6 @@ export default class ProjectOIDC extends BaseModel {
       "Expected OIDC issuer URL. Must match the 'iss' claim in the ID token returned by the identity provider.",
     example: "https://accounts.google.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public issuerURL?: string = undefined;
 
   @ColumnAccessControl({
@@ -324,11 +274,6 @@ export default class ProjectOIDC extends BaseModel {
     canReadOnRelationQuery: true,
     description: "OIDC client ID issued by the identity provider.",
     example: "1234567890-abcdefgh.apps.googleusercontent.com",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public clientId?: string = undefined;
 
@@ -357,10 +302,6 @@ export default class ProjectOIDC extends BaseModel {
       "OIDC client secret issued by the identity provider. Stored encrypted at rest.",
     encrypted: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-  })
   public clientSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -387,11 +328,6 @@ export default class ProjectOIDC extends BaseModel {
     description:
       "Space-separated list of OIDC scopes to request. Must include 'openid'.",
     example: "openid email profile",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public scopes?: string = undefined;
 
@@ -420,11 +356,6 @@ export default class ProjectOIDC extends BaseModel {
       "Claim name in the ID token (or userinfo response) that contains the user's email address.",
     example: "email",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public emailClaimName?: string = undefined;
 
   @ColumnAccessControl({
@@ -451,11 +382,6 @@ export default class ProjectOIDC extends BaseModel {
     description:
       "Claim name in the ID token (or userinfo response) that contains the user's display name.",
     example: "name",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public nameClaimName?: string = undefined;
 
@@ -486,23 +412,6 @@ export default class ProjectOIDC extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: Team,
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ProjectOidcTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "projectOidcId",
-      referencedColumnName: "_id",
-    },
   })
   public teams?: Array<Team> = undefined; // teams that teammember should be added to when they sign into OIDC for the first time.
 
@@ -545,23 +454,6 @@ export default class ProjectOIDC extends BaseModel {
       "Domains of the project this provider serves. Once a domain is verified, Sign in with SSO offers the provider to anyone whose email address is on it.",
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
   })
-  @ManyToMany(
-    () => {
-      return Domain;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ProjectOidcDomain",
-    inverseJoinColumn: {
-      name: "domainId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "projectOidcId",
-      referencedColumnName: "_id",
-    },
-  })
   public domains?: Array<Domain> = undefined;
 
   @ColumnAccessControl({
@@ -591,17 +483,6 @@ export default class ProjectOIDC extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -628,11 +509,6 @@ export default class ProjectOIDC extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -666,10 +542,6 @@ export default class ProjectOIDC extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -695,10 +567,6 @@ export default class ProjectOIDC extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isTested?: boolean = undefined;
 
@@ -741,10 +609,6 @@ export default class ProjectOIDC extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public signOutOfIdentityProvider?: boolean = undefined;
 
   /*
@@ -767,10 +631,6 @@ export default class ProjectOIDC extends BaseModel {
     title: "Sign-ins Ended At",
     description:
       "Internal: when this provider was last turned off. Sign-ins it gave before then no longer count.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public signInsEndedAt?: Date = undefined;
 }

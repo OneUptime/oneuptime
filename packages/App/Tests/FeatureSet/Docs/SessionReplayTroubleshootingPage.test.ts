@@ -4,6 +4,7 @@ import { SessionReplayDisabledReason } from "Common/Types/Rum/SessionReplay";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Session Replay troubleshooting page, and the nav entry that makes it
@@ -270,19 +271,18 @@ describe("Session Replay troubleshooting docs page", (): void => {
    * in the Telemetry feature set and pulls the ingest stack with it.
    */
   it("names every envelope parse error the ingest answers with", (): void => {
-    const parser: string = fs.readFileSync(
+    const parser: string = readRustModuleSource(
       path.resolve(
         __dirname,
-        "../../../FeatureSet/Telemetry/Utils/SessionReplayEnvelopeParser.ts",
+        "../../../../../rust/crates/ou-ingest/src/session_replay",
       ),
-      "utf8",
     );
 
     const errors: Array<string> = Array.from(
       parser
-        .split("export enum SessionReplayEnvelopeError {")[1]
-        ?.split("}")[0]
-        ?.matchAll(/[=] "([a-z-]+)"/g) || [],
+        .split("pub fn as_code(self) -> &'static str {")[1]
+        ?.split("\n    }")[0]
+        ?.matchAll(/[=]> "([a-z-]+)"/g) || [],
     ).map((match: RegExpMatchArray): string => {
       return match[1] as string;
     });

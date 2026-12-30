@@ -46,7 +46,7 @@ Under **Hvem skal have besked?** afhænger det af projektet, hvad du ser:
 
 - Har projektet endnu ingen vagtpolitik eller vagtregel, er du allerede med i **Hvem der tilkaldes**. Klik på **Tilføj teammedlemmer** for at tilføje personer, der allerede er med i projektet, og klik derefter på **Gem og fortsæt**. Dermed oprettes **Standardvagtpolitik**, som tilkalder dem ved hver ny hændelse og advarsel i projektet. Hver person tilkaldes, som deres **Sådan når man mig** siger: linket åbner dit i en ny fane.
 - Har projektet en vagtpolitik eller vagtregel, afgør projektets egne regler, hvem der tilkaldes: klik på **Fortsæt**.
-- Som medlem må du ikke sætte tilkaldelse op, så trinnet fortæller, at du får e-mails som monitorens ejer: klik på **Fortsæt**.
+- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
 
 ### Send dig selv en test
 

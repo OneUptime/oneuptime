@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import { RaisedLogLevelService } from "../../../Types/AdminDashboard/RaisedLogLevel";
 import {
+  CLICKHOUSE_PRUNING_LOG_WORDS,
   INSTALLATION_HEALTH_ACTION_AUDIT_WORDS,
   INSTANCE_CAPACITY_LOG_WORDS,
   INSTANCE_HEALTH_LOG_TEMPLATES,
@@ -224,6 +225,25 @@ describe("a health-log row's words", () => {
     ).toEqual({ template: INSTANCE_HEALTH_NOTIFICATION_WORDS.disabled });
   });
 
+  test("of ClickHouse's automatic pruning keep the error ClickHouse gave", () => {
+    const words: InstanceHealthLogWords = {
+      template: CLICKHOUSE_PRUNING_LOG_WORDS.notRead,
+      values: { error: "Code: 241. Memory limit exceeded" },
+    };
+    const columns: { messageTemplate: string; messageValues: JSONObject } =
+      getInstanceHealthLogColumns(words);
+
+    expect(
+      parseInstanceHealthLogWords(
+        columns.messageTemplate,
+        JSON.parse(JSON.stringify(columns.messageValues)),
+      ),
+    ).toEqual(words);
+    expect(getInstanceHealthLogEnglish(words)).toBe(
+      "Nothing was deleted, as ClickHouse did not say what telemetry it holds. The error: Code: 241. Memory limit exceeded",
+    );
+  });
+
   test("leave out a value they cannot read, and a sentence they do not hold", () => {
     expect(
       writeInstanceHealthLogWords(
@@ -243,6 +263,7 @@ describe("a health-log row's words", () => {
       ...Object.values(INSTALLATION_HEALTH_ACTION_AUDIT_WORDS),
       ...Object.values(INSTANCE_HEALTH_NOTIFICATION_WORDS),
       ...Object.values(INSTANCE_CAPACITY_LOG_WORDS),
+      ...Object.values(CLICKHOUSE_PRUNING_LOG_WORDS),
       ...Object.values(RAISED_LOG_LEVEL_AUDIT_WORDS),
       QUEUE_FAILED_JOBS_AUDIT_WORDS.retried.other,
       QUEUE_FAILED_JOBS_AUDIT_WORDS.discardedOfJob.other,

@@ -175,6 +175,8 @@ Estas variáveis descrevem a série para a qual um monitor agrupado abriu o inci
 | `seriesResourceBlock` | Cada rótulo da série, como uma lista Markdown. Ideal em uma descrição. |
 | `seriesDebugCommands` | Comandos somente leitura para este recurso exato, como `kubectl` ou `docker`, como uma lista Markdown. |
 
+Os rótulos e os comandos são para a sua equipe. O que o seu modelo não coloca, o OneUptime adiciona ao fim da descrição, em **Affected resource** e **Start here**. Uma página de status, seu feed RSS e as mensagens aos seus assinantes mostram a descrição sem esses dois blocos. O título é mostrado como está, com o nome da série.
+
 ## Variáveis por tipo de monitor
 
 ### Monitores de sites e APIs

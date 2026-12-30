@@ -1,6 +1,6 @@
 # Log di notifica
 
-I log di notifica elencano ogni messaggio che OneUptime ha inviato per il tuo progetto, una scheda per canale, e che fine ha fatto ciascuno: se è partito, se è arrivato e, se no, perché. Aprili in **Impostazioni del progetto → Notifiche → Log di notifica**, oppure in **Log di notifica** di un incidente, un avviso, un evento di manutenzione, una pagina di stato o una policy di reperibilità, per ciò che è stato inviato al riguardo.
+I log di notifica elencano ogni messaggio che OneUptime ha inviato per il tuo progetto, una scheda per canale, e che fine ha fatto ciascuno: se è partito, se è arrivato e, se no, perché. Aprili in **Impostazioni del progetto → Notifiche → Log di notifica**, oppure in **Log di notifica** di un incidente, un avviso, un evento di manutenzione, una pagina di stato o una policy di reperibilità, per ciò che è stato inviato al riguardo. Nel messaggio di una chiamata, `[link]` sta al posto dei link che la riconoscono e la escalano, che sono solo per la persona a cui è stata inviata.
 
 :::cards
 - [Leggere uno stato](#leggere-uno-stato): Il suo colore dice dove si trova il messaggio, e puntarlo dice cosa significa.
@@ -83,8 +83,8 @@ Un codice che non è di Twilio, come lo stato HTTP con cui ha risposto il tuo ga
 
 | Stato | Cosa significa |
 | --- | --- |
-| **In chiamata** | Twilio ha effettuato la chiamata. Cambia non appena Twilio comunica come è terminata la chiamata. |
-| **Successo** | La chiamata ha ricevuto risposta, e **Visualizza messaggio di stato** indica quanto è durata. Una chiamata che il gateway per SMS e chiamate del server ha preso è **Successo** non appena il gateway la accetta. |
+| **In chiamata** | Il provider ha effettuato la chiamata. Cambia non appena il provider comunica come è terminata la chiamata. |
+| **Successo** | La chiamata ha ricevuto risposta, e **Visualizza messaggio di stato** indica quanto è durata. Una chiamata che il gateway per SMS e chiamate del server ha preso è **Successo** non appena il gateway la accetta, a meno che il gateway non comunichi come terminano le chiamate. |
 | **Chiamata persa** | La chiamata ha squillato a vuoto: nessuno ha risposto. |
 | **Occupato** | La linea era occupata, oppure la chiamata è stata rifiutata. |
 | **Segreteria telefonica** | La segreteria telefonica ha risposto a una chiamata di reperibilità. **Visualizza messaggio di stato** indica se è stato lasciato un messaggio. |
@@ -101,7 +101,7 @@ Telegram non segnala più nulla dopo aver preso un messaggio, quindi lo stato **
 
 Queste schede dicono **Successo** o **Errore**, e un'email può dire di più, come spiegato sotto. **Successo** significa che il server di posta ha accettato l'email, il servizio push ha accettato la notifica, l'indirizzo del webhook ha risposto di aver preso la richiesta, oppure l'area di lavoro ha fatto ciò che era richiesto, e una notifica push passa a **Errore** se il servizio push segnala in seguito che non è stata consegnata.
 
-Dove il server legge le email respinte e le segnalazioni di spam del suo servizio di posta (vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam)), un'email inviata tramite le impostazioni del server stesso va oltre **Successo**: passa a **Consegnati** quando il server di posta del destinatario la prende, a **Respinto** se quel server l'ha rifiutata definitivamente, o a **Segnalato come spam** se il destinatario l'ha segnalata come tale. Altrove, e per un'email inviata tramite il server di posta del tuo progetto, **Successo** è il suo ultimo stato.
+Dove il server legge le email respinte e le segnalazioni di spam del suo servizio di posta (vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam)), un'email inviata tramite le impostazioni del server stesso va oltre **Successo**: passa a **Consegnati** quando il server di posta del destinatario la prende, a **Respinto** se quel server l'ha rifiutata definitivamente, o a **Segnalato come spam** se il destinatario l'ha segnalata come tale. Un'email che il servizio di posta non ha inviato, o che ha smesso di provare a consegnare, passa a **Errore**. Altrove, e per un'email inviata tramite il server di posta del tuo progetto, **Successo** è il suo ultimo stato.
 
 **Visualizza messaggio di stato** indica perché un messaggio è **Errore** o **Respinto**, come fa **Motivo** nella scheda **Area di lavoro**.
 

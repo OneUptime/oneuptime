@@ -37,7 +37,7 @@ Under **Medlemshendelser** tar **Fjern** på en rad, eller på de valgte radene 
 
 ## Én episode per hendelse
 
-En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Prosjekteiere og Prosjektadministratorer kan endre dem.
+En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Felt og arbeidsflyt → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Maler og felt → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Prosjekteiere og Prosjektadministratorer kan endre dem.
 
 Så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen:
 
@@ -88,7 +88,7 @@ For varsler sender du `alertEpisodeId` og `alertIds` til `/api/alert-episode-mem
 
 ## Hvem som leder en hendelsesepisode
 
-**Oversikt** for en hendelsesepisode viser **Hendelsesleder** i overskriften, den som har prosjektets primære rolle i episodens **Episoderoller**, ved siden av **Eiere**. Så lenge ingen har den rollen og episoden er åpen, åpner **Tildel** en liste over prosjektets personer rett under den. Så lenge episoden er åpen, gir hendelseslederens navn rollen videre: Pek på det, så vises **Klikk for å tildele på nytt** under det. Klikk så på det, eller trykk Enter på det, og den du velger, overtar rollen i ett trinn, på episoden og på hver hendelse i den. Å gi en rolle videre krever tillatelse til å endre episodens roller: rollene **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Hendelsesadministrator** og **Hendelsesmedlem**, eller **Edit Incident Episode Role Member** i en egendefinert rolle, når tillatelsen deres når denne episoden. For alle andre, og på en løst episode, er navnet vanlig tekst. Varselepisoder har ingen roller.
+**Oversikt** for en hendelsesepisode viser **Hendelsesleder** i overskriften, den som har prosjektets primære rolle i episodens **Episoderoller**, ved siden av **Eiere**. Så lenge ingen har den rollen og episoden er åpen, åpner **Tildel** en liste over prosjektets personer rett under den. Så lenge episoden er åpen, gir hendelseslederens navn rollen videre: Pek på det, så vises **Klikk for å tildele på nytt** under det. Klikk så på det, eller trykk Enter på det, og den du velger, overtar rollen i ett trinn, på episoden og på hver hendelse i den. En hendelse der noen andre er hendelsesleder, beholder vedkommende. Å gi en rolle videre krever tillatelse til å endre episodens roller: rollene **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Hendelsesadministrator** og **Hendelsesmedlem**, eller **Edit Incident Episode Role Member** i en egendefinert rolle, når tillatelsen deres når denne episoden. For alle andre, og på en løst episode, er navnet vanlig tekst. Varselepisoder har ingen roller.
 
 ## Skrive ned rotårsaken
 

@@ -10,7 +10,12 @@ import {
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayWireEncoding from "Common/Utils/Rum/SessionReplayWireEncoding";
 import RetryAfter from "Common/Utils/RetryAfter";
-import { debugLog, debugWarn } from "./Debug";
+import {
+  debugLog,
+  debugWarn,
+  readServerMessage,
+  readServerReason,
+} from "./Debug";
 import OfflineStore, { OfflineChunk } from "./OfflineStore";
 
 /*
@@ -193,6 +198,9 @@ interface ServerResponseBody {
   error: string | null;
   retryAfterSeconds: number | null;
 
+  /* The server's own sentence, for the record of a refusal. */
+  message: string;
+
   /*
    * Whether the body had the shape OneUptime writes: a JSON object with a
    * directive, a reason, an error or a message. Every 4xx the ingest
@@ -202,14 +210,6 @@ interface ServerResponseBody {
    */
   fromOneUptime: boolean;
 }
-
-/*
- * The shape of a directive reason. The server sends a closed vocabulary
- * ("budget-exhausted", "not-sampled", "rate-limited"), but it arrives over
- * the network and ends up in a console line a customer pastes into a support
- * ticket, so anything outside this charset is dropped rather than printed.
- */
-const DIRECTIVE_REASON_PATTERN: RegExp = /^[A-Za-z0-9_.:-]+$/;
 
 /*
  * Delay before the Nth retry round after a retryable failure. Growing, so a
@@ -1454,9 +1454,11 @@ export default class Transport {
        * went quiet mid-session with nothing printed anywhere.
        *
        * answeredBy separates two very different fixes behind the same
-       * status. A 403 from OneUptime is an allowlist to edit; a 403 with no
-       * OneUptime body came from something in front of it - most often a
-       * web application firewall - and the fix is on that device.
+       * status. A 403 from OneUptime is a key that is switched off, or one
+       * that may not send from this page or for this application, and the
+       * message says which; a 403 with no OneUptime body came from something
+       * in front of it - most often a web application firewall - and the fix
+       * is on that device.
        */
       debugWarn(
         "chunk-rejected-terminal",
@@ -1467,6 +1469,7 @@ export default class Transport {
           status: status,
           url: this.options.url,
           reason: said.reason || said.error || "not-reported",
+          message: said.message,
           answeredBy: said.fromOneUptime ? "oneuptime" : "not-oneuptime",
         },
       );
@@ -1549,7 +1552,11 @@ export default class Transport {
       debugWarn(
         "server-directive",
         "The server changed what this recorder should do.",
-        { directive: "stop", reason: said.reason || "not-reported" },
+        {
+          directive: "stop",
+          reason: said.reason || "not-reported",
+          message: said.message,
+        },
       );
 
       this.options.onDirective("stop", said.reason);
@@ -1753,7 +1760,7 @@ export default class Transport {
       "x-oneuptime-replay-directive",
     );
 
-    const reason: string | null = Transport.readReason(
+    const reason: string | null = readServerReason(
       response.headers.get("x-oneuptime-replay-reason"),
     );
 
@@ -1792,6 +1799,7 @@ export default class Transport {
       reason: null,
       error: null,
       retryAfterSeconds: null,
+      message: readServerMessage(null),
       fromOneUptime: false,
     };
 
@@ -1823,14 +1831,15 @@ export default class Transport {
           directive === "continue"
             ? directive
             : null,
-        reason: Transport.readReason(raw["reason"]),
-        error: Transport.readReason(raw["error"]),
+        reason: readServerReason(raw["reason"]),
+        error: readServerReason(raw["error"]),
         retryAfterSeconds:
           typeof retryAfterSeconds === "number" &&
           Number.isFinite(retryAfterSeconds) &&
           retryAfterSeconds > 0
             ? retryAfterSeconds
             : null,
+        message: readServerMessage(raw),
         fromOneUptime:
           "directive" in raw ||
           "reason" in raw ||
@@ -1840,24 +1849,6 @@ export default class Transport {
     } catch {
       return nothing;
     }
-  }
-
-  /*
-   * A closed server-side vocabulary, but it arrives over the wire, so it is
-   * bounded and character-restricted here before it is ever logged.
-   *
-   * REJECTED rather than truncated when it is too long. Slicing first and
-   * testing the slice let a 300-character string made only of vocabulary
-   * characters through as its first 64 - which is not a member of the
-   * vocabulary, matches nothing a reader could branch on, and is 64
-   * characters of someone else's choosing landing in a console line.
-   */
-  private static readReason(value: unknown): string | null {
-    if (typeof value !== "string" || !value || value.length > 64) {
-      return null;
-    }
-
-    return DIRECTIVE_REASON_PATTERN.test(value) ? value : null;
   }
 
   private recordRetryableFailure(chunks: Array<QueuedChunk>): void {

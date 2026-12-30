@@ -253,7 +253,7 @@ It is kept as an Informational event, `oneuptime-probe-traffic`, naming the prob
 
 ### Connect a security product
 
-**Connections** polls a security product for you and imports its new records as security events. A connection holds the product's settings and an encrypted credential; a worker polls it on the interval you set and skips records it already imported.
+**Connections** polls a security product for you and imports its new records as security events. A connection holds the product's settings and an encrypted credential; a worker polls it on the interval you set and skips records it already imported. A saved credential is only ever sent to the address it was entered for: changing the server, the region or the tenant asks for it again.
 
 | Product | Imports | Setup guide |
 | --- | --- | --- |
@@ -578,7 +578,7 @@ OneUptime runs the boolean core of Sigma:
 
 - Selections are field maps (every field must match; a list of values matches any of them) or keyword lists, which match anywhere in the message.
 - Conditions combine selections with `and`, `or`, `not` and parentheses, or with `1 of selection_*`, `all of selection_*`, `any of them` and `all of them`.
-- Field modifiers: `contains`, `startswith`, `endswith`, `all`, `re`, `cased`, `gt`, `gte`, `lt`, `lte`, `cidr`, `exists`, `windash` and `expand`, which reads a [watchlist](#watchlists). Text is compared ignoring case, unless you add `cased`.
+- Field modifiers: `contains`, `startswith`, `endswith`, `all`, `re`, `cased`, `gt`, `gte`, `lt`, `lte`, `cidr`, `exists`, `windash` and `expand`, which reads a [watchlist](#watchlists). Text is compared ignoring case, unless you add `cased`. A field that holds several values, such as `observables`, matches when any of them does.
 - A field is a typed field (`principalUser`), a common Sigma spelling of one (`CommandLine`, `src_ip`, `Hostname`), or any attribute key, spelled as it is in the event (`threat.matched`).
 - `Image` and `CommandLine` read the process the event is about, the one that started in a process launch (`processPath`, `processCommandLine`), and `ParentImage` and `ParentCommandLine` the process that started it (`parentProcessPath`, `parentProcessCommandLine`). `principalProcess` is the process that acted, which in a launch is the parent.
 - `level` sets the severity: `informational`, `low`, `medium`, `high` or `critical`, and `medium` when missing. ATT&CK ids in `tags` (`attack.t1110`, `attack.ta0006`) fill the finding's MITRE fields.
@@ -670,7 +670,8 @@ OneUptime checks every minute for enabled rules whose interval has passed since 
 
 - A rule that counts, and a correlation, count in windows as long as the interval, back to back on the clock: with a 10-minute interval, failures at 09:58 and 10:01 fall in different windows and are counted apart, so leave headroom when you choose a threshold.
 - After a gap, such as a worker outage or a rule turned back on, the next run covers the whole gap, up to the last 24 hours.
-- A run that fails, such as one that takes too long, leaves the rule where it was: its **Status** says **Run failed**, and it is tried again at its next interval, or within the hour when its interval is longer. The run that works reads everything that arrived since the last one that did, however long ago, a day at a time. A run stopped after it acted on its matches is done again without adding them to their case twice.
+- While events that arrived wait to be stored, such as while ClickHouse takes no new data, rules read only what arrived before the oldest of them, and go on from there once it is stored, so none is missed. They wait up to an hour for a server that is behind while another one stores, and up to a day while none does. After that they go on, and the rule's **Last Error** says for a day which time was not fully read. Threat intel checks, hunts, forwarding and the checks of your logs, traces and network flows wait the same way.
+- A run that fails, such as one that takes too long or cannot write a case, an alert or an incident, leaves the rule where it was: its **Status** says **Run failed**, and it is tried again at its next interval, or within the hour when its interval is longer. The run that works reads everything that arrived since the last one that did, however long ago, a day at a time. Each match opens its case, alert and incident once, however often its run is done again. What still cannot be written after three runs or more is given up, so that the rule goes on, and its **Last Error** says for a day what is missing.
 - An event that arrives late is still read, once, by the next run, and counted in the window it happened in: a group fires when its window reaches the count, and at most once a window. One that arrives more than a day after it happened is stored and searchable, but the rule's runs don't read it; **Run on Past Events** does. That is on purpose, so a backfill of history doesn't open alerts about the past: when any arrived that late in the last 7 days, a notice above the rules says how many, from which sources and when they happened, and opens **Run on Past Events** over that time.
 - Every group that reaches the threshold becomes a Detection Finding, up to 10,000 a run. Alerts, incidents and cases open for the 100 with the highest counts; the rest share one case about the rule, and the rule's **Last Error** says how many groups matched.
 
@@ -681,7 +682,7 @@ Any rule but one with a `re` modifier can run in real time instead of on its int
 - A rule that fires on one event, with a **Match Count Threshold** of 1 and no **Distinct Count Field**, opens its case, alert and finding within seconds of each match, and has no interval.
 - A rule that counts, and a correlation, count in the windows their schedule reads: back to back on the clock, each as long as the **Evaluation Interval (Minutes)**. A group fires the moment its window reaches the count, even when the event that makes it arrives late, and at most once a window, so a burst that goes on fires again in the next one. A correlation's `timespan` still rolls across windows.
 - A project runs at most 50 rules in real time, since every event is checked against each.
-- In **Detection Rules**, a real-time rule's **Status** says **Real time**, and so does its interval column, after the interval of a rule that counts. A check that fails shows in its **Last Error**, as a run's does.
+- In **Detection Rules**, a real-time rule's **Status** says **Real time**, and so does its interval column, after the interval of a rule that counts. A check that fails, or cannot write what it matched, shows in its **Last Error**, as a run's does, and is tried again for about 40 minutes.
 - Turned on, the rule first reads what arrived since its last run, so nothing falls between its schedule and real time. Turned off, it goes back to its interval, from two minutes before.
 - Disabled and enabled again, a real-time rule first reads the time it was off, up to the last 24 hours, as a scheduled rule does.
 - Exceptions and watchlists apply to it as to any rule, and **Run on Past Events** reads it like any other.
@@ -776,6 +777,8 @@ level: high
 A Security Events monitor counts the events that match its filters over a rolling window and runs the usual monitor criteria on the count: it changes the monitor's status, opens alerts or incidents, and pages on-call. Create one under **Monitors → Create Monitor**, with **Security Events** as the type; it is listed there with your other monitors.
 
 Its form shows **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** and **Event Class**. **Filter by Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists). Its criteria check **Security Event Count**.
+
+An event counts from when it arrives, for as long as the window, even when it happened earlier. One that arrives more than a day after it happened is not counted. A connection imports the events of several minutes at once each time it polls, so to alert on a number of events, or on none arriving, choose a window at least as long as its interval.
 
 | | Detection rule | Security Events monitor |
 | --- | --- | --- |

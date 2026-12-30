@@ -39,8 +39,8 @@ const COMPOSE = "docker compose -f compose.quickstart.yml";
 const GUIDE_URL =
   "https://oneuptime.com/docs/installation/docker-compose#back-up-the-quickstart";
 
-// The lines of the one bash block under `heading`, before the next heading.
-function commandsUnder(heading) {
+// The lines of the bash blocks under `heading`, before the next heading: a list for each block.
+function blocksUnder(heading) {
   const lines = GUIDE.split("\n");
   const start = lines.indexOf(heading);
 
@@ -50,13 +50,26 @@ function commandsUnder(heading) {
     return index > start && /^#{1,3} /.test(line);
   });
   const section = lines.slice(start + 1, end === -1 ? undefined : end);
-  const opening = section.indexOf("```bash");
+  const blocks = [];
+  let opening = section.indexOf("```bash");
 
-  expect(opening).toBeGreaterThan(-1);
-  // One block: the steps are run as one.
-  expect(section.indexOf("```bash", opening + 1)).toBe(-1);
+  while (opening > -1) {
+    const closing = section.indexOf("```", opening + 1);
 
-  return section.slice(opening + 1, section.indexOf("```", opening + 1));
+    blocks.push(section.slice(opening + 1, closing));
+    opening = section.indexOf("```bash", closing + 1);
+  }
+
+  return blocks;
+}
+
+// The lines of the one bash block under `heading`: the steps are run as one.
+function commandsUnder(heading) {
+  const blocks = blocksUnder(heading);
+
+  expect(blocks).toHaveLength(1);
+
+  return blocks[0];
 }
 
 // The sh -c script a command runs in its container, as the shell hands it over.
@@ -232,7 +245,7 @@ describe("the quickstart and its guide point at each other", () => {
   });
 
   test("the update downloads both files, as the install does", () => {
-    const update = commandsUnder("### Update the quickstart");
+    const [update, ...after] = blocksUnder("### Update the quickstart");
     const install = GUIDE.split(
       "\n### Standalone quickstart (no clone, no Node.js)\n",
     )[1].split("\n### ")[0];
@@ -242,5 +255,7 @@ describe("the quickstart and its guide point at each other", () => {
     );
     expect(install).toContain(update[0]);
     expect(update.slice(1)).toEqual([`${COMPOSE} pull`, `${COMPOSE} up -d`]);
+    // The new release needs no Valkey: the container of the old one goes once it has taken over.
+    expect(after).toEqual([[`${COMPOSE} rm --stop --force valkey`]]);
   });
 });

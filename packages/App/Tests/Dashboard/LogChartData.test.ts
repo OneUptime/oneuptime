@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import DashboardVariable, {
   DashboardVariableType,
 } from "Common/Types/Dashboard/DashboardVariable";
@@ -130,6 +131,32 @@ describe("LogChartData.getExactAttributeFilters", () => {
       }),
     ).toEqual({
       "http.status_code": "500",
+      method: "POST",
+    });
+  });
+
+  test("a row that is still being filled in is none of an attribute's filters", () => {
+    expect(
+      getExactAttributeFilters({
+        attributeFilters: {
+          method: [new EqualTo("POST"), new EqualTo("")],
+          region: [new EqualTo("")],
+        } as unknown as LogChartArguments["attributeFilters"],
+      }),
+    ).toEqual({ method: [{ _type: "EqualTo", value: "POST" }] });
+  });
+
+  test("two filters on one attribute of a typed query both narrow the chart", () => {
+    expect(
+      getExactAttributeFilters({
+        attributeFilterQuery:
+          "@http.status_code:>=500 @http.status_code:<=599 @method:POST",
+      }),
+    ).toEqual({
+      "http.status_code": [
+        { _type: "GreaterThanOrEqual", value: 500 },
+        { _type: "LessThanOrEqual", value: 599 },
+      ],
       method: "POST",
     });
   });

@@ -29,17 +29,17 @@ import React, {
 } from "react";
 
 /*
- * ONEUPTIME HEALTH > CAPACITY > PLAN: WHICH SCALE PROFILE FITS WHAT THIS
- * SERVER MEASURED, AND THE CHANGE THAT GETS IT THERE (#12915).
+ * ONEUPTIME HEALTH > CAPACITY > PLAN: WHETHER THE SCALE PROFILE THAT RUNS
+ * STILL FITS WHAT THIS SERVER MEASURED, AND THE CHANGE TO MAKE (#12915).
  *
- * Limits say which limit is close now; the plan says which profile fits:
- * the telemetry of the last 30 days against the sizing pages' starting
- * tiers, what ClickHouse's disk settles at against its size, and the
- * capacity checks (Common/Types/Capacity/CapacityPlan, read by GET
- * /admin/health/capacity/plan). Then the change, ready to copy: a helm
- * upgrade, or config.env lines and npm start; on the standalone quickstart,
- * which runs one size, the install that gives more (#13405). And what it
- * measured, over which days. Every edition.
+ * Limits say which limit is close now; the plan says whether to move up: when
+ * one is short, or telemetry is refused. The telemetry of the last 30 days
+ * and what ClickHouse's disk settles at stand beside it. Then the change,
+ * ready to copy: a helm upgrade, or config.env lines and npm start; on the
+ * standalone quickstart, which runs one size, the install that gives more
+ * (#13405). And what it measured, over which days. Every edition. The server
+ * works it out, for GET /admin/health/capacity/plan, and
+ * Common/Types/Capacity/CapacityPlan words it.
  */
 
 export const CAPACITY_PLAN_API_ROUTE: string = "/admin/health/capacity/plan";

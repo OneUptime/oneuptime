@@ -13,6 +13,7 @@ import {
   getSeverityTileClasses,
   getStatusElement,
 } from "./InsightPresentation";
+import { getInsightNotedReason } from "./InsightNotedReason";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import Route from "Common/Types/API/Route";
@@ -49,6 +50,8 @@ export interface ComponentProps {
    * status says where the task stands.
    */
   fixTask?: CodeTaskSummaryJSON | undefined;
+  // How many more insights most likely have its cause and wait behind it.
+  relatedCount?: number | undefined;
   /*
    * Multi-select checkbox state for bulk triage on the inbox.
    */
@@ -136,16 +139,17 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
 
   /*
    * The one-click investigate deep link (same builder as the detail page's
-   * primary action). List rows never resolve service names — the stored
-   * telemetryServiceId is used when present and the scope otherwise
-   * degrades inside the builder — so rendering the list costs no extra
-   * queries. Null (no affordance) for unknown detector types.
+   * primary action), scoped to what the insight is about by its stored ID,
+   * so rendering the list costs no extra queries. Null (no affordance) for
+   * unknown detector types.
    */
   const investigationLink: AIInsightExplorerLink | null =
     buildInsightInvestigationLink({
       insightType: insight.insightType,
       serviceName: insight.serviceName,
       serviceId: insight.telemetryServiceId?.toString(),
+      resourceType: insight.resourceType,
+      resourceId: insight.resourceId?.toString(),
       telemetryExceptionId: insight.telemetryExceptionId?.toString(),
       metricName: insight.metricName,
       lastSeenAt: insight.lastSeenAt,
@@ -177,6 +181,12 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
   const lastSeenTitle: string | undefined = insight.lastSeenAt
     ? OneUptimeDate.getDateAsLocalFormattedString(insight.lastSeenAt)
     : undefined;
+
+  const statusElement: ReactElement = getStatusElement(
+    insight.status,
+    props.fixTask,
+    getInsightNotedReason(insight),
+  );
 
   const metaItems: Array<MetaItem> = [];
 
@@ -214,10 +224,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
   }
 
   if (insight.status) {
-    metaItems.push({
-      element: getStatusElement(insight.status, props.fixTask),
-      isNarrowLayoutOnly: true,
-    });
+    metaItems.push({ element: statusElement, isNarrowLayoutOnly: true });
   }
 
   if (occurrenceCount > 0) {
@@ -236,6 +243,19 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
        */
       element: <span title={lastSeenTitle}>{lastSeenLabel}</span>,
       isNarrowLayoutOnly: true,
+    });
+  }
+
+  if (props.relatedCount) {
+    metaItems.push({
+      element: (
+        <span data-testid="ai-insight-related-count">
+          {translator.translatePlural(
+            { one: "+{{count}} related", other: "+{{count}} related" },
+            props.relatedCount,
+          )}
+        </span>
+      ),
     });
   }
 
@@ -397,7 +417,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
          * from the meta line above.
          */}
         <div className="max-xl:hidden w-52 flex-shrink-0 xl:block">
-          {getStatusElement(insight.status, props.fixTask)}
+          {statusElement}
         </div>
         <div className="max-xl:hidden w-24 flex-shrink-0 text-right text-sm tabular-nums text-gray-700 xl:block">
           {occurrenceCount > 0 ? (

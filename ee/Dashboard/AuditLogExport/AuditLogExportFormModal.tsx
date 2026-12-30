@@ -10,6 +10,7 @@ import {
   getAuditLogExportFollowingFields,
   getAuditLogExportInitialValues,
   getAuditLogExportSchemaVersionOptions,
+  isAuditLogExportMoved,
   readAuditLogExportForm,
   readExportDestinationType,
 } from "./AuditLogExportForm";
@@ -38,10 +39,14 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
@@ -114,9 +119,11 @@ function readFormConfig(
  */
 export function getAuditLogExportConnectionFields(data: {
   definitions: Array<AuditLogExportDestinationDefinition>;
-  isEditing: boolean;
-  lockedType?: AuditLogExportDestinationType | undefined;
+  // Set to edit; left out to add one.
+  auditLogExport?: AuditLogExport | undefined;
+  translator: Translator;
 }): Array<Field<JSONObject>> {
+  const isEditing: boolean = Boolean(data.auditLogExport?.id);
   const fields: Array<Field<JSONObject>> = [];
 
   for (const definition of data.definitions) {
@@ -127,7 +134,10 @@ export function getAuditLogExportConnectionFields(data: {
     ) => {
       return (values: FormValues<JSONObject>): boolean => {
         const picked: AuditLogExportDestinationType | undefined =
-          readExportDestinationType(values as JSONObject, data.lockedType);
+          readExportDestinationType(
+            values as JSONObject,
+            data.auditLogExport?.destinationType,
+          );
 
         return (
           picked === definition.type &&
@@ -229,12 +239,12 @@ export function getAuditLogExportConnectionFields(data: {
       };
     };
 
-    const secretField: (
+    const secretFields: (
       field: AuditLogExportDestinationField,
-    ) => Field<JSONObject> = (
+    ) => Array<Field<JSONObject>> = (
       field: AuditLogExportDestinationField,
-    ): Field<JSONObject> => {
-      return {
+    ): Array<Field<JSONObject>> => {
+      const asked: Field<JSONObject> = {
         field: {
           [exportSecretFieldName(definition.type, field.key)]: true,
         },
@@ -245,16 +255,39 @@ export function getAuditLogExportConnectionFields(data: {
           field.type === "json"
             ? FormFieldSchemaType.JSON
             : FormFieldSchemaType.Password,
-        // A stored credential is never read back, so an edit never requires it.
-        required: data.isEditing ? false : field.required,
+        required: field.required,
         showIf: showIf(field),
         ...(field.isAdvanced ? { collapsibleSection: advancedSection } : {}),
-        ...(data.isEditing
-          ? { placeholder: AuditLogExportCopy.unchangedPlaceholder }
-          : field.placeholder
-            ? { placeholder: field.placeholder }
-            : {}),
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
       };
+
+      if (!isEditing) {
+        return [asked];
+      }
+
+      return credentialOnEdit<JSONObject>({
+        // A stored credential is never read back: blank keeps it.
+        kept: {
+          ...asked,
+          required: false,
+          placeholder: AuditLogExportCopy.unchangedPlaceholder,
+        },
+        asked,
+        isMoved: (values: FormValues<JSONObject>): boolean => {
+          return isAuditLogExportMoved({
+            values: values as JSONObject,
+            auditLogExport: data.auditLogExport,
+          });
+        },
+        ...(field.required
+          ? {}
+          : {
+              removeTitle: data.translator.translateTemplate(
+                "Remove the stored {{field}}",
+                { field: translatableTerm(field.title) },
+              ),
+            }),
+      });
     };
 
     // What the destination cannot do without, its credentials, then More fields.
@@ -273,7 +306,7 @@ export function getAuditLogExportConnectionFields(data: {
 
     for (const field of definition.secretFields) {
       if (!field.isAdvanced) {
-        fields.push(secretField(field));
+        fields.push(...secretFields(field));
       }
     }
 
@@ -285,7 +318,7 @@ export function getAuditLogExportConnectionFields(data: {
 
     for (const field of definition.secretFields) {
       if (field.isAdvanced) {
-        fields.push(secretField(field));
+        fields.push(...secretFields(field));
       }
     }
   }
@@ -372,8 +405,8 @@ const AuditLogExportFormModal: FunctionComponent<ComponentProps> = (
         ]),
     ...getAuditLogExportConnectionFields({
       definitions,
-      isEditing,
-      lockedType,
+      auditLogExport: props.auditLogExport,
+      translator,
     }),
     {
       field: { testEntry: true },
@@ -491,7 +524,7 @@ const AuditLogExportFormModal: FunctionComponent<ComponentProps> = (
 
         try {
           const submission: AuditLogExportFormSubmission =
-            readAuditLogExportForm(values, lockedType);
+            readAuditLogExportForm(values, lockedType, props.auditLogExport);
 
           if (isEditing && props.auditLogExport?.id) {
             await props.modelAPI.updateById<AuditLogExport>({

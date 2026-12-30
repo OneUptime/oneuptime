@@ -69,10 +69,11 @@ Trois états sont créés avec le projet, dans cet ordre. La création est idemp
 | `isAcknowledgedState` | Marque l'état pris en compte du projet : celui vers lequel **Prendre en compte** fait passer un incident et dont la tuile de statistiques « pris en compte » porte le nom. Un incident dans cet état, dans un état qui le suit, ou résolu, est pris en compte — **Prendre en compte** ne lui est plus proposé, l'astreinte cesse d'alerter pour lui, et son SLA est marqué comme répondu. |
 | `isResolvedState`     | Marque l'état résolu du projet : celui vers lequel **Résoudre** fait passer un incident et que montre la tuile de statistiques « résolu ». Un incident dans cet état, ou dans un état qui le suit, est résolu — il quitte **Incidents actifs** et la section active d'une page de statut, et son SLA est marqué comme résolu. |
 
-Un seul état par projet est censé porter chaque indicateur — les recherches prennent le premier dans l'ordre. Les trois états marqués portent l'étiquette **Intégré** sur la page de paramètres ; survolez-la (ou atteignez-la avec Tab) pour lire ce que OneUptime fait de l'état. Ils peuvent être renommés, recolorés et déplacés, mais :
+Dans un projet, chaque indicateur est porté par un seul état. Les trois états marqués portent l'étiquette **Intégré** sur la page de paramètres ; survolez-la (ou atteignez-la avec Tab) pour lire ce que OneUptime fait de l'état. Ils peuvent être renommés, recolorés et déplacés, mais :
 
 - **Ils gardent leur ordre.** La création vient avant la prise en compte, et la prise en compte avant la résolution. Un glisser-déposer qui romprait cet ordre — **Résolu** au-dessus de **Pris en compte**, par exemple — est refusé, les lignes reviennent à leur place, et la page dit pourquoi.
 - **Ils ne peuvent pas être supprimés.** Leur **Supprimer** reste dans le menu de la ligne, verrouillé, avec la raison. Une suppression groupée les ignore et les liste comme non supprimés. L'API refuse aussi de supprimer le dernier état de création, de prise en compte ou de résolution d'un projet.
+- **Ils gardent leur indicateur, et aucun autre état ne le reçoit.** Un changement envoyé par l'API, Terraform ou un flux de travail qui retirerait l'indicateur, ou le donnerait aussi à un autre état, est refusé, avec la raison : renommez plutôt l'état marqué. Dans un projet qui a déjà deux états avec le même indicateur, c'est le premier dans l'ordre qui compte. Les deux peuvent toujours être renommés, recolorés et déplacés, et l'indicateur peut être retiré à l'un d'eux.
 
 Comme l'interface lit les noms d'état dynamiquement, renommer un état change ce que vous voyez partout — les tuiles de statistiques (**Pris en compte en** et **Résolu en** avec les noms créés d'office), la confirmation **Marquer l'incident comme …** d'un état personnalisé, et la pastille de la liste des incidents suivent tous le nom que vous avez donné à la ligne.
 
@@ -81,7 +82,7 @@ Comme l'interface lit les noms d'état dynamiquement, renommer un état change c
 Tout nouvel incident démarre dans votre état de création et y attend d'être pris en compte. Quand vous en déclarez un vous-même, c'est en général vous qui intervenez : vous en devenez le Responsable d'incident en le déclarant, et le prendre en compte n'est qu'un clic de plus. Un projet peut plutôt faire démarrer ces incidents déjà pris en compte.
 
 :::steps
-1. Ouvrez **Incidents → Paramètres → État de l'incident** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Ouvrez **Incidents → Paramètres → États et gravités → État de l'incident** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Sous la liste des états, activez **Démarrer les incidents déclarés manuellement à l'état acquitté**. L'interrupteur s'enregistre dès que vous le basculez.
 :::
 
@@ -105,7 +106,7 @@ Un état que vous ajoutez est une étape de votre intervention que les trois ét
 :::steps
 ### Ouvrir la liste des états
 
-Allez dans **Incidents → Paramètres → État de l'incident**. La carte **États d'incident** liste vos états dans leur ordre, une ligne chacun : une poignée pour le faire glisser, sa couleur et son nom, ce que **Compte comme** un incident dans cet état, et sa description. La phrase sous le titre le dit clairement : les incidents ne font jamais que descendre cette liste.
+Allez dans **Incidents → Paramètres → États et gravités → État de l'incident**. La carte **États d'incident** liste vos états dans leur ordre, une ligne chacun : une poignée pour le faire glisser, sa couleur et son nom, ce que **Compte comme** un incident dans cet état, et sa description. La phrase sous le titre le dit clairement : les incidents ne font jamais que descendre cette liste.
 
 ### Créer l'état
 
@@ -135,13 +136,16 @@ Vous ne pouvez pas définir les trois indicateurs depuis ce formulaire — ils a
 > [!TIP]
 > Une forme courante est une étape d'atténuation entre l'état pris en compte et l'état résolu — créez « Mitigated » et il arrive juste au-dessus de **Résolu**, après **Pris en compte**, en comptant comme pris en compte. Pour une étape de tri avant que quiconque ait pris l'incident en compte, faites-le glisser au-dessus de **Pris en compte**.
 
+> [!NOTE]
+> Sur OneUptime Cloud, ajouter ou modifier des états et des gravités d'incident nécessite l'offre **Growth** ou supérieure. Toutes les offres peuvent les lire, les utiliser et supprimer ceux que vous avez ajoutés.
+
 ## L'ordre est une vraie contrainte, pas une préférence d'affichage
 
 L'ordre est appliqué quand un changement d'état est écrit, pas seulement quand la liste est dessinée. Une même règle s'applique à chaque changement d'état d'un incident, d'une alerte, d'un épisode d'incidents ou d'alertes et d'un événement de maintenance, quel qu'en soit l'auteur — le tableau de bord, Slack, Microsoft Teams, l'API, Terraform, un flux de travail ou OneUptime lui-même — et qu'il soit envoyé comme une ligne de la chronologie d'état de l'enregistrement ou comme une mise à jour de son état courant :
 
 - **Les transitions vers l'arrière sont rejetées.** Faire passer un incident à un état situé plus tôt dans l'ordre que son état courant échoue avec une erreur qui nomme les deux états : « Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states. » Un épisode est soumis à la même règle que les incidents qu'il regroupe, avec son propre message d'erreur (« Episode cannot transition to … »), de sorte qu'un épisode résolu n'est pas ramené à un état antérieur — ni, à travers lui, ses incidents. Une mise à jour qui ferait reculer un enregistrement est refusée avant que quoi que ce soit ne soit enregistré.
 - **Resélectionner l'état courant est rejeté.** Mettre un incident dans l'état où il se trouve déjà échoue avec « Incident state cannot be same as previous state. »
-- **Une ligne antidatée ne peut pas dupliquer sa voisine.** Insérer une ligne de chronologie dont l'état est celui de la ligne qui la suit est aussi refusé.
+- **Une ligne antidatée doit trouver sa place entre ses voisines.** Insérer une ligne de chronologie est aussi refusé quand la ligne qui la suit a le même état, ou un état placé avant dans l'ordre. Un état qui était déjà terminé quand vous l'ajoutez ne fait partie que de l'historique : ni les propriétaires ni les abonnés de la page de statut n'en sont avertis, et le fil d'activité et les canaux indiquent qu'il a été ajouté à l'historique, et de quand à quand il a duré.
 - **Les boutons de l'en-tête suivent la position des états marqués dans l'ordre.** **Prendre en compte** et **Résoudre** sont proposés selon la place de l'état courant dans la liste triée par ordre. Un état personnalisé placé *après* l'état résolu n'affiche jamais de bouton **Résoudre**, car un incident qui s'y trouve compte déjà comme résolu. Le menu d'état de l'en-tête et le formulaire de changement d'état dans Slack et Microsoft Teams ne proposent que les états qui suivent l'état courant ; pour un enregistrement qui est dans le dernier état de la liste, Slack et Teams affichent « There is no later state to move this incident to. » au lieu d'ouvrir un formulaire vide.
 
 Alors, quand vous ajoutez un état, placez-le là où un incident passerait réellement par lui. Le mal ordonner n'a pas qu'un air étrange — cela rend des transitions impossibles. Déplacer un état plus loin change la façon dont comptent les incidents qui s'y trouvent déjà, dès que vous le déposez.
@@ -150,7 +154,7 @@ Un épisode ne déplace ses incidents que là où ils peuvent aller. Quand un é
 
 Un seul passage remonte la liste : la réouverture par une règle de regroupement. Une règle configurée pour rouvrir les épisodes récemment résolus rouvre un épisode résolu quand un incident correspondant arrive dans sa fenêtre, et ramène l'épisode à votre état de création. C'est un passage que fait OneUptime lui-même — rien de ce que vous envoyez ne peut le demander — et il ne rouvre pas les incidents de l'épisode.
 
-Pour corriger un état mis par erreur, supprimez sa ligne sur la page de la chronologie d'état de l'enregistrement (voir [La chronologie d'état](#la-chronologie-détat)). L'enregistrement revient à l'état de sa dernière ligne restante ; un épisode dont vous supprimez la ligne de résolution est de nouveau ouvert, et son heure de résolution est effacée.
+Pour corriger un état mis par erreur, supprimez sa ligne sur la page de la chronologie d'état de l'enregistrement (voir [La chronologie d'état](#la-chronologie-détat)). L'enregistrement revient à l'état de sa dernière ligne restante ; un épisode dont vous supprimez la ligne de résolution est de nouveau ouvert, et son heure de résolution est effacée. Si l'enregistrement n'est alors plus pris en compte, OneUptime reprend là où il s'était arrêté : chaque politique d'astreinte alerte son niveau suivant, et les personnes dont les règles ont encore quelque chose à envoyer le reçoivent.
 
 Par l'API et Terraform, l'ordre est la colonne `order` : les plus petits nombres viennent en premier. Un état créé sans ordre se place juste au-dessus de l'état résolu. Un nombre que vous écrivez est conservé tel qu'écrit et ne déplace aucun autre état, si bien qu'un état géré par Terraform relit le nombre qu'on lui a donné ; de deux états au même nombre, le plus ancien s'affiche en premier. Les états intégrés gardent malgré tout leur ordre : une écriture qui mettrait deux d'entre eux au même nombre, ou hors de leur ordre, est refusée.
 
@@ -168,18 +172,18 @@ La gravité est obligatoire quand vous déclarez un incident, et elle est obliga
 
 ## Modifier les gravités
 
-Allez dans **Incidents → Paramètres → Gravité de l'incident**. Même forme que la page des états — une ligne par gravité, de la plus grave à la moins grave, faites glisser une ligne pour changer son rang, **Créer : Gravité de l'incident** en ajoute une à la fin (la moins grave), avec **Nom**, **Description** et **Couleur** dans le formulaire, la couleur déjà choisie comme dans le formulaire des états.
+Allez dans **Incidents → Paramètres → États et gravités → Gravité de l'incident**. Même forme que la page des états — une ligne par gravité, de la plus grave à la moins grave, faites glisser une ligne pour changer son rang, **Créer : Gravité de l'incident** en ajoute une à la fin (la moins grave), avec **Nom**, **Description** et **Couleur** dans le formulaire, la couleur déjà choisie comme dans le formulaire des états.
 
 Le rang compte partout où OneUptime compare des gravités : un épisode prend la gravité de son incident le plus grave, et les valeurs Critical et Warning d'une recommandation de moniteur correspondent à votre première et à votre deuxième gravité.
 
 Deux différences avec les états :
 
-- **Il n'y a pas de protection contre la suppression.** Toute gravité peut être supprimée, y compris les trois créées d'office.
+- **Aucune n'est intégrée.** Toute gravité peut être supprimée, y compris les trois créées d'office, dès qu'aucun incident et aucun épisode ne l'a plus : voir [Archiver un état ou une gravité](#archiver-un-état-ou-une-gravité).
 - **Il n'y a pas d'indicateurs à hériter, ni de « Compte comme ».** Une nouvelle gravité se comporte exactement comme celles créées d'office — c'est une étiquette avec une couleur et un rang.
 
 Là où la gravité fait plus que décrire : dans **Incidents → Règles → Règles d'astreinte**, le champ **Gravités d'incident** d'une règle est un critère de correspondance. Y lister **Incident critique**, c'est ainsi qu'on exprime « alerter l'équipe base de données pour tout ce qui est critique » — la politique d'astreinte vit sur la règle, pas sur la gravité.
 
-**Changer la gravité d'un incident** — via **Modifier** sur la carte **Détails de l'incident** de l'incident, par l'API ou Terraform (`incidentSeverityId`), avec un flux de travail ou avec les outils d'IA — fait les quatre mêmes choses quelle que soit la façon dont c'est envoyé : le fil d'activité de l'incident reçoit une entrée **Incident updated** qui nomme la nouvelle gravité, les échéances SLA de l'incident sont recalculées, sa règle de rappel est de nouveau appariée, et les métriques d'incident comptent un changement de gravité. Enregistrer la gravité que l'incident a déjà ne fait rien de tout cela, si bien que modifier seulement le titre d'un incident laisse ses échéances SLA, ses rappels et son compteur de changements de gravité tels qu'ils étaient. La gravité d'une alerte fonctionne de la même façon pour son entrée de fil d'activité et ses rappels.
+**Changer la gravité d'un incident** — via **Modifier** sur la carte **Détails de l'incident** de l'incident, par l'API ou Terraform (`incidentSeverityId`), avec un flux de travail ou avec les outils d'IA — fait les quatre mêmes choses quelle que soit la façon dont c'est envoyé : le fil d'activité de l'incident reçoit une entrée **Incident updated** qui nomme la nouvelle gravité, les échéances et le statut SLA de l'incident sont recalculés, sa règle de rappel est de nouveau appariée, et les métriques d'incident comptent un changement de gravité. Enregistrer la gravité que l'incident a déjà ne fait rien de tout cela, si bien que modifier seulement le titre d'un incident laisse ses échéances SLA, ses rappels et son compteur de changements de gravité tels qu'ils étaient. La gravité d'une alerte fonctionne de la même façon pour son entrée de fil d'activité et ses rappels.
 
 ## Archiver un état ou une gravité
 
@@ -214,7 +218,7 @@ Chacune de ces façons écrit une ligne de chronologie. Un changement d'état fa
 
 Un incident est pris en compte dès qu'il passe dans votre état pris en compte, dans un état qui le suit — un état **Mitigated** ou **Investigating** que vous avez placé sous **Pris en compte** — ou dans un état résolu, quelle que soit celle des cinq façons ci-dessus qui le déplace. La colonne **Compte comme** de la page de paramètres des états montre de quels états il s'agit. Une fois qu'il est pris en compte :
 
-- **Prendre en compte n'est plus proposé.** Ni dans l'en-tête de l'incident, ni dans l'application mobile (son bouton et son balayage), ni dans Slack ou Microsoft Teams, ni via `acknowledge_incident` du serveur MCP de OneUptime. Le prendre en compte malgré tout — depuis une alerte d'astreinte, Slack ou Teams — est refusé avec « Incident is already acknowledged. » (ou « Incident is already resolved. »), au lieu de le faire remonter dans sa liste.
+- **Prendre en compte n'est plus proposé.** Ni dans l'en-tête de l'incident, ni dans l'application mobile (son bouton et son balayage), ni dans Slack ou Microsoft Teams, ni via `acknowledge_incident` du serveur MCP de OneUptime. Le prendre en compte malgré tout — depuis une alerte d'astreinte, Slack ou Teams — ne le fait pas remonter dans sa liste : la réponse dit qui a été le plus rapide et quand, comme « Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM. »
 - **L'astreinte cesse d'alerter pour lui.** Un intervenant qui prend en compte son alerte après qu'un collègue a pris l'incident en compte, ou l'a fait avancer, voit son alerte prise en compte et l'incident reste où il est.
 - **Le SLA est marqué comme répondu**, au premier passage de ce type ; avancer ensuite dans des états ultérieurs conserve cette heure.
 - **Le délai de prise en compte court jusqu'à ce premier passage** — la tuile de statistiques de la **Vue d'ensemble** de l'incident, la métrique **Time to Acknowledge**, une mesure qui se termine quand **L'incident est pris en compte**, et le MTTA des résumés Slack et Microsoft Teams. Un incident passé directement de **Identifié** à **Investigating** a été pris en compte à ce moment-là ; un incident résolu tout de suite a été pris en compte au moment de sa résolution.
@@ -243,7 +247,7 @@ La page **Chronologie d'état** du menu latéral de l'incident est la piste d'au
 
 - **La bande** montre chaque état comme une portion de sa couleur, aussi longue que l'incident y est resté, de sorte que le déroulement de l'incident se lit d'un coup d'œil. Tant que l'incident est ouvert, la bande va jusqu'à **Maintenant** ; une fois l'incident résolu, elle s'arrête peu après son dernier changement. Pointez une portion pour voir quand elle a commencé et combien de temps elle a duré, et cliquez dessus pour retrouver son changement dans la liste. Les changements trop rapprochés pour être distingués sont dessinés en une seule portion rayée : cliquez dessus, ou faites glisser le pointeur sur la bande, pour zoomer, et **Réinitialiser le zoom** revient en arrière.
 - **Au-dessus de la bande**, chaque état est indiqué avec le temps que l'incident y a passé.
-- **Sous la bande**, chaque changement est listé du plus récent au plus ancien, groupé par jour et dans votre fuseau horaire : quand il a commencé et s'est terminé, combien de temps il a duré, qui l'a fait et, en dessous, **Abonnés à la page de statut :** si la notification de page de statut pour ce changement a été envoyée, ignorée ou est encore en attente, avec un lien **plus de détails** et — quand l'envoi a échoué — une action **Réessayer**. **Réessayer** renvoie le changement d'état à chaque page de statut que l'incident atteint maintenant, y compris les abonnés qui l'ont déjà reçu.
+- **Sous la bande**, chaque changement est listé du plus récent au plus ancien, groupé par jour et dans votre fuseau horaire : quand il a commencé et s'est terminé, combien de temps il a duré, qui l'a fait et, en dessous, **Abonnés à la page de statut :** si la notification de page de statut pour ce changement a été envoyée, ignorée ou est encore en attente, avec un lien **plus de détails** et — quand l'envoi a échoué — une action **Réessayer**. **Réessayer** envoie le changement d'état uniquement aux abonnés qui ne l'ont pas encore reçu, sauf si vous demandez de l'envoyer de nouveau à tous les abonnés.
 
 Chaque changement a deux actions :
 
@@ -252,7 +256,7 @@ Chaque changement a deux actions :
 
 **Chronologie** et **Tableau**, dans l'en-tête de la carte, passent de la chronologie au tableau qu'était la page auparavant, et inversement : une ligne par changement avec **Commence le**, **Se termine le** et **Durée**, des filtres, des vues enregistrées et des actions groupées. Votre choix est conservé dans votre navigateur, pour chaque chronologie de statut. Les alertes, les épisodes et les événements de maintenance dessinent leur chronologie d'état de la même façon. La **Chronologie de statut** d'un moniteur et d'un site réseau s'ouvre plutôt sur le dernier mois, choisi comme n'importe quelle autre plage temporelle, avec la période précédente et la suivante à un clic.
 
-Dans le tableau de bord, les lignes de chronologie peuvent être ajoutées et supprimées, mais pas modifiées ; un incident garde toujours au moins une ligne. Par l'API, le `startsAt` d'une ligne peut être corrigé, et chaque mesure calculée à partir de la chronologie le suit.
+Dans le tableau de bord, les lignes de chronologie peuvent être ajoutées et supprimées, mais pas modifiées ; un incident garde toujours au moins une ligne. Par l'API, le `startsAt` d'une ligne peut être corrigé, et chaque mesure calculée à partir de la chronologie le suit. La ligne précédente se termine alors à la nouvelle heure, qui doit se situer entre les débuts des lignes précédente et suivante. L'état d'une ligne peut aussi être corrigé, par un état qui se place entre ceux des lignes précédente et suivante. La dernière ligne garde son état, car l'incident s'y trouve : supprimez plutôt cette ligne.
 
 > [!WARNING]
 > Supprimer la mauvaise ligne réécrit l'historique de l'incident ; traitez donc cela comme un outil de correction plutôt que comme une habitude de nettoyage.
@@ -288,6 +292,7 @@ La notification est demandée pour chaque ligne de chronologie par **Notifier le
 **La ligne en file d'attente est ensuite ignorée dans chacun de ces cas :**
 
 - **Le nouvel état est l'état de création.** Les abonnés ont déjà été prévenus quand l'incident a été déclaré ; la première ligne de chronologie n'envoie donc volontairement pas de second message.
+- **L'état était déjà terminé quand il a été ajouté.** Une ligne antidatée suivie d'une ligne plus récente ne fait que corriger l'historique : l'incident est dans un autre état.
 - **L'incident n'a aucun moniteur rattaché.** Sans ressources, il n'y a aucune page de statut sur laquelle placer l'incident.
 - **L'incident n'est pas visible sur la page de statut** (`isVisibleOnStatusPage` est désactivé).
 - **La page de statut a les incidents désactivés** (`showIncidentsOnStatusPage` est désactivé). Ce cas est propre à chaque page de statut — les autres pages qui affichent le même moniteur sont tout de même notifiées.

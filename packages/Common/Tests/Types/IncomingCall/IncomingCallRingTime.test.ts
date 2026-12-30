@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import { getMetadataArgsStorage } from "typeorm";
-import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import IncomingCallPolicyEscalationRule from "../../../Models/DatabaseModels/IncomingCallPolicyEscalationRule";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import {
@@ -39,18 +37,6 @@ function ringColumn(): RingColumnMetadata {
   ) as RingColumnMetadata;
 }
 
-// The column as TypeORM creates it in the database.
-function storedRingColumn(): ColumnMetadataArgs | undefined {
-  return getMetadataArgsStorage().columns.find(
-    (candidate: ColumnMetadataArgs): boolean => {
-      return (
-        (candidate.target as unknown) === IncomingCallPolicyEscalationRule &&
-        candidate.propertyName === "escalateAfterSeconds"
-      );
-    },
-  );
-}
-
 describe("the ring time a new incoming call rule starts with", () => {
   test("is 20 seconds", () => {
     expect(DEFAULT_INCOMING_CALL_RING_SECONDS).toBe(20);
@@ -70,14 +56,6 @@ describe("the ring time a new incoming call rule starts with", () => {
     expect(column.isDefaultValueColumn).toBe(true);
     expect(column.required).toBe(true);
     expect(column.type).toBe(TableColumnType.Number);
-  });
-
-  test("is the database's default too, so a row written without it rings for 20", () => {
-    const stored: ColumnMetadataArgs | undefined = storedRingColumn();
-
-    expect(stored).toBeDefined();
-    expect(stored?.options.default).toBe(DEFAULT_INCOMING_CALL_RING_SECONDS);
-    expect(stored?.options.nullable).toBe(false);
   });
 
   test("is in the API's description, with what the number does and Twilio's limits", () => {

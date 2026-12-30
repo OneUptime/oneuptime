@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Is de pagina<br/>publiek?"}
     IP -->|"Nee"| E403["403: IP-adres<br/>geblokkeerd"]
-    P -->|"Nee"| S{"Aangemeld, of<br/>ontgrendeld met<br/>het wachtwoord?"}
+    P -->|"Nee"| S{"Aangemeld, wachtwoord<br/>of API-sleutel?"}
     P -->|"Ja"| OK["200 met JSON"]
     S -->|"Ja"| OK
     S -->|"Nee"| E401["401: niet<br/>geauthenticeerd"]
 ```
 
-Een privépagina antwoordt alleen een browser die zich erbij heeft aangemeld of haar met haar wachtwoord heeft ontgrendeld: de API leest dezelfde sessie als de pagina. Gebruik voor een script een publieke pagina. Zie [Beperken wie de pagina mag zien](/docs/status-pages/index#beperken-wie-de-pagina-mag-zien).
+Een privépagina antwoordt een browser die zich erbij heeft aangemeld of haar met haar wachtwoord heeft ontgrendeld, of een server-side request met een project-API-sleutel in de `ApiKey`-header. Zie [Beperken wie de pagina mag zien](/docs/status-pages/index#beperken-wie-de-pagina-mag-zien).
 
 Een geldig gevormd ID waar geen statuspagina bij hoort, volgt hetzelfde pad als een privépagina en krijgt `401`. Antwoordt een publieke pagina met `401`, controleer dan het ID.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Voordat je begint
 
@@ -65,12 +76,12 @@ Waar een pad hieronder `{statusPageIdOrDomain}` zegt, kun je het ID van de pagin
 De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw statuspagina toont** (zie [Kiezen wat er op de pagina komt](/docs/status-pages/index#kiezen-wat-er-op-de-pagina-komt)):
 
 - Een lijst die is uitgeschakeld, weigert haar endpoint, bijvoorbeeld met `Incidents are not enabled on this status page.`
-- Elke lijst reikt zo ver terug als haar instelling **De laatste … dagen weergeven** (standaard 14). De incidentenlijst bevat daarnaast elk incident dat nog niet is opgelost, en de lijst met gepland onderhoud elke gebeurtenis die nog moet komen of loopt.
-- Op ID wordt een incident, episode, gebeurtenis of aankondiging teruggegeven hoe oud die ook is, zodat een link naar een ouder exemplaar blijft werken. Een exemplaar dat de pagina helemaal niet toont, zoals een incident op een monitor die niet op de pagina staat, komt terug als lege lijst, en een episode als `404`.
+- Elke lijst reikt zo ver terug als haar instelling **De laatste … dagen weergeven** (standaard 14). De incidentenlijst bevat daarnaast elk incident dat nog niet is opgelost, de episodelijst elke episode die nog niet is opgelost, en de lijst met gepland onderhoud elke gebeurtenis die nog moet komen of loopt.
+- Op ID wordt een incident, episode, gebeurtenis of aankondiging teruggegeven hoe oud die ook is, zodat een link naar een ouder exemplaar blijft werken. Een exemplaar dat de pagina helemaal niet toont, zoals een incident op een monitor die niet op de pagina staat, komt terug als lege lijst, net als een episode die privé is of op statuspagina's is verborgen. Een episode waarvan geen enkel incident op de pagina staat, krijgt `404`.
 
 **Welke incidenten een pagina teruggeeft.** Het incidentenendpoint geeft de incidenten op de monitors van de pagina terug, min de incidenten die tot andere statuspagina's zijn beperkt, en min elk incident dat niet tot deze pagina is beperkt als de pagina alleen incidenten toont die tot haar zijn beperkt (zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience)). Tot welke pagina's een incident is beperkt, staat nooit in het antwoord.
 
-**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitors van de pagina zelf. Wanneer **Gerelateerde incidenten bij episodes weergeven** uit staat, wordt `incidents` weggelaten (er worden geen afzonderlijke incidenttitels bij de episode meegestuurd); zolang **Incidenten gegroepeerd per episode weergeven** aan staat, bevat elke episode in plaats daarvan `incidentIds`, zodat lezers die incidenten nog steeds in de episodekaart kunnen samenvoegen.
+**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont en **Gerelateerde incidenten bij episodes weergeven** aanstaat, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitors van de pagina zelf. Wanneer **Gerelateerde incidenten bij episodes weergeven** uit staat, wordt `incidents` weggelaten (er worden geen afzonderlijke incidenttitels bij de episode meegestuurd); zolang **Incidenten gegroepeerd per episode weergeven** aan staat, bevat elke episode in plaats daarvan `incidentIds`, zodat lezers die incidenten nog steeds in de episodekaart kunnen samenvoegen.
 
 ## Het overzicht lezen
 
@@ -407,10 +418,12 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 
 | Status | Wanneer |
 | ------ | ---- |
-| `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, of de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint. |
-| `401` | De pagina is privé, en het request heeft geen aangemelde sessie of wachtwoord ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
+| `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint, of de `ApiKey`-header is ongeldig, verlopen of uitgeschakeld. |
+| `401` | De pagina is privé, en het request heeft geen aangemelde sessie, wachtwoord of `ApiKey`-header ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | De IP-toegangslijst van de pagina bevat het adres van de aanroeper niet. |
-| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, of de pagina is gearchiveerd. Ook een episode die de pagina niet toont, krijgt `404`. |
+| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, de pagina is gearchiveerd of de `ApiKey`-header behoort tot een ander project. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andere manieren om een statuspagina te lezen
 

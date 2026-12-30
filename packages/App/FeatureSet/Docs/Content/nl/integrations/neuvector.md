@@ -121,7 +121,7 @@ Belangrijk veiligheidsgedrag:
 | Quarantaine meldt dat de workload niet in quarantaine kan worden geplaatst | Host-netwerkpods (`hostNetwork: true`) en NeuVectors eigen systeemcontainers hebben `cap_quarantine: false` in NeuVector en kunnen niet in quarantaine worden geplaatst. |
 
 :::details NeuVector stuurt zijn waarschuwingen, maar er wordt er geen opgeslagen
-Wat NeuVector stuurt, wordt opgeslagen door de achtergrondworkers: op een zelf gehoste installatie met `DISABLE_QUEUE_WORKERS=true` op de app en zonder aparte worker-deployment worden waarschuwingen aangenomen en nooit opgeslagen. **Verbinding testen** toont het als een mislukte controle **Background workers**. Zet het op `false`, of draai de worker-deployment (Helm: `worker.enabled: true`).
+OneUptime slaat wat NeuVector stuurt op binnen het verzoek dat het brengt, of er nu achtergrondworkers draaien of niet: er wordt later niets opgeslagen. Wanneer een waarschuwing niet kan worden opgeslagen, antwoordt OneUptime `503` met `Retry-After`, en toont **Verbinding testen** een mislukte controle **Security event storage**. Controleer op een zelf gehoste installatie of ClickHouse draait en of de app het kan bereiken.
 :::
 
 ## Volgende stappen

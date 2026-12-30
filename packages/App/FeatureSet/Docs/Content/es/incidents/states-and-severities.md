@@ -69,10 +69,11 @@ Con el proyecto se crean tres estados, en este orden. La creación es idempotent
 | `isAcknowledgedState` | Marca el estado reconocido del proyecto: aquel al que **Reconocer** lleva un incidente y que da nombre al indicador de reconocimiento. Un incidente en él, en cualquier estado posterior, o resuelto, está reconocido: ya no se le ofrece **Reconocer**, la guardia deja de avisar por él y su SLA se marca como respondido. |
 | `isResolvedState`     | Marca el estado resuelto del proyecto: aquel al que **Resolver** lleva un incidente y que muestra el indicador de resolución. Un incidente en él, o en cualquier estado posterior, está resuelto: sale de **Incidentes activos** y de la sección activa de una página de estado, y su SLA se marca como resuelto. |
 
-Se espera que solo un estado por proyecto tenga cada indicador: las búsquedas toman el primero en el orden. Los tres estados marcados llevan la etiqueta **Predefinido** en la página de ajustes; pasa el ratón por encima (o llega a ella con Tab) para leer qué hace OneUptime con el estado. Se pueden renombrar, recolorear y arrastrar, pero:
+Un proyecto tiene un estado con cada indicador. Los tres estados marcados llevan la etiqueta **Predefinido** en la página de ajustes; pasa el ratón por encima (o llega a ella con Tab) para leer qué hace OneUptime con el estado. Se pueden renombrar, recolorear y arrastrar, pero:
 
 - **Conservan su orden.** El de creación va antes que el reconocido, y el reconocido antes que el resuelto. Un arrastre que rompería eso —**Resuelto** por encima de **Reconocido**, por ejemplo— se rechaza, las filas vuelven a su sitio y la página dice por qué.
 - **No se pueden eliminar.** Su **Eliminar** sigue en el menú de la fila, bloqueado, con el motivo. Una eliminación masiva los omite y los lista como no eliminados. La API también se niega a eliminar el último estado de creación, reconocido o resuelto de un proyecto.
+- **Conservan su indicador, y ningún otro estado lo recibe.** Un cambio enviado por la API, Terraform o un flujo de trabajo que quitaría el indicador, o se lo daría también a otro estado, se rechaza, explicando por qué: cambia el nombre del estado que lo tiene. En un proyecto que ya tiene dos estados con el mismo indicador, cuenta el primero en el orden. Ambos se pueden seguir renombrando, recoloreando y moviendo, y a uno de ellos se le puede quitar el indicador.
 
 Como la interfaz lee los nombres de los estados de forma dinámica, renombrar un estado cambia lo que ves en todas partes: los indicadores (**Reconocido en** y **Resuelto en** con los nombres iniciales), la confirmación **Marcar incidente como …** de un estado personalizado y la etiqueta de la lista de incidentes siguen el nombre que diste a la fila.
 
@@ -81,7 +82,7 @@ Como la interfaz lee los nombres de los estados de forma dinámica, renombrar un
 Todo incidente nuevo empieza en tu estado de creación y espera ahí a que alguien lo reconozca. Cuando declaras uno tú mismo, lo normal es que seas tú quien responde: pasas a ser su Comandante de incidente al declararlo, y reconocerlo es un clic más. Un proyecto puede hacer que esos incidentes empiecen ya reconocidos.
 
 :::steps
-1. Abre **Incidentes → Ajustes → Estado del incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Abre **Incidentes → Ajustes → Estados y gravedades → Estado del incidente** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Bajo la lista de estados, activa **Iniciar como reconocidos los incidentes declarados manualmente**. El interruptor se guarda en cuanto lo cambias.
 :::
 
@@ -105,7 +106,7 @@ Un estado que añades es un paso de tu respuesta que los tres iniciales no nombr
 :::steps
 ### Abrir la lista de estados
 
-Ve a **Incidentes → Ajustes → Estado del incidente**. La tarjeta **Estados de incidente** lista tus estados en su orden, una fila cada uno: un asa para arrastrarlo, su color y su nombre, cómo **Cuenta como** un incidente en él, y su descripción. La frase bajo el título lo dice claramente: los incidentes solo bajan por esta lista.
+Ve a **Incidentes → Ajustes → Estados y gravedades → Estado del incidente**. La tarjeta **Estados de incidente** lista tus estados en su orden, una fila cada uno: un asa para arrastrarlo, su color y su nombre, cómo **Cuenta como** un incidente en él, y su descripción. La frase bajo el título lo dice claramente: los incidentes solo bajan por esta lista.
 
 ### Crear el estado
 
@@ -135,13 +136,16 @@ No puedes definir los tres indicadores desde este formulario: pertenecen a las f
 > [!TIP]
 > Una forma habitual es un paso de mitigación entre el estado reconocido y el resuelto: crea «Mitigated» y queda justo por encima de **Resuelto**, después de **Reconocido**, contando como reconocido. Para un paso de clasificación antes de que nadie haya reconocido el incidente, arrástralo por encima de **Reconocido**.
 
+> [!NOTE]
+> En OneUptime Cloud, añadir o cambiar estados y gravedades de incidente requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar los que hayas añadido.
+
 ## El orden es una restricción real, no una preferencia de visualización
 
 El orden se aplica cuando se escribe un cambio de estado, no solo cuando se dibuja la lista. Una misma regla rige cada cambio de estado de un incidente, una alerta, un episodio de incidentes o de alertas y un evento de mantenimiento, lo haga quien lo haga —el panel, Slack, Microsoft Teams, la API, Terraform, un flujo de trabajo o el propio OneUptime—, y tanto si se envía como una fila de la cronología de estados del registro como si se envía como una actualización de su estado actual:
 
 - **Se rechazan las transiciones hacia atrás.** Pasar un incidente a un estado que está antes en el orden que su estado actual falla con un error que nombra ambos estados: «Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.» Un episodio está sujeto a la misma regla que los incidentes que agrupa, con su propio mensaje de error («Episode cannot transition to …»), así que un episodio resuelto no vuelve a un estado anterior, ni tampoco, a través de él, sus incidentes. Una actualización que haría retroceder un registro se rechaza antes de que se guarde nada.
 - **Se rechaza volver a elegir el estado actual.** Poner un incidente en el estado en el que ya está falla con «Incident state cannot be same as previous state.»
-- **Una fila con fecha anterior no puede duplicar a su vecina.** Insertar una fila de cronología cuyo estado coincide con el de la fila que la sigue también se rechaza.
+- **Una fila con fecha anterior tiene que encajar entre sus vecinas.** Insertar una fila de cronología también se rechaza cuando la fila que la sigue tiene el mismo estado, o uno que está antes en el orden. Un estado que ya había terminado cuando lo añades forma parte solo del historial: ni a los propietarios ni a los suscriptores de la página de estado se les avisa de él, y el feed y los canales dicen que se añadió al historial y desde cuándo hasta cuándo duró.
 - **Los botones de la cabecera siguen la posición de los estados marcados en el orden.** **Reconocer** y **Resolver** se ofrecen según dónde esté el estado actual en la lista ordenada. Un estado personalizado colocado *después* del estado resuelto nunca muestra un botón **Resolver**, porque un incidente en él ya cuenta como resuelto. El menú de estados de la cabecera y el formulario de cambio de estado de Slack y Microsoft Teams solo ofrecen los estados posteriores al actual; para un registro en el último estado de la lista, Slack y Teams dicen «There is no later state to move this incident to.» en lugar de abrir un formulario vacío.
 
 Así que, cuando añadas un estado, colócalo donde de verdad pasaría un incidente por él. Ordenarlo mal no solo queda raro: hace imposibles algunas transiciones. Mover un estado más abajo cambia cómo cuentan los incidentes que ya están en él, en el momento en que lo sueltas.
@@ -150,7 +154,7 @@ Un episodio solo mueve sus incidentes adonde pueden ir. Cuando un episodio cambi
 
 Un solo cambio vuelve a subir por la lista: la reapertura de una regla de agrupación. Una regla configurada para reabrir episodios resueltos recientemente reabre un episodio resuelto cuando un incidente que coincide llega dentro de su ventana, y devuelve el episodio a tu estado de creación. Es un cambio que hace el propio OneUptime —nada de lo que envíes puede pedirlo— y no reabre los incidentes del episodio.
 
-Para corregir un estado puesto por error, elimina su fila en la página de la cronología de estados del registro (consulta [La cronología de estados](#la-cronología-de-estados)). El registro vuelve al estado de su última fila restante; un episodio cuya fila de resolución elimines vuelve a estar abierto, y se borra su hora de resolución.
+Para corregir un estado puesto por error, elimina su fila en la página de la cronología de estados del registro (consulta [La cronología de estados](#la-cronología-de-estados)). El registro vuelve al estado de su última fila restante; un episodio cuya fila de resolución elimines vuelve a estar abierto, y se borra su hora de resolución. Si entonces el registro ya no está reconocido, los avisos continúan donde se detuvieron: cada política de guardia avisa a su siguiente nivel, y las personas cuyas reglas todavía tienen algo que enviar lo reciben.
 
 Por la API y Terraform, el orden es la columna `order`: los números más bajos van primero. Un estado creado sin él va justo por encima del estado resuelto. Un número que escribe se conserva tal como se escribió y no mueve ningún otro estado, así que un estado gestionado con Terraform relee el número que se le dio; de dos estados con el mismo número, se muestra primero el más antiguo. Los estados integrados siguen conservando su orden: una escritura que pondría a dos de ellos en el mismo número, o fuera de orden, se rechaza.
 
@@ -168,18 +172,18 @@ La gravedad es obligatoria cuando declaras un incidente, y es obligatoria en cad
 
 ## Editar gravedades
 
-Ve a **Incidentes → Ajustes → Gravedad del incidente**. La misma forma que la página de estados: una fila por gravedad, de la más grave a la menos, arrastra una fila para cambiar su rango, **Crear Gravedad del incidente** añade una al final (la menos grave), con **Nombre**, **Descripción** y **Color** en el formulario, y el color ya elegido como en el formulario de estados.
+Ve a **Incidentes → Ajustes → Estados y gravedades → Gravedad del incidente**. La misma forma que la página de estados: una fila por gravedad, de la más grave a la menos, arrastra una fila para cambiar su rango, **Crear Gravedad del incidente** añade una al final (la menos grave), con **Nombre**, **Descripción** y **Color** en el formulario, y el color ya elegido como en el formulario de estados.
 
 El rango importa allí donde OneUptime compara gravedades: un episodio toma la gravedad de su incidente más grave, y los valores Critical y Warning de una recomendación de monitor corresponden a tu primera y tu segunda gravedad.
 
 Dos diferencias con los estados:
 
-- **No hay protección contra la eliminación.** Cualquier gravedad se puede eliminar, incluidas las tres iniciales.
+- **Ninguna está integrada.** Cualquier gravedad se puede eliminar, incluidas las tres iniciales, cuando ya no la tiene ningún incidente ni ningún episodio: consulta [Archivar un estado o una gravedad](#archivar-un-estado-o-una-gravedad).
 - **No hay indicadores que heredar, ni «Cuenta como».** Una gravedad nueva se comporta exactamente igual que las iniciales: es una etiqueta con un color y un rango.
 
 Donde la gravedad hace algo más que describir: en **Incidentes → Reglas → Reglas de guardia**, el campo **Gravedades de incidente** de una regla es un criterio de coincidencia. Listar ahí **Incidente crítico** es como se expresa «avisar al equipo de base de datos por todo lo crítico»: la política de guardia vive en la regla, no en la gravedad.
 
-**Cambiar la gravedad de un incidente** —con **Editar** en la tarjeta **Detalles del incidente** del incidente, por la API o Terraform (`incidentSeverityId`), con un flujo de trabajo o con las herramientas de IA— hace las mismas cuatro cosas se envíe como se envíe: el feed del incidente recibe una entrada **Incident updated** que nombra la nueva gravedad, se recalculan los plazos del SLA del incidente, su regla de recordatorio se vuelve a emparejar y las métricas de incidentes cuentan un cambio de gravedad. Guardar la gravedad que el incidente ya tiene no hace nada de eso, así que editar solo el título de un incidente deja sus plazos de SLA, sus recordatorios y su recuento de cambios de gravedad como estaban. La gravedad de una alerta funciona igual para su entrada de feed y sus recordatorios.
+**Cambiar la gravedad de un incidente** —con **Editar** en la tarjeta **Detalles del incidente** del incidente, por la API o Terraform (`incidentSeverityId`), con un flujo de trabajo o con las herramientas de IA— hace las mismas cuatro cosas se envíe como se envíe: el feed del incidente recibe una entrada **Incident updated** que nombra la nueva gravedad, se recalculan los plazos y el estado del SLA del incidente, su regla de recordatorio se vuelve a emparejar y las métricas de incidentes cuentan un cambio de gravedad. Guardar la gravedad que el incidente ya tiene no hace nada de eso, así que editar solo el título de un incidente deja sus plazos de SLA, sus recordatorios y su recuento de cambios de gravedad como estaban. La gravedad de una alerta funciona igual para su entrada de feed y sus recordatorios.
 
 ## Archivar un estado o una gravedad
 
@@ -214,7 +218,7 @@ Cada una de estas formas escribe una fila de cronología. Un cambio de estado ta
 
 Un incidente queda reconocido desde el momento en que pasa a tu estado reconocido, a cualquier estado posterior —un estado **Mitigated** o **Investigating** que colocaste por debajo de **Reconocido**— o a un estado resuelto, sea cual sea de las cinco formas anteriores la que lo mueve. La columna **Cuenta como** de la página de ajustes de estados muestra cuáles son esos estados. Una vez reconocido:
 
-- **Ya no se ofrece Reconocer.** Ni en la cabecera del incidente, ni en la aplicación móvil (su botón y su deslizamiento), ni en Slack o Microsoft Teams, ni mediante `acknowledge_incident` del servidor MCP de OneUptime. Reconocerlo de todos modos —desde un aviso de guardia, Slack o Teams— se rechaza con «Incident is already acknowledged.» (o «Incident is already resolved.»), en lugar de devolverlo hacia arriba en su lista.
+- **Ya no se ofrece Reconocer.** Ni en la cabecera del incidente, ni en la aplicación móvil (su botón y su deslizamiento), ni en Slack o Microsoft Teams, ni mediante `acknowledge_incident` del servidor MCP de OneUptime. Reconocerlo de todos modos —desde un aviso de guardia, Slack o Teams— no lo devuelve hacia arriba en su lista: la respuesta dice quién llegó primero y cuándo, como «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **La guardia deja de avisar por él.** Un respondedor que reconoce su aviso después de que un compañero reconociera el incidente, o lo hiciera avanzar, ve su aviso reconocido y el incidente se queda donde está.
 - **El SLA se marca como respondido**, en el primer movimiento de ese tipo; avanzar luego por estados posteriores conserva esa hora.
 - **El tiempo hasta el reconocimiento corre hasta ese primer movimiento**: el indicador de la **Vista general** del incidente, la métrica **Time to Acknowledge**, una medición que termina cuando **Se reconoce el incidente**, y el MTTA de los resúmenes de Slack y Microsoft Teams. Un incidente que pasó directamente de **Identificado** a **Investigating** quedó reconocido entonces; uno resuelto de inmediato quedó reconocido al resolverse.
@@ -243,7 +247,7 @@ La página **Cronología de estados** del menú lateral del incidente es el regi
 
 - **La banda** muestra cada estado como un tramo de su color, tan largo como el incidente estuvo en él, para que la evolución del incidente se lea de un vistazo. Mientras el incidente está abierto, la banda llega hasta **Ahora**; una vez resuelto, termina poco después de su último cambio. Señala un tramo para ver cuándo empezó y cuánto duró, y haz clic en él para encontrar su cambio en la lista. Los cambios demasiado juntos para distinguirlos se dibujan como un solo tramo rayado: haz clic en él, o arrastra sobre la banda, para acercar, y **Restablecer zoom** vuelve atrás.
 - **Encima de la banda**, cada estado aparece con el tiempo que el incidente pasó en él.
-- **Debajo de la banda**, cada cambio aparece del más reciente al más antiguo, agrupado por día y en tu zona horaria: cuándo empezó y terminó, cuánto duró, quién lo hizo y, debajo, **Suscriptores de la página de estado:** si la notificación de la página de estado de ese cambio se envió, se omitió o sigue pendiente, con un enlace **más detalles** y, cuando el envío falló, una acción **Reintentar**. **Reintentar** vuelve a enviar el cambio de estado a cada página de estado a la que llega ahora el incidente, incluidos los suscriptores que ya lo recibieron.
+- **Debajo de la banda**, cada cambio aparece del más reciente al más antiguo, agrupado por día y en tu zona horaria: cuándo empezó y terminó, cuánto duró, quién lo hizo y, debajo, **Suscriptores de la página de estado:** si la notificación de la página de estado de ese cambio se envió, se omitió o sigue pendiente, con un enlace **más detalles** y, cuando el envío falló, una acción **Reintentar**. **Reintentar** envía el cambio de estado solo a los suscriptores que aún no lo recibieron, salvo que pidas enviarlo de nuevo a todos los suscriptores.
 
 Cada cambio tiene dos acciones:
 
@@ -252,7 +256,7 @@ Cada cambio tiene dos acciones:
 
 **Cronología** y **Tabla**, en la cabecera de la tarjeta, cambian entre la cronología y la tabla que era antes la página: una fila por cambio con **Comienza en**, **Termina en** y **Duración**, filtros, vistas guardadas y acciones masivas. Tu elección se guarda en tu navegador, para todas las cronologías de estado. Las alertas, los episodios y los eventos de mantenimiento dibujan sus cronologías de estados de la misma forma. La **Cronología de estados** de un monitor y de un sitio de red se abre en cambio en el último mes, elegido como cualquier otro intervalo de tiempo, con el periodo anterior y el siguiente a un clic.
 
-En el panel, las filas de la cronología se pueden añadir y eliminar, pero no editar; un incidente siempre conserva al menos una fila. Por la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue.
+En el panel, las filas de la cronología se pueden añadir y eliminar, pero no editar; un incidente siempre conserva al menos una fila. Por la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue. La fila anterior termina entonces a la nueva hora, que debe quedar entre los comienzos de las filas anterior y siguiente. También se puede corregir el estado de una fila, por uno que encaje entre los de las filas anterior y siguiente. La última fila conserva su estado, porque el incidente está en él: elimina esa fila en su lugar.
 
 > [!WARNING]
 > Eliminar la fila equivocada reescribe la historia del incidente, así que trátalo como una herramienta de corrección y no como un hábito de limpieza.
@@ -288,6 +292,7 @@ La notificación se solicita por fila de cronología con **Notificar a suscripto
 **La fila en cola se omite después cuando se cumple cualquiera de estas condiciones:**
 
 - **El nuevo estado es el estado de creación.** A los suscriptores ya se les avisó cuando se declaró el incidente, así que la primera fila de la cronología no envía a propósito un segundo mensaje.
+- **El estado ya había terminado cuando se añadió.** Una fila con fecha anterior a la que sigue otra posterior solo corrige el historial: el incidente está en otro estado.
 - **El incidente no tiene monitores adjuntos.** Sin recursos, no hay ninguna página de estado en la que situar el incidente.
 - **El incidente no es visible en la página de estado** (`isVisibleOnStatusPage` está desactivado).
 - **La página de estado tiene los incidentes desactivados** (`showIncidentsOnStatusPage` está desactivado). Esta es por página de estado: otras páginas que muestran el mismo monitor siguen recibiendo la notificación.

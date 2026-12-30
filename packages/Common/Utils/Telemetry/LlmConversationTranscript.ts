@@ -93,6 +93,8 @@ export enum LlmTranscriptStepType {
   Failure = "failure",
   // A model call whose content was not recorded.
   SilentAnswer = "silent_answer",
+  // The app sent only the start of a call's chat history.
+  HistoryCutOff = "history_cut_off",
 }
 
 export interface LlmTranscriptCallMeta {
@@ -124,6 +126,8 @@ export interface LlmTranscriptStep {
   // The call that carried or produced it.
   call: LlmTranscriptCallMeta;
   text: string;
+  // What the app told the AI beside the person's words, on a UserMessage.
+  context?: string | undefined;
   reasoning: string;
   media: Array<LlmMessagePart>;
   toolCallId: string;
@@ -135,12 +139,16 @@ export interface LlmTranscriptStep {
    * carries no meta of its own.
    */
   fromHistory: boolean;
+  // The app sent only the start of the message that this step ends.
+  cutOff?: boolean | undefined;
 }
 
 export interface LlmTranscript {
   steps: Array<LlmTranscriptStep>;
   // The first system prompt; "" when none was recorded.
   instructions: string;
+  // The app sent only the start of it.
+  instructionsCutOff?: boolean | undefined;
   // A one-line title: the first thing the person asked.
   title: string;
   startMs: number;

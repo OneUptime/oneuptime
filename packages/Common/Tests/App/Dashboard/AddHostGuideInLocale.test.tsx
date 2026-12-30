@@ -355,6 +355,13 @@ describe("what Add Host leaves out", () => {
     },
   );
 
+  test("a new host's command names no host: it is what the machine calls itself", async () => {
+    const container: HTMLElement = await renderIn("en");
+
+    expect(container.textContent).toContain("sh -s -- --url");
+    expect(container.textContent).not.toContain("--host-name");
+  });
+
   test("a host whose system is not known: the reader picks it", async () => {
     await renderIn("en", {
       osType: null,

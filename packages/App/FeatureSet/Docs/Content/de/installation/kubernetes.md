@@ -138,7 +138,7 @@ Mit diesem Zeitplan wird PostgreSQL jeden Tag um 03:00 gesichert. CloudNativePG 
 OneUptime sieht Ihre Snapshots nicht, solange sie es ihm nicht mitteilen. Lassen Sie Ihr Backup-Tool diesen Befehl jedes Mal ausführen, wenn ein Backup fertig ist, mit `failed` anstelle von `succeeded` für eines, das fehlgeschlagen ist:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Der Befehl läuft im App-Pod von OneUptime, der den Cluster-Schlüssel hat, und teilt OneUptime mit, dass gerade eben ein Backup fertig wurde. Führen Sie ihn überall aus, wo `kubectl` Ihren Cluster erreicht.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Beenden Sie bei jedem anderen Tool das Skript, das Ihre Backups ausführt, mit d
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Können Ihre Backups den Befehl nicht ausführen, klicken Sie stattdessen beim Punkt Backups auf **Dieser Server wird gesichert**, und OneUptime verlässt sich auf Ihr Wort.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** Kein Knoten hat die CPU oder den Arbeitsspeicher, die der Pod anfordert, oder sein Volume Claim ist nicht gebunden. `kubectl describe pod` sagt, was davon.
-- **Running, aber nicht bereit:** Beim Start wartet jeder Pod der App, der Worker, des Telemetrie-Writers und von Ingest, bis PostgreSQL, Valkey und ClickHouse antworten, damit Kubernetes ihn nicht neu startet. Sein Log sagt, auf welchen er wartet und warum, etwa ein Passwort, das die Datenbank abweist. Beheben Sie in Ihren Helm-Werten, was die Zeile nennt, und führen Sie dann `helm upgrade` aus. Nach einem Upgrade warten die neuen Pods außerdem auf die Migrationen des Releases: siehe [Der migrate-Job ist fehlgeschlagen](#der-migrate-job-ist-fehlgeschlagen).
+- **Running, aber nicht bereit:** Beim Start wartet jeder Pod der App, der Worker, des Telemetrie-Writers und von Ingest, bis PostgreSQL antwortet, damit Kubernetes ihn nicht neu startet. Sein Log sagt, warum er wartet, etwa wegen eines Passworts, das die Datenbank abweist. Beheben Sie in Ihren Helm-Werten, was die Zeile nennt, und führen Sie dann `helm upgrade` aus. Auf ClickHouse oder Valkey wartet kein Pod: Antwortet eines davon nicht, sagen es das Log des Pods und **OneUptime Health**. Nach einem Upgrade warten die neuen Pods außerdem auf die Migrationen des Releases: siehe [Der migrate-Job ist fehlgeschlagen](#der-migrate-job-ist-fehlgeschlagen).
 - **CrashLoopBackOff:** Das Log des Laufs vor dem letzten Neustart sagt, warum er angehalten hat, und `diagnose.sh` nennt den Container, wie sein letzter Lauf endete und die erste Fehlerzeile im Log dieses Laufs. `OOMKilled` in `kubectl describe pod` bedeutet, dass er mehr Arbeitsspeicher braucht: Erhöhen Sie `resources.limits.memory` in seinem Abschnitt Ihrer Helm-Werte und führen Sie dann `helm upgrade` aus.
 - **ImagePullBackOff:** Der Cluster kann das Image nicht ziehen. Prüfen Sie, ob seine Knoten die Registry erreichen.
 

@@ -40,6 +40,10 @@ import type { Mock } from "jest-mock";
  *
  * A run that kept what it started with can be run again, from its row's ⋯ menu
  * and from the run's own modal, which then follows the new run (issue #5944).
+ *
+ * What a workflow's runs wait for a person to approve is above their list,
+ * with Approve and Dismiss: the page that Open in OneUptime opens from a
+ * Request Approval step's message (issue #18296).
  */
 
 interface RecordedListCall {
@@ -203,6 +207,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       count: async (): Promise<number> => {
         return 0;
       },
+      getCommonHeaders: (): Record<string, string> => {
+        return {};
+      },
     },
   };
 });
@@ -236,12 +243,17 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import User from "../../../Models/DatabaseModels/User";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import WorkflowLog from "../../../Models/DatabaseModels/WorkflowLog";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
+import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import WorkflowStatus from "../../../Types/Workflow/WorkflowStatus";
+import API from "../../../UI/Utils/API/API";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import Toast, { ToastItem } from "../../../UI/Utils/Toast";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { toHeadline } from "../../../UI/Components/Table/EmptyTableMessage";
 
@@ -349,6 +361,37 @@ const RUN_PAGES: Array<RunPage> = [
   },
 ];
 
+type ApiAnswer = HTTPResponse<JSONObject> | HTTPErrorResponse;
+
+interface PostCall {
+  path: string;
+  data: JSONObject;
+}
+
+const postCalls: Array<PostCall> = [];
+
+// The approval inbox as the server answers it, and what it answers a decision.
+let answerList: () => ApiAnswer;
+let answerDecision: () => ApiAnswer;
+
+function listing(items: Array<JSONObject>): ApiAnswer {
+  return new HTTPResponse<JSONObject>(
+    200,
+    { items: items, totalCount: items.length, degradedEngines: [] },
+    {},
+  );
+}
+
+function postCallsTo(path: string): Array<JSONObject> {
+  return postCalls
+    .filter((call: PostCall): boolean => {
+      return call.path === path;
+    })
+    .map((call: PostCall): JSONObject => {
+      return call.data;
+    });
+}
+
 function runListCalls(): Array<RecordedListCall> {
   return listCalls.filter((call: RecordedListCall): boolean => {
     return call.tableName === "WorkflowLog";
@@ -385,6 +428,25 @@ beforeEach(() => {
   mockDownloads.length = 0;
   mockBillingEnabled = true;
   runsForTest = TWO_RUNS;
+  postCalls.length = 0;
+  answerList = (): ApiAnswer => {
+    return listing([]);
+  };
+  answerDecision = (): ApiAnswer => {
+    return new HTTPResponse<JSONObject>(200, { status: "Approved" }, {});
+  };
+  jest.spyOn(API, "post").mockImplementation((async (call: {
+    url: { toString: () => string };
+    data: JSONObject;
+  }): Promise<ApiAnswer> => {
+    const path: string = call.url
+      .toString()
+      .replace(/^.*\/unified-approval/, "");
+    postCalls.push({ path: path, data: call.data });
+
+    return path === "/decide" ? answerDecision() : answerList();
+  }) as unknown as typeof API.post);
+  Toast.dismissAll();
   PermissionGate.clearPermissionPropsCache();
   TableFilterUrlState.resetClaimedKeys();
   window.localStorage.clear();
@@ -392,6 +454,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  Toast.dismissAll();
   jest.restoreAllMocks();
 });
 
@@ -862,6 +925,231 @@ describe.each(RUN_PAGES)("Run again, on $name", (page: RunPage) => {
     await waitFor(() => {
       expect(runListCalls().length).toBeGreaterThan(readsBefore);
     });
+  });
+});
+
+describe("what a workflow's runs wait for a person to approve", () => {
+  const REQUEST_ID: string = "0193c0de-9999-4aaa-8bbb-000000000009";
+  const ITEM_ID: string = `Workflow:${REQUEST_ID}`;
+
+  function request(overrides?: JSONObject): JSONObject {
+    return {
+      id: ITEM_ID,
+      engine: "Workflow",
+      engineLabel: "Workflow",
+      sourceRecordId: REQUEST_ID,
+      title: "Deploy checkout",
+      summary: "Version 42 is ready for production.",
+      riskLevel: "High",
+      status: "AwaitingSecondApproval",
+      requiredApprovals: 2,
+      receivedApprovals: 1,
+      planFingerprint: "fp1234567890abcd",
+      createdAt: "2026-09-30T10:00:00.000Z",
+      subjectId: WORKFLOW_ID,
+      deepLinkPath: `${WORKFLOWS_PATH}/${WORKFLOW_ID}/logs`,
+      canCurrentUserApprove: true,
+      ...overrides,
+    };
+  }
+
+  // The inbox holds the request until it is decided.
+  function oneRequestWaits(): void {
+    answerList = (): ApiAnswer => {
+      return listing(postCallsTo("/decide").length === 0 ? [request()] : []);
+    };
+  }
+
+  function toasts(): Array<string> {
+    return Toast.getToasts().map((toast: ToastItem): string => {
+      return toast.title;
+    });
+  }
+
+  test("asks for the requests of that workflow, and draws nothing while none waits", async () => {
+    await renderRunPage(RUN_PAGES[1]!);
+
+    await waitFor(() => {
+      expect(postCallsTo("/list")).toEqual([
+        { engines: ["Workflow"], subjectId: WORKFLOW_ID, limit: 200 },
+      ]);
+    });
+    await screen.findByText("Showing 1-2 of 2 workflow runs");
+
+    expect(screen.queryByTestId("closed-loop-pending-approvals")).toBeNull();
+    expect(screen.getAllByTestId("card-details-heading")).toHaveLength(1);
+  });
+
+  test("the project's Runs page asks for none", async () => {
+    await renderRunPage(RUN_PAGES[0]!);
+    await screen.findByText("Showing 1-2 of 2 workflow runs");
+
+    expect(postCalls).toEqual([]);
+  });
+
+  test("a request that waits is above the runs, with what it asks and how many approved it", async () => {
+    oneRequestWaits();
+    await renderRunPage(RUN_PAGES[1]!);
+
+    const card: HTMLElement = await screen.findByTestId(
+      "closed-loop-pending-approvals",
+    );
+
+    expect(card).toHaveTextContent("Pending Approvals");
+    expect(card).toHaveTextContent("Deploy checkout");
+    expect(card).toHaveTextContent("Version 42 is ready for production.");
+    expect(card).toHaveTextContent("1/2 approvals");
+
+    const runs: HTMLElement = await screen.findByText(
+      "Showing 1-2 of 2 workflow runs",
+    );
+    expect(
+      card.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // It is this workflow's page: no link to it, and no word of what kind it is.
+    expect(
+      within(card).queryByTestId(`closed-loop-approval-open-${ITEM_ID}`),
+    ).toBeNull();
+    expect(within(card).queryByText("Workflow")).toBeNull();
+  });
+
+  test.each([
+    ["Approve", "closed-loop-approve", "Approval recorded"],
+    ["Dismiss", "closed-loop-dismiss", "Approval dismissed"],
+  ])(
+    "%s decides it, says so, and reads the requests and the runs again",
+    async (action: string, button: string, said: string) => {
+      oneRequestWaits();
+      await renderRunPage(RUN_PAGES[1]!);
+
+      const decide: HTMLElement = await screen.findByTestId(
+        `${button}-${ITEM_ID}`,
+      );
+      const runReads: number = runListCalls().length;
+      fireEvent.click(decide);
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("closed-loop-pending-approvals"),
+        ).toBeNull();
+      });
+
+      expect(postCallsTo("/decide")).toEqual([
+        {
+          engine: "Workflow",
+          sourceRecordId: REQUEST_ID,
+          action: action,
+          planFingerprint: "fp1234567890abcd",
+        },
+      ]);
+      expect(postCallsTo("/list")).toHaveLength(2);
+      expect(toasts()).toEqual([said]);
+      await waitFor(() => {
+        expect(runListCalls().length).toBeGreaterThan(runReads);
+      });
+    },
+  );
+
+  test("who may not decide it is told why, and has no buttons", async () => {
+    const why: string =
+      "You do not have permission to run this workflow, so you cannot approve or reject its requests.";
+    answerList = (): ApiAnswer => {
+      return listing([
+        request({ canCurrentUserApprove: false, cannotApproveReason: why }),
+      ]);
+    };
+    await renderRunPage(RUN_PAGES[1]!);
+
+    const card: HTMLElement = await screen.findByTestId(
+      "closed-loop-pending-approvals",
+    );
+
+    expect(card).toHaveTextContent(why);
+    expect(within(card).queryAllByRole("button")).toEqual([]);
+  });
+
+  test("a refused decision is said, and what still waits is read again", async () => {
+    oneRequestWaits();
+    answerDecision = (): ApiAnswer => {
+      return new HTTPErrorResponse(
+        400,
+        { message: "Ada Lovelace approved this request already." },
+        {},
+      );
+    };
+    await renderRunPage(RUN_PAGES[1]!);
+
+    fireEvent.click(
+      await screen.findByTestId(`closed-loop-approve-${ITEM_ID}`),
+    );
+
+    expect(
+      await screen.findByTestId("workflow-approval-decision-error"),
+    ).toHaveTextContent("Ada Lovelace approved this request already.");
+    await waitFor(() => {
+      expect(screen.queryByTestId("closed-loop-pending-approvals")).toBeNull();
+    });
+    expect(toasts()).toEqual([]);
+  });
+
+  test.each([
+    [
+      "the server's failure",
+      (): ApiAnswer => {
+        return new HTTPErrorResponse(500, {}, {});
+      },
+    ],
+    [
+      "requests that the server could not read",
+      (): ApiAnswer => {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            items: [],
+            totalCount: 0,
+            degradedEngines: [{ engine: "Workflow", error: "timed out" }],
+          },
+          {},
+        );
+      },
+    ],
+  ])(
+    "%s is said in the card's place, and Try again reads them",
+    async (_failure: string, fail: () => ApiAnswer) => {
+      answerList = fail;
+      await renderRunPage(RUN_PAGES[1]!);
+
+      const again: HTMLElement = await screen.findByRole("button", {
+        name: "Try again",
+      });
+      expect(screen.getByText("Pending Approvals")).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent("timed out");
+
+      oneRequestWaits();
+      fireEvent.click(again);
+
+      expect(
+        await screen.findByTestId(`closed-loop-approve-${ITEM_ID}`),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
+
+  test("somebody who is not in the project, as a master admin may be, sees the runs alone", async () => {
+    answerList = (): ApiAnswer => {
+      return new HTTPErrorResponse(
+        422,
+        { message: "You are not authorized to access this project's data." },
+        {},
+      );
+    };
+    await renderRunPage(RUN_PAGES[1]!);
+    await screen.findByText("Showing 1-2 of 2 workflow runs");
+
+    expect(postCallsTo("/list")).toHaveLength(1);
+    expect(screen.queryByText("Pending Approvals")).toBeNull();
+    expect(document.body).not.toHaveTextContent("You are not authorized");
   });
 });
 

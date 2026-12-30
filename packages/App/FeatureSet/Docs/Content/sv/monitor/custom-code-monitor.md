@@ -223,18 +223,20 @@ Lägg till ett filter per fält som du vill kontrollera; varje filter kan ha sit
 
 | Namn | Vad det är |
 | --- | --- |
-| `axios` | En promise-baserad HTTP-klient: anropa `axios(...)`, eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` och `create`. Storleken på begäranden och svar är begränsad (10 MB vardera), omdirigeringar följs inte och en sonds proxy används inte. |
-| `crypto` | `createHash` och `createHmac` (anropa `update()` en gång, sedan `digest()`), `randomBytes`, `randomInt` och `randomUUID`. Det är inte Node.js-modulen `crypto`: det finns inga chiffer eller signaturer. |
+| `axios` | En promise-baserad HTTP-klient: anropa `axios(...)`, eller `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` och `create`. Alla begäranden i en körning är tillsammans begränsade till 10 MB, och det är alla svaren också, omdirigeringar följs inte och en sonds proxy används inte. |
+| `crypto` | `createHash` och `createHmac` (anropa `update()` för varje del, sedan `digest()`), `randomBytes`, `randomInt` och `randomUUID`. Det är inte Node.js-modulen `crypto`: det finns inga chiffer eller signaturer. |
 | `http`, `https` | Bara deras klass `Agent`, att skicka till `axios` — till exempel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Det finns ingen `request` eller `get`. |
 | `console.log` | Loggar data för felsökning. Bara `console.log` finns; `console.error` och de andra finns inte. |
 | `oneuptime.captureMetric` | Samlar in ett anpassat mätvärde. Se [Anpassade mätvärden](#anpassade-mätvärden). |
 | `oneuptime.getTotpCode` | Genererar den aktuella koden för en engångskodshemlighet: `await oneuptime.getTotpCode("NAME")`. Se [Använda övervakningshemligheter](#använda-övervakningshemligheter). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vänta inne i skriptet. En fördröjning varar aldrig längre än skriptets tidsgräns. |
 
+Själva språket är komplett: allt som dagens JavaScript har, och `Intl` med alla språk och tidszoner. Med avsikt utelämnade är `Temporal`, `WebAssembly`, `Atomics` och moduler (`import`). `Intl.Segmenter` delar in kinesiska, japanska, thailändska, laotiska, khmeriska och burmesiska texter i ord med en egen ordbok, så ett ovanligt ord kan delas på ett annat ställe än i en webbläsare.
+
 ## Saker att tänka på
 
 - **Tidsgräns.** Ett skript som kör längre än 60 sekunder stoppas och kontrollen misslyckas med "Script execution timed out". På en självhostad sond ändrar `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` gränsen.
-- **Minne.** Varje körning får en egen sandlåda med en minnesgräns på 128 MB.
+- **Minne.** Varje körning får en egen sandlåda med en minnesgräns på 128 MB. En körning som behöver mer än 2 MB tar resten från det som sonden har för alla skript, 512 MB. När andra körningar använder det väntar den tills de är klara, och väntan räknas inte mot dess tidsgräns.
 - **Omdirigeringar.** `axios` följer dem inte, så en URL som omdirigerar får begäran att misslyckas. Använd den slutliga URL:en.
 
 ## Felsökning

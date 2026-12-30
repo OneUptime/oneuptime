@@ -27,6 +27,8 @@ sequenceDiagram
 
 La sonda apre solo connessioni TCP: un servizio che ascolta soltanto in UDP, come un agente SNMP, non può essere controllato con un monitor porta.
 
+Un server di directory bloccato continua ad accettare connessioni. Per Active Directory, OpenLDAP e altre directory, il monitor può anche [richiedere una risposta LDAP](#server-di-directory).
+
 Quando un controllo fallisce, la sonda traccia anche il percorso verso l'host e ne cerca il nome, e allega quanto trovato al risultato come **Percorso di rete al momento dell'errore**, così potete vedere dove il percorso si è interrotto. Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il vostro servizio come offline.
 
 ## Prima di iniziare
@@ -68,6 +70,7 @@ Mantenete o cambiate le **Sonde** e l'**Intervallo di monitoraggio** (parte da *
 | --- | --- | --- |
 | **Hostname o indirizzo IP** | Nessuno | L'host, come `example.com`, `192.168.1.1` o `2001:db8::1`. Inserite solo l'host, senza `http://`. |
 | **Porta** | Nessuna | La porta TCP a cui connettersi, da `1` a `65535`. |
+| **Richiedi una risposta LDAP** | Disattivato | Se la [directory dietro la porta](#server-di-directory) deve rispondere. Mostrato per le porte `389`, `636`, `3268` e `3269`. |
 | **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `60` | Quanto può durare un tentativo, la risoluzione DNS e la connessione TCP insieme. Il massimo è 60 secondi. |
 | **Tentativi in caso di errore** (sotto **Altri campi**) | Il predefinito della sonda, di solito `3` | Quante volte ritentare un tentativo fallito. Il massimo è 3. |
 
@@ -80,14 +83,30 @@ Porte comuni:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP su TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Molti provider di hosting bloccano l'SMTP in uscita. Su una sonda che non può inviare ping, ed è così che una sonda si accorge di girare presso un provider del genere, un controllo della porta `25` che va in timeout conta come online. Per controllare in modo affidabile la porta `25` di un server di posta, eseguite il monitor su una [sonda personalizzata](/docs/probe/custom-probe) autorizzata a connettersi a essa.
+> Molti provider di hosting bloccano l'SMTP in uscita e, dietro un blocco simile, ogni server di posta sembra non funzionare. Per questo, quando un controllo della porta `25` di un indirizzo pubblico va in timeout su una sonda che non può inviare ping, la sonda prova i server di posta di Google, Microsoft e Apple. Il controllo conta come online solo se non risponde nemmeno uno di questi e la sonda non ha raggiunto alcun server di posta pubblico da quando è stata avviata. Per controllare in modo affidabile la porta `25` di un server di posta, eseguite il monitor su una [sonda personalizzata](/docs/probe/custom-probe) autorizzata a connettersi a essa.
+
+## Server di directory
+
+Un server di directory bloccato continua ad accettare connessioni, quindi la sua porta sembra online mentre nessuno riesce ad accedere. Con **Richiedi una risposta LDAP** attivo, la porta è online solo dopo che la directory dietro di essa ha risposto. La casella compare sotto la porta per `389` e `636`, e per `3268` e `3269`, le porte del catalogo globale di un Active Directory.
+
+Appena la porta ha accettato la connessione, la sonda chiede la voce radice della directory, per cui non serve l'accesso. Anche un rifiuto conta come risposta, per esempio quello di una directory che non mostra nulla prima dell'accesso. Il controllo fallisce quando:
+
+- Non arriva alcuna risposta entro **Timeout della richiesta (secondi)**, che comprende la risoluzione DNS, la connessione e la risposta insieme. In quel caso anche **Timeout della richiesta** è vero.
+- Il server chiude la connessione senza rispondere, o invia qualcosa che non è LDAP.
+- La directory risponde che è troppo occupata o non disponibile.
+
+Sulle porte `636` e `3269` la sonda chiede su TLS 1.2 o successivo, e su ogni altra porta senza TLS. Non controlla il certificato: lo fa un [monitor certificato SSL](/docs/monitor/ssl-certificate-monitor). I [tempi di connessione](#tempi-di-connessione) non comprendono la risposta.
+
+Una sonda personalizzata troppo vecchia per chiedere fa fallire il controllo e lo dice: [aggiornatela](/docs/probe/custom-probe#aggiornare-una-sonda).
 
 ## Tempi di connessione
 
@@ -108,7 +127,7 @@ I criteri decidono quando la porta conta come online, degradata o offline, e se 
 
 | Filtro | Condizioni | Cosa controlla |
 | --- | --- | --- |
-| **Online** | **Vero**, **Falso** | Se la porta ha accettato una connessione. |
+| **Online** | **Vero**, **Falso** | Se la porta ha accettato una connessione e la directory dietro di essa ha risposto, quando il monitor [lo richiede](#server-di-directory). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | L'intero tempo di connessione, compresa la risoluzione DNS per un nome host. |
 | **Tempo di risoluzione DNS della porta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La risoluzione DNS prima del primo tentativo TCP. Non ha valore quando la destinazione è un indirizzo IP. |
 | **Tempo di connessione TCP della porta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Dal primo tentativo TCP fino all'accettazione della connessione, compreso il passaggio tra IPv6 e IPv4. |

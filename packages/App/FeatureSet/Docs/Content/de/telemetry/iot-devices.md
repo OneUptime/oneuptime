@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.166.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ Ein Telemetrie-Payload kann außerdem `"attributes"` enthalten, eine Map von Zei
 
 ### Offline-Erkennung mit Last Will
 
-Registrieren Sie einen MQTT-Last-Will auf `oneuptime/<fleet>/<device>/status` mit dem Payload `offline`. Fällt das Gerät aus oder verschwindet es aus dem Netzwerk, veröffentlicht OneUptime für es `iot_device_up = 0` in dem Moment, in dem seine Sitzung endet; das löst die mitgelieferte Warnungsvorlage Device Offline aus und markiert das Gerät im Inventar als ausgefallen, ohne Polling. Veröffentlichen Sie nach dem Verbinden `online` auf demselben Topic, damit das Gerät wieder als verfügbar erscheint. Jeder Messwert, den das Gerät veröffentlicht, zählt ebenfalls als verfügbar, sodass ein Gerät, das weiter Messwerte sendet, verfügbar bleibt, ohne seinen Status erneut zu veröffentlichen.
+Registrieren Sie einen MQTT-Last-Will auf `oneuptime/<fleet>/<device>/status` mit dem Payload `offline`. Fällt das Gerät aus oder verschwindet es aus dem Netzwerk, veröffentlicht OneUptime für es `iot_device_up = 0` in dem Moment, in dem seine Sitzung endet; das löst die mitgelieferte Warnungsvorlage Device Offline aus und markiert das Gerät im Inventar als ausgefallen, ohne Polling. Hat sich das Gerät bis dahin mit diesem Last Will wieder verbunden, wird es nicht als offline gemeldet. Veröffentlichen Sie nach dem Verbinden `online` auf demselben Topic, damit das Gerät wieder als verfügbar erscheint. Jeder Messwert, den das Gerät veröffentlicht, zählt ebenfalls als verfügbar, sodass ein Gerät, das weiter Messwerte sendet, verfügbar bleibt, ohne seinen Status erneut zu veröffentlichen.
 
 ### Beispiele
 
@@ -245,28 +248,41 @@ Mit `paho-mqtt`, über WebSocket:
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### Limits und Zustellung
 
 - Der Endpunkt nimmt nur Messwerte an: Abonnements werden abgelehnt (ein SUBACK-Fehler), und Retained Messages werden nicht aufbewahrt.
+- Der Endpunkt spricht MQTT 3.1 und 3.1.1. Ein Client, der auf MQTT 5 eingestellt ist, wird bei CONNECT mit Rückgabecode 1 abgelehnt (unacceptable protocol version).
+- Geben Sie jedem Client eine eigene Client-ID: Wenn sich ein Client verbindet, wird eine ältere Verbindung mit derselben ID geschlossen.
 - Die Ingestion erfolgt mindestens einmal. Verwenden Sie QoS 1, damit OneUptime jede Veröffentlichung bestätigt; ein erneutes Senden mit QoS 1 oder 2 nach einer verlorenen Bestätigung kann doppelte Datenpunkte erzeugen.
 - Eine Veröffentlichung über 128 KB oder mit mehr als 100 Metriken wird verworfen, und ein Paket, das mehr als das angibt, schließt die Verbindung.
+- Von den `attributes` eines Payloads werden höchstens 20 behalten. Eines, dessen Name länger als 256 Zeichen ist, wird ausgelassen, und ein längerer Wert wird auf 256 gekürzt. OneUptime protokolliert das nicht.
 - Eine Veröffentlichung außerhalb dieser Topics oder mit fehlerhaftem Payload wird angenommen und verworfen, weil MQTT 3.1.1 keinen Fehler pro Nachricht kennt. OneUptime protokolliert eine Warnung mit dem Grund (`MQTT: dropped publish to …`).
 - Halten Sie am WebSocket-Endpunkt das MQTT-Keepalive unter 5 Minuten. Der Ingress schließt einen WebSocket, der 300 Sekunden lang untätig ist, was den Last Will und eine falsche Warnung Device Offline auslöst. Die Standardwerte der Client-Bibliotheken (60 Sekunden für `mqtt` und `paho-mqtt`) sind in Ordnung, und der TCP-Endpunkt hat keine solche Grenze.
 
@@ -332,11 +348,11 @@ Für MQTT verbinden Sie sich mit `wss://your-oneuptime-host.example.com/mqtt` od
 :::
 
 :::details Die MQTT-Verbindung wird mit „bad username or password“ abgelehnt
-OneUptime lehnt falsche Zugangsdaten bei CONNECT mit Rückgabecode 4 ab. Prüfen Sie, ob das Passwort ein gültiger Ingestion-Schlüssel ist, der weder deaktiviert noch abgelaufen ist, oder bei einem registrierten Gerät das Secret der Zugangsdaten, mit seinem **MQTT-Benutzername** als Benutzername. Browser-Schlüssel werden über MQTT abgelehnt.
+OneUptime lehnt falsche Zugangsdaten bei CONNECT mit Rückgabecode 4 ab. Prüfen Sie, ob das Passwort ein gültiger Ingestion-Schlüssel ist, der weder deaktiviert noch abgelaufen ist, oder bei einem registrierten Gerät das Secret der Zugangsdaten, mit seinem **MQTT-Benutzername** als Benutzername. Browser-Schlüssel werden über MQTT abgelehnt. Auf einer selbst gehosteten Instanz nennt das Log von OneUptime den Client und den Grund (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Geräte springen auf offline, obwohl sie laufen
-Am WebSocket-Endpunkt schließt der Ingress eine Verbindung, die 300 Sekunden lang untätig ist, was den Last Will und eine falsche Warnung Device Offline auslöst. Halten Sie das MQTT-Keepalive unter 5 Minuten: Die Standardwerte der Client-Bibliotheken von 60 Sekunden sind in Ordnung.
+Am WebSocket-Endpunkt schließt der Ingress eine Verbindung, die 300 Sekunden lang untätig ist, was den Last Will und eine falsche Warnung Device Offline auslöst. Halten Sie das MQTT-Keepalive unter 5 Minuten: Die Standardwerte der Client-Bibliotheken von 60 Sekunden sind in Ordnung. Starten Sie bei `paho-mqtt` außerdem die Netzwerkschleife mit `loop_start()`: Ohne sie wird kein Keepalive gesendet, und OneUptime beendet eine Verbindung, die das Anderthalbfache ihres Keepalive lang still bleibt.
 :::
 
 :::details Messwerte erscheinen nicht in den Diagrammen der Flotte

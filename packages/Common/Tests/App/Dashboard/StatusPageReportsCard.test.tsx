@@ -89,6 +89,8 @@ const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
 const createOrUpdateMock: MockFunction = getJestMockFunction();
+// The server's answers to what the card asks beside the page's own columns.
+const askMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -123,10 +125,14 @@ import {
   STATUS_PAGE_REPORTS_SWITCH_TEST_ID,
   STATUS_PAGE_REPORT_SCHEDULE_DETAILS_ID,
   STATUS_PAGE_REPORT_SCHEDULE_TEST_ID,
+  STATUS_PAGE_UNDELIVERED_REPORT_TEST_ID,
   StatusPageReportsCopy,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageReportsCopy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import URL from "../../../Types/API/URL";
 import SubscriptionPlan, {
   PlanType,
 } from "../../../Types/Billing/SubscriptionPlan";
@@ -141,6 +147,7 @@ import Timezone from "../../../Types/Timezone";
 import StatusPageReportScheduleUtil, {
   StatusPageReportScheduleWrite,
 } from "../../../Utils/StatusPage/ReportSchedule";
+import API from "../../../UI/Utils/API/API";
 import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
@@ -243,6 +250,15 @@ beforeEach(() => {
       return { data: model };
     },
   );
+
+  // Every report reached every subscriber.
+  askMock.mockReset();
+  askMock.mockImplementation(async (): Promise<unknown> => {
+    return new HTTPResponse<JSONObject>(200, {}, {});
+  });
+  getJestSpyOn(API, "get").mockImplementation((...args: Array<unknown>) => {
+    return askMock(...args) as ReturnType<typeof API.get>;
+  });
 
   getJestSpyOn(PermissionGate, "checkColumnUpdate").mockImplementation(
     (): PermissionGateResult => {
@@ -901,6 +917,104 @@ describe("Edit Schedule", () => {
     expect(values["reportPeriodType"]).toBe(
       StatusPageReportPeriodType.PreviousCalendarPeriod,
     );
+  });
+});
+
+describe("a report that did not reach every subscriber", () => {
+  beforeEach(() => {
+    stored = {
+      ...stored,
+      isReportEnabled: true,
+      reportStartDateTime: OneUptimeDate.fromString("2026-01-01T09:00:00.000Z"),
+      reportRecurringInterval: every(EventInterval.Month, 1),
+      sendNextReportBy: OneUptimeDate.fromString("2026-11-01T09:00:00.000Z"),
+    };
+  });
+
+  const DUE_AT: string = "2026-10-01T09:00:00Z";
+
+  function answers(report: JSONObject): void {
+    askMock.mockImplementation(async (): Promise<unknown> => {
+      return new HTTPResponse<JSONObject>(200, report, {});
+    });
+  }
+
+  function notice(): HTMLElement | null {
+    return screen.queryByTestId(STATUS_PAGE_UNDELIVERED_REPORT_TEST_ID);
+  }
+
+  test("the card says nothing while every report reached them", async () => {
+    await renderCard();
+    await flush();
+
+    expect(askMock).toHaveBeenCalledTimes(1);
+    const url: URL = (askMock.mock.calls[0]![0] as { url: URL }).url;
+    expect(url.toString()).toMatch(
+      new RegExp(`/status-page-api/undelivered-report/${STATUS_PAGE_ID}$`),
+    );
+    expect(notice()).toBeNull();
+    expect(schedule()).not.toBeNull();
+  });
+
+  test("the card says which one, why, and that OneUptime tries again", async () => {
+    answers({
+      dueAt: DUE_AT,
+      problem: "The report's figures could not be read.",
+      isGivenUp: false,
+    });
+    await renderCard();
+    await flush();
+
+    expect(notice()).toHaveTextContent(StatusPageReportsCopy.undeliveredTitle);
+    expect(notice()).toHaveTextContent(
+      `The report due ${shownDate(DUE_AT)} has not gone to everyone. OneUptime tries again every minute until the next one is due.`,
+    );
+    expect(notice()).toHaveTextContent(
+      "The report's figures could not be read.",
+    );
+    expect(scheduleLines()[StatusPageReportsCopy.nextReportTitle]).toContain(
+      shownDate("2026-11-01T09:00:00.000Z"),
+    );
+  });
+
+  test("one that was given up is not tried again", async () => {
+    answers({
+      dueAt: DUE_AT,
+      problem:
+        "The status page's own mail server cannot be used: Authentication failed.",
+      isGivenUp: true,
+    });
+    await renderCard();
+    await flush();
+
+    expect(notice()).toHaveTextContent(
+      `The report due ${shownDate(DUE_AT)} did not go to everyone. OneUptime stopped trying when the next one was due.`,
+    );
+    expect(notice()).toHaveTextContent(
+      "The status page's own mail server cannot be used: Authentication failed.",
+    );
+  });
+
+  test("the card says when it cannot tell, and shows the schedule all the same", async () => {
+    askMock.mockImplementation(async (): Promise<unknown> => {
+      return new HTTPErrorResponse(400, { error: "Not now." }, {});
+    });
+    await renderCard();
+    await flush();
+
+    expect(notice()).toHaveTextContent(
+      "Couldn't check whether the last report reached every subscriber. Not now.",
+    );
+    expect(schedule()).not.toBeNull();
+  });
+
+  test("a page whose reports are off is not asked about", async () => {
+    stored = { ...stored, isReportEnabled: false };
+    await renderCard();
+    await flush();
+
+    expect(askMock).not.toHaveBeenCalled();
+    expect(notice()).toBeNull();
   });
 });
 

@@ -185,11 +185,11 @@ Et kriterium udløser kun, når betingelsen gælder for **hver** værdi i dets v
 | Capacity Above 90% | Kapacitet | Kritisk | `powerstore_cap_physical_used_percent`, Max pr. `appliance_id`, seneste 15 minutter | > 90 — en appliance er tæt på at afvise skrivninger; genopretter ved ≤ 81 |
 | High Read Latency | Ydeevne | Advarsel | `powerstore_perf_avg_read_latency`, Avg pr. `appliance_id`, seneste 15 minutter | > 5000 µs (5 ms); genopretter ved ≤ 4500 |
 | High Write Latency | Ydeevne | Advarsel | `powerstore_perf_avg_write_latency`, Avg pr. `appliance_id`, seneste 15 minutter | > 5000 µs (5 ms); genopretter ved ≤ 4500 |
-| Drive Failed | Hardware | Kritisk | `powerstore_hardware_Drive_state`, Min pr. `name`, seneste 10 minutter | < 1 — et drev er fejlet eller fjernet; genopretter ved ≥ 1 |
+| Drive Failed | Hardware | Kritisk | `powerstore_hardware_drive_state`, Min pr. `name`, seneste 10 minutter | < 1 — et drev er fejlet eller fjernet; genopretter ved ≥ 1 |
 | Node Unhealthy | Hardware | Kritisk | `powerstore_hardware_node_state`, Min pr. `name`, seneste 10 minutter | < 1 — en knude er ikke Healthy; genopretter ved ≥ 1 |
-| Power Supply Unhealthy | Hardware | Advarsel | `powerstore_hardware_Power_Supply_state`, Min pr. `name`, seneste 10 minutter | < 1 — en strømforsyning er fejlet eller uden strøm; genopretter ved ≥ 1 |
-| Fan Unhealthy | Hardware | Advarsel | `powerstore_hardware_Fan_state`, Min pr. `name`, seneste 10 minutter | < 1 — en blæser er fejlet; genopretter ved ≥ 1 |
-| Battery Unhealthy | Hardware | Advarsel | `powerstore_hardware_Battery_state`, Min pr. `name`, seneste 10 minutter | < 1 — et batteribackupmodul har fejl; genopretter ved ≥ 1 |
+| Power Supply Unhealthy | Hardware | Advarsel | `powerstore_hardware_power_supply_state`, Min pr. `name`, seneste 10 minutter | < 1 — en strømforsyning er fejlet eller uden strøm; genopretter ved ≥ 1 |
+| Fan Unhealthy | Hardware | Advarsel | `powerstore_hardware_fan_state`, Min pr. `name`, seneste 10 minutter | < 1 — en blæser er fejlet; genopretter ved ≥ 1 |
+| Battery Unhealthy | Hardware | Advarsel | `powerstore_hardware_battery_state`, Min pr. `name`, seneste 10 minutter | < 1 — et batteribackupmodul har fejl; genopretter ved ≥ 1 |
 | Drive Wearing Out | Hardware | Advarsel | `powerstore_wear_metrics_by_drive`, Min pr. `name`, seneste 15 minutter | < 10 — et drev har mindre end 10 % af sin udholdenhed tilbage; genopretter ved ≥ 11 |
 | NAS Server Not Started | Filsystemer | Advarsel | `powerstore_nas_server_operational_status`, Max pr. `name`, seneste 10 minutter | < 1 — en NAS-server er stoppet eller forringet; genopretter ved ≥ 1 |
 | Volume Not Ready | Arrayets sundhed | Advarsel | `powerstore_volume_state`, Max pr. `name`, seneste 15 minutter | < 1 — en diskenhed er offline; genopretter ved ≥ 1 |
@@ -212,7 +212,7 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | Skabelon | Kategori | Alvorlighed | Overvåger | Udløser når |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Tilgængelighed | Kritisk | `netapp_cluster_new_status`, Count, seneste 10 minutter | Ingen data i hele vinduet — agenten eller Harvest er stoppet, eller klyngen er holdt op med at svare Harvest; genopretter, når data kommer igen |
-| Cluster Not Healthy | Arrayets sundhed | Advarsel | `netapp_cluster_new_status`, Max, seneste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sund; genopretter ved ≥ 1 |
+| Cluster Not Healthy | Arrayets sundhed | Advarsel | `netapp_cluster_new_status`, Min, seneste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sund; genopretter ved ≥ 1 |
 | System Health Alert | Arrayets sundhed | Advarsel | `netapp_health_support_alerts`, Max pr. `name`, seneste 5 minutter | > 0 — ONTAPs systemsundhedsmonitor har udløst en advarsel (en manglende sti til en diskhylde, et forbindelsesproblem på en node). Én hændelse pr. advarsel; genopretter, når ONTAP rydder den |
 | Emergency EMS Event | Arrayets sundhed | Kritisk | `netapp_ems_events` filtreret til `severity=emergency`, Max pr. `message`, seneste 1 time, én værdi er nok | > 0 — ONTAP har logget en begivenhed af typen emergency. Én hændelse pr. begivenhed; genopretter, når der går en time uden en ny |
 | Alert EMS Event | Arrayets sundhed | Kritisk | `netapp_ems_events` filtreret til `severity=alert`, Max pr. `message`, seneste 1 time, én værdi er nok | > 0 — ONTAP har logget en begivenhed af typen alert (en blæser er svigtet); genopretter, når der går en time uden en ny |
@@ -225,22 +225,22 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | High Read Latency | Ydeevne | Advarsel | `netapp_cluster_read_latency`, Avg, seneste 15 minutter | > 10000 µs (10 ms); genopretter ved ≤ 9000 |
 | High Write Latency | Ydeevne | Advarsel | `netapp_cluster_write_latency`, Avg, seneste 15 minutter | > 10000 µs (10 ms); genopretter ved ≤ 9000 |
 | Volume Latency Above 20 ms | Ydeevne | Advarsel | `netapp_volume_read_latency`, Avg pr. `volume` og `svm`, seneste 15 minutter | > 20000 µs; genopretter ved ≤ 18000 |
-| Node Not Healthy | Hardware | Kritisk | `netapp_node_new_status`, Max pr. `node`, seneste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sund; genopretter ved ≥ 1 |
+| Node Not Healthy | Hardware | Kritisk | `netapp_node_new_status`, Min pr. `node`, seneste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sund; genopretter ved ≥ 1 |
 | Takeover Not Possible | Hardware | Kritisk | `netapp_health_ha_alerts`, Max pr. `node`, seneste 5 minutter | > 0 — en node kan ikke overtage sin HA-partner, så et svigt ville tage partnerens lager offline; genopretter, når den kan igen |
 | Disk Failed | Hardware | Kritisk | `netapp_health_disk_alerts` filtreret til `container_type=broken`, Max pr. `disk`, seneste 5 minutter | > 0 — en disk er defekt; genopretter, når den er udskiftet |
 | Shelf Fault | Hardware | Kritisk | `netapp_health_shelf_alerts` filtreret til `severity=error`, Max pr. `shelf`, seneste 5 minutter | > 0 — ONTAP rapporterer en fejl på en diskhylde (en strømforsyning, et modul, en sti); genopretter, når ONTAP rydder den |
 | Node Fan Failed | Hardware | Advarsel | `netapp_node_failed_fan`, Max pr. `node`, seneste 10 minutter | > 0 defekte blæsere; genopretter ved ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritisk | `netapp_node_failed_power`, Max pr. `node`, seneste 10 minutter | > 0 defekte strømforsyninger; genopretter ved ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritisk | `netapp_shelf_psu_status`, Max pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes strømforsyning er ikke normal; genopretter ved ≥ 1 |
-| Shelf Fan Failed | Hardware | Advarsel | `netapp_shelf_fan_status`, Max pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes blæser er ikke normal; genopretter ved ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritisk | `netapp_shelf_psu_status`, Min pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes strømforsyning er ikke normal; genopretter ved ≥ 1 |
+| Shelf Fan Failed | Hardware | Advarsel | `netapp_shelf_fan_status`, Min pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes blæser er ikke normal; genopretter ved ≥ 1 |
 | Ethernet Port Down | Hardware | Advarsel | `netapp_health_network_ethernet_port_alerts`, Max pr. `port` og `node`, seneste 5 minutter | > 0 — en aktiveret Ethernet-port er nede; genopretter, når dens forbindelse er oppe igen |
 | FC Port Link Failures | Hardware | Advarsel | `netapp_fcp_link_failure`, Max pr. `port` og `node`, seneste 15 minutter | > 0 — en Fibre Channel-ports forbindelse svigtede i vinduet; genopretter ved ≤ 0 |
 | SnapMirror Behind Schedule | Replikering | Advarsel | `netapp_snapmirror_lag_time` delt med `netapp_snapmirror_schedule_seconds`, Max pr. `destination_location`, seneste 15 minutter | > 1.5 — en relation er mere end halvandet tidsplaninterval bagud (med en tidsplan hver time 90 minutter); genopretter ved ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikering | Kritisk | `netapp_snapmirror_labels` filtreret til `healthy=false`, Max pr. `destination_location`, seneste 5 minutter | > 0 — ONTAP rapporterer relationen som usund, med årsagen i dens label `unhealthy_reason`; genopretter, når ONTAP rapporterer den som sund |
 | SnapMirror Lag Above 1 Day | Replikering | Advarsel | `netapp_snapmirror_lag_time`, Max pr. `destination_location`, seneste 15 minutter | > 86400 s, uanset tidsplan; genopretter ved ≤ 77760 |
-| Aggregate Offline | Tilgængelighed | Kritisk | `netapp_aggr_new_status`, Max pr. `aggr`, seneste 10 minutter | < 1 — et aggregat er ikke online, så ingen af dets volumener kan nås; genopretter ved ≥ 1 |
-| Volume Offline | Tilgængelighed | Advarsel | `netapp_volume_new_status`, Max pr. `volume` og `svm`, seneste 10 minutter | < 1 — et volumen er ikke online; genopretter ved ≥ 1 |
-| LUN Offline | Tilgængelighed | Kritisk | `netapp_lun_new_status`, Max pr. `lun`, `volume` og `svm`, seneste 10 minutter | < 1 — en LUN er ikke online, og dens værter har mistet disken; genopretter ved ≥ 1 |
+| Aggregate Offline | Tilgængelighed | Kritisk | `netapp_aggr_new_status`, Min pr. `aggr`, seneste 10 minutter | < 1 — et aggregat er ikke online, så ingen af dets volumener kan nås; genopretter ved ≥ 1 |
+| Volume Offline | Tilgængelighed | Advarsel | `netapp_volume_new_status`, Min pr. `volume` og `svm`, seneste 10 minutter | < 1 — et volumen er ikke online; genopretter ved ≥ 1 |
+| LUN Offline | Tilgængelighed | Kritisk | `netapp_lun_new_status`, Min pr. `lun`, `volume` og `svm`, seneste 10 minutter | < 1 — en LUN er ikke online, og dens værter har mistet disken; genopretter ved ≥ 1 |
 | SVM Stopped | Tilgængelighed | Advarsel | `netapp_svm_labels` filtreret til `state=stopped` og `type=data`, Max pr. `svm`, seneste 10 minutter | > 0 — en data-SVM er stoppet; genopretter, når den kører igen. De SVM'er, ONTAP beholder til sig selv, overvåges aldrig |
 
 ### PowerMax
@@ -276,7 +276,7 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | Capacity Above 80% | Kapacitet | Advarsel | `powerscale_ifs_used_percent`, Max, seneste 15 minutter | > 80, medregnet den plads, der holdes tilbage til virtuelle hot spares; genopretter ved ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, seneste 5 minutter | > 90 — klyngen er tæt på at afvise skrivninger; genopretter ved ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Advarsel | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | > 90 af dens hårde grænse eller af dens bløde grænse, når den ikke har nogen. Én hændelse pr. kvote; genopretter ved ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 5 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
 | High Protocol Latency | Ydeevne | Advarsel | `powerscale_protocol_latency_microseconds`, Max pr. `protocol`, seneste 10 minutter | > 20000 µs (20 ms) på den langsomste node. Én hændelse pr. protokol; genopretter ved ≤ 18000 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ Agenten sender alt, hvad arrayet eksporterer, og en sonde alt, hvad den læser f
 | `powerstore_volume_state` | — | PowerStore | `count` | 1, mens en diskenhed er Ready, 0, mens den er Initializing, Offline eller ved at blive slettet. Gruppér efter name for at finde den diskenhed, værter ikke kan nå. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Størrelsen på hver diskenhed, som værter ser den, i bytes. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Data, som værter har skrevet til hver diskenhed i bytes, før deduplikering og komprimering. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig læselatens for hver diskenhed i mikrosekunder. Gruppér efter volume_id, som indeholder diskenhedens navn, for at finde den langsomme diskenhed. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig skrivelatens for hver diskenhed i mikrosekunder. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Læseoperationer pr. sekund for hver diskenhed. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Skriveoperationer pr. sekund for hver diskenhed. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Bytes læst pr. sekund fra hver diskenhed. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Bytes skrevet pr. sekund til hver diskenhed. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig læselatens for hver diskenhed i mikrosekunder. Gruppér efter volume_id, som indeholder diskenhedens navn, for at finde den langsomme diskenhed. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig skrivelatens for hver diskenhed i mikrosekunder. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Læseoperationer pr. sekund for hver diskenhed. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Skriveoperationer pr. sekund for hver diskenhed. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Bytes læst pr. sekund fra hver diskenhed. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Bytes skrevet pr. sekund til hver diskenhed. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Kapacitet tildelt hver volumegruppes diskenheder, i bytes. Gruppér efter name. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Data, som værter har skrevet til hver volumegruppes diskenheder i bytes, før deduplikering og komprimering. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig læselatens på tværs af hver volumegruppes diskenheder, i mikrosekunder. Gruppér efter volume_group_id, som indeholder gruppens navn. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig skrivelatens på tværs af hver volumegruppes diskenheder, i mikrosekunder. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund på tværs af hver volumegruppes diskenheder. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig læselatens på tværs af hver volumegruppes diskenheder, i mikrosekunder. Gruppér efter volume_group_id, som indeholder gruppens navn. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig skrivelatens på tværs af hver volumegruppes diskenheder, i mikrosekunder. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund på tværs af hver volumegruppes diskenheder. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1, mens en SVM kører — gruppér efter `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | Én serie pr. data-SVM, der er stoppet |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Andel af hvert volumens plads i brug, som `volume show` rapporterer det — gruppér efter `volume` og `svm` |
@@ -624,22 +624,22 @@ Agenten sender alt, hvad arrayet eksporterer, og en sonde alt, hvad den læser f
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Fejl pr. sekund på hvert Ethernet- og Fibre Channel-interface — vedvarende fejl betyder som regel et dårligt kabel, en dårlig optik eller en dårlig switchport                                                |
 | `purefb_hardware_health`                      | —                                | FlashBlade | —          | Sundheden for hver hardwarekomponent (blades, fabric-moduler, strømforsyninger, blæsere, ...): 1 = sund, 2 = ubrugt, 0 = usund. Tag minimum pr. `name`                                                         |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1, mens en knude i en appliance er Healthy, 0 i enhver anden tilstand, som dens label state nævner (Failed, Disconnected, Initializing...). Gruppér efter name og appliance_id. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1, mens et drev er Healthy, 0, når det er fejlet, fjernet eller ikke klar. Gruppér efter name for at udløse én hændelse pr. drev. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1, mens et drev er Healthy, 0, når det er fejlet, fjernet eller ikke klar. Gruppér efter name for at udløse én hændelse pr. drev. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Andel af hvert drevs skriveudholdenhed, der er tilbage, i procent. Et drev nær 0 er tæt på slutningen af sin levetid: planlæg udskiftningen. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1, mens en knudes blæsermodul er Healthy, 0, når det er fejlet eller fjernet. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1, mens en knudes strømforsyning er Healthy, 0, når den er fejlet, har mistet indgangsstrøm eller er frakoblet. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1, mens en knudes batteribackupmodul er Healthy, 0, når det har fejl eller er frakoblet. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1, mens en knudes blæsermodul er Healthy, 0, når det er fejlet eller fjernet. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1, mens en knudes strømforsyning er Healthy, 0, når den er fejlet, har mistet indgangsstrøm eller er frakoblet. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1, mens en knudes batteribackupmodul er Healthy, 0, når det har fejl eller er frakoblet. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1, mens forbindelsen på en Fibre Channel-port er oppe, 0, mens den er nede, hvilket en port uden kabel altid er. Gruppér efter fc_port_id, som indeholder portens navn. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1, mens forbindelsen på en Ethernet-port er oppe, 0, mens den er nede. Gruppér efter eth_port_id, som indeholder portens navn. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning gennem hver Fibre Channel-port, i mikrosekunder. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning gennem hver Fibre Channel-port, i mikrosekunder. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund gennem hver Fibre Channel-port. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Bytes læst og skrevet pr. sekund gennem hver Fibre Channel-port. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Rammer modtaget med en ugyldig CRC pr. sekund på hver Fibre Channel-port. Vedvarende fejl betyder normalt et dårligt kabel, en dårlig optik eller en dårlig switchport. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Forbindelsesfejl pr. sekund på hver Fibre Channel-port. Enhver er et kig værd på portens kabel, optik og switch. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Bytes modtaget pr. sekund på hver Ethernet-port. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Bytes sendt pr. sekund på hver Ethernet-port. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pakker modtaget med en CRC-fejl pr. sekund på hver Ethernet-port. Vedvarende fejl betyder normalt et dårligt kabel, en dårlig optik eller en dårlig switchport. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning gennem hver Fibre Channel-port, i mikrosekunder. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning gennem hver Fibre Channel-port, i mikrosekunder. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund gennem hver Fibre Channel-port. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Bytes læst og skrevet pr. sekund gennem hver Fibre Channel-port. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Rammer modtaget med en ugyldig CRC pr. sekund på hver Fibre Channel-port. Vedvarende fejl betyder normalt et dårligt kabel, en dårlig optik eller en dårlig switchport. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Forbindelsesfejl pr. sekund på hver Fibre Channel-port. Enhver er et kig værd på portens kabel, optik og switch. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Bytes modtaget pr. sekund på hver Ethernet-port. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Bytes sendt pr. sekund på hver Ethernet-port. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Pakker modtaget med en CRC-fejl pr. sekund på hver Ethernet-port. Vedvarende fejl betyder normalt et dårligt kabel, en dårlig optik eller en dårlig switchport. |
 | `netapp_node_new_status` | — | ONTAP | — | 1, mens ONTAP rapporterer en node som sund — gruppér efter `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Hvor travle hver nodes processorer er |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Defekte blæsere i hver node |
@@ -707,16 +707,16 @@ Agenten sender alt, hvad arrayet eksporterer, og en sonde alt, hvad den læser f
 | `purefb_file_systems_space_bytes`              | `space=total_physical`        | FlashBlade | `bytes` | Fysisk plads, hvert filsystem bruger                                                         |
 | `purefb_file_systems_space_bytes`              | `space=available_ratio`       | FlashBlade | `ratio` | Andelen af hvert filsystems tildelte størrelse, der stadig er ledig, fra 0 til 1 — tæt på 0 er det ved at fylde sin kvote |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1, mens en NAS-server er Started, 0, mens den er Stopped, Starting, Stopping, overtaget eller Degraded (kører uden sin reserveknude). Gruppér efter name. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning, som hver NAS-server betjener, i mikrosekunder. Gruppér efter nas_id, som indeholder serverens navn. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning, som hver NAS-server betjener, i mikrosekunder. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund, som hver NAS-server betjener. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning, som hver NAS-server betjener, i mikrosekunder. Gruppér efter nas_id, som indeholder serverens navn. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning, som hver NAS-server betjener, i mikrosekunder. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Læse- og skriveoperationer pr. sekund, som hver NAS-server betjener. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Andel af hvert filsystems størrelse i brug, i procent: dets logisk brugte plads over dets tildelte størrelse. Gruppér efter name. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Størrelsen på hvert filsystem, som klienter ser den, i bytes. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Data, som klienter har skrevet til hvert filsystem, i bytes. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning fra hvert filsystem, i mikrosekunder. Gruppér efter name. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning til hvert filsystem, i mikrosekunder. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Læseoperationer pr. sekund for hvert filsystem. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Skriveoperationer pr. sekund for hvert filsystem. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en læsning fra hvert filsystem, i mikrosekunder. Gruppér efter name. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Gennemsnitlig latens for en skrivning til hvert filsystem, i mikrosekunder. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Læseoperationer pr. sekund for hvert filsystem. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Skriveoperationer pr. sekund for hvert filsystem. |
 
 ### Buckets
 
@@ -759,7 +759,7 @@ En monitor, du ikke bygger ud fra en skabelon, starter med to kriterier:
 | 2 | Tjek, om _monitornavn_ er online | Den første forespørgsel har data | Markerer monitoren som **I drift**. |
 
 > [!IMPORTANT]
-> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Det samme gælder én ressource, der bliver tavs, mens andre rapporterer, indtil den rapporterer igen, arkiveres eller har været tavs i 24 timer. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` er arrayets `storage.array.name` - det `STORAGE_ARRAY_NAME`, agenten blev startet med -, ikke dets OneUptime-ID. `storageSystem` er `purestorage.flasharray`, `purestorage.flashblade` eller `netapp.ontap`. Det afgør, hvilket katalog og hvilke skabeloner formularen viser, og hvilken label et volumen- eller hardwarefilter læser.
+`arrayIdentifier` er arrayets `storage.array.name` - det `STORAGE_ARRAY_NAME`, agenten blev startet med -, ikke dets OneUptime-ID. `storageSystem` er `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` eller `hpe.nimble`. Det afgør, hvilket katalog og hvilke skabeloner formularen viser, og hvilken label et volumen- eller hardwarefilter læser.
 
 ## Fejlfinding
 

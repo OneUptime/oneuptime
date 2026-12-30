@@ -291,6 +291,12 @@ function installEnvironment(composeFile, overrides = {}) {
   return { ...environment, ...overrides };
 }
 
+/*
+ * The status page API, its cached reads, what is sent to its forms and the
+ * public dashboard API, on each of the three servers.
+ */
+const RATE_LIMITED_LOCATIONS = 12;
+
 // The rate and every burst of a rendered config's rate limit.
 function rateLimitOf(rendered) {
   const zones = [
@@ -366,8 +372,7 @@ test(
 
     assert.deepEqual(limited.rates, ["60r/s"]);
     assert.deepEqual(limited.bursts, ["120"]);
-    // The status page API, its cached reads and the public dashboard API, on each of the three servers.
-    assert.equal(limited.locations, 9);
+    assert.equal(limited.locations, RATE_LIMITED_LOCATIONS);
   },
 );
 
@@ -392,7 +397,11 @@ test(
 
       assert.deepEqual(
         rateLimitOf(rendered),
-        { rates: [rate], bursts: [renderedBurst], locations: 9 },
+        {
+          rates: [rate],
+          bursts: [renderedBurst],
+          locations: RATE_LIMITED_LOCATIONS,
+        },
         `${requestsPerSecond} / ${burst}`,
       );
       assert.doesNotMatch(stderr, /WARNING/);
@@ -421,7 +430,7 @@ test(
       assert.deepEqual(rateLimitOf(rendered), {
         rates: ["60r/s"],
         bursts: ["120"],
-        locations: 9,
+        locations: RATE_LIMITED_LOCATIONS,
       });
       assert.ok(
         stderr.includes(
@@ -460,7 +469,7 @@ test(
       assert.deepEqual(rateLimitOf(rendered), {
         rates: ["60r/s"],
         bursts: ["120"],
-        locations: 9,
+        locations: RATE_LIMITED_LOCATIONS,
       });
       assert.doesNotMatch(stderr, /WARNING/);
     }

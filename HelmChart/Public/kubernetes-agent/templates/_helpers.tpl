@@ -1002,7 +1002,7 @@ ebpf.dropUnlinkedDatabaseCalls.
     emits; db.system is the older one, kept so an OBI that still emits it is
     covered too.
   - The calls condition adds parent_span_id == SpanID(0x0000000000000000),
-    "no parent" in a form both the pinned collector (0.166.0) and 0.96.0,
+    "no parent" in a form both the pinned collector (0.167.0) and 0.96.0,
     which a --reuse-values upgrade keeps, understand; IsRootSpan() is newer
     than 0.96.0.
 */}}
@@ -1169,7 +1169,7 @@ no parent that is none of the calls other features read from spans.
 
   - telemetry.distro.name and the "no parent" form as for the database
     condition above (parent_span_id == SpanID(0x0000000000000000) is what
-    both the pinned collector, 0.166.0, and 0.96.0 understand).
+    both the pinned collector, 0.167.0, and 0.96.0 understand).
   - kind == SPAN_KIND_CLIENT only: PRODUCER and CONSUMER spans are messaging
     and always kept, as are SERVER spans (a request is a trace's root) and
     INTERNAL ones.
@@ -1710,7 +1710,7 @@ the types to values.schema.json.
 {{- end -}}
 
 {{- define "kubernetes-agent.agentLogOperatorIds" -}}
-{{- list "get-format" "parser-docker" "parser-cri" "parser-containerd" "extract-metadata-from-filepath" "drop-obi-nul-placeholder" "ebpf-trace-route" "parse-ebpf-trace-json" "lift-obi-trace-context" "cleanup-obi-attrs" "parse-ebpf-trace-text" "lift-obi-text-trace-context" "restore-obi-text-body" "cleanup-obi-text-attrs" "recombine-multiline" "openstack-route" "openstack-recombine" "openstack-cloud-name" "move-stream" "severity-router" "parse-klog-severity" "add-exception-severity" "add-warning-severity" "parse-numeric-severity" "parse-mongodb-severity" "parse-cnpg-severity" "parse-clef-severity" "add-clef-information" "parse-redis-severity" "parse-nest-severity" "parse-logrus-severity" "parse-mysql-severity" "parse-jul-severity" "parse-sidekiq-severity" "parse-php-severity" "parse-gitea-severity" "parse-severity-from-body" "severity-preamble-read" "parse-severity-field" "severity-field-read" "parse-slog-severity" "severity-slog-read" "add-fallback-severity" "remove-unread-severity" "severity-parser" "remove-severity-attr" "severity-unspecified" | toJson -}}
+{{- list "get-format" "parser-docker" "mark-docker-part" "parser-cri" "parser-containerd" "extract-metadata-from-filepath" "name-entry-source" "join-long-line" "trim-line-end" "drop-obi-nul-placeholder" "ebpf-trace-route" "parse-ebpf-trace-json" "lift-obi-trace-context" "cleanup-obi-attrs" "parse-ebpf-trace-text" "lift-obi-text-trace-context" "restore-obi-text-body" "cleanup-obi-text-attrs" "recombine-multiline" "remove-entry-source" "openstack-route" "openstack-recombine" "openstack-cloud-name" "move-stream" "severity-router" "parse-klog-severity" "add-exception-severity" "add-warning-severity" "parse-numeric-severity" "parse-mongodb-severity" "parse-cnpg-severity" "parse-clef-severity" "add-clef-information" "parse-redis-severity" "parse-nest-severity" "parse-logrus-severity" "parse-mysql-severity" "parse-jul-severity" "parse-sidekiq-severity" "parse-php-severity" "parse-gitea-severity" "parse-severity-from-body" "severity-preamble-read" "parse-severity-field" "severity-field-read" "parse-slog-severity" "severity-slog-read" "add-fallback-severity" "remove-unread-severity" "severity-parser" "remove-severity-attr" "severity-unspecified" | toJson -}}
 {{- end -}}
 
 {{/*
@@ -2053,7 +2053,7 @@ delete every node metric. The guard also decides the tie-break for
 records we cannot classify: they are KEPT, never dropped.
 
 Metric name matching is written for the pinned otel-collector-contrib
-(.Values.image.tag, 0.166.0) and for 0.96.0, which a --reuse-values upgrade
+(.Values.image.tag, 0.167.0) and for 0.96.0, which a --reuse-values upgrade
 keeps: `IsMatch`, the `metric` / `datapoint` OTTL contexts and paths with no
 context prefix (`name`, not `metric.name`) exist in both. Keep it that way.
 */}}
@@ -2448,7 +2448,7 @@ frontend has them at no path at all, its finops agent's Service does. The
 chart cannot see which while it renders (it reads no cluster objects: under
 helm template, Argo CD or a dry run there are none to read), and relabeling
 cannot weigh one Service against another. The agent reads the engine, so it
-finds the endpoint (agents/KubernetesCostAgent/EngineMetrics.ts) and serves
+finds the endpoint (ou-agent, k8s_cost/price_metrics.rs) and serves
 it at /scrape-targets, which the job reads through http_sd.
 
 With the bundled engine, that is what keeps the dashboard's prices those of

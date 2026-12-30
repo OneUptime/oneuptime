@@ -21,7 +21,7 @@ flowchart TB
 - **The key is used once.** It is kept encrypted, with the API ID, while OneUptime reads your account and deleted as soon as the read ends, whether it worked or not. It is never shown again or written to a log.
 - **OneUptime only reads.** It calls Splunk On-Call's own API, `api.victorops.com`, and nothing else. Splunk On-Call answers each kind of request at most twice a second, so OneUptime keeps to that pace, and when Splunk On-Call asks it to slow down, it waits and tries again.
 - **Nothing is created until you start the import.** The preview shows, for every item, whether it is new, already in OneUptime (and used as it is), brought over by an earlier import, or why it cannot come over.
-- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Splunk On-Call ID. Run it again after you add people or rotations in Splunk On-Call, and only the new ones are created.
+- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Splunk On-Call ID. Run it again after you add people or rotations in Splunk On-Call, and only the new ones are created. What an earlier import could not finish is offered again, and the import adds what is missing.
 
 ## Before you begin
 

@@ -77,9 +77,11 @@ Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har fire sider.
 3. Klikk på **Oppdater passord**.
 :::
 
-Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestillingslenke eller innloggingslenke som allerede er sendt, slutter å virke.
+Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestillingslenke eller innloggingslenke som allerede er sendt, slutter å virke. Det avbryter også en endring av adressen din der lenken ennå ikke er åpnet: var endringen din, gjør du den på nytt.
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
+
+Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
 
 ### Legg til en passnøkkel
 
@@ -159,7 +161,7 @@ Noen endringer ber deg først bekrefte at det er deg, selv om du er pålogget, s
 - slår av tofaktorautentisering;
 - sletter kontoen din.
 
-Dialogen **Bekreft at det er deg** ber om passordet ditt og, mens tofaktorautentisering er slått på, om det andre trinnet ditt: en kode fra autentiseringsappen, sikkerhetsnøkkelen din eller en av reservekodene dine. Med en passnøkkel klikker du i stedet på **Bruk en passnøkkel**. Logger du bare på med enkel pålogging, Google eller Microsoft, klikker du på **Logg på igjen**: OneUptime får identitetsleverandøren din til å be deg logge på igjen, og sender deg så tilbake til siden. Deretter blir endringen gjort. Logger du bare på med Vercel, som ikke kan bekrefte at det er deg, velger du i stedet **Logg på på en annen måte** og logger på med en lenke som sendes til e-posten din.
+Dialogen **Bekreft at det er deg** ber om passordet ditt og, mens tofaktorautentisering er slått på, om det andre trinnet ditt: en kode fra autentiseringsappen, sikkerhetsnøkkelen din eller en av reservekodene dine. Hver kode fra en autentiseringsapp virker bare én gang: Har du nettopp logget på med en, må du vente på den neste. Med en passnøkkel klikker du i stedet på **Bruk en passnøkkel**. Logger du bare på med enkel pålogging, Google eller Microsoft, klikker du på **Logg på igjen**: OneUptime får identitetsleverandøren din til å be deg logge på igjen, og sender deg så tilbake til siden. Deretter blir endringen gjort. Logger du bare på med Vercel, som ikke kan bekrefte at det er deg, velger du i stedet **Logg på på en annen måte** og logger på med en lenke som sendes til e-posten din.
 
 Når du har bekreftet, blir du ikke spurt igjen på 10 minutter i den nettleseren. Fem feil forsøk logger av den nettleseren, men låser aldri kontoen din: Logg på igjen, og prøv en gang til. OneUptime sender deg en e-post når det skjer, og hver gang en reservekode bekrefter at det er deg.
 
@@ -229,8 +231,12 @@ Adressen din endres først når du åpner lenken OneUptime sendte til den nye ad
 OneUptime sender en e-post til adressen kontoen din hadde hver gang adressen endres: når du åpner lenken som ble sendt til en ny adresse, når en serveradministrator endrer den, eller når identitetsleverandøren til organisasjonen din endrer den. Endret du den selv, trenger du ikke gjøre noe. Hvis ikke, har noen som kunne logge inn på kontoen din, flyttet den til en egen adresse: Kontakt serveradministratoren din fra den gamle adressen din, eller support@oneuptime.com på OneUptime Cloud, som kan flytte den tilbake. E-posten viser bare en del av den nye adressen og har ingen lenke for å angre endringen: En slik lenke ville virket for alle som leser den gamle innboksen din.
 :::
 
+:::details Jeg fikk en e-post om en ny pålogging
+Når noen logger inn med passordet ditt alene, fra en enhet eller et land kontoen din ikke har vært brukt fra i det siste, skriver OneUptime til deg når det var, hvorfra og på hvilken enhet. Var det deg selv, på en ny telefon eller på reise, trenger du ikke gjøre noe. Hvis ikke, kjenner noen andre passordet ditt: Tilbakestill det med knappen i e-posten, som logger alle enheter av kontoen din. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til et andre steg, så passordet ditt alene ikke lenger åpner kontoen din. En innlogging som krevde mer enn passordet ditt, for eksempel et andre steg, en passnøkkel, en lenke på e-post eller enkel pålogging, sender ingen slik e-post.
+:::
+
 :::details Jeg har mistet autentiseringsappen min
-Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din.
+Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen).
 :::
 
 :::details Innloggingen ber meg vente før jeg prøver en ny kode

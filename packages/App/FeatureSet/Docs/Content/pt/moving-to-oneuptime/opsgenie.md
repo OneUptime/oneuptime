@@ -21,7 +21,7 @@ flowchart TB
 - **A chave é usada uma vez.** Ela fica criptografada enquanto o OneUptime lê sua conta e é excluída assim que a leitura termina, tenha funcionado ou não. Nunca é mostrada de novo nem gravada em um log.
 - **O OneUptime só lê.** Ele chama apenas a API do Opsgenie: `api.opsgenie.com`, ou `api.eu.opsgenie.com` para uma conta na Europa. Quando o Opsgenie pede para ir mais devagar, ele espera e tenta de novo.
 - **Nada é criado até você iniciar a importação.** A pré-visualização mostra, para cada item, se ele é novo, se já está no OneUptime (e é usado como está), se foi trazido por uma importação anterior ou por que não pode ser trazido.
-- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Opsgenie. Execute de novo depois de adicionar pessoas ou agendamentos no Opsgenie, e só os novos são criados.
+- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do Opsgenie. Execute de novo depois de adicionar pessoas ou agendamentos no Opsgenie, e só os novos são criados. O que uma importação anterior não conseguiu concluir é oferecido de novo, e a importação adiciona o que falta.
 
 ## Antes de começar
 

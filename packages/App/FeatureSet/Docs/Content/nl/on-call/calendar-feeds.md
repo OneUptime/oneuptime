@@ -24,7 +24,7 @@ flowchart TB
 - Overrides worden gevolgd. Wanneer iemand je vervangt, gaat de afspraak naar die persoon (`(covering for <Name>)` wordt toegevoegd) en blijft het dezelfde afspraak in je agenda-app, dus wordt hij bijgewerkt in plaats van verdubbeld. Een gedeeltelijke override splitst de dienst in aansluitende afspraken.
 - Standaard twee dagen geschiedenis en 90 dagen vooruit. Je kunt dit verruimen tot 60 dagen terug en 180 dagen vooruit; een feed die meer dan 5.000 afspraken zou bevatten, wordt ingekort en meldt dat in de beschrijving van de agenda.
 - Afspraken zijn gemarkeerd als vrij (`TRANSP:TRANSPARENT`), dus een geabonneerde feed blokkeert nooit je beschikbaarheid, en niets is gemarkeerd als privé, dus een gedeelde teamagenda toont de titels aan iedereen die hem kan zien.
-- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Gebruikersprofiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van schema** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, net als bij het oproepen, en de afspraak meldt dat.
+- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Gebruikersprofiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van schema** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in UTC, net als bij het oproepen, en de afspraak meldt dat.
 
 Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van een escalatiebeleid staat — hebben geen begin of einde en verschijnen in geen enkele feed. Op OneUptime Cloud volgen feeds hetzelfde abonnement als bereikbaarheidsschema's (Growth); een project onder dat abonnement krijgt een lege agenda in plaats van een fout.
 
@@ -184,12 +184,12 @@ Feed-URL's sturen nooit door. Ze antwoorden `200` op welk schema OneUptime ook b
 Agenda-apps bezorgen geen alarmen uit geabonneerde feeds — Google laat ze vallen, Apple verwijdert ze standaard, Outlook vlakt ze af — dus OneUptime stuurt zijn eigen.
 
 :::steps
-1. Open **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed**.
-2. Kies op de kaart **Herinner mij vóór diensten** hoe lang van tevoren: **1 week**, **1 dag**, **1 uur**, **15 min** of, met **Aangepast**, een eigen waarde tussen 15 minuten en 14 dagen. Je kunt er meerdere tegelijk kiezen.
+1. Open **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid) onder **Voordat mijn oproepdienst begint**, of **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed** op de kaart **Herinner mij vóór diensten**.
+2. Kies hoe lang van tevoren: **1 week**, **1 dag** (standaard aan), **1 uur**, **15 min** of, met **Aangepast**, een eigen waarde tussen 15 minuten en 14 dagen. Je kunt er meerdere tegelijk kiezen.
 3. Kies hoe herinneringen je bereiken onder **Voordat mijn oproepdienst begint** op **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid). E-mail en push staan standaard aan.
 :::
 
-Elke herinnering wordt één keer per dienst verstuurd. Het bericht noemt het rooster, het beleid waarmee het oproept en de begintijd in jouw tijdzone.
+Elke herinnering wordt één keer per dienst verstuurd. Het bericht noemt het rooster, de beleiden die jou in die dienst oproepen en de begintijd in jouw tijdzone. Wanneer iemand je maar voor één beleid vervangt, wordt die persoon aan dat beleid herinnerd en jij aan de andere.
 
 - Een dienst die door een late override binnen een van je herinneringstijden valt — iemand geeft je een dienst 20 minuten voordat die begint — krijgt meteen één inhaalherinnering.
 - Wordt een dienst waarvoor je een herinnering kreeg aan iemand anders gegeven, dan krijg je **Mijn komende oproepdienst wordt opnieuw toegewezen**, een apart soort gebeurtenis, zodat die apart kan worden gedempt.
@@ -246,7 +246,7 @@ De feed toont de rotatie **zoals die nu is ingesteld**, ook voor dagen in het ve
 De eigen Nginx van OneUptime houdt feedverzoeken uit zijn logboeken:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -327,7 +327,7 @@ Deze apps controleren TLS op het apparaat. Importeer je interne CA in de vertrou
 :::
 
 :::details Tijden kloppen niet
-Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van schema** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Gebruikersprofiel**). Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, en de afspraak meldt dat.
+Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van schema** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Gebruikersprofiel**). Een rooster zonder tijdzone wordt uitgerekend in UTC, en de afspraak meldt dat.
 :::
 
 :::details De feed meldt dat hij is ingekort

@@ -1,0 +1,506 @@
+[
+ {
+  "input": "Declined 4111111111111111 at terminal 4",
+  "output": "Declined [card number] at terminal 4"
+ },
+ {
+  "input": "card=4111 1111 1111 1111;",
+  "output": "card=[card number];"
+ },
+ {
+  "input": "pan 5500-0000-0000-0004",
+  "output": "pan [card number]"
+ },
+ {
+  "input": "Amex 378282246310005 ok",
+  "output": "Amex [card number] ok"
+ },
+ {
+  "input": "order 4111111111111112",
+  "output": "order 4111111111111112"
+ },
+ {
+  "input": "at 1795076857467",
+  "output": "at 1795076857467"
+ },
+ {
+  "input": "t=1795076857467123456",
+  "output": "t=1795076857467123456"
+ },
+ {
+  "input": "id 411111111111",
+  "output": "id 411111111111"
+ },
+ {
+  "input": "x4111111111111111y",
+  "output": "x4111111111111111y"
+ },
+ {
+  "input": "4111 1111 1111 1111 12/25",
+  "output": "[card number] 12/25"
+ },
+ {
+  "input": "card 4111111111111111 123",
+  "output": "card [card number] 123"
+ },
+ {
+  "input": "有效 4111111111111111 123元",
+  "output": "有效 [card number] 123元"
+ },
+ {
+  "input": "卡号 4111 1111 1111 1111 12月到期",
+  "output": "卡号 [card number] 12月到期"
+ },
+ {
+  "input": "4111-1111-1111-1111-1号",
+  "output": "[card number]-1号"
+ },
+ {
+  "input": "1 4111 1111 1111 1111",
+  "output": "1 [card number]"
+ },
+ {
+  "input": "号12 4111 1111 1111 1111",
+  "output": "号12 [card number]"
+ },
+ {
+  "input": "订单号1234 4111 1111 1111 1111",
+  "output": "订单号1234 [card number]"
+ },
+ {
+  "input": "4111 1111 1111 1111 5500 0000 0000 0004",
+  "output": "[card number] [card number]"
+ },
+ {
+  "input": "4111 1111 1111 1111 1111 1111",
+  "output": "[card number] 1111 1111"
+ },
+ {
+  "input": "1795076857467 1795076857467",
+  "output": "1795076857467 1795076857467"
+ },
+ {
+  "input": "12 34 56 78 90 12 34",
+  "output": "12 34 56 78 90 12 34"
+ },
+ {
+  "input": "4111 1111 1111 1112 12/25",
+  "output": "4111 1111 1111 1112 12/25"
+ },
+ {
+  "input": "支付失败，卡号4111111111111111",
+  "output": "支付失败，卡号[card number]"
+ },
+ {
+  "input": "4111111111111111已拒绝",
+  "output": "[card number]已拒绝"
+ },
+ {
+  "input": "邮箱jane@example.com",
+  "output": "邮箱[email]"
+ },
+ {
+  "input": "jane@example.com已发送",
+  "output": "[email]已发送"
+ },
+ {
+  "input": "令牌Bearer abcdefghijklmnop",
+  "output": "令牌Bearer [credential]"
+ },
+ {
+  "input": "令牌eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "output": "令牌[token]"
+ },
+ {
+  "input": "用户password=hunter2",
+  "output": "用户password=[redacted]"
+ },
+ {
+  "input": "カード番号4111 1111 1111 1111です",
+  "output": "カード番号[card number]です"
+ },
+ {
+  "input": "トークンeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8Uを送信",
+  "output": "トークン[token]を送信"
+ },
+ {
+  "input": "メールjane.doe+kiosk@example.co.ukに送信しました",
+  "output": "メール[email]に送信しました"
+ },
+ {
+  "input": "카드번호4111111111111111승인거절",
+  "output": "카드번호[card number]승인거절"
+ },
+ {
+  "input": "이메일jane@example.com으로",
+  "output": "이메일[email]으로"
+ },
+ {
+  "input": "토큰Bearer abcdefghijklmnop",
+  "output": "토큰Bearer [credential]"
+ },
+ {
+  "input": "رقم البطاقة5500-0000-0000-0004",
+  "output": "رقم البطاقة[card number]"
+ },
+ {
+  "input": "البريدjane@example.com",
+  "output": "البريد[email]"
+ },
+ {
+  "input": "номер4111111111111111отклонён",
+  "output": "номер[card number]отклонён"
+ },
+ {
+  "input": "ключBasic dXNlcjpwYXNzd29yZA==",
+  "output": "ключBasic [credential]"
+ },
+ {
+  "input": "токенeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "output": "токен[token]"
+ },
+ {
+  "input": "บัตร378282246310005",
+  "output": "บัตร[card number]"
+ },
+ {
+  "input": "कार्ड4111111111111111",
+  "output": "कार्ड[card number]"
+ },
+ {
+  "input": "中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中password=hunter2",
+  "output": "中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中password=[redacted]"
+ },
+ {
+  "input": "x​eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "output": "x​[token]"
+ },
+ {
+  "input": "x​Bearer abcdefghijklmnop",
+  "output": "x​Bearer [credential]"
+ },
+ {
+  "input": "‍4111111111111111",
+  "output": "‍[card number]"
+ },
+ {
+  "input": "jane@example.com‍",
+  "output": "[email]‍"
+ },
+ {
+  "input": "éeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "output": "é[token]"
+ },
+ {
+  "input": "éBearer abcdefghijklmnop",
+  "output": "éBearer [credential]"
+ },
+ {
+  "input": "jane@example.coḿ",
+  "output": "[email]́"
+ },
+ {
+  "input": "4111111111111111٣",
+  "output": "[card number]٣"
+ },
+ {
+  "input": "१4111111111111111",
+  "output": "१[card number]"
+ },
+ {
+  "input": "4111111111111111１２",
+  "output": "[card number]１２"
+ },
+ {
+  "input": "ſBearer abcdefghijklmnop",
+  "output": "ſBearer [credential]"
+ },
+ {
+  "input": "Kpassword=hunter2",
+  "output": "Kpassword=[redacted]"
+ },
+ {
+  "input": "𝒜eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+  "output": "𝒜[token]"
+ },
+ {
+  "input": "Receipt sent to jane.doe+kiosk@example.co.uk.",
+  "output": "Receipt sent to [email]."
+ },
+ {
+  "input": "user=a@b.io",
+  "output": "user=[email]"
+ },
+ {
+  "input": "Authorization: Bearer abcdefghijklmnop",
+  "output": "Authorization: Bearer [credential]"
+ },
+ {
+  "input": "authorization=Basic dXNlcjpwYXNzd29yZA==",
+  "output": "authorization=Basic [credential]"
+ },
+ {
+  "input": "password=hunter2&user=7",
+  "output": "password=[redacted]&user=7"
+ },
+ {
+  "input": "{\"api_key\": \"sk_live_123\", \"n\": 1}",
+  "output": "{\"api_key\": \"[redacted]\", \"n\": 1}"
+ },
+ {
+  "input": "csrf_token: abc123 next",
+  "output": "csrf_token: [redacted] next"
+ },
+ {
+  "input": "GET /pay?session_id=XYZ123&amount=5",
+  "output": "GET /pay?session_id=[redacted]&amount=5"
+ },
+ {
+  "input": "pin=1234",
+  "output": "pin=[redacted]"
+ },
+ {
+  "input": "max_tokens=5 spinner=3 mapping=x",
+  "output": "max_tokens=5 spinner=3 mapping=x"
+ },
+ {
+  "input": "password=[redacted]",
+  "output": "password=[redacted]"
+ },
+ {
+  "input": "password=\"[redacted]\"",
+  "output": "password=\"[redacted]\""
+ },
+ {
+  "input": "",
+  "output": ""
+ },
+ {
+  "input": "eyJabcd.efghi.jklmn",
+  "output": "eyJabcd.efghi.jklmn"
+ },
+ {
+  "input": "eyJabcde.efghi.jklmn",
+  "output": "[token]"
+ },
+ {
+  "input": "カード番号：４１１１ １１１１ １１１１ １１１１",
+  "output": "カード番号：[card number]"
+ },
+ {
+  "input": "٤١١١١١١١١١١١١١١١",
+  "output": "[card number]"
+ },
+ {
+  "input": "شماره کارت ۴۱۱۱-۱۱۱۱-۱۱۱۱-۱۱۱۱ رد شد",
+  "output": "شماره کارت [card number] رد شد"
+ },
+ {
+  "input": "کارت ۵۵۰۰ ۰۰۰۰ ۰۰۰۰ ۰۰۰۴",
+  "output": "کارت [card number]"
+ },
+ {
+  "input": "कार्ड ४१११ ११११ ११११ ११११ अस्वीकृत",
+  "output": "कार्ड [card number] अस्वीकृत"
+ },
+ {
+  "input": "বাতিল ৩৭৮২৮২২৪৬৩১০০০৫",
+  "output": "বাতিল [card number]"
+ },
+ {
+  "input": "บัตร ๔๑๑๑๑๑๑๑๑๑๑๑๑๑๑๑ ถูกปฏิเสธ",
+  "output": "บัตร [card number] ถูกปฏิเสธ"
+ },
+ {
+  "input": "ကတ် ၄၁၁၁၁၁၁၁၁၁၁၁၁၁၁၁",
+  "output": "ကတ် [card number]"
+ },
+ {
+  "input": "កាត ៥៥០០ ០០០០ ០០០០ ០០០៤",
+  "output": "កាត [card number]"
+ },
+ {
+  "input": "卡号４１１１１１１１１１１１１１１１已拒绝",
+  "output": "卡号[card number]已拒绝"
+ },
+ {
+  "input": "رقم البطاقة٤١١١١١١١١١١١١١١١مرفوض",
+  "output": "رقم البطاقة[card number]مرفوض"
+ },
+ {
+  "input": "１２4111111111111111",
+  "output": "１２[card number]"
+ },
+ {
+  "input": "٤١١١١١١١١١١١١١١١12",
+  "output": "[card number]12"
+ },
+ {
+  "input": "12٤١١١١١١١١١١١١١١١",
+  "output": "12[card number]"
+ },
+ {
+  "input": "４１１１１１１１１１１１１１１１٣",
+  "output": "[card number]٣"
+ },
+ {
+  "input": "٣4111111111111111",
+  "output": "٣[card number]"
+ },
+ {
+  "input": "4111111111111111 ١٢/٢٥",
+  "output": "[card number] ١٢/٢٥"
+ },
+ {
+  "input": "４１１１ 1111 1111 1111",
+  "output": "[card number]"
+ },
+ {
+  "input": "4111 1111 1111 ١١١١",
+  "output": "[card number]"
+ },
+ {
+  "input": "۴۱۱۱١١١١۱۱۱۱١١١١",
+  "output": "[card number]"
+ },
+ {
+  "input": "۴١۱١۱١۱١۱١۱١۱١۱١",
+  "output": "[card number]"
+ },
+ {
+  "input": "۵۵۰۰-٠٠٠٠-۰۰۰۰-٠٠٠٤",
+  "output": "[card number]"
+ },
+ {
+  "input": "١٢4111 1111 1111 ١١١١",
+  "output": "١٢4111 1111 1111 ١١١١"
+ },
+ {
+  "input": "٤١١١ ١١١١ ١١١١ ١١١١ ١٢/٢٥",
+  "output": "[card number] ١٢/٢٥"
+ },
+ {
+  "input": "４１１１ １１１１ １１１１ １１１１ １２３",
+  "output": "[card number] １２３"
+ },
+ {
+  "input": "１ ４１１１ １１１１ １１１１ １１１１",
+  "output": "１ [card number]"
+ },
+ {
+  "input": "٤١١١ ١١١١ ١١١١ ١١١١ ٥٥٠٠ ٠٠٠٠ ٠٠٠٠ ٠٠٠٤",
+  "output": "[card number] [card number]"
+ },
+ {
+  "input": "٤١١١ ١١١١ ١١١١ ١١١١ ١١١١ ١١١١",
+  "output": "[card number] ١١١١ ١١١١"
+ },
+ {
+  "input": "4111111111111111𞥑",
+  "output": "[card number]𞥑"
+ },
+ {
+  "input": "𞥑4111111111111111",
+  "output": "𞥑[card number]"
+ },
+ {
+  "input": "Écrire à françois.dupont@exemple.fr",
+  "output": "Écrire à [email]"
+ },
+ {
+  "input": "Отправлено на почта@пример.рф.",
+  "output": "Отправлено на [email]."
+ },
+ {
+  "input": "Email张伟@example.com",
+  "output": "Email[email]"
+ },
+ {
+  "input": "张伟@example.com已发送",
+  "output": "[email]已发送"
+ },
+ {
+  "input": "用户@例え.jpに送信",
+  "output": "[email]に送信"
+ },
+ {
+  "input": "이메일张伟@example.com으로",
+  "output": "[email]으로"
+ },
+ {
+  "input": "邮件张伟@example.com",
+  "output": "[email]"
+ },
+ {
+  "input": "jane@例子.中国已发送",
+  "output": "[email]"
+ },
+ {
+  "input": "4111 1111 1111 1111é@例え.jp",
+  "output": "[card number]é@例え.jp"
+ },
+ {
+  "input": "4111 1111 1111 1111 user@例え.jp",
+  "output": "[card number] [email]"
+ },
+ {
+  "input": "x@x.xn--4111 1111 1111 1111",
+  "output": "x@x.xn--[card number]"
+ },
+ {
+  "input": "٤١١١١١١١١١١١١١١١@example.com",
+  "output": "[email]"
+ },
+ {
+  "input": "4111 1111 1111 1111@example.com",
+  "output": "4111 1111 1111 [email]"
+ },
+ {
+  "input": "中@x.jane@example.com",
+  "output": "[email]"
+ },
+ {
+  "input": "令牌：Bearer　abcdefghijklmnop",
+  "output": "令牌：Bearer [credential]"
+ },
+ {
+  "input": "password=hunter2　次の",
+  "output": "password=[redacted]　次の"
+ },
+ {
+  "input": "GET https://api.example.com/pay?card=4111+1111+1111+1111 200",
+  "output": "GET https://api.example.com/pay?card=[card number] 200"
+ },
+ {
+  "input": "GET /pay?card=4111%201111%201111%201111&step=2",
+  "output": "GET /pay?card=[card number]&step=2"
+ },
+ {
+  "input": "POST /pay card=5500+0000+0000+0004",
+  "output": "POST /pay card=[card number]"
+ },
+ {
+  "input": "amex=3782+822463+10005",
+  "output": "amex=[card number]"
+ },
+ {
+  "input": "card=4111+1111%201111-1111;",
+  "output": "card=[card number];"
+ },
+ {
+  "input": "GET /login?next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111&x=1",
+  "output": "GET /login?next=%2Fpay%3Fcard%3D[card number]&x=1"
+ },
+ {
+  "input": "next=%2Fpay%3Fcard%3D4111%2b1111%2b1111%2b1111",
+  "output": "next=%2Fpay%3Fcard%3D[card number]"
+ },
+ {
+  "input": "q=%7B%22card%22%3A%224111111111111111%22%7D",
+  "output": "q=%7B%22card%22%3A%22[card number]%22%7D"
+ },
+ {
+  "input": "card=٤١١١+١١١١+١١١١+١١١١",
+  "output": "card=[card number]"
+ }
+]

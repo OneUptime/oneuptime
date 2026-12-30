@@ -3,6 +3,7 @@ import NotificationRuleEventType from "./EventType";
 import NotificationRuleWorkspaceChannel, {
   NotificationRuleWorkspaceChannelUtil,
 } from "./NotificationRuleWorkspaceChannel";
+import WorkspaceType from "../WorkspaceType";
 
 /*
  * WHICH UPDATES A WORKSPACE NOTIFICATION RULE POSTS (issue #7581).
@@ -331,9 +332,27 @@ const NEW_RULE_UPDATE_KINDS: Readonly<
   ],
 };
 
+/*
+ * The kinds of record whose initial Created announcement card can anchor a
+ * thread of follow-up updates in existing shared channels (issue #12997).
+ */
+const THREADED_UPDATES_EVENT_TYPES: ReadonlyArray<NotificationRuleEventType> = [
+  NotificationRuleEventType.Incident,
+  NotificationRuleEventType.Alert,
+  NotificationRuleEventType.IncidentEpisode,
+  NotificationRuleEventType.AlertEpisode,
+  NotificationRuleEventType.ScheduledMaintenance,
+];
+
 // A rule's JSON, as far as the updates it posts go.
 export type RuleWithUpdates = Partial<
-  Pick<BaseNotificationRule, "updatesToPost" | "shouldMentionWhoIsOnCall">
+  Pick<
+    BaseNotificationRule,
+    | "updatesToPost"
+    | "shouldMentionWhoIsOnCall"
+    | "shouldPostUpdatesInThread"
+    | "shouldBroadcastKeyUpdatesInChannel"
+  >
 >;
 
 // A rule as stored: updatesToPost is JSON, so it is read with care.
@@ -873,6 +892,193 @@ export default class NotificationRuleUpdates {
 
     if (value && !this.canMentionWhoIsOnCall(data.eventType)) {
       return `${data.eventType || "These"} rules do not mention who is on call: leave shouldMentionWhoIsOnCall out. On-call policy rules can.`;
+    }
+
+    return null;
+  }
+
+  /*
+   * Whether a kind of rule can post follow-up updates as replies in the
+   * thread of the record's initial announcement card in existing channels
+   * (issue #12997).
+   */
+  public static canPostUpdatesInThread(
+    eventType: NotificationRuleEventType | undefined,
+  ): boolean {
+    return Boolean(
+      eventType && THREADED_UPDATES_EVENT_TYPES.includes(eventType),
+    );
+  }
+
+  /*
+   * Whether a rule can also mirror key updates and on-call alarms into the
+   * channel feed while keeping them in the thread: Slack's reply_broadcast.
+   */
+  public static canBroadcastKeyUpdatesInChannel(data: {
+    eventType: NotificationRuleEventType | undefined;
+    workspaceType?: WorkspaceType | undefined;
+  }): boolean {
+    return (
+      this.canPostUpdatesInThread(data.eventType) &&
+      (!data.workspaceType || data.workspaceType === WorkspaceType.Slack)
+    );
+  }
+
+  // Whether a rule posts follow-up updates in a thread in existing channels.
+  public static isPostingUpdatesInThread(rule: StoredRuleUpdates): boolean {
+    return rule?.shouldPostUpdatesInThread === true;
+  }
+
+  /*
+   * Whether a threaded rule also mirrors key updates and on-call alarms to
+   * the channel feed (Slack reply_broadcast). Inactive unless threading is on.
+   */
+  public static isBroadcastingKeyUpdatesInChannel(
+    rule: StoredRuleUpdates,
+  ): boolean {
+    return (
+      rule?.shouldPostUpdatesInThread === true &&
+      rule?.shouldBroadcastKeyUpdatesInChannel === true
+    );
+  }
+
+  // Whether an update matches one of the record type's key update kinds.
+  public static isKeyUpdate(data: {
+    eventType: NotificationRuleEventType | undefined;
+    updateKinds: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
+  }): boolean {
+    if (!data.eventType || !data.updateKinds || data.updateKinds.length === 0) {
+      return false;
+    }
+
+    const keyKinds: ReadonlyArray<NotificationRuleUpdateKind> =
+      KEY_UPDATE_KINDS[data.eventType] || [];
+
+    return data.updateKinds.some(
+      (kind: NotificationRuleUpdateKind): boolean => {
+        return keyKinds.includes(kind);
+      },
+    );
+  }
+
+  /*
+   * Whether a threaded reply should also be echoed to the channel feed when
+   * shouldBroadcastKeyUpdatesInChannel is on: key updates for that record
+   * type, video calls (which carry the Join button), or explicit alarms
+   * (such as an on-call policy run that reached nobody).
+   */
+  public static shouldBroadcastUpdate(data: {
+    eventType: NotificationRuleEventType | undefined;
+    updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
+    broadcastInThread?: boolean | undefined;
+  }): boolean {
+    if (data.broadcastInThread === true) {
+      return true;
+    }
+
+    if (
+      data.updateKinds?.includes(NotificationRuleUpdateKind.VideoCallStarted)
+    ) {
+      return true;
+    }
+
+    return this.isKeyUpdate({
+      eventType: data.eventType,
+      updateKinds: data.updateKinds,
+    });
+  }
+
+  /*
+   * The rule as the Updates step's thread switch sets it: off, both thread
+   * switches are left out so nothing stale stays saved.
+   */
+  public static withPostUpdatesInThread<T extends RuleWithUpdates>(data: {
+    rule: T | undefined;
+    isOn: boolean;
+  }): T {
+    const rule: RuleWithUpdates = { ...(data.rule || {}) };
+
+    if (data.isOn) {
+      rule.shouldPostUpdatesInThread = true;
+    } else {
+      delete rule.shouldPostUpdatesInThread;
+      delete rule.shouldBroadcastKeyUpdatesInChannel;
+    }
+
+    return rule as T;
+  }
+
+  // The rule as the Updates step's key-update broadcast switch sets it.
+  public static withBroadcastKeyUpdatesInChannel<
+    T extends RuleWithUpdates,
+  >(data: { rule: T | undefined; isOn: boolean }): T {
+    const rule: RuleWithUpdates = { ...(data.rule || {}) };
+
+    if (data.isOn) {
+      rule.shouldBroadcastKeyUpdatesInChannel = true;
+    } else {
+      delete rule.shouldBroadcastKeyUpdatesInChannel;
+    }
+
+    return rule as T;
+  }
+
+  /*
+   * What is wrong with whether a rule posts updates in a thread, or null
+   * when nothing is: true or false, and true only on record types that post
+   * an announcement card.
+   */
+  public static getThreadUpdatesValidationError(data: {
+    eventType: NotificationRuleEventType | undefined;
+    shouldPostUpdatesInThread: unknown;
+  }): string | null {
+    const value: unknown = data.shouldPostUpdatesInThread;
+
+    if (value === undefined || value === null) {
+      return null;
+    }
+
+    if (typeof value !== "boolean") {
+      return "shouldPostUpdatesInThread is true or false: whether follow-up updates are posted as replies in a thread in existing channels.";
+    }
+
+    if (value && !this.canPostUpdatesInThread(data.eventType)) {
+      return `${data.eventType || "These"} rules cannot post updates in a thread: leave shouldPostUpdatesInThread out. Incident, alert, episode and scheduled maintenance rules can.`;
+    }
+
+    return null;
+  }
+
+  /*
+   * What is wrong with whether a rule mirrors key updates from a thread to
+   * the channel feed, or null when nothing is: true or false, and true only
+   * on Slack rules for thread-capable record types.
+   */
+  public static getBroadcastKeyUpdatesValidationError(data: {
+    eventType: NotificationRuleEventType | undefined;
+    workspaceType?: WorkspaceType | undefined;
+    shouldBroadcastKeyUpdatesInChannel: unknown;
+  }): string | null {
+    const value: unknown = data.shouldBroadcastKeyUpdatesInChannel;
+
+    if (value === undefined || value === null) {
+      return null;
+    }
+
+    if (typeof value !== "boolean") {
+      return "shouldBroadcastKeyUpdatesInChannel is true or false: whether key updates and on-call alarms posted in a thread are also shown in the channel.";
+    }
+
+    if (value && !this.canPostUpdatesInThread(data.eventType)) {
+      return `${data.eventType || "These"} rules cannot broadcast threaded updates in the channel: leave shouldBroadcastKeyUpdatesInChannel out. Incident, alert, episode and scheduled maintenance rules can.`;
+    }
+
+    if (
+      value &&
+      data.workspaceType &&
+      data.workspaceType !== WorkspaceType.Slack
+    ) {
+      return `${data.workspaceType} rules cannot mirror thread replies to the channel: leave shouldBroadcastKeyUpdatesInChannel out. Slack rules can.`;
     }
 
     return null;

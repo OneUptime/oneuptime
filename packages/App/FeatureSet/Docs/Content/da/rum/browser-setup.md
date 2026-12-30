@@ -166,7 +166,7 @@ Alt i snippet'et sendes til dine besøgende, så alle kan kopiere tokenet fra di
 | --- | --- |
 | **Tilladte oprindelser** | Forespørgsler accepteres kun fra disse oprindelser, hver med sit skema og eventuelle port. En vært må begynde med ét jokertegn `*.`: `https://*.example.com` dækker alle underdomæner af `example.com`, men ikke selve `example.com`. |
 | **Grænse for anmodninger pr. minut** | Ét loft for alle besøgende, der bruger nøglen: 6000 forespørgsler pr. minut, medmindre du sætter dit eget. |
-| **Fastgjort tjenestenavn** | Gennemtvinger `service.name` på alt, hvad nøglen skriver, så en kopi kun kan skrive til den ene applikation. |
+| **Fastgjort tjenestenavn** | Gennemtvinger `service.name` på alt, hvad nøglen skriver, så en kopi kun kan skrive til den ene applikation. Sessionsafspilninger og produktanalysebegivenheder tages kun imod, når optagerens `appIdentifier` er dette navn. |
 | **Udløber den** | Efter denne dato accepteres nøglen ikke længere. |
 | **Aktiveret** | Slå den fra for straks at stoppe en lækket nøgle. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Byg dem med det samme `resource`-objekt, så deres logs og metrikker arkiveres under den samme applikation.
+Byg dem med det samme `resource`-objekt, så deres logs og metrikker arkiveres under den samme applikation. Med `temporalityPreference` indeholder hver eksport det, der er målt siden den forrige, så hver måling sendes én gang.
 
 En logpipeline sender kun de poster, din kode skriver, så skriv en, hvor der sker noget, der er værd at vide:
 

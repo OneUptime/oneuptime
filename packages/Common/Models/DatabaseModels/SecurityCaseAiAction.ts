@@ -8,8 +8,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -29,7 +27,6 @@ import {
   SecurityCaseHandOffReason,
 } from "../../Types/SecurityCase/SecurityCaseAi";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONEUPTIME AI'S LOG OF A SECURITY CASE IT WORKS (#10352): one row for each
@@ -95,9 +92,6 @@ const columnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-case-ai-action"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCaseAiAction",
-})
 @TableMetadata({
   tableName: "SecurityCaseAiAction",
   singularName: "Security Case AI Action",
@@ -121,33 +115,15 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Project",
     description: "Relation to the project this action belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this action belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,33 +135,15 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Security Case",
     description: "The case OneUptime AI worked.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case OneUptime AI worked.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -196,11 +154,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     canReadOnRelationQuery: true,
     title: "AI Run ID",
     description: "ID of OneUptime AI's run that did, asked or left this.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -215,11 +168,6 @@ export default class SecurityCaseAiAction extends BaseModel {
       "What OneUptime AI did, or would have done: TakeCase, SetPriority, MarkStepDone, MarkContained, BlockAddress, ContainAccount, ContainHost, DeclareIncident, RequestCodeFix, CloseCase, LiftBlock, OfferRuleException, StepForPeople or HandToPeople.",
     example: SecurityCaseAiActionKind.BlockAddress,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: SecurityCaseAiActionKind = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -231,11 +179,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "The kind of action the project's setting for it covers: Case, Edge, Accounts, Hosts, Code or Close. Empty for a step no setting covers.",
     example: SecurityCaseAiArea.Edge,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public area?: SecurityCaseAiArea = undefined;
 
@@ -249,15 +192,9 @@ export default class SecurityCaseAiAction extends BaseModel {
       "What the project's setting for this kind of action said when OneUptime AI acted: Off, Ask or OnItsOwn.",
     example: SecurityCaseAiMode.Ask,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mode?: SecurityCaseAiMode = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -267,11 +204,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "What became of it: Doing, Done, Asked (waiting for a person), Declined, Left (OneUptime AI would not), Failed or Undone.",
     example: SecurityCaseAiActionStatus.Done,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: SecurityCaseAiActionStatus = undefined;
 
@@ -284,11 +216,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description: "Why it is as it is, as a code the case's AI card words.",
     example: SecurityCaseAiActionReason.OnItsOwn,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public reason?: SecurityCaseAiActionReason = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -299,11 +226,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "For a hand-off to people: why OneUptime AI handed the case over.",
     example: SecurityCaseHandOffReason.HighestPriority,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public handOffReason?: SecurityCaseHandOffReason = undefined;
 
@@ -316,11 +238,6 @@ export default class SecurityCaseAiAction extends BaseModel {
       "The step of the case's Response Plan it is about: what the step is, and what it is about.",
     example: "contain:block-ip:203.0.113.7",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public stepKey?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -331,16 +248,10 @@ export default class SecurityCaseAiAction extends BaseModel {
       "What it acts on, as the case names it: an address, a user, a host, a route, or the status it sets.",
     example: "203.0.113.7",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public target?: string = undefined;
 
   // The engine's run that carried it out, or asks for it (SecurityPlaybookRun).
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
@@ -348,27 +259,16 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "ID of the playbook engine's run that carries it out, or waits for its approval.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityPlaybookRunId?: ObjectID = undefined;
 
   // The case's opening rule: what similar cases are, and whose exception it offers.
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
     title: "Detection Rule ID",
     description:
       "ID of the detection rule that opened the case: the rule an exception is offered for, and what makes cases alike.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public detectionRuleId?: ObjectID = undefined;
 
@@ -384,10 +284,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "What OneUptime AI read that made it do, ask or leave this: facts, checks and links.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public evidence?: JSONObject = undefined;
 
   // A close's report: what happened, the impact, what was done, what was fixed, what to watch.
@@ -398,10 +294,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     description:
       "For a close: OneUptime AI's closing report, in Markdown - what happened, the impact, what was done, what was fixed and what to watch.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public report?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -409,10 +301,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     type: TableColumnType.Date,
     title: "Asked At",
     description: "When OneUptime AI asked a person to approve it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public askedAt?: Date = undefined;
 
@@ -422,10 +310,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Decided At",
     description: "When a person approved or declined it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public decidedAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -433,11 +317,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Decided By User ID",
     description: "ID of the person who approved or declined it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public decidedByUserId?: ObjectID = undefined;
 
@@ -447,10 +326,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Done At",
     description: "When it was done.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public doneAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -459,10 +334,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Undone At",
     description: "When a person undid it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public undoneAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -470,11 +341,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Undone By User ID",
     description: "ID of the person who undid it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public undoneByUserId?: ObjectID = undefined;
 
@@ -486,17 +352,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     title: "Created By User",
     description: "Unused: OneUptime AI writes every action.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -504,11 +359,6 @@ export default class SecurityCaseAiAction extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "Unused: OneUptime AI writes every action.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

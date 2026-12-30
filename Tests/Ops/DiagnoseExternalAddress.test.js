@@ -1005,10 +1005,11 @@ describeWithBash(
         curl: { code: "200" },
       });
 
-      expect(result.execArgs.split("\n").slice(0, 3)).toEqual([
+      expect(result.execArgs.split("\n").slice(0, 4)).toEqual([
         "oneuptime-app-abc",
-        "node",
-        "-e",
+        "oneuptime",
+        "in-container",
+        "external-address",
       ]);
       expect(result.execArgs.trim().split("\n").pop()).toBe(PROOF);
       expect(result.stdout).toContain(

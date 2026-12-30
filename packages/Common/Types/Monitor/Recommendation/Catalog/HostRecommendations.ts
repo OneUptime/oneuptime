@@ -10,9 +10,9 @@ import {
   HostAlertTemplate,
   getAllHostAlertTemplates,
   getAndroidHostAlertTemplates,
+  getBareMetalHostAlertTemplates,
   getHostAlertTemplatesFor,
 } from "../../HostAlertTemplates";
-import HostOperatingSystem from "../../../../Utils/Host/HostOperatingSystem";
 import {
   MonitorRecommendationResourceTypeDefinition,
   normalize,
@@ -48,16 +48,18 @@ function getHostRecommendationsFrom(
 }
 
 /*
- * A server is offered every host template; an Android device the ones it
- * answers and its own (#9802), its CPU one only once it reports CPU use.
+ * A server is offered the host templates its system answers; an Android
+ * device the ones it answers and its own (#9802), its CPU one only once it
+ * reports CPU use.
  */
 function getHostRecommendationsFor(
   context?: MonitorRecommendationContext | undefined,
 ): Array<MonitorRecommendation> {
   return getHostRecommendationsFrom(
     getHostAlertTemplatesFor({
-      isAndroid: HostOperatingSystem.isAndroid(context?.hostOsType),
+      osType: context?.hostOsType,
       reportsCpu: context?.hostReportsCpu,
+      isBareMetalBmc: context?.hostIsBareMetalBmc,
     }),
   );
 }
@@ -66,6 +68,7 @@ function getAllHostRecommendations(): Array<MonitorRecommendation> {
   return getHostRecommendationsFrom([
     ...getAllHostAlertTemplates(),
     ...getAndroidHostAlertTemplates(),
+    ...getBareMetalHostAlertTemplates(),
   ]);
 }
 

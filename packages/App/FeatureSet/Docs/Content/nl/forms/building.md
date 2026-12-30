@@ -136,7 +136,7 @@ Een aangepast veld dat zijn waarde overneemt van een aangepast monitorveld, zegt
 
 ### Inzender
 
-**Uw naam** en **Uw e-mailadres** vragen wie er inzendt. Ze worden bij de inzending bewaard en in de privénotitie genoemd, zodat je team contact kan opnemen, en worden nooit op het incident of de gebeurtenis zelf getoond. OneUptime mailt de inzender nooit. Laat ze weg, of maak ze optioneel, om anonieme inzendingen te accepteren.
+**Uw naam** en **Uw e-mailadres** vragen wie er inzendt. Ze worden bij de inzending bewaard en in de privénotitie genoemd, zodat je team contact kan opnemen, en worden nooit op het incident of de gebeurtenis zelf getoond. Staat **Opvolging** aan, zoals bij elk nieuw formulier, dan krijgt de inzender per e-mail een privélink naar zijn aanvraag, elk antwoord en elke wijziging van de status: zie [Een inzending opvolgen](/docs/forms/follow-ups). Staat het uit, dan mailt OneUptime de inzender nooit. Laat de twee vragen weg, of maak ze optioneel, om anonieme inzendingen te accepteren.
 
 Het e-mailadres moet één gewoon adres zijn, zoals `ada@example.com` — geen naam met het adres tussen punthaken, en geen lijst met adressen. Naam en e-mailadres zijn elk maximaal 100 tekens.
 
@@ -233,7 +233,7 @@ Het formulier kan niet worden opgeslagen zolang een vraag een van de laatste dri
 
 De openbare pagina toont het logo van het formulier — het logo van OneUptime tot je het jouwe uploadt —, dan de naam en beschrijving van het formulier, de sjablonen als het die heeft, de vragen die het stelt — zoals het gekozen sjabloon ze stelt, of de vragen die het niet verbergt als er geen sjabloon is gekozen — en **Verzenden**, en het browsertabblad toont de naam van het formulier en het favicon. De pagina is in de taal van de inzender als OneUptime die heeft — de taal die hij het laatst in OneUptime op die browser koos, of anders de taal waar zijn browser om vraagt — en anders in het Engels. Je vragen, opties en helpteksten worden getoond zoals je ze schreef.
 
-Na het verzenden zegt de pagina "Bedankt — je antwoord is verzonden." en geeft het nummer van wat er is aangemaakt — "Je referentienummer is INC-42." —, gevolgd door het bedankbericht van het formulier, als je er een schreef op de pagina **Delen**. **Nog een antwoord versturen** opent een leeg formulier. De inzender krijgt geen e-mail en heeft geen weg terug naar het incident of de gebeurtenis.
+Na het verzenden zegt de pagina "Bedankt — je antwoord is verzonden." en geeft het nummer van wat er is aangemaakt — "Je referentienummer is INC-42." —, gevolgd door het bedankbericht van het formulier, als je er een schreef op de pagina **Delen**. **Nog een antwoord versturen** opent een leeg formulier. Staat **Opvolging** aan, dan biedt de pagina ook **Uw aanvraag openen**, de privélink die de inzender ook per e-mail krijgt. Staat het uit, dan krijgt de inzender geen e-mail en heeft hij geen weg terug naar het incident of de gebeurtenis.
 
 ## Groottelimieten
 

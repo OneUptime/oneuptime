@@ -937,7 +937,9 @@ const safeUrl: (raw: string, schemes: Array<string>) => string | null = (
  * buster; a copy of the rendered note carries it along, and it means nothing
  * in the new one.
  */
-const withoutSessionRetry: (url: string) => string = (url: string): string => {
+export const withoutSessionRetry: (url: string) => string = (
+  url: string,
+): string => {
   return url.replace(
     RE_SESSION_RETRY,
     (_match: string, separator: string, more: string): string => {

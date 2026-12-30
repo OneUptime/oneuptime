@@ -112,7 +112,7 @@ Lagrede visninger hører til prosjektet, så alle i det ser de samme visningene,
 
 ## Vis loggene dine i diagrammer
 
-Bytt listen til **Analyser** for å vise logger i diagrammer i stedet for å lese dem. Velg en tidsserie, en toppliste eller en tabell, og hva den måler: hver logg talt, de unike verdiene i ett felt, eller summen, gjennomsnittet, medianen, P90, P95, P99, minimum eller maksimum av et numerisk attributt, som P95 av `duration_ms`. Grupper etter alvorlighetsgrad, tjeneste, spor, span eller et hvilket som helst attributt, deretter etter et felt til. En toppliste eller en tabell viser de øverste 5, 10, 25 eller 50 gruppene.
+Bytt listen til **Analyser** for å vise logger i diagrammer i stedet for å lese dem. Velg en tidsserie, en toppliste eller en tabell, og hva den måler: hver logg talt, de unike verdiene i ett felt, eller summen, gjennomsnittet, medianen, P90, P95, P99, minimum eller maksimum av et numerisk attributt, som P95 av `duration_ms`. Grupper etter alvorlighetsgrad, tjeneste, spor, span eller et hvilket som helst attributt. En tidsserie eller en tabell kan også grupperes etter et felt til. En toppliste eller en tabell viser de øverste 5, 10, 25 eller 50 gruppene.
 
 Et numerisk attributt leses bare der verdien er et tall: et heltall eller et desimaltall, med eller uten fortegn, i vitenskapelig notasjon eller ikke, som `42`, `-7`, `3.14` eller `1e3`. En logg uten attributtet, eller med noe annet i det, som `12ms` eller `n/a`, utelates i stedet for å leses som 0. En persentil regnes ut fra opptil 8 192 verdier per punkt, så et punkt med flere logger har et nært anslag i stedet for den nøyaktige verdien.
 
@@ -137,7 +137,7 @@ Velg en av de største feilene for å se hva som skjedde rundt den: når den opp
 
 ## Finn og rett feillogger, manglende og støyende logger med KI
 
-Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 OneUptime registrerer tre typer funn:
 
@@ -146,6 +146,8 @@ OneUptime registrerer tre typer funn:
 | **Feillogg** | En tjeneste logget den samme meldingen med Error eller Fatal 20 ganger eller mer i timen, en melding med egne ord og uten unntak. En melding som logges med et unntak, eller med en stakksporing i seg, spores i stedet i [Unntak](/docs/telemetry/exceptions). | Retter årsaken til at feilen logges, eller logger den på nivået den fortjener. |
 | **Manglende logging** | Minst 20 av en operasjons spans feilet i timen, 5 % eller flere av dem, mens minst 100 av tjenestens logger har en sporings-ID, og ingen av operasjonens 20 siste feilede forespørsler skrev en logglinje. Eller en tjeneste sendte 500 logger eller flere og 100 spans eller flere i timen, og under 1 % av loggene har en sporings-ID. | Logger feilen der den skjer, eller får tjenestens logger til å ha sporings-ID-en. |
 | **Støyende logg** | Én melding logget under Error utgjør 25 % eller mer av en tjenestes linjer i timen, rundt 10 000 linjer eller flere. | Logger linjen mindre: med Debug, én gang per bunt, eller ikke i det hele tatt. |
+
+Hver time leser OneUptime opptil tre tjenester grundig for hver type problem: tre med feillogger, tre med feilede forespørsler, tre der loggene ikke har en sporings-ID, og tre med mange logger. I hver ser den på de to hyppigste feilene og de to operasjonene som feiler mest. Har flere tjenester et problem, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
 
 Et funn tar vare på en melding som mønsteret dens: delene som endrer seg fra linje til linje, for eksempel tall og ID-er, maskeres. Pull-forespørselen bestilles med det mønsteret, aldri med en linje slik den ble logget, og OneUptime AI får beskjed om aldri å logge hemmeligheter eller personopplysninger, eller kopiere logglinjer inn i pull-forespørselen.
 
@@ -159,7 +161,7 @@ OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all tele
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem i loggene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i loggene dine, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |
@@ -167,7 +169,7 @@ Uten regler undersøker OneUptime AI hvert problem i loggene dine med en gang, o
 | **Undersøke** | **Med en gang**, eller **Bare hvis fortsatt funnet etter en ventetid**: et problem som forsvinner i ventetiden, blir ikke undersøkt. |
 | **Rettelse** | **Ikke rett**, **Spør før retting** eller **Rett uten å spørre**. Å spørre først overlater pull-forespørselen til en person: funnet tilbyr **Fiks med AI**. |
 
-Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør.
+Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør. Regelens **AI-kontekst** er [notater om det den samsvarer med](/docs/ai/ai-context#en-ai-regels-egne-notater), som OneUptime AI leser etter prosjektets.
 
 ### Se hva den gjorde
 

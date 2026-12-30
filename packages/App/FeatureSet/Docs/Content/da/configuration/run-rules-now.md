@@ -71,7 +71,7 @@ Vælg regler i tabellen, åbn menuen med massehandlinger, og vælg **Kør nu**. 
 - **Reglen anvendes på samme måde som ved oprettelse**, inklusive etiketter og ejere, der nedarves fra en hændelses monitorer, værter og tjenester. Hvor ressourcen har et aktivitetsfeed, registrerer feedet, hvilken regel der ændrede den.
 - **Deaktiverede regler kører ikke.** Aktivér reglen først.
 - **Monitorregler for statussider** tilføjer de monitorer, de matcher, og fjerner de monitorer, de tidligere har tilføjet, men ikke længere matcher. Monitorer, der er tilføjet siden manuelt, røres aldrig.
-- **En enkelt kørsel omfatter op til 100.000 ressourcer.** I et større projekt stopper kørslen og siger det; kør reglen igen for at fortsætte.
+- **En enkelt kørsel omfatter op til 100.000 ressourcer.** I et større projekt stopper kørslen dér og siger det: vælg **Fortsæt** i dialogen for at fortsætte med resten. Regler, du kører fra menuen med massehandlinger, går gennem hele projektet.
 
 ## Næste trin
 

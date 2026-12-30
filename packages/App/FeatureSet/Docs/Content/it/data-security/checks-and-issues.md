@@ -91,9 +91,11 @@ La gravità è indicata per i dati di livello Ristretto, Confidenziale, Interno 
 | I numeri di carta sono conservati in forma leggibile (`card-numbers-readable`) | Ogni archivio tranne la telemetria | Sono stati trovati numeri di carta completi in forma leggibile. PCI DSS richiede che siano illeggibili ovunque siano conservati. | Alto / Alto / Alto / Alto | Tokenizza i numeri di carta con il tuo provider di pagamento, o cifrali a livello di campo, ed elimina le copie leggibili. |
 | Le password sono conservate in chiaro (`plaintext-passwords`) | Ogni archivio tranne la telemetria | Un campo password contiene valori che non sono hash di password (bcrypt, argon2, scrypt o PBKDF2). | Critico / Critico / Critico / Critico | Esegui l'hash delle password con bcrypt, scrypt o argon2, migra quelle conservate, e fai reimpostare la password a ogni account. |
 | Dati di produzione sono stati copiati in un archivio non di produzione (`production-data-in-non-production`) | Ogni archivio tranne la telemetria | Valori trovati in un archivio di produzione sono stati trovati anche qui, in un archivio di sviluppo, di test o di staging. | Alto / Medio / — / — | Sostituisci la copia con dati mascherati o sintetici, ed elimina i dati reali dall'archivio non di produzione. |
-| Dati sensibili che nessuno usa da 90 giorni (`stale-sensitive-data`) | Ogni archivio tranne la telemetria | L'archivio contiene dati sensibili e non ha avuto letture né scritture per 90 giorni. | Medio / Basso / — / — | Conferma che i dati non servono più, poi archiviali con una data di conservazione, o eliminali. |
+| Dati sensibili che nessuno usa da 90 giorni (`stale-sensitive-data`) | Ogni archivio tranne la telemetria | L'archivio contiene dati sensibili e da 90 giorni nessun servizio è stato visto usarlo. | Medio / Basso / — / — | Conferma che i dati non servono più, poi archiviali con una data di conservazione, o eliminali. |
 | Una nuova colonna contiene dati personali (`new-personal-data-column`) | Ogni archivio tranne la telemetria | Una colonna aggiunta negli ultimi 14 giorni ha un nome che indica che contiene dati personali. | Alto / Alto / Medio / Medio | Conferma che la colonna debba contenere questi dati, e registra perché. Se non dovrebbe, eliminala o smetti di scriverci. |
 | Questo archivio sensibile non ha un proprietario (`no-owner`) | Ogni archivio | L'archivio contiene dati sensibili e non ha un proprietario. | Medio / Basso / — / — | Aggiungi un proprietario nella pagina **Proprietari** dell'archivio, o una regola del proprietario che corrisponda ai suoi tag. |
+
+Se un archivio è ancora usato lo dicono le tracce dei tuoi servizi: l'ultima chiamata verso di esso che mostrano è l'**Ultima attività** nella **Panoramica** dell'archivio. `stale-sensitive-data` non può stabilirlo per un archivio che nessun servizio è mai stato visto chiamare, né per alcun archivio quando da una settimana le tue tracce non mostrano chiamate a un database o a un host esterno.
 
 ### Telemetria
 
@@ -250,7 +252,7 @@ Sono i fatti a formare un gruppo, mai OneUptime AI. I problemi di uno stesso con
 | Chi li ha creati | L'identità che li ha creati secondo il log delle modifiche del cloud, per gli archivi i cui tag non nominano nulla di ciò che li ha creati |
 | Uno schema di nomi | Una parte dei loro nomi che pochi altri archivi hanno, come `static-site-*` |
 
-Un gruppo contiene almeno due problemi, un problema sta al massimo in un gruppo, e un problema resta nel suo gruppo finché il suo archivio dati condivide il fatto del gruppo. Finché **Lavora sui nuovi problemi** è attivo in **Sicurezza dei dati → IA**, OneUptime AI dà un nome a ogni gruppo a partire dai suoi fatti, come «il modulo static-site disattiva i log di accesso», e un nome che dice qualcosa che i fatti non dicono non viene tenuto. Altrimenti un gruppo prende il nome dal suo fatto.
+Un gruppo contiene almeno due problemi, un problema sta al massimo in un gruppo, e un problema resta nel suo gruppo finché il suo archivio dati condivide il fatto del gruppo. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Finché **Lavora sui nuovi problemi** è attivo in **Sicurezza dei dati → IA**, OneUptime AI dà un nome a ogni gruppo a partire dai suoi fatti, come «il modulo static-site disattiva i log di accesso», e un nome che dice qualcosa che i fatti non dicono non viene tenuto. Altrimenti un gruppo prende il nome dal suo fatto.
 
 **Correggi la causa** su un gruppo dice cosa cambia, cosa esclude e perché, prima che cambi qualcosa:
 
@@ -283,7 +285,7 @@ L'elenco contiene i risultati che il controllo conta: quelli almeno mediamente s
 **Sicurezza dei dati → Impostazioni → Controlli** elenca ogni controllo per gruppo, con ciò che cerca e la gravità che riceve un fallimento per ogni sensibilità. Ogni controllo si può regolare per il progetto, e ogni modifica si salva subito:
 
 - **Il suo interruttore** disattiva il controllo, quando non si adatta al tuo modo di lavorare. I suoi problemi aperti e accettati vengono risolti, e indicano che il controllo non viene più eseguito.
-- **La sua gravità** è **Per sensibilità** come impostazione iniziale, oppure un'unica gravità che riceve ogni fallimento del controllo, qualunque cosa contenga il suo archivio.
+- **La sua gravità** è **Per sensibilità** come impostazione iniziale, oppure un'unica gravità che riceve ogni fallimento del controllo, qualunque cosa contenga il suo archivio. Vale anche per i problemi aperti del controllo, e uno che per questo diventa Critico avvia allora il suo caso e il suo avviso (vedi [Integrazioni di Sicurezza dei dati](/docs/data-security/integrations)).
 
 Per silenziare un controllo su un solo archivio, accetta il rischio sul problema di quell'archivio, oppure contrassegna il problema con Non è un problema. Per un risultato sbagliato, anziché un problema che non conta, contrassegna invece il risultato come non sensibile (vedi [Tipi di dati sensibili](/docs/data-security/data-types#non-sensibile-e-mai-sensibile)).
 

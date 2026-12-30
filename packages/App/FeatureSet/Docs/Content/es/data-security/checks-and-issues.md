@@ -91,9 +91,11 @@ La gravedad se da para datos Restringidos, Confidenciales, Internos y Públicos,
 | Los números de tarjeta se guardan legibles (`card-numbers-readable`) | Todos los almacenes salvo la telemetría | Se encontraron números de tarjeta completos en forma legible. PCI DSS exige que sean ilegibles dondequiera que se guarden. | Alta / Alta / Alta / Alta | Tokeniza los números de tarjeta con tu proveedor de pagos, o cífralos a nivel de campo, y elimina las copias legibles. |
 | Las contraseñas se guardan en texto plano (`plaintext-passwords`) | Todos los almacenes salvo la telemetría | Un campo de contraseña contiene valores que no son hashes de contraseña (bcrypt, argon2, scrypt o PBKDF2). | Crítica / Crítica / Crítica / Crítica | Aplica hash a las contraseñas con bcrypt, scrypt o argon2, migra las guardadas y haz que cada cuenta restablezca su contraseña. |
 | Se copiaron datos de producción en un almacén que no es de producción (`production-data-in-non-production`) | Todos los almacenes salvo la telemetría | Los valores encontrados en un almacén de producción también se encontraron aquí, en un almacén de desarrollo, pruebas o staging. | Alta / Media / — / — | Sustituye la copia por datos enmascarados o sintéticos, y elimina los datos reales del almacén que no es de producción. |
-| Datos sensibles que nadie ha usado en 90 días (`stale-sensitive-data`) | Todos los almacenes salvo la telemetría | El almacén contiene datos sensibles y no ha tenido lecturas ni escrituras en 90 días. | Media / Baja / — / — | Confirma que los datos ya no se necesitan, y después archívalos con una fecha de retención, o elimínalos. |
+| Datos sensibles que nadie ha usado en 90 días (`stale-sensitive-data`) | Todos los almacenes salvo la telemetría | El almacén contiene datos sensibles y no se ha visto a ningún servicio usarlo en 90 días. | Media / Baja / — / — | Confirma que los datos ya no se necesitan, y después archívalos con una fecha de retención, o elimínalos. |
 | Una columna nueva contiene datos personales (`new-personal-data-column`) | Todos los almacenes salvo la telemetría | Una columna añadida en los últimos 14 días tiene un nombre que indica que contiene datos personales. | Alta / Alta / Media / Media | Confirma que la columna debería contener estos datos y registra por qué. Si no debería, elimínala o deja de escribir en ella. |
 | Este almacén sensible no tiene propietario (`no-owner`) | Todos los almacenes | El almacén contiene datos sensibles y no tiene propietario. | Media / Baja / — / — | Añade un propietario en la página **Propietarios** del almacén, o una regla del propietario que coincida con sus etiquetas. |
+
+Las trazas de tus servicios dicen si un almacén se sigue usando: la última llamada a él que muestran es la **Última actividad** en la **Vista general** del almacén. `stale-sensitive-data` no puede saberlo cuando nunca se ha visto a un servicio llamar al almacén, ni para ningún almacén cuando tus trazas llevan una semana sin mostrar una llamada a una base de datos o a un host externo.
 
 ### Telemetría
 
@@ -250,7 +252,7 @@ Los hechos forman un grupo, nunca OneUptime AI. Los problemas de una misma compr
 | Quién los creó | La identidad que los creó según el registro de cambios de la nube, para los almacenes cuyas etiquetas no nombran nada de lo que los creó |
 | Un patrón de nombre | Una parte de sus nombres que pocos otros almacenes tienen, como `static-site-*` |
 
-Un grupo tiene al menos dos problemas, un problema está como mucho en un grupo, y un problema sigue en su grupo mientras su almacén de datos comparta el hecho del grupo. Mientras **Trabajar en los problemas nuevos** esté activado en **Seguridad de datos → IA**, OneUptime AI nombra cada grupo a partir de sus hechos, como «el módulo static-site desactiva los registros de acceso», y un nombre que dice algo que sus hechos no dicen no se conserva. Si no, un grupo lleva el nombre de su hecho.
+Un grupo tiene al menos dos problemas, un problema está como mucho en un grupo, y un problema sigue en su grupo mientras su almacén de datos comparta el hecho del grupo. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Mientras **Trabajar en los problemas nuevos** esté activado en **Seguridad de datos → IA**, OneUptime AI nombra cada grupo a partir de sus hechos, como «el módulo static-site desactiva los registros de acceso», y un nombre que dice algo que sus hechos no dicen no se conserva. Si no, un grupo lleva el nombre de su hecho.
 
 **Corregir la causa** en un grupo dice qué cambia, qué deja fuera y por qué, antes de que cambie nada:
 
@@ -283,7 +285,7 @@ La lista contiene los hallazgos que cuenta la comprobación: los de confianza al
 **Seguridad de datos → Ajustes → Comprobaciones** enumera cada comprobación por grupo, con lo que busca y la gravedad que recibe un fallo para cada sensibilidad. Cada comprobación se puede ajustar para el proyecto, y cada cambio se guarda al momento:
 
 - **Su interruptor** desactiva la comprobación, cuando no encaja con tu forma de trabajar. Sus problemas abiertos y aceptados se resuelven, e indican que la comprobación ya no se ejecuta.
-- **Su gravedad** es **Por sensibilidad** tal como viene, o una sola gravedad que recibe cada fallo de la comprobación, contenga lo que contenga su almacén.
+- **Su gravedad** es **Por sensibilidad** tal como viene, o una sola gravedad que recibe cada fallo de la comprobación, contenga lo que contenga su almacén. También vale para los problemas abiertos de la comprobación, y el que pasa a ser crítico por ella inicia entonces su caso y su alerta (consulta [Integraciones de Seguridad de datos](/docs/data-security/integrations)).
 
 Para silenciar una comprobación solo en un almacén, acepta el riesgo en el problema de ese almacén, o marca el problema como que no es un problema. Para un hallazgo que es erróneo, y no un problema que no importa, marca en su lugar el hallazgo como no sensible (consulta [Tipos de datos sensibles](/docs/data-security/data-types#no-sensible-y-nunca-sensible)).
 

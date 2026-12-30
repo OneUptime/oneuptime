@@ -35,7 +35,7 @@ sequenceDiagram
 ## 开始之前
 
 - **可以创建监视器的角色**：项目所有者、项目管理员、项目成员、监视器管理员或监视器成员，或者拥有 Create Monitor 权限的自定义角色。
-- **能够访问该 API 的探测器。** 每个新监视器都会选中您项目的默认探测器。如果 API 前面有防火墙，请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。私有网络中的 API 需要在该网络内运行、并被允许访问私有地址的 [自定义探测器](/docs/probe/custom-probe)：请参阅 [私有网络访问](/docs/self-hosted/private-network-access)。
+- **能够访问该 API 的探测器。** 每个新监视器都会选中您项目的默认探测器。如果 API 前面有防火墙，请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。除非监视器设置了自己的值，否则检查携带的 `User-Agent` 是 `OneUptime-Probe/<version>`，因此机器人过滤器可以按 `OneUptime-Probe` 这个名称放行它们。任何客户端都可以发送这个名称，所以在你知道地址的地方，请以地址为准。私有网络中的 API 需要在该网络内运行、并被允许访问私有地址的 [自定义探测器](/docs/probe/custom-probe)：请参阅 [私有网络访问](/docs/self-hosted/private-network-access)。
 - **存为监视器密钥的凭据。** 如果 API 需要密钥或令牌，请先将其存储为 [监视器密钥](/docs/monitor/monitor-secrets)，这样监视器只保存对它的引用。
 
 ## 创建 API 监视器
@@ -232,7 +232,7 @@ JSON 响应以紧凑形式检查，键和值之间没有空格。要用 **响应
 ## 故障排查
 
 :::details API 会应答我的请求，但监视器显示离线
-探测器得到的应答与您不同。事件的根本原因，以及监视器上的 **监视日志**，会显示探测器看到的内容。请检查探测器是否发送了 API 期望的内容：方法、`Authorization` 标头和正文。API 前面的防火墙或限流器也可能阻止探测器：请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。
+探测器得到的应答与您不同。事件的根本原因，以及监视器上的 **监视日志**，会显示探测器看到的内容。请检查探测器是否发送了 API 期望的内容：方法、`Authorization` 标头和正文。API 前面的防火墙或限流器也可能阻止探测器：请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。机器人过滤器也可以按检查携带的 `User-Agent`（`OneUptime-Probe/<version>`）放行它们。
 :::
 
 :::details 监视器按原样发送 `{{monitorSecrets.NAME}}`

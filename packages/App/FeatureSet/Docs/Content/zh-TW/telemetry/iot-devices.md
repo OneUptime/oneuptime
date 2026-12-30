@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.166.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ OneUptime 會在 CONNECT 階段以傳回碼 4（bad username or password）拒�
 
 ### 使用 Last Will 偵測離線
 
-在 `oneuptime/<fleet>/<device>/status` 上註冊一個酬載為 `offline` 的 MQTT Last Will。如果裝置停止運作或從網路中斷線，OneUptime 會在其工作階段結束的那一刻為它發布 `iot_device_up = 0`，進而觸發內建的 Device Offline 警示範本，並在清單中將該裝置標記為停止運作，不需要輪詢。連線後向同一個主題發布 `online`，裝置就會再次顯示為運作中。裝置發布的任何讀數也都算作在線，因此持續傳送讀數的裝置無需再次發布狀態即可保持在線。
+在 `oneuptime/<fleet>/<device>/status` 上註冊一個酬載為 `offline` 的 MQTT Last Will。如果裝置停止運作或從網路中斷線，OneUptime 會在其工作階段結束的那一刻為它發布 `iot_device_up = 0`，進而觸發內建的 Device Offline 警示範本，並在清單中將該裝置標記為停止運作，不需要輪詢。如果到那時裝置已帶著這個 Last Will 重新連線，就不會被回報為離線。連線後向同一個主題發布 `online`，裝置就會再次顯示為運作中。裝置發布的任何讀數也都算作在線，因此持續傳送讀數的裝置無需再次發布狀態即可保持在線。
 
 ### 範例
 
@@ -245,28 +248,41 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### 限制和傳遞
 
 - 該端點只接收讀數：訂閱會被拒絕（SUBACK 失敗），保留的訊息也不會被儲存。
+- 該端點支援 MQTT 3.1 和 3.1.1。設定為 MQTT 5 的用戶端會在 CONNECT 階段以傳回碼 1 遭到拒絕（unacceptable protocol version）。
+- 請為每個用戶端指定自己的用戶端 ID：用戶端連線時，使用相同 ID 的較早連線會被關閉。
 - 擷取為至少一次。使用 QoS 1 可讓 OneUptime 確認每次發布；在確認遺失後，QoS 1 或 2 的重新傳送可能會產生重複的資料點。
 - 超過 128 KB 或包含超過 100 個指標的發布會被捨棄，而宣告超過這個大小的封包會導致連線關閉。
+- 一個酬載的 `attributes` 最多保留 20 個。名稱超過 256 個字元的會被略去，更長的值會被截斷為 256 個字元。OneUptime 不會為此記錄日誌。
 - 發布到這些主題以外的訊息或酬載格式錯誤的訊息會被接受然後捨棄，因為 MQTT 3.1.1 沒有針對單一訊息的錯誤。OneUptime 會記錄一則附有原因的警告（`MQTT: dropped publish to …`）。
 - 在 WebSocket 端點上，請將 MQTT keepalive 保持在 5 分鐘以內。輸入端會關閉閒置 300 秒的 WebSocket，這會觸發 Last Will 和一次誤報的 Device Offline 警示。用戶端程式庫的預設值（`mqtt` 和 `paho-mqtt` 為 60 秒）沒有問題，而 TCP 端點沒有這樣的限制。
 
@@ -332,11 +348,11 @@ exporters:
 :::
 
 :::details MQTT 連線遭拒，並顯示 "bad username or password"
-OneUptime 會在 CONNECT 階段以傳回碼 4 拒絕錯誤的認證。請檢查密碼是否為未被停用或過期的有效擷取金鑰；對於已註冊的裝置，則檢查是否為該認證的密鑰，並以其 **MQTT Username** 作為使用者名稱。瀏覽器金鑰在 MQTT 上會被拒絕。
+OneUptime 會在 CONNECT 階段以傳回碼 4 拒絕錯誤的認證。請檢查密碼是否為未被停用或過期的有效擷取金鑰；對於已註冊的裝置，則檢查是否為該認證的密鑰，並以其 **MQTT Username** 作為使用者名稱。瀏覽器金鑰在 MQTT 上會被拒絕。在自行託管的執行個體上，OneUptime 的記錄會列出用戶端和原因（`MQTT: CONNECT rejected for client …`）。
 :::
 
 :::details 裝置在執行中卻變為離線
-在 WebSocket 端點上，輸入端會關閉閒置 300 秒的連線，這會觸發 Last Will 和一次誤報的 Device Offline 警示。請將 MQTT keepalive 保持在 5 分鐘以內：用戶端程式庫預設的 60 秒沒有問題。
+在 WebSocket 端點上，輸入端會關閉閒置 300 秒的連線，這會觸發 Last Will 和一次誤報的 Device Offline 警示。請將 MQTT keepalive 保持在 5 分鐘以內：用戶端程式庫預設的 60 秒沒有問題。使用 `paho-mqtt` 時，還要用 `loop_start()` 啟動它的網路迴圈：否則不會傳送 keepalive，而 OneUptime 會結束靜默時間達到其 keepalive 1.5 倍的連線。
 :::
 
 :::details 讀數沒有顯示在機群的圖表上

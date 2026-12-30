@@ -11,7 +11,7 @@
 
 ## چگونه کار می‌کند
 
-Docker Compose هر بخش از OneUptime را به‌صورت یک کانتینر روی سرور شما اجرا می‌کند. همهٔ ترافیک از کانتینر `ingress` وارد می‌شود و این کانتینر آن را به `app` می‌فرستد. برنامه داده‌هایش را در PostgreSQL، ClickHouse و Valkey نگه می‌دارد. یک پراب همراه، بررسی‌های مانیتورهای شما را اجرا می‌کند و نتیجه را از راه ingress گزارش می‌دهد.
+Docker Compose هر بخش از OneUptime را به‌صورت یک کانتینر روی سرور شما اجرا می‌کند. همهٔ ترافیک از کانتینر `ingress` وارد می‌شود و این کانتینر آن را به `app` می‌فرستد. برنامه داده‌هایش را در PostgreSQL و ClickHouse نگه می‌دارد. یک پراب همراه، بررسی‌های مانیتورهای شما را اجرا می‌کند و نتیجه را از راه ingress گزارش می‌دهد.
 
 ```mermaid title="استقرار با Docker Compose"
 flowchart TB
@@ -21,13 +21,12 @@ flowchart TB
     subgraph Server["سرور شما"]
         Ingress["ingress"]
         App["app"]
-        Probe["probe-1"]
+        Probe["probe-1,<br/>browser-runner"]
         Runner["global-runner"]
         subgraph Data["مخازن داده"]
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|نتیجه‌ها| Ingress
     Runner -->|کارها| App
     Probe -->|بررسی‌ها| Targets
@@ -49,15 +47,18 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | همهٔ ترافیک را روی پورت‌های ۸۰ و ۴۴۳ می‌گیرد و به برنامه می‌فرستد. وقتی OneUptime گواهی را مدیریت می‌کند، HTTPS ارائه می‌دهد. |
 | `app` | `oneuptime/app` | داشبورد، API، صفحه‌های وضعیت، دریافت تله‌متری و کارگرهای پس‌زمینه. |
 | `probe-1` | `oneuptime/probe` | یک پراب سراسری که بررسی‌های مانیتورهای شما را اجرا می‌کند. از شبکهٔ میزبان استفاده می‌کند. |
+| `browser-runner` | `oneuptime/browser-runner` | مرورگرهایی که `probe-1` مانیتورهای سینتتیک را در آن‌ها اجرا می‌کند: Chromium و Firefox. فقط `probe-1` به آن دسترسی دارد. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید. |
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
 | `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
-| `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهان و صف‌ها. چیزی روی دیسک نگه نمی‌دارد، مگر اینکه `VALKEY_APPEND_ONLY=yes` را تنظیم کنید؛ آن‌گاه کارهای در صف و تله‌متری پذیرفته‌شده را در ولوم `valkey` پس از راه‌اندازی دوباره نگه می‌دارد. |
+| `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهانی که چند سرور OneUptime با هم به کار می‌برند. یک `app` تنها حافظهٔ نهانش را در فرایند خودش نگه می‌دارد، پس این سرویس خودبه‌خود راه نمی‌افتد: پروفایل `ha` در `COMPOSE_PROFILES` آن را راه می‌اندازد، و هر پروفایل هم‌پوشان مقیاس هم همین‌طور. |
 
 یک نصب تازه `postgres:17` را اجرا می‌کند: `npm start` پیش از نخستین راه‌اندازی PostgreSQL، `POSTGRES_VERSION=17` را در `config.env` تنظیم می‌کند. نصبی که `config.env` آن `POSTGRES_VERSION` ندارد، `postgres:15` را اجرا می‌کند تا وقتی `npm run upgrade-postgres` آن را به PostgreSQL 17 و ولوم `postgres-17` ببرد، همان‌طور که [PostgreSQL را به نسخهٔ اصلی جدیدتری منتقل کنید](#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) شرح می‌دهد. شروع سریع مستقل `postgres:15` را اجرا می‌کند.
 
+بدون Valkey، `app` آنچه را Valkey نگه می‌داشت در حافظهٔ خودش نگه می‌دارد. هنگام توقف آن را در PostgreSQL می‌نویسد، پس با راه‌اندازی دوباره یا به‌روزرسانی OneUptime چیزی از دست نمی‌رود. اگر ناگهان کشته شود یا سرورش از کار بیفتد، همهٔ کسانی که قرار بود خبر شوند باز هم خبر می‌شوند: فقط چند ثانیهٔ آخر چند شمارش از دست می‌رود، و کسی که در آن لحظه در حال ورود بود از نو شروع می‌کند. اگر بعدتر به OneUptime یک Valkey بدهید، یا دوباره آن را خاموش کنید، آنچه شمرده شده است هم منتقل می‌شود و آنچه نباید از دست برود در PostgreSQL می‌ماند.
+
 > [!NOTE]
-> سرویس `valkey` برنامهٔ [Valkey](https://valkey.io) را اجرا می‌کند که انشعابی با پروانهٔ BSD از Redis 7.2 است و با تنظیمات `VALKEY_*` در `config.env` پیکربندی می‌شود. هر سروری که پروتکل Redis را پشتیبانی کند کار می‌کند — اگر ترجیح می‌دهید، `VALKEY_HOST` را به یک Redis مدیریت‌شده نشانه بروید. نام این تنظیمات تا نسخهٔ 13.0.0 `REDIS_*` بود؛ نام‌های قدیمی هنوز خوانده می‌شوند، کانتینر هنوز به نام میزبان `redis` پاسخ می‌دهد و `npm run update` آن‌ها را بازنویسی نمی‌کند، پس یک `config.env` قدیمی‌تر به هیچ ویرایشی نیاز ندارد.
+> برای اجرای سرویس `valkey`، در `config.env` مقدار `ha` را به `COMPOSE_PROFILES` بیفزایید و `VALKEY_HOST=valkey` را تنظیم کنید. این سرویس برنامهٔ [Valkey](https://valkey.io) را اجرا می‌کند که انشعابی با پروانهٔ BSD از Redis 7.2 است و با تنظیمات `VALKEY_*` پیکربندی می‌شود. هر سروری که پروتکل Redis را پشتیبانی کند کار می‌کند: اگر ترجیح می‌دهید، `VALKEY_HOST` را به یک Redis مدیریت‌شده نشانه بروید. نام این تنظیمات تا نسخهٔ 13.0.0 `REDIS_*` بود؛ نام‌های قدیمی هنوز خوانده می‌شوند و کانتینر هنوز به نام میزبان `redis` پاسخ می‌دهد. یک `config.env` قدیمی‌تر به هیچ ویرایشی نیاز ندارد: وقتی `VALKEY_HOST` یا `REDIS_HOST` آن به سرویس `valkey` اشاره کند و چیزی آن را راه نیندازد، `npm start` آن تنظیم را خالی می‌کند و این را می‌گوید.
 
 برای محیط عملیاتی در مقیاس بزرگ، یا وقتی به دسترس‌پذیری بالا نیاز دارید، به‌جای آن از [چارت Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) روی Kubernetes استفاده کنید: Docker Compose از هر سرویس فقط یک نسخه را روی یک سرور اجرا می‌کند. برای انتقال یک نصب، همراه با داده‌ها و کلیدهایش، [انتقال OneUptime](/docs/installation/move) را ببینید.
 
@@ -91,9 +92,10 @@ Docker پایگاه‌های دادهٔ OneUptime را زیر ریشهٔ داد�
 | ۴۳۱۷ | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP روی gRPC بدون TLS، از صادرکننده‌های OpenTelemetry و از پراکسی خودتان. برای بستن آن، این تنظیم را خالی بگذارید. [فرستادن OTLP روی gRPC](#فرستادن-otlp-روی-grpc) را ببینید. |
 | ۵۴۰۰ | `postgres` | `DATABASE_PUBLISHED_PORT` | به `npm run backup` و `restore.sh` اجازه می‌دهد از خود سرور به PostgreSQL برسند. این پورت فقط روی `127.0.0.1` منتشر شده است. |
 | ۳۸۷۴ | `probe-1` | `GLOBAL_PROBE_1_PORT` | سرور خود پراب. هیچ چیز بیرون از سرور به آن نیاز ندارد. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | جایی که `probe-1` بررسی‌های سینتتیک را به آن می‌سپارد، فقط روی `127.0.0.1`. وقتی برنامهٔ دیگری این پورت را گرفته باشد، `npm start` این را می‌گوید: این را روی یک پورت آزاد بگذارید. |
 | ۵۱۴۰، UDP و TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | syslog از دستگاه‌های شبکهٔ شما. [رویدادهای شبکه](/docs/monitor/network-events) را ببینید. |
 | ۲۰۵۵، ۴۷۳۹ و ۶۳۴۳، UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`، `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`، `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow، IPFIX و sFlow از دستگاه‌های شبکهٔ شما. [ترافیک شبکه](/docs/monitor/network-traffic) را ببینید. |
-| ۱۶۲، UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trapها. پراب دسترسی لازم برای پورتی زیر ۱۰۲۴ را ندارد، پس روی بیشتر سرورها نمی‌تواند این پورت را باز کند: پورتی بالای ۱۰۲۴، مانند `1162`، تنظیم کنید و trapهای دستگاه‌هایتان را به آنجا بفرستید. [مانیتور دستگاه شبکه](/docs/monitor/network-device-monitor) را ببینید. |
+| ۱۶۲، UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trapها. اگر برنامهٔ دیگری روی سرور این پورت را در اختیار دارد، پورتی بالای ۱۰۲۴، مانند `1162`، تنظیم کنید و trapهای دستگاه‌هایتان را به آنجا بفرستید. [مانیتور دستگاه شبکه](/docs/monitor/network-device-monitor) را ببینید. |
 
 `probe-1` از شبکهٔ میزبان استفاده می‌کند، پس روی همهٔ نشانی‌های سرور به syslog، رکوردهای جریان و SNMP trapها گوش می‌دهد. با فایروال خود بگذارید فقط دستگاه‌های شبکهٔ شما به آن پورت‌ها برسند. برای بستن یک گیرنده، تنظیم آن را در `config.env` روی `false` بگذارید و `npm start` را اجرا کنید: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`، `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (هر سه پورت جریان) یا `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. پورت جریانی که روی `0` تنظیم شود فقط همان پورت را می‌بندد. هم‌پوشان کم‌حافظه، `docker-compose.low-ram.yml`، گیرندهٔ syslog و گردآورندهٔ جریان را خاموش نگه می‌دارد.
 
@@ -148,7 +150,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-در نخستین اجرا، `init-secrets` رازهای تصادفی ۲۵۶ بیتی را در ولوم‌های ماندگار Docker می‌سازد تا در راه‌اندازی‌های بعدی خودکار دوباره به کار بروند و پیکربندی ClickHouse مستقیماً در فایل Compose تعبیه شده است. پراب مرورگرهای مانیتورهای مصنوعی شما را مانند نصب کامل، محدودشده اجرا می‌کند و پروفایل seccomp آن در `compose.quickstart.seccomp.json` است: آن را در همان پوشه نگه دارید، وگرنه اجرا پیش از آنکه چیزی را تغییر دهد متوقف می‌شود.
+در نخستین اجرا، `init-secrets` رازهای تصادفی ۲۵۶ بیتی را در ولوم‌های ماندگار Docker می‌سازد تا در راه‌اندازی‌های بعدی خودکار دوباره به کار بروند و پیکربندی ClickHouse مستقیماً در فایل Compose تعبیه شده است. سرویس `browser-runner` مرورگرهای مانیتورهای مصنوعی شما را مانند نصب کامل، محدودشده اجرا می‌کند و پروفایل seccomp آن در `compose.quickstart.seccomp.json` است: آن را در همان پوشه نگه دارید، وگرنه اجرا پیش از آنکه چیزی را تغییر دهد متوقف می‌شود.
 
 برای تنظیم `HOST` دلخواه، HTTPS، پورت‌ها، ایمیل یا رازهای خودتان، یک فایل استاندارد `.env` کنار `compose.quickstart.yml` بگذارید و دوباره `docker compose -f compose.quickstart.yml up -d` را اجرا کنید. هر تنظیمی که [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) برای برنامه، ingress، پراب و Runner دارد آنجا کار می‌کند، با همان پیش‌فرضی که در نصب کامل دارد. مقداری را که `$` یا `#` دارد در علامت نقل‌قول تکی بگذارید، مانند `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: بدون آن‌ها، Compose علامت `$` را آغاز یک متغیر و `#` را آغاز یک توضیح می‌خواند.
 
@@ -164,7 +166,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-بررسی می‌کند که PostgreSQL، Valkey و ClickHouse پاسخ دهند و برنامه آماده باشد، مانند `npm run doctor` از OneUptime می‌پرسد چه چیزی از خودش می‌بیند، و آنچه را ایراد دارد فهرست می‌کند، از بدترین به بعد و هر کدام با راه‌حلش، سپس آنچه دانستنش ارزش دارد اما ایراد نیست، با علامت •، مانند اینکه کدام محصولات خاموش‌اند. وقتی چیزی با علامت ✗ باید درست شود، با کد `1` تمام می‌شود، و `--json` و `--quiet` را مانند `npm run doctor` می‌پذیرد. خود کانتینرها را نمی‌بیند و می‌گوید برای آن‌ها `docker compose -f compose.quickstart.yml ps` را اجرا کنید، مگر اینکه سوکت Docker را، فقط برای خواندن، برای همان اجرا در اختیارش بگذارید:
+بررسی می‌کند که PostgreSQL و ClickHouse پاسخ دهند (و Valkey، اگر `.env` یکی را نام برده باشد) و برنامه آماده باشد، مانند `npm run doctor` از OneUptime می‌پرسد چه چیزی از خودش می‌بیند، و آنچه را ایراد دارد فهرست می‌کند، از بدترین به بعد و هر کدام با راه‌حلش، سپس آنچه دانستنش ارزش دارد اما ایراد نیست، با علامت •، مانند اینکه کدام محصولات خاموش‌اند. وقتی چیزی با علامت ✗ باید درست شود، با کد `1` تمام می‌شود، و `--json` و `--quiet` را مانند `npm run doctor` می‌پذیرد. خود کانتینرها را نمی‌بیند و می‌گوید برای آن‌ها `docker compose -f compose.quickstart.yml ps` را اجرا کنید، مگر اینکه سوکت Docker را، فقط برای خواندن، برای همان اجرا در اختیارش بگذارید:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
@@ -177,7 +179,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-در Unraid بخش Docker را باز کنید و روی Add Stack بزنید. محتوای `https://oneuptime.com/compose.quickstart.yml` را در زبانهٔ Compose بگذارید و بلوک `volumes:` را در انتهای فایل جایگزین کنید تا هر ولوم به همان پوشه‌ها متصل شود:
+در Unraid بخش Docker را باز کنید، روی Add Stack بزنید و نام استک را `oneuptime` بگذارید. محتوای `https://oneuptime.com/compose.quickstart.yml` را در زبانهٔ Compose بگذارید و بلوک `volumes:` در انتهای فایل را با این جایگزین کنید: داده‌ها و رازها به آن پوشه‌ها می‌روند و ولوم‌های دیگر در `docker.img` می‌مانند:
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,9 +207,19 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
 ```
 
-رابط وب Unraid پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):
+استک به `compose.quickstart.seccomp.json`، پروفایل امنیتی مرورگرهای پراب، در کنار فایل Compose خود هم نیاز دارد: بدون آن چیزی شروع نمی‌شود. آن را در ترمینال Unraid در پوشهٔ استک دانلود کنید (این پوشهٔ استکی با نام `oneuptime` است؛ اگر نام یا پوشهٔ دیگری انتخاب کرده‌اید، همان را به کار ببرید):
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
+```
+
+رابط وب Unraid (WebGUI) پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):
 
 ```ini title=".env"
 HOST=192.168.1.50:8080
@@ -273,6 +285,8 @@ npm start
 sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 پیش از نخستین اجرا، رازهای جای‌نگهدار را خودتان جایگزین کنید، همان‌طور که [رازهای تصادفی بسازید](#رازهای-تصادفی-بسازید) نشان می‌دهد: فقط `npm start` این کار را برایتان انجام می‌دهد.
+
+دستور سادهٔ `docker compose` فایل `.env` را می‌خواند، نه `config.env` را. برای اجرای آن بدون `WithConfig.sh`، یک بار یکی را به دیگری پیوند دهید: `ln -s config.env .env`. حتی در این حالت هم‌پوشان کم‌حافظه (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) را اضافه نمی‌کند و متغیرهایی را که شل شما export کرده بر متغیرهای `.env` مقدم می‌داند. اگر به یکی از این دو متکی هستید، از `npm start` یا `sh Scripts/Install/WithConfig.sh docker compose ...` استفاده کنید.
 :::
 
 `npm start` نخست سرور را بررسی می‌کند: Docker، حافظه، فضای دیسک، پورت‌هایی که OneUptime به کار می‌برد و `HOST`. در برابر هر چیزی که جلوی کار کردن OneUptime را بگیرد می‌ایستد و می‌گوید چه چیزی را باید تغییر دهید. سپس به هر راز جای‌نگهدار در `config.env` مقدار تصادفی مخصوص خودش را می‌دهد، OneUptime را اجرا می‌کند و منتظر می‌ماند تا هر بخش پاسخ دهد. نخستین اجرا چند دقیقه طول می‌کشد، چون Docker ایمیج‌ها را دانلود می‌کند و OneUptime پایگاه‌های داده‌اش را می‌سازد. در پایان **OneUptime is up!** و نشانی‌ای را که باید باز کنید نشان می‌دهد.
@@ -500,7 +514,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-خط آخر OTLP روی gRPC را هم روی نشانی loopback نگه می‌دارد. [از راه پراکسی خودتان](#از-راه-پراکسی-خودتان) آن را از پراکسی شما به OneUptime می‌رساند.
+خط آخر پورت OTLP روی gRPC را هم روی نشانی loopback نگه می‌دارد، جایی که [پراکسی شما به آن می‌رسد](#از-راه-پراکسی-خودتان).
 
 پراب از شبکهٔ میزبان استفاده می‌کند و از راه `http://localhost` به OneUptime می‌رسد. `npm start` آن را به پورت تازهٔ ingress، یعنی `http://localhost:8080`، می‌برد و این را اعلام می‌کند.
 
@@ -546,12 +560,14 @@ map $http_upgrade $oneuptime_connection_upgrade {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name oneuptime.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name oneuptime.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem;
@@ -573,16 +589,15 @@ server {
         proxy_pass http://127.0.0.1:8080;
     }
 
-    # MCP clients keep a stream open.
-    location /mcp {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_buffering off;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+    # OpenTelemetry over gRPC.
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
     }
 }
 ```
 مسیرهای گواهی همان جایی است که Certbot گواهی Let's Encrypt را می‌گذارد؛ اگر گواهی شما از جای دیگری آمده است، مسیرهای خودش را به کار ببرید. فایل را بررسی کنید و Nginx را با `sudo nginx -t && sudo systemctl reload nginx` دوباره بارگذاری کنید.
+
+در Red Hat Enterprise Linux، سیستم‌های ساخته‌شده از آن مانند Rocky Linux و AlmaLinux، و Fedora، SELinux نمی‌گذارد Nginx به OneUptime وصل شود، و بازدیدکننده‌ها **502 Bad Gateway** می‌گیرند تا وقتی که `sudo setsebool -P httpd_can_network_connect on` را اجرا کنید.
 
 `config.env` تنظیمات گام‌های بالا را نگه می‌دارد: `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2`، که Nginx و ingress را می‌شمارد. سپس `npm run doctor -- --all` می‌گوید `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
@@ -634,6 +649,29 @@ http:
 ```
 Traefik گواهی را خودش می‌گیرد و تمدید می‌کند، نام میزبان را منتقل می‌کند، `X-Forwarded-Proto` و `X-Forwarded-For` را به‌جای هر مقداری که بازدیدکننده بفرستد تنظیم می‌کند، و اتصال‌های WebSocket و جریان‌های MCP را عبور می‌دهد. از Traefik 3 به بعد، درخواستی را که ظرف ۶۰ ثانیه خوانده نشده باشد، مانند یک بارگذاری طولانی، پایان می‌دهد: `readTimeout` همان ۳۰۰ ثانیهٔ ingress خود OneUptime را به آن می‌دهد. هیچ بدنهٔ درخواستی را محدود نمی‌کند، و ingress در OneUptime بدنهٔ بزرگ‌تر از ۵۰ MB را رد می‌کند. پس از تغییر پیکربندی ایستای Traefik آن را دوباره راه‌اندازی کنید؛ فایل پویا را خودش دوباره می‌خواند.
 
+برچسب‌های Docker روی ingress در OneUptime می‌توانند جای فایل پویا را بگیرند. برای این کار، در پیکربندی ایستا به‌جای `file`، Docker را به‌عنوان provider بنویسید، و وقتی Traefik در کانتینر اجرا می‌شود `/var/run/docker.sock` را در آن mount کنید:
+
+```yaml title="/etc/traefik/traefik.yml"
+providers:
+  docker:
+    exposedByDefault: false
+```
+
+`docker-compose.override.yml` را کنار `docker-compose.yml` بسازید، یا این را به فایلی که دارید بیفزایید؛ `npm start` و `npm run update` آن را می‌خوانند:
+
+```yaml title="docker-compose.override.yml"
+services:
+  ingress:
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.oneuptime.rule=Host(`oneuptime.example.com`)
+      - traefik.http.routers.oneuptime.entrypoints=websecure
+      - traefik.http.routers.oneuptime.tls.certresolver=letsencrypt
+      - traefik.http.services.oneuptime.loadbalancer.server.port=7849
+```
+
+سپس `npm start` را اجرا کنید. نقطه‌های ورود، resolver گواهی و مهلت خواندن در پیکربندی ایستا می‌مانند، چون برچسب‌ها نمی‌توانند آن‌ها را تعیین کنند. `7849` پورتی است که ingress درون کانتینر خود HTTP را روی آن می‌پذیرد.
+
 اگر پراکسی Cloudflare هم جلوی Traefik است، نشانی‌های Cloudflare را زیر `forwardedHeaders.trustedIPs` نقطهٔ ورود فهرست کنید تا Traefik نشانی بازدیدکننده‌ای را که Cloudflare می‌فرستد نگه دارد، و `TRUSTED_PROXY_HOPS=3` را تنظیم کنید: Cloudflare، Traefik و ingress.
 
 `config.env` تنظیمات گام‌های بالا را نگه می‌دارد: `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2`، که Traefik و ingress را می‌شمارد. سپس `npm run doctor -- --all` می‌گوید `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
@@ -651,25 +689,25 @@ defaults
     timeout tunnel  1h
 
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     http-request redirect scheme https code 301
 
 frontend oneuptime_https
-    bind :443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem
+    bind :::443 v4v6 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime
 
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy نام میزبان را همان‌طور که مرورگر فرستاده منتقل می‌کند، `option forwardfor` نشانی بازدیدکننده را به `X-Forwarded-For` می‌افزاید، و `timeout tunnel` اتصال‌های WebSocket را تا وقتی ساکت‌اند باز نگه می‌دارد. هیچ بدنهٔ درخواستی را محدود نمی‌کند، و ingress در OneUptime بدنهٔ بزرگ‌تر از ۵۰ MB را رد می‌کند. فایل را بررسی کنید و HAProxy را با `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` دوباره بارگذاری کنید.
+`:::443 v4v6` بازدیدکننده‌ها را روی IPv6 و IPv4 می‌پذیرد. HAProxy نام میزبان را همان‌طور که مرورگر فرستاده منتقل می‌کند، `option forwardfor` نشانی بازدیدکننده را به `X-Forwarded-For` می‌افزاید، و `timeout tunnel` اتصال‌های WebSocket را تا وقتی ساکت‌اند باز نگه می‌دارد. هیچ بدنهٔ درخواستی را محدود نمی‌کند، و ingress در OneUptime بدنهٔ بزرگ‌تر از ۵۰ MB را رد می‌کند. فایل را بررسی کنید و HAProxy را با `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` دوباره بارگذاری کنید.
 
 `config.env` تنظیمات گام‌های بالا را نگه می‌دارد: `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2`، که HAProxy و ingress را می‌شمارد. سپس `npm run doctor -- --all` می‌گوید `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
 روی Debian و Ubuntu، ماژول‌هایی را که سایت نیاز دارد روشن کنید:
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
+sudo a2enmod ssl http2 proxy proxy_http headers
 ```
 
 ```apache title="/etc/apache2/sites-available/oneuptime.conf"
@@ -680,6 +718,7 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
 
 <VirtualHost *:443>
     ServerName oneuptime.example.com
+    Protocols h2 http/1.1
 
     SSLEngine on
     SSLCertificateFile    /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem
@@ -691,20 +730,17 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyTimeout 300
     LimitRequestBody 52428800
 
-    # WebSocket connections.
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule ^/(.*)$ ws://127.0.0.1:8080/$1 [P,L]
+    # Some page addresses hold a name with a slash in it, such as qemu%2F100.
+    AllowEncodedSlashes NoDecode
 
-    # MCP clients keep a stream open.
-    ProxyPass        /mcp http://127.0.0.1:8080/mcp flushpackets=on
-    ProxyPassReverse /mcp http://127.0.0.1:8080/mcp
-
-    ProxyPass        / http://127.0.0.1:8080/
+    # Everything goes to OneUptime, WebSocket connections included.
+    ProxyPass        / http://127.0.0.1:8080/ nocanon upgrade=websocket
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache نشانی بازدیدکننده را خودش به `X-Forwarded-For` می‌افزاید. مسیرهای گواهی همان جایی است که Certbot گواهی Let's Encrypt را می‌گذارد؛ اگر گواهی شما از جای دیگری آمده است، مسیرهای خودش را به کار ببرید. سایت را روشن کنید و Apache را با `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` دوباره بارگذاری کنید.
+Apache نشانی بازدیدکننده را خودش به `X-Forwarded-For` می‌افزاید. `upgrade=websocket` به Apache نسخهٔ ۲.۴.۴۷ یا جدیدتر نیاز دارد. مسیرهای گواهی همان جایی است که Certbot گواهی Let's Encrypt را می‌گذارد؛ اگر گواهی شما از جای دیگری آمده است، مسیرهای خودش را به کار ببرید. سایت را روشن کنید و Apache را با `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` دوباره بارگذاری کنید.
+
+در Red Hat Enterprise Linux، سیستم‌های ساخته‌شده از آن مانند Rocky Linux و AlmaLinux، و Fedora، SELinux نمی‌گذارد Apache به OneUptime وصل شود، و بازدیدکننده‌ها **503 Service Unavailable** می‌گیرند تا وقتی که `sudo setsebool -P httpd_can_network_connect on` را اجرا کنید.
 
 `config.env` تنظیمات گام‌های بالا را نگه می‌دارد: `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2`، که Apache و ingress را می‌شمارد. سپس `npm run doctor -- --all` می‌گوید `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
@@ -746,7 +782,24 @@ Cloudflare فقط نام‌هایی را منتقل می‌کند که خودش 
 :::
 
 > [!NOTE]
-> OTLP روی HTTP (`/otlp`) همان‌طور که هست از راه پراکسی شما به OneUptime می‌رسد. برای OTLP روی gRPC، کاری کنید که پراکسی شما آن را به پورت ۴۳۱۷ برساند: [از راه پراکسی خودتان](#از-راه-پراکسی-خودتان) را ببینید.
+> OpenTelemetry هم از راه پراکسی شما به OneUptime می‌رسد: روی HTTP در `/otlp`، و روی gRPC همان‌طور که [از راه پراکسی خودتان](#از-راه-پراکسی-خودتان) می‌گوید.
+
+### عبور دادن پراب‌ها، عامل‌ها و CLI از دیوار آتش
+
+یک دیوار آتش برنامهٔ وب جلوی OneUptime، مانند آنِ Cloudflare یا AWS WAF، ممکن است درخواست‌هایی را که از مرورگر نمی‌آیند رد کند. برنامه‌های OneUptime در هدر `User-Agent` هر درخواست نام خود را می‌گویند، پس می‌توانید قاعده‌ای بنویسید که آن‌ها را عبور دهد:
+
+| برنامه | `User-Agent` |
+| --- | --- |
+| [پراب‌ها](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| عامل‌ها روی [سرورها](/docs/monitor/server-monitor)، [میزبان‌های Docker](/docs/telemetry/docker-host) و [کلاسترهای Kubernetes](/docs/telemetry/kubernetes-agent) شما | `OneUptime-Agent/19.0.0` |
+| عامل هوش مصنوعی Kubernetes | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| دیگر [عامل‌های هوش مصنوعی زیرساخت](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runnerها](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [درگاه صوتی SIP](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| `npm run doctor`, `oneuptime backup-check-in` | `OneUptime/19.0.0` |
+
+هر نام را تا ممیز آن مقایسه کنید: نسخهٔ پس از آن با هر انتشار تغییر می‌کند. هر کسی می‌تواند این نام‌ها را بفرستد، پس بگذارید قاعده فقط بررسی‌های مربوط به ربات‌ها و مرورگرها را کنار بگذارد؛ کلید هر برنامه را خودِ OneUptime بررسی می‌کند. OpenTelemetry Collectorها و SDKها نام‌های خودشان را می‌فرستند، و آنچه یک پراب [برای سامانه‌های دیگر می‌گذراند](/docs/probe/incoming-request-ingress) همان `User-Agent` فرستنده‌اش را نگه می‌دارد.
 
 ### دامنه‌های سفارشی پشت پراکسی خودتان
 
@@ -818,14 +871,14 @@ defaults
 # Port 80: HOST goes to HTTPS. Every other name goes on to OneUptime,
 # which answers Let's Encrypt's checks of the custom domains there.
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     mode http
     http-request redirect scheme https code 301 if { hdr(host) -i oneuptime.example.com }
     default_backend oneuptime_ingress_http
 
 # Port 443: TLS for HOST ends at HAProxy. Every other name passes on whole.
 frontend oneuptime_https
-    bind :443
+    bind :::443 v4v6
     mode tcp
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
@@ -834,10 +887,10 @@ frontend oneuptime_https
 
 backend oneuptime_host_tls
     mode tcp
-    server host 127.0.0.1:4443 send-proxy-v2
+    server host abns@oneuptime_host send-proxy-v2
 
 frontend oneuptime_host
-    bind 127.0.0.1:4443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem accept-proxy
+    bind abns@oneuptime_host accept-proxy ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     mode http
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime_ingress_http
@@ -873,59 +926,9 @@ exporters:
 
 ### از راه پراکسی خودتان
 
-پراکسی شما TLS را پایان می‌دهد و gRPC را به‌صورت HTTP/2 بدون TLS به پورت ۴۳۱۷ می‌رساند. اگر پراکسی روی همین سرور است، پورت را فقط روی نشانی loopback منتشر کنید، همان‌طور که [استفاده از پراکسی معکوس خودتان](#استفاده-از-پراکسی-معکوس-خودتان) می‌کند:
+پراکسی شما TLS را پایان می‌دهد، پس صادرکننده‌ها از راه TLS، بدون `insecure: true`، به `oneuptime.example.com:443` می‌فرستند. Caddy، Traefik، HAProxy و Apache، وقتی همان‌طور که [استفاده از پراکسی معکوس خودتان](#استفاده-از-پراکسی-معکوس-خودتان) نشان می‌دهد تنظیم شده باشند، gRPC را همراه با هر چیز دیگر منتقل می‌کنند. Nginx به‌طور پیش‌فرض trailerها را منتقل نمی‌کند، و gRPC در همان‌ها می‌گوید که OneUptime تله‌متری را پذیرفته است یا نه؛ پس پیکربندی آن gRPC را به‌صورت HTTP/2 بدون TLS به پورت ۴۳۱۷ می‌فرستد.
 
-```ini title="config.env"
-ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
-```
-
-سپس کاری کنید که پراکسی سرویس‌های gRPC مربوط به OTLP را، در کنار آنچه از قبل به OneUptime می‌فرستد، به آنجا بفرستد:
-
-:::tabs
-@tab Caddy
-```text title="Caddyfile"
-oneuptime.example.com {
-	@otlpGrpc path /opentelemetry.proto.collector.*
-	reverse_proxy @otlpGrpc h2c://localhost:4317
-	reverse_proxy localhost:8080
-}
-```
-@tab Nginx
-```nginx title="/etc/nginx/conf.d/oneuptime.conf"
-server {
-    listen 443 ssl;
-    http2 on;
-    server_name oneuptime.example.com;
-
-    location /opentelemetry.proto.collector. {
-        grpc_pass grpc://127.0.0.1:4317;
-        # The limit OneUptime's own ingress uses for gRPC.
-        client_max_body_size 4M;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-    }
-}
-```
-`location` و `http2 on;` را به بلوک server که از قبل دارید بیفزایید، و خط‌های گواهی و `proxy_set_header` آن را نگه دارید. Nginx پیش از 1.25.1 به‌جای `http2 on;` عبارت `listen 443 ssl http2;` را می‌پذیرد.
-@tab Traefik
-```yaml title="traefik-dynamic.yaml"
-http:
-  routers:
-    oneuptime-otlp-grpc:
-      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
-      service: oneuptime-otlp-grpc
-      tls: {}
-  services:
-    oneuptime-otlp-grpc:
-      loadBalancer:
-        servers:
-          - url: h2c://127.0.0.1:4317
-```
-:::
-
-سپس صادرکننده‌ها از راه TLS، بدون `insecure: true`، به `oneuptime.example.com:443` می‌فرستند. اگر پراکسی روی ماشین دیگری است، آن را به‌جای `127.0.0.1:4317` به پورت ۴۳۱۷ این سرور نشانه بروید، و بگذارید فقط پراکسی به آن پورت برسد.
+هر پراکسی دیگری باید HTTP/2 را از صادرکننده‌ها بپذیرد، و یا trailerها را منتقل کند یا مسیرهایی را که با `/opentelemetry.proto.collector.` آغاز می‌شوند هم به پورت ۴۳۱۷ بفرستد. اگر پراکسی روی ماشین دیگری است، این پورت ۴۳۱۷ همین سرور است، نه `127.0.0.1:4317`: بگذارید فقط پراکسی به آن برسد.
 
 ### پورت را ببندید
 
@@ -1293,7 +1296,7 @@ MQTT_INGEST_ENABLED=false
 | `GLOBAL_RUNNER_REPLICAS=0` | سرویس `global-runner` اجرا نمی‌شود. فقط رانبوک‌ها و اصلاح‌های کد OneUptime AI از آن استفاده می‌کنند. |
 | `MQTT_INGEST_ENABLED=false` | شنونده‌های MQTT که دستگاه‌های IoT به آن‌ها داده می‌فرستند خاموش می‌شوند. |
 
-شش سرویس همچنان اجرا می‌شوند: `ingress`، `app`، `probe-1`، `postgres`، `clickhouse` و `valkey`. ClickHouse می‌ماند، چون مانیتورها نتیجه‌ها و لاگ‌هایشان را در آن نگه می‌دارند. روی Kubernetes، `products.onThisServer: monitoring-and-status-pages`، `telemetry.disableIngestion: true` و `globalRunner.enabled: false` را در values Helm خود تنظیم کنید.
+شش سرویس همچنان اجرا می‌شوند: `ingress`، `app`، `probe-1`، `browser-runner`، `postgres` و `clickhouse`. ClickHouse می‌ماند، چون مانیتورها نتیجه‌ها و لاگ‌هایشان را در آن نگه می‌دارند. روی Kubernetes، `products.onThisServer: monitoring-and-status-pages`، `telemetry.disableIngestion: true` و `globalRunner.enabled: false` را در values Helm خود تنظیم کنید.
 
 **چه چیزی لازم دارد.** روی نسخهٔ 18.3.0 با Docker Compose اندازه‌گیری شد، هر سرویس محدود به همان ۴ هستهٔ CPU، مانند سروری با ۴ هسته. حافظه همان است که `docker stats` گزارش می‌کند، میانگین پنج خوانش با فاصلهٔ ۳۰ ثانیه:
 
@@ -1317,39 +1320,28 @@ MQTT_INGEST_ENABLED=false
 
 ## محدودیت‌های حافظه
 
-روی سروری که Docker در آن کمتر از ۱۶ GB حافظه دارد، `npm start` به هر سرویس محدودیت حافظهٔ خودش را می‌دهد و آن را در `config.env` می‌نویسد. آن‌گاه در یک لحظهٔ پرکار، یک سرویس درون محدودیت خودش کار می‌کند، به جای اینکه حافظهٔ کل سرور را تمام کند. همراه با بافرهای مشترک PostgreSQL، این محدودیت‌ها روی هم حدود چهار پنجم حافظه می‌شوند، و `npm start` آنچه را تنظیم کرده نشان می‌دهد.
+روی سروری که Docker در آن کمتر از ۱۶ GB حافظه دارد، `npm start` به ClickHouse، Valkey و `probe-1` محدودیت حافظهٔ خودشان را می‌دهد و آن را در `config.env` می‌نویسد. سرویس‌های خود OneUptime دیگر Node.js اجرا نمی‌کنند و محدودیتی برای تنظیم ندارند: `npm start` به‌جای آن برای هر کدام سهمی از حافظه کنار می‌گذارد، به اندازهٔ هیپ Node.js آن. آن‌گاه در یک لحظهٔ پرکار، یک سرویس درون محدودیت خودش کار می‌کند، به جای اینکه حافظهٔ کل سرور را تمام کند. همراه با بافرهای مشترک PostgreSQL و سهم‌های کنار گذاشته، این محدودیت‌ها روی هم حدود چهار پنجم حافظه می‌شوند، و `npm start` آنچه را تنظیم کرده نشان می‌دهد.
 
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `app`، بر حسب MB | ۱/۴ | ۱۵۳۶ MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | ۱/۳ | ۱۰۲۴ MB |
 | `VALKEY_MAX_MEMORY` | Valkey | ۱/۱۶ | ۲۵۶ MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `probe-1`، بر حسب MB | ۱/۱۶ | ۳۸۴ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: فرایند Node.js آن و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `ingress`، بر حسب MB | ۱/۲۰ | ۳۸۴ MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | heap مربوط به Node.js در `global-runner`، بر حسب MB | ۱/۲۰ | ۳۸۴ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` و `browser-runner`، هر کدام جداگانه: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
 
-`GLOBAL_PROBE_1_MEMORY_LIMIT` روی هر سروری که تنظیم شود ۲۰۴۸ MB است: جا برای پراب و یک اجرای مصنوعی تا ۱٫۵ GiB، پس `probe-1` اجراهای مصنوعی‌اش را یکی‌یکی انجام می‌دهد، و لاگ آن هنگام راه‌اندازی همین را می‌گوید. این محدودیت جزو آن چهار پنجم نیست، چون مرورگر هر اجرا، معمولاً ۶۰۰ تا ۹۰۰ MiB، فقط تا وقتی اجرا ادامه دارد حافظه می‌گیرد. تا وقتی `config.env` مقدار `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` یا `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` را تعیین کند، `npm start` هیچ محدودیتی به `probe-1` نمی‌دهد و در هر راه‌اندازی همین را می‌گوید: یک `config.env` از نسخهٔ 18.3.0 یا قدیمی‌تر آن‌ها را `4` و `1610612736` می‌گذارد، یعنی چهار اجرای همزمان هر کدام تا ۱٫۵ GiB، که در ۲۰۴۸ MB جا نمی‌شود. هر دو را خالی کنید تا محدودیت تنظیم شود.
+`GLOBAL_PROBE_1_MEMORY_LIMIT` روی هر سروری که تنظیم شود ۲۰۴۸ MB است: جا در `browser-runner` برای یک اجرای مصنوعی تا ۱٫۵ GiB، پس `probe-1` اجراهای مصنوعی‌اش را یکی‌یکی انجام می‌دهد، و لاگ `browser-runner` هنگام راه‌اندازی همین را می‌گوید. این محدودیت جزو آن چهار پنجم نیست، چون مرورگر هر اجرا، معمولاً ۶۰۰ تا ۹۰۰ MiB، فقط تا وقتی اجرا ادامه دارد حافظه می‌گیرد. تا وقتی `config.env` مقدار `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` یا `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` را تعیین کند، `npm start` هیچ محدودیتی به `probe-1` نمی‌دهد و در هر راه‌اندازی همین را می‌گوید: یک `config.env` از نسخهٔ 18.3.0 یا قدیمی‌تر آن‌ها را `4` و `1610612736` می‌گذارد، یعنی چهار اجرای همزمان هر کدام تا ۱٫۵ GiB، که در ۲۰۴۸ MB جا نمی‌شود. هر دو را خالی کنید تا محدودیت تنظیم شود.
 
 `npm start` تنظیمی را که خالی است یا وجود ندارد پر می‌کند، و مقداری را که خودتان گذاشته‌اید نگه می‌دارد: تنظیمی که خالی‌اش کنید در اجرای بعدی دوباره اندازه‌گذاری می‌شود. با ۱۶ GB یا بیشتر هیچ‌کدام را تنظیم نمی‌کند، و هر سرویس پیش‌فرض خودش را نگه می‌دارد. با هم‌پوشان کم‌حافظه هم هیچ‌کدام را تنظیم نمی‌کند، چون آن هم‌پوشان خودش هر کانتینر را محدود می‌کند. نصبی که از پیش از این تنظیمات مانده، `VALKEY_MAX_MEMORY=2gb` را در `config.env` دارد، که `npm start` نگهش می‌دارد: وقتی می‌گوید محدودیت‌ها روی هم سهم زیادی از حافظه می‌شوند، آن تنظیم را خالی کنید.
 
 `npm start` همچنین حافظه‌ای را که محدودیت‌ها را بر اساس آن محاسبه کرده، به‌صورت `ONEUPTIME_MEMORY_SIZED_FOR` در `config.env` می‌نویسد. وقتی حافظهٔ Docker بیش از ۵٪ تغییر کند، مثلاً وقتی اندازهٔ سرور را تغییر می‌دهید، هر محدودیتی را که هنوز همان مقدار نوشته‌شده را دارد دوباره محاسبه می‌کند. با ۱۶ GB یا بیشتر، و بدون هم‌پوشان مقیاس، آن‌ها را خالی می‌کند تا هر سرویس دوباره پیش‌فرض خودش را بگیرد. هر محدودیتی را که تغییر داده چاپ می‌کند. محدودیتی که خودتان تغییر داده‌اید همان‌طور که گذاشته‌اید می‌ماند؛ وقتی کمتر از نصف مقداری باشد که `npm start` به آن می‌داد، `npm start` در هر راه‌اندازی این را می‌گوید.
 
-سرویس Node.js که به بیش از محدودیتش نیاز داشته باشد، با `JavaScript heap out of memory` در لاگ‌هایش متوقف می‌شود و دوباره راه می‌افتد. اگر پیوسته دوباره راه‌اندازی شود، `npm run doctor` تنظیمی را که باید بالا ببرید نام می‌برد. ClickHouse پرس‌وجویی را که آن را از محدودیتش فراتر ببرد رد می‌کند، و Valkey پر نوشتن‌ها را رد می‌کند که فرستندگان تله‌متری دوباره امتحانشان می‌کنند. `probe-2` از `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` استفاده می‌کند که `npm start` آن را به خودتان می‌سپارد.
+ClickHouse پرس‌وجویی را که آن را از محدودیتش فراتر ببرد رد می‌کند، و Valkey پر نوشتن‌ها را رد می‌کند که فرستندگان تله‌متری دوباره امتحانشان می‌کنند. یک `config.env` از پیش از نسخهٔ 19.0.0 ممکن است هنوز هیپ‌های Node.js را که `npm start` نوشته بود داشته باشد، مانند `APP_NODE_MAX_HEAP_MB`: `npm start` هر کدام را که هنوز همان مقداری است که خودش نوشته بود خالی می‌کند، چون دیگر چیزی آن‌ها را نمی‌خواند، و سرور تنظیمی را که خودتان گذاشته‌اید نام می‌برد.
 
-با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و همراه آن‌ها هیپ‌های سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان را. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. پس بقیه سهم‌های کوچک‌تری می‌گیرند، هیپ هر رونوشت جداگانه حساب می‌شود، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. هیچ هیپی بیش از ۸۰۹۶ MB نمی‌گیرد، که پیش‌فرض خود ایمیج‌هاست.
+با هم‌پوشان مقیاس، `npm start` محدودیت‌ها را روی هر سروری، ۱۶ GB یا بیشتر هم، محاسبه می‌کند، و برای هر رونوشت سرویس‌های `worker`، `critical-worker` و `telemetry-writer` این هم‌پوشان سهمی کنار می‌گذارد. Valkey این هم‌پوشان، به‌جای `VALKEY_MAX_MEMORY`، `SCALE_VALKEY_MAX_MEMORY` را می‌گیرد، که اگر خالی باشد ۴ GB است، و PostgreSQL آن ۱ GB برای بافرهای مشترک. این هم‌پوشان آن Valkey را فقط وقتی راه می‌اندازد که `COMPOSE_PROFILES` پروفایلی را نام ببرد، هر پروفایلی: با هم‌پوشان به‌تنهایی، `npm start` هیچ Valkeyای حساب نمی‌کند و آن ۴ GB را برای ClickHouse می‌گذارد. پس سهم سرویس‌ها کوچک‌تر است، و ClickHouse باقی‌ماندهٔ ۸۵٪ حافظه را می‌گیرد. برای هیچ سرویسی بیش از ۸۰۹۶ MB کنار گذاشته نمی‌شود.
 
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |
-| `APP_NODE_MAX_HEAP_MB` | هیپ Node.js در `app`، بر حسب MB | ۱/۸ | ۱۵۳۶ MB |
-| `WORKER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `worker`، بر حسب MB | ۱/۲۸ | ۵۱۲ MB |
-| `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `critical-worker`، بر حسب MB | ۱/۲۸ | ۵۱۲ MB |
-| `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `telemetry-writer`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | باقی‌ماندهٔ ۸۵٪ | ۱۰۲۴ MB |
-| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | هیپ Node.js در `probe-1`، بر حسب MB | ۱/۳۲ | ۳۸۴ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: فرایند Node.js آن و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
-| `INGRESS_NODE_MAX_HEAP_MB` | هیپ Node.js در `ingress`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
-| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | هیپ Node.js در هر `global-runner`، بر حسب MB | ۱/۴۰ | ۳۸۴ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` و `browser-runner`، هر کدام جداگانه: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
 
 روی سروری با ۱۶ GB که هر لایه با دو رونوشت خود اجرا می‌شود، محدودیت‌ها روی هم ۸۵٪ حافظه می‌شوند. `probe-1` روی سرور ۱۶ GB هر بار یک اجرای مصنوعی انجام می‌دهد، روی ۳۲ GB دو تا هم‌زمان، و روی ۶۴ GB چهار تا. وقتی `WORKER_REPLICAS`، `CRITICAL_WORKER_REPLICAS` یا `TELEMETRY_WRITER_REPLICAS` رونوشت‌های بیشتری اجرا کند و محدودیت‌ها را از نه‌دهم حافظه فراتر ببرد، `npm start` تنظیمی را که باید پایین بیاورید نام می‌برد. اگر روی سروری با ۱۶ GB یا بیشتر هم‌پوشان را بردارید، `npm start` محدودیت‌هایی را که نوشته بود خالی می‌کند.
 
@@ -1394,24 +1386,24 @@ DATABASE_PORT=6432
 
 | پروفایل | چه چیزی اضافه می‌کند | تنظیمات متناظر در `config.env` |
 | --- | --- | --- |
-| `worker` | پردازشگرهای اختصاصی صف BullMQ (`WORKER_REPLICAS`، پیش‌فرض `2`). | `DISABLE_QUEUE_WORKERS=true` را بگذارید تا `app` فقط API/UI/دریافت را پاسخ دهد. |
+| `worker` | پردازشگرهایی که کارهای پس‌زمینه را به‌جای `app` اجرا می‌کنند (`WORKER_REPLICAS`، پیش‌فرض `2`). | `DISABLE_QUEUE_WORKERS=true` را بگذارید تا `app` فقط API/UI/دریافت را پاسخ دهد. |
 | `critical-worker` | کارگرهایی که فراخوانی آنکال و تشدیدها، نتیجه‌های پراب‌ها، ارزیابی‌های مانیتورهای تله‌متری و پیگیری‌های حوادث تازه را به‌تنهایی انجام می‌دهند، تا سیل تله‌متری نتواند سرعتشان را پایین بیاورد (`CRITICAL_WORKER_REPLICAS`، پیش‌فرض `2`). | `WORKER_QUEUES=-critical` را بگذارید تا `app` و `worker` آن صف‌ها را به آن‌ها بسپارند. |
 | `telemetry-writer` | لایهٔ نویسندهٔ fan-in با اندازهٔ ثابت برای ClickHouse (`TELEMETRY_WRITER_REPLICAS`، پیش‌فرض `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` را بگذارید. |
 | `pgbouncer` | استخر اتصال تراکنشی PgBouncer روی پورت داخلی `6432`. | `DATABASE_HOST=pgbouncer` و `DATABASE_PORT=6432` را بگذارید. |
 
-تا وقتی `config.env` کاری را به لایه‌ای بسپارد که اجرا نمی‌شود، `npm start` پیش از اجرای هر چیزی متوقف می‌شود و می‌گوید چه چیزی اضافه کنید: `DISABLE_QUEUE_WORKERS=true` بدون سرویس `worker` صف‌ها را به هیچ‌کس نمی‌سپارد، پس هیچ اعلانی فرستاده نمی‌شود و هیچ کار زمان‌بندی‌شده‌ای اجرا نمی‌شود، و `WORKER_QUEUES=-critical` بدون سرویس `critical-worker` فراخوانی را به هیچ‌کس نمی‌سپارد. وقتی لایه‌ای روی سرور دیگری اجرا می‌شود، مانند کارگرهایی که Valkey همین سرور را به کار می‌برند، آن را در `config.env` نام ببرید، مانند `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
+تا وقتی `config.env` کاری را به لایه‌ای بسپارد که اجرا نمی‌شود، `npm start` پیش از اجرای هر چیزی متوقف می‌شود و می‌گوید چه چیزی اضافه کنید: `DISABLE_QUEUE_WORKERS=true` بدون سرویس `worker` صف‌ها را به هیچ‌کس نمی‌سپارد، پس هیچ اعلانی فرستاده نمی‌شود و هیچ کار زمان‌بندی‌شده‌ای اجرا نمی‌شود، و `WORKER_QUEUES=-critical` بدون سرویس `critical-worker` فراخوانی را به هیچ‌کس نمی‌سپارد. وقتی لایه‌ای روی سرور دیگری اجرا می‌شود، مانند کارگرهایی که کارهایشان را از PostgreSQL همین سرور می‌گیرند، آن را در `config.env` نام ببرید، مانند `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`.
 
 کانتینرهای `worker` فقط کارگرهای صف را راه‌اندازی می‌کنند (`APP_ROLE=worker`) و کانتینرهای `telemetry-writer` فقط نقاط پایانی تله‌متری را (`APP_ROLE=telemetry-writer`): هیچ‌کدام API، رابط کاربری یا مستندات را ارائه نمی‌دهند و به OTLP روی gRPC یا MQTT گوش نمی‌دهند. برای اینکه یکی از آن‌ها API، رابط کاربری و مستندات را هم راه‌اندازی کند، `WORKER_APP_ROLE=all` یا `TELEMETRY_WRITER_APP_ROLE=all` را در `config.env` بگذارید. کانتینرهای `critical-worker` فقط کارگرهای صف‌های بحرانی را راه‌اندازی می‌کنند (`APP_ROLE=critical-worker`، `WORKER_QUEUES=critical`)، هر چه `WORKER_QUEUES` در `config.env` به بقیه بدهد.
 
-با این هم‌پوشان، `npm start` محدودیت حافظهٔ هر سرویس را متناسب با سرور تعیین می‌کند، هیپ‌های `worker` و `telemetry-writer` هم، همان‌طور که بخش محدودیت‌های حافظه در بالا می‌گوید.
+با این هم‌پوشان، `npm start` محدودیت‌های حافظه را متناسب با سرور تعیین می‌کند و برای هر `worker`، `critical-worker` و `telemetry-writer` سهمی از حافظه کنار می‌گذارد، همان‌طور که بخش محدودیت‌های حافظه در بالا می‌گوید.
 
 همچنین می‌توانید محدودیت‌های پایگاه‌های داده را مستقیماً در `config.env` با `POSTGRES_SHARED_BUFFERS`، `POSTGRES_EFFECTIVE_CACHE_SIZE`، `POSTGRES_MAX_CONNECTIONS`، `POSTGRES_WORK_MEM`، `POSTGRES_MAINTENANCE_WORK_MEM`، `POSTGRES_AUTOVACUUM_WORK_MEM`، `POSTGRES_AUTOVACUUM_MAX_WORKERS`، `CLICKHOUSE_MAX_CONCURRENT_QUERIES`، `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`، `CLICKHOUSE_MARK_CACHE_SIZE`، `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` و حافظهٔ Valkey تنظیم دقیق کنید: زیر این هم‌پوشان، حافظهٔ Valkey همان `SCALE_VALKEY_MAX_MEMORY` است (اگر خالی باشد `4gb`)، نه `VALKEY_MAX_MEMORY`.
 
-با پروفایل `pgbouncer`، PostgreSQL فقط اتصال‌هایی را می‌بیند که استخر PgBouncer باز می‌کند: حداکثر `PGBOUNCER_DEFAULT_POOL_SIZE` (به‌طور پیش‌فرض ۲۰۰)، با سقف `PGBOUNCER_MAX_DB_CONNECTIONS`. وقتی همه در حال استفاده باشند، دستورها در PgBouncer منتظر می‌مانند و پس از `PGBOUNCER_QUERY_WAIT_TIMEOUT` (۳۰ ثانیه) رد می‌شوند. **سلامت > ظرفیت** استخر PgBouncer را می‌خواند: وقتی دستوری یک ثانیه در آن منتظر مانده باشد، یا در دو خوانش به فاصلهٔ یک ثانیه دستورهایی منتظر باشند، **اتصال‌های PostgreSQL** نزدیک به حد خود است و مدیران ارشد ایمیلی دریافت می‌کنند. استخری که پر است اما چیزی در آن منتظر نیست سالم است. `PGBOUNCER_DEFAULT_POOL_SIZE` را در `config.env` بالا ببرید، در محدودهٔ `PGBOUNCER_MAX_DB_CONNECTIONS` (به‌طور پیش‌فرض ۴۵۰) و `POSTGRES_MAX_CONNECTIONS` (به‌طور پیش‌فرض ۵۰۰)، و اگر بیشتر لازم شد آن‌ها را هم بالا ببرید، و `npm start` را اجرا کنید. یا به PostgreSQL پردازندهٔ بیشتری بدهید تا هر دستور اتصالش را مدت کمتری نگه دارد.
+با پروفایل `pgbouncer`، PostgreSQL فقط اتصال‌هایی را می‌بیند که استخر PgBouncer باز می‌کند: حداکثر `PGBOUNCER_DEFAULT_POOL_SIZE` (به‌طور پیش‌فرض ۲۰۰)، با سقف `PGBOUNCER_MAX_DB_CONNECTIONS`. وقتی همه در حال استفاده باشند، دستورها در PgBouncer منتظر می‌مانند و پس از `PGBOUNCER_QUERY_WAIT_TIMEOUT` (۳۰ ثانیه) رد می‌شوند. **سلامت > ظرفیت** استخر PgBouncer را می‌خواند: وقتی دستوری یک ثانیه در آن منتظر مانده باشد، یا در دو خوانش به فاصلهٔ یک ثانیه دستورهایی منتظر باشند، **اتصال‌های PostgreSQL** نزدیک به حد خود است و مدیران ارشد ایمیلی دریافت می‌کنند. استخری که پر است اما چیزی در آن منتظر نیست سالم است. `PGBOUNCER_DEFAULT_POOL_SIZE` را در `config.env` بالا ببرید، در محدودهٔ `PGBOUNCER_MAX_DB_CONNECTIONS` (به‌طور پیش‌فرض ۴۵۰) و `POSTGRES_MAX_CONNECTIONS` (به‌طور پیش‌فرض ۵۰۰)، و اگر بیشتر لازم شد آن‌ها را هم بالا ببرید، و `npm start` را اجرا کنید. یا به PostgreSQL پردازندهٔ بیشتری بدهید تا هر دستور اتصالش را مدت کمتری نگه دارد. جز اتصال‌های استخر، PostgreSQL برای هر سروری که کارهای پس‌زمینه را اجرا می‌کند یک اتصال دیگر هم دارد که سرور از راه آن از کارهای تازه باخبر می‌شود.
 
 برای اینکه هم‌پوشان و پروفایل‌هایش در `npm start` و `npm run update` روشن بمانند، آن‌ها را در `config.env` تنظیم کنید: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`، و `COMPOSE_PROFILES` با پروفایل‌هایی که اجرا می‌کنید، مانند `worker,pgbouncer`. `config.example.env` همهٔ تنظیماتی را که این هم‌پوشان می‌خواند فهرست می‌کند.
 
-برای اینکه بدانید سروری به این هم‌پوشان نیاز دارد یا نه، **Admin Dashboard ← سلامت OneUptime ← ظرفیت** را باز کنید. زیر **برنامه ظرفیت**، تله‌متری‌ای را که سرور در ۳۰ روز گذشته دریافت کرده با [سطح‌های آغازین](/docs/installation/sizing#سطحهای-آغازین) می‌سنجد، و خط‌های `config.env` را که سطح‌های پروفایل `medium` را اجرا می‌کنند، ادغام‌شده با فایل‌ها و پروفایل‌هایی که `config.env` از پیش نام می‌برد، و سپس `npm start` را چاپ می‌کند.
+برای اینکه بدانید سروری به این هم‌پوشان نیاز دارد یا نه، **Admin Dashboard ← سلامت OneUptime ← ظرفیت** را باز کنید. **برنامه ظرفیت** می‌گوید آیا چیزی روی سرور کم است: حدی تقریباً پر شده، یا تله‌متری رد می‌شود. وقتی چنین باشد، خط‌های `config.env` را که سطح‌های پروفایل `medium` را اجرا می‌کنند، ادغام‌شده با فایل‌ها و پروفایل‌هایی که `config.env` از پیش نام می‌برد، و سپس `npm start` را چاپ می‌کند.
 
 ## داده‌های OneUptime را روی دیسکی جداگانه بگذارید
 
@@ -1554,13 +1546,15 @@ git checkout release
 npm run update
 ```
 
-`npm run update` تنظیمات تازهٔ `config.example.env` را به `config.env` شما می‌افزاید (مقادیر خودتان می‌مانند)، ایمیج‌های تازه را می‌گیرد و OneUptime را دوباره راه‌اندازی می‌کند. مانند `npm start`، با **OneUptime is up!** تمام می‌شود.
+`npm run update` تنظیمات تازهٔ `config.example.env` را به `config.env` شما می‌افزاید (مقادیر خودتان می‌مانند)، ایمیج‌های تازه را می‌گیرد و نسخهٔ تازه را راه‌اندازی می‌کند. مانند `npm start`، با **OneUptime is up!** تمام می‌شود.
 
 تنظیمات تازه به انتهای `config.env` می‌روند، زیر خطی که نسخه را نام می‌برد، هر کدام با توضیحی از `config.example.env` که آن را شرح می‌دهد، و `npm run update` نام‌هایشان را چاپ می‌کند. تنظیمی که دیگر هیچ نسخه‌ای آن را نمی‌خواند همان‌جا که هست می‌ماند: `npm run update` آن را نام می‌برد تا بتوانید خطش را پاک کنید.
 
-هنگام راه‌اندازی دوباره، Docker یک دقیقه به برنامه فرصت می‌دهد تا متوقف شود. برنامه از این زمان برای تمام کردن کارهای پس‌زمینه‌ای که در حال اجرا دارد و ذخیرهٔ داده‌هایی که نگه داشته استفاده می‌کند. کاری که نزدیک پایان آن دقیقه هنوز در حال اجرا باشد متوقف می‌شود و صف پس از چند دقیقه آن را دوباره شروع می‌کند.
+نسخهٔ در حال اجرا هنگام راه افتادن نسخهٔ تازه به سرویس دادن ادامه می‌دهد. نخست مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه در کانتینری جداگانه اجرا می‌شوند. بیشترشان چند ثانیه طول می‌کشند. مهاجرتی که روی یک جدول بزرگ ایندکس می‌سازد، یا منتظر یک قفل می‌ماند، ممکن است چندین دقیقه طول بکشد. بگذارید تمام شود: متوقف کردن آن مهاجرت را برمی‌گرداند و `npm start` بعدی آن را دوباره اجرا می‌کند. سپس برنامهٔ تازه در کنار برنامهٔ قدیمی راه می‌افتد و وقتی آماده شد جای آن را می‌گیرد. در این میان OneUptime حدود دو ثانیه پاسخ نمی‌دهد، در حالی که Docker سرویس `ingress` را جایگزین می‌کند. اگر برنامهٔ تازه آماده نشود، برنامهٔ قدیمی به سرویس دادن ادامه می‌دهد، و `npm run update` متوقف می‌شود و علت را همراه با آخرین خط‌های لاگ آن می‌گوید.
 
-مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه، پیش از آنکه پاسخ دهد، اجرا می‌شوند. بیشترشان چند ثانیه طول می‌کشند. مهاجرتی که روی یک جدول بزرگ ایندکس می‌سازد، یا منتظر یک قفل می‌ماند، ممکن است چندین دقیقه طول بکشد. Docker به برنامه ۲۰ دقیقه فرصت می‌دهد تا آماده شود، و وقتی آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. در این میان `npm run doctor` مهاجرتی را که اجرا می‌شود، همراه با آخرین خط‌های برنامه، نام می‌برد، و `/status/ready` برنامه با `503` پاسخ می‌دهد، همراه با نام آن مهاجرت و اینکه از کی اجرا می‌شود. بگذارید تمام شود: راه‌اندازی دوبارهٔ برنامه مهاجرت را برمی‌گرداند و اجرای بعدی آن را دوباره اجرا می‌کند. اگر مهاجرت‌ها بیش از ۲۰ دقیقه طول بکشند، `npm run update` با `dependency failed to start` متوقف می‌شود و doctor می‌گوید کدام هنوز در حال اجراست. وقتی تمام شد، `npm start` را اجرا کنید تا بقیه اجرا شوند.
+Docker یک دقیقه به برنامهٔ قدیمی فرصت می‌دهد تا متوقف شود. برنامه از این زمان برای تمام کردن کارهای پس‌زمینه‌ای که در حال اجرا دارد و ذخیرهٔ داده‌هایی که نگه داشته استفاده می‌کند. کاری که نزدیک پایان آن دقیقه هنوز در حال اجرا باشد متوقف می‌شود و صف پس از چند دقیقه آن را دوباره شروع می‌کند.
+
+برنامهٔ دوم حدود یک دقیقه به ۵۱۲ MB حافظهٔ آزاد نیاز دارد. اگر کمتر باشد، `npm start` این را می‌گوید، برنامهٔ قدیمی نخست متوقف می‌شود، و OneUptime تا آماده شدن برنامهٔ تازه پاسخ نمی‌دهد. در این حالت مهاجرت‌ها هنگام راه افتادن برنامهٔ تازه اجرا می‌شوند و Docker به آن ۲۰ دقیقه فرصت می‌دهد. اگر بیشتر طول بکشند، `npm run update` با `dependency failed to start` متوقف می‌شود و `npm run doctor` مهاجرتی را که هنوز در حال اجراست نام می‌برد. وقتی تمام شد، `npm start` را اجرا کنید تا بقیه اجرا شوند.
 
 پیش از گرفتن ایمیج‌ها، `npm run update` بررسی می‌کند که دیسکی که Docker ایمیج‌هایش را روی آن نگه می‌دارد برای ایمیج‌های تازه جا داشته باشد: تقریباً به اندازهٔ ایمیج‌های OneUptime که اکنون اجرا می‌شوند، و ۲ GB بیشتر برای پایگاه‌های داده. اگر جای کمتری باشد، پیش از هر تغییری متوقف می‌شود و می‌گوید چه مقدار باید آزاد کنید؛ `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` با این حال به‌روزرسانی می‌کند. وقتی نسخهٔ تازه بالا آمد، ایمیج‌های نسخه‌های پیشین را که هیچ کانتینری از آن‌ها استفاده نمی‌کند حذف می‌کند تا دیسک با هر به‌روزرسانی پرتر نشود. فقط ایمیج‌هایی از OneUptime را که دیگر تگی ندارند و ایمیج‌هایی را که این نصب اجرا کرده است حذف می‌کند؛ هرگز ایمیجی را که کانتینری از آن استفاده می‌کند حذف نمی‌کند، و هرگز یک ولوم را. ایمیجی که تگ دارد، تا وقتی نصب دیگری روی سرور، مانند یک نسخهٔ staging متوقف‌شده، ممکن است هنوز به آن نیاز داشته باشد، می‌ماند: نامش برده می‌شود، همراه با `docker image rm` که وقتی دیگر چیزی به آن نیاز ندارد حذفش می‌کند. برای نگه داشتن آن‌ها، `npm run update -- --keep-old-images` را اجرا کنید یا `ONEUPTIME_KEEP_OLD_IMAGES=true` را در `config.env` بگذارید. `npm run cleanup` هر بار که اجرایش کنید آن‌ها را حذف می‌کند.
 
@@ -1568,7 +1562,7 @@ npm run update
 
 پیش از آنکه چیزی را تغییر دهد، `npm run update` می‌پرسد که آیا `npm run backup` اجرا شود. وقتی پشتیبان‌گیری Enterprise Edition راه‌اندازی شده و پشتیبان‌گیری زمان‌بندی‌شده روشن است، اگر نسخهٔ تازه مهاجرت‌های پایگاه داده‌ای برای اجرا داشته باشد، به‌جای آن از برنامه‌ای که در حال اجراست می‌خواهد از PostgreSQL پشتیبان بگیرد، و منتظر آن پشتیبان می‌ماند: اگر شکست بخورد، به‌روزرسانی با خطای آن متوقف می‌شود و چیزی را تغییر نمی‌دهد. وقتی `npm run backup` برای هر شب زمان‌بندی شده و کسی پشت ترمینال نیست که پاسخ دهد، مانند یک کار cron، نخست `npm run backup` را اجرا می‌کند، مگر آنکه نسخهٔ تازه مهاجرتی برای اجرا نداشته باشد. `ONEUPTIME_SKIP_BACKUP=true npm run update` اصلاً پشتیبانی نمی‌گیرد، و `SKIP_PRE_UPGRADE_BACKUP=true npm run update` هیچ‌یک از پشتیبان‌های Enterprise Edition را نمی‌گیرد.
 
-`npm run upgrade` همهٔ این کارها و بیشتر را انجام می‌دهد: وقتی `npm run doctor` چیزی برای درست کردن پیدا کند، پیش از تغییر هر چیزی متوقف می‌شود، مهاجرت‌های نسخهٔ تازه را در حالی اعمال می‌کند که نسخهٔ در حال اجرا هنوز سرویس می‌دهد، تا صفحه‌های وضعیت همچنان پاسخ دهند، و پس از آن می‌گوید چه چیزی آمد و چه چیزی رفت. [ارتقا با یک فرمان](/docs/installation/upgrading#ارتقا-با-یک-فرمان) را ببینید.
+`npm run upgrade` همهٔ این کارها و بیشتر را انجام می‌دهد: وقتی `npm run doctor` چیزی برای درست کردن پیدا کند، پیش از تغییر هر چیزی متوقف می‌شود، و در پایان ارتقا می‌گوید چه چیزی آمد و چه چیزی رفت. [ارتقا با یک فرمان](/docs/installation/upgrading#ارتقا-با-یک-فرمان) را ببینید.
 
 رفتن به یک نسخهٔ اصلی تازه (برای نمونه از ۱۳ به ۱۴) ممکن است کار بیشتری بخواهد: پیش از شروع، [ارتقای OneUptime](/docs/installation/upgrading) را بخوانید.
 
@@ -1642,9 +1636,15 @@ docker compose -f compose.quickstart.yml up -d
 
 فایل تازه همچنین هر پیش‌فرضی را که تغییر کرده، برای هر تنظیمی که `.env` شما ندارد، با خود می‌آورد، بدون هشدارهایی که `npm run update` پیش از آن می‌دهد: [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) آن‌ها را فهرست می‌کند. اگر `.env` شما شروع سریع را از راه TLS به یک PostgreSQL متعلق به خودتان وصل می‌کند، OneUptime از نسخهٔ پس از 18.4.0 گواهی پایگاه داده را بررسی می‌کند (`DATABASE_SSL_REJECT_UNAUTHORIZED` برابر `true` است) و اگر گواهی از بررسی نگذرد وصل نمی‌شود. پیش از به‌روزرسانی، CA‌ای را که آن را امضا کرده در `DATABASE_SSL_CA` در `.env` بگذارید، مگر آنکه یک CA عمومی امضایش کرده باشد، یا `DATABASE_SSL_REJECT_UNAUTHORIZED=false` را همان‌جا تنظیم کنید تا مانند قبل بدون بررسی آن وصل شود.
 
-مانند `npm run update`، مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه اجرا می‌شوند: `up -d` تا ۲۰ دقیقه منتظر آن‌ها می‌ماند، و وقتی برنامه آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. اگر با `dependency failed to start` متوقف شد در حالی که `docker compose -f compose.quickstart.yml logs app` هنوز `Still applying` می‌گوید، بگذارید مهاجرت تمام شود، سپس `docker compose -f compose.quickstart.yml up -d` را دوباره اجرا کنید.
+مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه اجرا می‌شوند: `up -d` تا ۲۰ دقیقه منتظر آن‌ها می‌ماند، و وقتی برنامه آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. اگر با `dependency failed to start` متوقف شد در حالی که `docker compose -f compose.quickstart.yml logs app` هنوز `Still applying` می‌گوید، بگذارید مهاجرت تمام شود، سپس `docker compose -f compose.quickstart.yml up -d` را دوباره اجرا کنید.
 
-از نسخهٔ پس از 18.4.0، Valkey شروع سریع داده‌هایش را در volume به نام `valkey` نگه می‌دارد و `VALKEY_APPEND_ONLY` را از `.env` می‌خواند، همان‌طور که Valkey نصب کامل می‌خواند: اگر نباشد، مقدارش `no` است و Valkey مانند قبل چیزی روی دیسک نگه نمی‌دارد. برای اینکه کارهای در انتظار اجرا و تله‌متری‌ای که پذیرفته شده با راه‌اندازی دوبارهٔ Valkey از دست نروند، `VALKEY_APPEND_ONLY=yes` را آنجا بگذارید. ClamAV همراه فقط وقتی اجرا می‌شود که `.env` مقدار `COMPOSE_PROFILES=clamav` را داشته باشد، و وقتی `CLAMAV_HOST=clamav` هم آنجا باشد، OneUptime فایل‌های بارگذاری‌شده را با آن بررسی می‌کند.
+تا نسخهٔ 18.7، شروع سریع یک Valkey اجرا می‌کرد که کارهای در صف و تأییدهای گردش‌های کاری را که هنوز کسی به آن‌ها پاسخ نداده بود نگه می‌داشت. نسخهٔ تازه به آن نیاز ندارد. وقتی از آنجا به‌روزرسانی می‌کنید، خودش آنچه را Valkey قدیمی هنوز نگه داشته است برمی‌دارد و `up -d` آن کانتینر را برای این کار در حال اجرا می‌گذارد. یک ساعت بعد کانتینر را حذف کنید:
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+برای اینکه با این حال همراه شروع سریع یک Valkey اجرا کنید، `COMPOSE_PROFILES=ha` و `VALKEY_HOST=valkey` را در `.env` بگذارید، یا اگر ClamAV را هم اجرا می‌کنید `COMPOSE_PROFILES=clamav,ha` را. این Valkey چیزی روی دیسک نگه نمی‌دارد، پس وقتی دوباره راه‌اندازی شود شمارنده‌های محدودیت نرخ از نو آغاز می‌شوند. برای نگه داشتن آن‌ها در volume به نام `valkey`، `VALKEY_APPEND_ONLY=yes` را هم آنجا بگذارید. ClamAV همراه فقط وقتی اجرا می‌شود که `.env` مقدار `COMPOSE_PROFILES=clamav` را داشته باشد، و وقتی `CLAMAV_HOST=clamav` هم آنجا باشد، OneUptime فایل‌های بارگذاری‌شده را با آن بررسی می‌کند.
 
 فایل تازه همچنین پوشهٔ `certs` کنار خودش را در ingress سوار می‌کند، و فایلی را که `TRUSTED_CA_CERTIFICATES_FILE` نام می‌برد در برنامه، ingress، پراب، Runner سراسری و doctor، همان‌طور که نصب کامل می‌کند: گواهی خودتان و مرجع صدور گواهی خودتان از `.env` کار می‌کنند. اگر پوشهٔ `certs` نباشد، Docker آن را خالی می‌سازد. اگر `.env` شما از قبل `TRUSTED_CA_CERTIFICATES_FILE` را تنظیم می‌کند، که پیش‌تر به هیچ کانتینری نمی‌رسید، پیش از به‌روزرسانی آن فایل را سر جایش بگذارید: تا وقتی نباشد، `up -d` با پیام Docker یعنی `bind source path does not exist` پیش از جایگزینی هر کانتینری متوقف می‌شود.
 
@@ -1680,7 +1680,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-این فرمان آنچه را درست نیست فهرست می‌کند، مهم‌ترین اول، هر خط با راه‌حل دقیق، و با **Everything looks right.** یا شمار مواردی که باید درست شوند تمام می‌شود. هر کانتینر را بررسی می‌کند و آخرین خط‌های لاگ هر کانتینری را که اجرا نمی‌شود نشان می‌دهد، و همچنین `config.env`، اینکه `HOST` به این سرور می‌رسد و پراکسیِ جلوی آن نام میزبان و `X-Forwarded-Proto` را منتقل می‌کند، گواهی را وقتی `PROVISION_SSL` روشن است، و فضای آزاد دیسک را بررسی می‌کند. از خود OneUptime هم می‌پرسد دربارهٔ خودش چه می‌بیند: PostgreSQL، ClickHouse و Valkey، مهاجرت‌ها، صف‌ها، تله‌متری‌ای که پذیرفت و سپس از دست داد و زمان‌هایی از روز گذشته که دریافت نمی‌کرد، تله‌متری‌ای که اکنون رد می‌کند چون بیش از اندازه در صفش منتظر است، اینکه ساعت‌های PostgreSQL، ClickHouse و Valkey با ساعت خودش هم‌خوان‌اند یا نه، نسخه، و گام‌های راه‌اندازی سرور، مانند ایمیل و پراب‌ها. بررسی‌ای از OneUptime که نتوانست اجرا شود هرگز موفق شمرده نمی‌شود: بررسی‌ای که خواندن خودش شکست خورد، مانند پرس‌وجویی که مهلتش تمام شد، با ! و دلیلش علامت می‌خورد، و تا وقتی یکی از آن‌ها نتوانسته اجرا شود، doctor به‌جای **Everything looks right.** با شمار بررسی‌های سرور که چیزی پیدا نکردند و شمار آن‌هایی که نتوانستند اجرا شوند تمام می‌شود. هر یک از این بررسی‌ها چند ثانیه فرصت دارد، تا OneUptime در ۱۰ ثانیه‌ای که doctor منتظر می‌ماند پاسخ دهد: پایگاه داده‌ای که اتصال می‌پذیرد اما به‌موقع پاسخ نمی‌دهد با ✗ به‌عنوان بیش از حد کند علامت می‌خورد، و بررسی‌ای که مهلتش تمام شد با ! به‌عنوان بررسی‌ای که نتوانست اجرا شود. وقتی OneUptime اصلاً به doctor پاسخ ندهد، مانند وقتی یک پایگاه داده گیر کرده است، این هم با ✗ علامت می‌خورد، همراه با فرمانی که لاگ برنامه را نشان می‌دهد. خط‌هایی که با • علامت خورده‌اند دانستنی‌اند، نه خطا، و شمرده نمی‌شوند: اینکه کدام محصولات روی این سرور خاموش‌اند و این کجا تعیین شده است، و بررسی‌هایی که نتوانستند اجرا شوند چون پایگاه داده‌ای که لازم دارند پاسخ نمی‌دهد. نامی در `SERVER_PRODUCTS` که OneUptime نمی‌شناسد با ! علامت می‌خورد تا نگاهی به آن بیندازید. `npm start` هم با همین بررسی‌ها تمام می‌شود و فقط مواردی را که رسیدگی می‌خواهند می‌گوید. doctor همچنین وقتی Docker هنگام بوت اجرا نمی‌شود هشدار می‌دهد، چون در آن صورت OneUptime پس از راه‌اندازی دوبارهٔ سرور برنمی‌گردد، و سروری را که در آن نمی‌تواند این را تشخیص دهد با • علامت می‌زند.
+این فرمان آنچه را درست نیست فهرست می‌کند، مهم‌ترین اول، هر خط با راه‌حل دقیق، و با **Everything looks right.** یا شمار مواردی که باید درست شوند تمام می‌شود. هر کانتینر را بررسی می‌کند و آخرین خط‌های لاگ هر کانتینری را که اجرا نمی‌شود نشان می‌دهد، و همچنین `config.env`، اینکه `HOST` به این سرور می‌رسد و پراکسیِ جلوی آن نام میزبان و `X-Forwarded-Proto` را منتقل می‌کند، گواهی را وقتی `PROVISION_SSL` روشن است، و فضای آزاد دیسک را بررسی می‌کند. از خود OneUptime هم می‌پرسد دربارهٔ خودش چه می‌بیند: PostgreSQL، ClickHouse و Valkey، مهاجرت‌ها، صف‌ها، تله‌متری‌ای که پذیرفت و سپس از دست داد و زمان‌هایی از روز گذشته که دریافت نمی‌کرد، تله‌متری‌ای که اکنون رد می‌کند چون بافر آن روی دیسک یا حافظهٔ Valkey تقریباً پر است، اینکه ساعت‌های PostgreSQL، ClickHouse و Valkey با ساعت خودش هم‌خوان‌اند یا نه، نسخه، و گام‌های راه‌اندازی سرور، مانند ایمیل و پراب‌ها. بررسی‌ای از OneUptime که نتوانست اجرا شود هرگز موفق شمرده نمی‌شود: بررسی‌ای که خواندن خودش شکست خورد، مانند پرس‌وجویی که مهلتش تمام شد، با ! و دلیلش علامت می‌خورد، و تا وقتی یکی از آن‌ها نتوانسته اجرا شود، doctor به‌جای **Everything looks right.** با شمار بررسی‌های سرور که چیزی پیدا نکردند و شمار آن‌هایی که نتوانستند اجرا شوند تمام می‌شود. هر یک از این بررسی‌ها چند ثانیه فرصت دارد، تا OneUptime در ۱۰ ثانیه‌ای که doctor منتظر می‌ماند پاسخ دهد: پایگاه داده‌ای که اتصال می‌پذیرد اما به‌موقع پاسخ نمی‌دهد با ✗ به‌عنوان بیش از حد کند علامت می‌خورد، و بررسی‌ای که مهلتش تمام شد با ! به‌عنوان بررسی‌ای که نتوانست اجرا شود. وقتی OneUptime اصلاً به doctor پاسخ ندهد، مانند وقتی یک پایگاه داده گیر کرده است، این هم با ✗ علامت می‌خورد، همراه با فرمانی که لاگ برنامه را نشان می‌دهد. خط‌هایی که با • علامت خورده‌اند دانستنی‌اند، نه خطا، و شمرده نمی‌شوند: اینکه کدام محصولات روی این سرور خاموش‌اند و این کجا تعیین شده است، و بررسی‌هایی که نتوانستند اجرا شوند چون پایگاه داده‌ای که لازم دارند پاسخ نمی‌دهد. نامی در `SERVER_PRODUCTS` که OneUptime نمی‌شناسد با ! علامت می‌خورد تا نگاهی به آن بیندازید. `npm start` هم با همین بررسی‌ها تمام می‌شود و فقط مواردی را که رسیدگی می‌خواهند می‌گوید. doctor همچنین وقتی Docker هنگام بوت اجرا نمی‌شود هشدار می‌دهد، چون در آن صورت OneUptime پس از راه‌اندازی دوبارهٔ سرور برنمی‌گردد، و سروری را که در آن نمی‌تواند این را تشخیص دهد با • علامت می‌زند.
 
 وقتی اجرا شکست بخورد، چون Docker Compose نتوانسته کانتینری را اجرا کند یا OneUptime به‌موقع پاسخ نداده، `npm start` پیش از توقف doctor را اجرا می‌کند: آخرین چیزی که روی صفحه می‌ماند، مشکل است همراه با راه‌حل آن. با این حال با خطا تمام می‌شود، پس اسکریپتی که `npm start` را اجرا می‌کند هم متوقف می‌شود. `npm run update` با `npm start` تمام می‌شود، پس همین برای به‌روزرسانی هم صدق می‌کند.
 
@@ -1783,16 +1783,16 @@ OneUptime وقتی ایمیل، پراب‌ها یا پایگاه‌های دا�
 | نشانی | پاسخ `200` تا وقتی که |
 | --- | --- |
 | `/status/health` | چیزی در **سلامت OneUptime** نیاز به درست شدن ندارد. |
-| `/status/ready` | برنامه آماده است و به PostgreSQL و Valkey دسترسی دارد. |
+| `/status/ready` | برنامه آماده است و به PostgreSQL دسترسی دارد. |
 | `/status/database` | PostgreSQL پاسخ می‌دهد. |
-| `/status/global-cache` | Valkey پاسخ می‌دهد. |
+| `/status/global-cache` | Valkey پاسخ می‌دهد، یا OneUptime بدون آن اجرا می‌شود. |
 | `/status/analytics-database` | ClickHouse پاسخ می‌دهد. |
 
 یک نشانی فقط تا وقتی پاسخ می‌دهد که سرور پاسخ دهد: وقتی کل سرور از کار افتاده باشد، فقط سکوت ضربان این را می‌گوید. از هر دو استفاده کنید.
 
 کارهای پس‌زمینهٔ OneUptime هر ۵ دقیقه آنچه را از خودش می‌بیند بررسی می‌کنند، و یافته‌هایشان را ۹۰ روز نگه می‌دارند. **سلامت OneUptime** آخرین بررسی را نشان می‌دهد، همراه با اینکه هر مشکل از کی وجود داشته و چه چیزی در ۲۴ ساعت گذشته برطرف شده است، و صفحهٔ تاریخچهٔ آن ۳۰ روز گذشته را نشان می‌دهد: هر مشکل کی شروع شد، کی برطرف شد، و سهم بررسی‌های هر روز که چیزی برای درست کردن پیدا نکردند. تاریخچه همچنین نشان می‌دهد چه چیزی روی سرور تغییر کرد: هر فرایند `app` یا `worker` که اجرا شد، همراه با نسخه‌ای که اجرا می‌کند، هر تغییر نسخه، هر اجرای مهاجرت، و هر ذخیرهٔ تنظیمات سرور، با نام تنظیمات و کسی که آن‌ها را ذخیره کرد، و هرگز مقدارهایشان. مشکلی که تا ۲ ساعت پس از یک تغییر نسخه، یک تغییر تنظیمات یا یک اجرای مهاجرت شروع شده باشد، همراه با آن نشان داده می‌شود. اگر آخرین بررسی بیش از ۱۵ دقیقه پیش انجام شده باشد، هر دو صفحه این را می‌گویند: بررسی کنید که سرویس `app`، یا سرویس `worker` هم‌پوشان مقیاس، در حال اجرا باشد. بررسی دوباره در صفحه، `npm run doctor` و `diagnose.sh` همیشه بی‌درنگ بررسی می‌کنند.
 
-برنامه هنگام شروع، به‌جای راه‌اندازی دوباره، منتظر PostgreSQL، Valkey و ClickHouse می‌ماند تا هر کدام پاسخ دهد. هر بار که دوباره تلاش می‌کند، در لاگ خود می‌نویسد منتظر کدام است، چرا، و چه چیزی را باید بررسی کنید. doctor همان علت را نشان می‌دهد:
+برنامه هنگام شروع، به‌جای راه‌اندازی دوباره، منتظر PostgreSQL می‌ماند تا پاسخ دهد. ClickHouse و، اگر از آن استفاده کند، Valkey چند ثانیه برای پاسخ دادن وقت دارند. سپس برنامه بدون آن‌ها شروع می‌کند: مانیتورها، حوادث و فراخوانی آنکال ادامه می‌یابند، و `/status/ready` و **سلامت OneUptime** می‌گویند کدام در دسترس نیست. هر بار که دوباره تلاش می‌کند، در لاگ خود می‌نویسد منتظر کدام است، چرا، و چه چیزی را باید بررسی کنید. doctor همان علت را نشان می‌دهد:
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
@@ -1800,7 +1800,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 آنچه را این خط نام می‌برد درست کنید، سپس `npm start` را اجرا کنید. اگر می‌خواهید برنامه به‌جای آن پس از مدتی متوقف شود، `DATASTORE_BOOT_WAIT_TIMEOUT_MS` را در `config.env` برابر آن مدت به میلی‌ثانیه قرار دهید.
 
-خطایی که کد برنامه آن را نمی‌گیرد، برنامه را متوقف می‌کند و Docker دوباره آن را اجرا می‌کند: برنامه نمی‌تواند بداند خطا چه چیزی را نیمه‌کاره گذاشته است. برنامه پیش از توقف تا ۱۰ ثانیه وقت می‌گذارد تا هر چه را می‌تواند تمام کند. سپس در لاگ آن خطی هست که با `Uncaught exception` شروع می‌شود و می‌گوید خطا در کجای کد رخ داده است. `npm run doctor -- --logs` آن را نشان می‌دهد. اگر می‌خواهید برنامه پس از چنین خطایی به‌جای آن به کار خود ادامه دهد، `EXIT_ON_UNCAUGHT_EXCEPTION=false` را در `config.env` قرار دهید.
+خطایی که کد برنامه به آن رسیدگی نمی‌کند (یک panic) به همان درخواست یا کاری که در آن رخ داده پایان می‌دهد و برنامه به کار خود ادامه می‌دهد: درخواست با خطا پاسخ داده می‌شود و کار مانند هر کار ناموفق دیگری دوباره امتحان می‌شود. فقط وقتی به بخشی پایان دهد که برنامه بدون آن نمی‌تواند کار کند، مانند بخشی که کارهای در صف را برمی‌دارد، برنامه تا ۱۰ ثانیه آنچه را می‌تواند تمام می‌کند و با کد ۱ خارج می‌شود، و Docker آن را دوباره راه می‌اندازد. لاگ آن خطی با `panicked at` دارد که می‌گوید خطا در کجای کد رخ داده است. دستور `npm run doctor -- --logs` آن را نشان می‌دهد.
 
 ## عیب‌یابی
 
@@ -1931,16 +1931,16 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details خط‌های DEBUG یک سرویس را لازم دارید
-در داشبورد مدیریت، **سلامت OneUptime ← لاگ‌های عیب‌یابی** را باز کنید و سطح لاگ یک سرویس را بالا ببرید: برنامه، کارگر (و کارگرهای بحرانی همراه آن)، نویسندهٔ تله‌متری، پراب‌های سراسری یا Runner سراسری. یک سطح و مدت آن را انتخاب کنید: ۱۵ دقیقه، ۱ ساعت یا ۴ ساعت. چیزی دوباره راه‌اندازی نمی‌شود، پس آنچه اشکال‌زدایی می‌کنید همان‌طور که هست می‌ماند. برنامه، کارگر و نویسندهٔ تله‌متری ظرف ۱۰ ثانیه در آن سطح لاگ می‌نویسند؛ پراب‌های همراه و Runner سراسری از اعلام حضور بعدی‌شان، ظرف یک دقیقه. هر کدام وقتی زمانش تمام شود، یا وقتی **بازگشت به LOG_LEVEL همین حالا** را انتخاب کنید، خودبه‌خود به `LOG_LEVEL` برمی‌گردد. **لاگ‌های نمونه** ثبت می‌کند چه کسی کدام سطح را بالا برد، و کی برگشت. خط‌های DEBUG ممکن است دادهٔ حساس داشته باشند، پس سطح را فقط تا وقتی لازم دارید بالا نگه دارید.
+در داشبورد مدیریت، **سلامت OneUptime ← لاگ‌های عیب‌یابی** را باز کنید و سطح لاگ یک سرویس را بالا ببرید: برنامه، کارگر (و کارگرهای بحرانی همراه آن)، نویسندهٔ تله‌متری، پراب‌های سراسری یا Runner سراسری. یک سطح و مدت آن را انتخاب کنید: ۱۵ دقیقه، ۱ ساعت یا ۴ ساعت. چیزی دوباره راه‌اندازی نمی‌شود، پس آنچه اشکال‌زدایی می‌کنید همان‌طور که هست می‌ماند. برنامه، کارگر و نویسندهٔ تله‌متری ظرف ۱۰ ثانیه در آن سطح لاگ می‌نویسند؛ پراب‌های همراه و Runner سراسری از اعلام حضور بعدی‌شان، ظرف یک دقیقه. هر کدام وقتی زمانش تمام شود، یا وقتی **بازگشت به LOG_LEVEL همین حالا** را انتخاب کنید، خودبه‌خود به `LOG_LEVEL` برمی‌گردد. **لاگ سلامت** ثبت می‌کند چه کسی کدام سطح را بالا برد، و کی برگشت. خط‌های DEBUG ممکن است دادهٔ حساس داشته باشند، پس سطح را فقط تا وقتی لازم دارید بالا نگه دارید.
 
 برای نگه داشتن یک سرویس در سطحی مخصوص خودش، متغیر آن را در `config.env` تنظیم کنید و `npm start` را اجرا کنید: `APP_LOG_LEVEL`، `GLOBAL_PROBE_1_LOG_LEVEL`، `GLOBAL_PROBE_2_LOG_LEVEL` یا `GLOBAL_RUNNER_LOG_LEVEL`، و با `docker-compose.scale.yml`، `WORKER_LOG_LEVEL`، `CRITICAL_WORKER_LOG_LEVEL` و `TELEMETRY_WRITER_LOG_LEVEL`. اگر خالی باشد، هر کدام از `LOG_LEVEL` پیروی می‌کند.
 :::
 
 :::details پیام خطا یک شناسه می‌دهد
-شناسه، مانند `1a2b3c4d`، آغاز شناسهٔ درخواستی است که شکست خورد، و پاسخ OneUptime به آن درخواست، شناسهٔ کامل درخواست را در سرآیند `X-Request-Id` خود می‌آورد. ingress و برنامه هر دو شناسهٔ درخواست را روی خط‌های خود از آن درخواست می‌نویسند: ingress در پایان خط دسترسی‌اش، به‌صورت `req=` و سپس شناسهٔ درخواست، و برنامه پس از زمان و سطح هر خطی که هنگام پاسخ دادن می‌نویسد، به‌صورت `[ref 1a2b3c4d]`. برنامه خطا را همراه با پشتهٔ آن، روی خطی جداگانه که شناسه را نام می‌برد می‌نویسد، پس جستجوی شناسه در هر دو لاگ نشان می‌دهد چه چیزی و کجا شکست خورد:
+شناسه، مانند `1a2b3c4d`، آغاز شناسهٔ درخواستی است که شکست خورد، و پاسخ OneUptime به آن درخواست، شناسهٔ کامل درخواست را در سرآیند `X-Request-Id` خود می‌آورد. ingress و برنامه هر دو شناسهٔ درخواست را روی خط‌های خود از آن درخواست می‌نویسند: ingress در پایان خط دسترسی‌اش، به‌صورت `req=` و سپس شناسهٔ درخواست، و برنامه پس از زمان و سطح هر خطی که هنگام پاسخ دادن می‌نویسد، به‌صورت `[ref 1a2b3c4d]`. برنامه برای درخواستی که شکست خورده است، خطی هم می‌نویسد که می‌گوید کدام درخواست بود و چه چیزی اشتباه پیش رفت، پس جستجوی شناسه در هر دو لاگ نشان می‌دهد چه چیزی و چرا شکست خورد:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 با `LOG_FORMAT=json`، هر خط برنامه شناسه را در فیلد `reference` خود دارد، و شناسهٔ کامل درخواست را در `requestId`.

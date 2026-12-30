@@ -20,12 +20,12 @@ const {
  * and most others put in .env were accepted and silently reached no
  * container, and the defaults differed (WORKER_CONCURRENCY 5 against 100).
  *
- * So the settings of its app, ingress, probe-1 and global-runner are
- * written from the full install's: every setting docker-compose.yml gives
- * the service (docker-compose.base.yml, read by `docker compose config
- * --no-interpolate`, which merges its anchors and keeps each ${...} as it
- * is written), with the default the full install gets from
- * config.example.env. A setting the template gives a value is that value
+ * So the settings of its app, ingress, probe-1, browser-runner and
+ * global-runner are written from the full install's: every setting
+ * docker-compose.yml gives the service (docker-compose.base.yml, read by
+ * `docker compose config --no-interpolate`, which merges its anchors and
+ * keeps each ${...} as it is written), with the default the full install gets
+ * from config.example.env. A setting the template gives a value is that value
  * when .env does not set it; one it leaves empty, or does not have, keeps
  * the default docker-compose.base.yml gives it, or none. A placeholder the
  * template ships ("please-change-this-...") is never a default: it is
@@ -34,8 +34,8 @@ const {
  * What the quickstart's services read from its secret volumes instead
  * (init-secrets), such as DATABASE_PASSWORD and PROBE_KEY, is no setting
  * here, and what a service of the quickstart sets otherwise, such as
- * probe-1's ONEUPTIME_URL on the quickstart's own network, is set in that
- * service, after these. Tests/Ops/ComposeQuickstartParity.test.js renders
+ * where probe-1 finds OneUptime on the quickstart's own network, is set in
+ * that service, after these. Tests/Ops/ComposeQuickstartParity.test.js renders
  * both stacks and fails when a setting differs outside the few it names,
  * and when compose.quickstart.yml is not what this writes.
  *
@@ -70,6 +70,7 @@ const SERVICES = [
   { service: "app", anchor: "app-env", shares: true },
   { service: "ingress", anchor: "ingress-env", shares: true },
   { service: "probe-1", anchor: "probe-1-env", shares: false },
+  { service: "browser-runner", anchor: "browser-runner-env", shares: false },
   { service: "global-runner", anchor: "global-runner-env", shares: false },
 ];
 
@@ -329,10 +330,10 @@ const settingsBlock = (config, template) => {
   const lines = [
     BEGIN_LINE,
     "#",
-    "# The settings of app, ingress, probe-1 and global-runner, as the full",
-    "# install gives them (docker-compose.base.yml), each with the default it",
-    "# gets from config.example.env, so a setting the guides name works in .env",
-    "# here too. Change those files, then run",
+    "# The settings of app, ingress, probe-1, browser-runner and global-runner,",
+    "# as the full install gives them (docker-compose.base.yml), each with the",
+    "# default it gets from config.example.env, so a setting the guides name",
+    "# works in .env here too. Change those files, then run",
     "# `node ./Scripts/Install/GenerateQuickstart.js`.",
     "",
   ];
@@ -394,9 +395,9 @@ const withSettingsBlock = (contents, block) => {
 /*
  * THE MOUNTS (#13117)
  *
- * Each mount of the full install's app, ingress, probe-1 and global-runner,
- * by where it is mounted: the anchor the quickstart writes it in, and the
- * services of the quickstart's own that take it too. A mount of theirs that
+ * Each mount of the full install's app, ingress, probe-1, browser-runner and
+ * global-runner, by where it is mounted: the anchor the quickstart writes it
+ * in, and the services of the quickstart's own that take it too. A mount of theirs that
  * is not here stops this script, as one here that they no longer have.
  *
  *   - "file": a file a setting names, ${NAME:-stand-in}. The full install's
@@ -579,9 +580,9 @@ const mountsBlock = (config, root) => {
   const lines = [
     MOUNTS_BEGIN_LINE,
     "#",
-    "# What the full install mounts from the server in app, ingress, probe-1",
-    "# and global-runner (docker-compose.base.yml), from the folder this file",
-    "# is in. Each service lists the ones it takes.",
+    "# What the full install mounts from the server in app, ingress, probe-1,",
+    "# browser-runner and global-runner (docker-compose.base.yml), from the",
+    "# folder this file is in. Each service lists the ones it takes.",
   ];
 
   MOUNTS.forEach((mount) => {
@@ -726,8 +727,9 @@ const WRITTEN_SERVICES = [
     comment: [
       "Valkey as the full install runs it (docker-compose.base.yml), with its",
       "password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env",
-      "keeps the jobs waiting to run and the telemetry already accepted across",
-      "a restart of Valkey, in an append-only file in the valkey volume.",
+      "keeps what it holds - caches, locks and counts - across a restart of it,",
+      "in an append-only file in the valkey volume. The jobs waiting to run, and",
+      "all else that must not be lost, are in PostgreSQL.",
     ],
   },
   {
@@ -999,24 +1001,43 @@ const writtenServiceLines = (name, service, template) => {
       return keys.indexOf(key) === -1;
     });
 
-    if (
-      others.length ||
-      !Array.isArray(check.test) ||
-      check.test.length !== 2 ||
-      check.test[0] !== "CMD-SHELL"
-    ) {
+    const isCmdShell =
+      Array.isArray(check.test) &&
+      check.test.length === 2 &&
+      check.test[0] === "CMD-SHELL" &&
+      typeof check.test[1] === "string";
+    const isCmd =
+      Array.isArray(check.test) &&
+      check.test.length >= 2 &&
+      check.test[0] === "CMD" &&
+      check.test.every((part) => {
+        return typeof part === "string";
+      });
+
+    if (others.length || (!isCmdShell && !isCmd)) {
       throw new Error(
-        `docker-compose.yml's ${name} has a healthcheck GenerateQuickstart.js does not write: a CMD-SHELL test, with its interval, timeout, retries and start_period.`,
+        `docker-compose.yml's ${name} has a healthcheck GenerateQuickstart.js does not write: a CMD-SHELL or CMD test, with its interval, timeout, retries and start_period.`,
       );
     }
 
-    const test = secrets.length
-      ? `${secretReads(secrets)} ${check.test[1]}`
-      : check.test[1];
+    if (isCmd && secrets.length) {
+      throw new Error(
+        `docker-compose.yml's ${name} reads ${secrets.join(", ")} in a CMD healthcheck, which cannot source /run/oneuptime-secrets.`,
+      );
+    }
+
+    const testParts = isCmdShell
+      ? [
+          "CMD-SHELL",
+          secrets.length
+            ? `${secretReads(secrets)} ${check.test[1]}`
+            : check.test[1],
+        ]
+      : check.test;
 
     lines.push("    healthcheck:");
     lines.push(
-      `      test: [${["CMD-SHELL", test]
+      `      test: [${testParts
         .map((part) => {
           return JSON.stringify(part);
         })
@@ -1143,6 +1164,54 @@ const withMountsBlock = (contents, block) => {
   return `${contents.slice(0, end + END_LINE.length)}\n\n${block}${contents.slice(end + END_LINE.length)}`;
 };
 
+// The quickstart doctor runs the distroless Rust binary directly (no Node.js in the app image).
+const DOCTOR_ENTRYPOINT =
+  '["/usr/local/bin/oneuptime", "doctor", "--quickstart"]';
+
+/*
+ * Pure: `contents` with the doctor service's entrypoint set to
+ * DOCTOR_ENTRYPOINT so compose.quickstart.yml never invokes `node` inside
+ * the distroless Rust app image.
+ */
+const withDoctorEntrypoint = (contents) => {
+  const lines = contents.split("\n");
+  const range = serviceLinesOf(lines, "doctor");
+
+  if (!range) {
+    throw new Error(
+      "compose.quickstart.yml has no doctor service to write the entrypoint of.",
+    );
+  }
+
+  let entrypointLine = -1;
+
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    if (/^ {4}entrypoint:/.test(lines[index])) {
+      entrypointLine = index;
+      break;
+    }
+  }
+
+  if (entrypointLine === -1) {
+    lines.splice(range.end, 0, `    entrypoint: ${DOCTOR_ENTRYPOINT}`);
+    return lines.join("\n");
+  }
+
+  let end = entrypointLine + 1;
+
+  while (end < range.end && /^ {6}/.test(lines[end])) {
+    end += 1;
+  }
+
+  lines.splice(
+    entrypointLine,
+    end - entrypointLine,
+    `    entrypoint: ${DOCTOR_ENTRYPOINT}`,
+  );
+
+  return lines.join("\n");
+};
+
 /*
  * Pure: compose.quickstart.yml as this writes it, from its text as it is
  * (`contents`), the full install's rendered config (`config`, without
@@ -1158,9 +1227,11 @@ const writtenQuickstart = (contents, config, template, root) => {
     services.block,
   );
 
-  return withNamedVolumes(
-    withMountAliases(written, quickstartMounts(config, root).services),
-    services.volumes,
+  return withDoctorEntrypoint(
+    withNamedVolumes(
+      withMountAliases(written, quickstartMounts(config, root).services),
+      services.volumes,
+    ),
   );
 };
 
@@ -1273,6 +1344,8 @@ module.exports = {
   writtenServiceLines,
   writtenServices,
   withWrittenServices,
+  DOCTOR_ENTRYPOINT,
+  withDoctorEntrypoint,
   writtenQuickstart,
   fullInstallConfig,
   generatedQuickstart,

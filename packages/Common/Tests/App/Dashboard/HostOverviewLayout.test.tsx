@@ -17,6 +17,8 @@ import { initReactI18next } from "react-i18next";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { settle } from "./HostTooltipHarness";
 import { isGrownByLegend } from "../../../UI/Components/Charts/Utils/UseLegendGrowth";
+import HostCollectionProtocol from "../../../Types/HostCollection/HostCollectionProtocol";
+import { MonitorRecommendationContext } from "../../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
 
 /*
  * A host's Overview, rendered for real with its data layer mocked, as its
@@ -143,13 +145,22 @@ jest.mock(
   },
 );
 
+interface CapturedAlertsCardProps {
+  testId: string;
+  templateIds: Array<string>;
+  context?: MonitorRecommendationContext | undefined;
+}
+
+const alertsCardCalls: Array<CapturedAlertsCardProps> = [];
+
 // Where the alerts card sits is what this suite reads, not what it loads.
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/ResourcePart/ResourcePartAlertsCard",
   () => {
     return {
       __esModule: true,
-      default: (props: { testId: string }) => {
+      default: (props: CapturedAlertsCardProps) => {
+        alertsCardCalls.push(props);
         return <div data-testid={props.testId}>Host alerts</div>;
       },
     };
@@ -158,6 +169,8 @@ jest.mock(
 
 import HostOverview, {
   HOST_OVERVIEW_TILES_GRID_CLASS_NAME,
+  getHostOverviewAlertRecommendationContext,
+  getHostOverviewAlertTemplateIds,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/Overview";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
@@ -752,5 +765,72 @@ describe("Android host overview", () => {
     expect(
       screen.queryByTestId("host-android-power-thermal-charts"),
     ).toBeNull();
+  });
+
+  test("Host alerts on Overview only include templates matching the host's operating system and platform", async () => {
+    const linuxContext: MonitorRecommendationContext =
+      getHostOverviewAlertRecommendationContext({
+        osType: "linux",
+        latestCpuPercent: 40,
+      });
+    const linuxTemplates: Array<string> =
+      getHostOverviewAlertTemplateIds(linuxContext);
+    expect(linuxTemplates).toHaveLength(10);
+    expect(linuxTemplates).toContain("host-systemd-unit-failed");
+    expect(linuxTemplates).not.toContain("host-windows-service-stopped");
+
+    const windowsContext: MonitorRecommendationContext =
+      getHostOverviewAlertRecommendationContext({
+        osType: "windows",
+        latestCpuPercent: 25,
+      });
+    const windowsTemplates: Array<string> =
+      getHostOverviewAlertTemplateIds(windowsContext);
+    expect(windowsTemplates).toHaveLength(8);
+    expect(windowsTemplates).toContain("host-windows-service-stopped");
+    expect(windowsTemplates).not.toContain("host-systemd-unit-failed");
+    expect(windowsTemplates).not.toContain("host-running-out-of-inodes");
+    expect(windowsTemplates).not.toContain("host-high-processes");
+
+    const macTemplates: Array<string> = getHostOverviewAlertTemplateIds(
+      getHostOverviewAlertRecommendationContext({ osType: "darwin" }),
+    );
+    expect(macTemplates).toHaveLength(9);
+    expect(macTemplates).not.toContain("host-systemd-unit-failed");
+    expect(macTemplates).not.toContain("host-windows-service-stopped");
+
+    const bmcContext: MonitorRecommendationContext =
+      getHostOverviewAlertRecommendationContext({
+        osType: "linux",
+        collectionProtocol: HostCollectionProtocol.Redfish,
+      });
+    expect(bmcContext.hostIsBareMetalBmc).toBe(true);
+    expect(getHostOverviewAlertTemplateIds(bmcContext)).not.toContain(
+      "host-windows-service-stopped",
+    );
+
+    // Live render: Linux host passes Linux context and 10 templates to ResourcePartAlertsCard.
+    alertsCardCalls.length = 0;
+    getItemMock.mockResolvedValue({ ...reportingHost(), osType: "linux" });
+    aggregateMock.mockImplementation((call: unknown) => {
+      return Promise.resolve({
+        data: rowsWithLoad(1)(call as AggregateCall),
+      });
+    });
+    await renderOverview();
+    const linuxCall: CapturedAlertsCardProps | undefined =
+      alertsCardCalls[alertsCardCalls.length - 1];
+    expect(linuxCall?.context?.hostOsType).toBe("linux");
+    expect(linuxCall?.templateIds).toEqual(linuxTemplates);
+
+    // Live render: Windows host passes Windows context and Windows templates to ResourcePartAlertsCard.
+    cleanup();
+    alertsCardCalls.length = 0;
+    getItemMock.mockResolvedValue({ ...reportingHost(), osType: "windows" });
+    await renderOverview();
+    const windowsCall: CapturedAlertsCardProps | undefined =
+      alertsCardCalls[alertsCardCalls.length - 1];
+    expect(windowsCall?.context?.hostOsType).toBe("windows");
+    expect(windowsCall?.templateIds).toEqual(windowsTemplates);
   });
 });

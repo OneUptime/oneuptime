@@ -97,7 +97,7 @@ Ett stort spår läser in 500 spans åt gången. Klicka på knappen längst ned 
 
 Diagrammet ovanför listan visar antalet spans över tid, uppdelat på status. Välj ett annat mått i diagrammets rubrik för att i stället visa deras genomsnittliga svarstid, median (P50) eller P95.
 
-För mer byter du listan från **Spans** till **Analyser**. Välj en tidsserie, en topplista eller en tabell; mät antal förfrågningar, antal fel eller svarstider (genomsnitt, P50, P90, P95, P99, minimum eller maximum); och gruppera på span-namn, tjänst, status, span-typ eller valfritt attribut, och sedan på ett andra fält. En topplista eller en tabell visar de 5 till 100 största grupperna.
+För mer byter du listan från **Spans** till **Analyser**. Välj en tidsserie, en topplista eller en tabell; mät antal förfrågningar, antal fel eller svarstider (genomsnitt, P50, P90, P95, P99, minimum eller maximum); och gruppera på span-namn, tjänst, status, span-typ eller valfritt attribut. En tidsserie eller en tabell kan också grupperas efter ett andra fält. En topplista eller en tabell visar de 5 till 100 största grupperna.
 
 ## Följ, spara och dela
 
@@ -113,11 +113,11 @@ Fliken **Insikter** sammanfattar förfrågningarna i ett tidsintervall:
 - en hälsotabell över dina tjänster, sorterad på felfrekvens, så att de tjänster som behöver uppmärksamhet kommer först;
 - de senaste misslyckade förfrågningarna, och de långsammaste.
 
-Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren.
+Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren. När ett tidsintervall innehåller för mycket för att räknas på en gång beskriver fliken den senaste delen och anger från när.
 
 ## Hitta och åtgärda långsamma och felande operationer med AI
 
-Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 En operation är en tjänsts spans med samma namn, till exempel `GET /orders`. OneUptime läser en tjänst så snart den har skickat minst 100 spans under den senaste timmen, och registrerar tre sorters fynd:
 
@@ -127,17 +127,19 @@ En operation är en tjänsts spans med samma namn, till exempel `GET /orders`. O
 | **Felande operation** | Minst 20 av operationens spans misslyckades, 5 % eller fler av dem, och de senaste felen säger varför, med ett undantag eller ett felmeddelande. | Åtgärdar orsaken till att den misslyckas. |
 | **Saknad spårning** | Spåren kan inte visa varför: var och en av en tjänsts 500 eller fler spans var roten i sitt spår, utan något span från tjänsten under sig, en långsam förfrågan tillbringade 60 % eller mer av sin tid (och 500 ms eller mer) i ett span utan något spårat under sig, eller en operations fel registrerade varken ett felmeddelande eller ett undantag. | Lägger till den spårning som saknas. |
 
+Varje timme läser OneUptime upp till tre tjänster noggrant för varje sorts problem: tre med långsamma operationer, tre med felande operationer och tre utan spans inuti sina förfrågningar. I varje tittar den på de två långsammaste operationerna och de två som misslyckas mest. Har fler tjänster ett problem fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 OneUptime AI öppnar bara själv pull requesten för en felande operation när den hittar den skyldiga koden. Ett fel som kommer från något annat håll, till exempel ett beroende som ligger nere, får ingen pull request om inte någon ber om en med **Åtgärda med AI**.
 
 ### Slå på det
 
 **Spår → AI → Inställningar** har två reglage: **Hitta långsamma och felande operationer**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda långsamma och felande operationer med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas långsamma och felande operationer fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
-OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
+OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem i dina spår och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI varje problem i dina spår och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |
@@ -145,7 +147,7 @@ Utan regler undersöker OneUptime AI direkt varje problem i dina spår och öppn
 | **Utreda** | **Direkt**, eller **Bara om fortfarande hittad efter en väntetid**: ett problem som försvinner under väntetiden undersöks inte. |
 | **Åtgärd** | **Åtgärda inte**, **Fråga innan något åtgärdas** eller **Åtgärda utan att fråga**. Att fråga först lämnar pull requesten till en person: fyndet erbjuder **Åtgärda med AI**. |
 
-Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör.
+Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör. Regelns **AI-kontext** är [anteckningar om det den matchar](/docs/ai/ai-context#en-ai-regels-egna-anteckningar), som OneUptime AI läser efter projektets.
 
 ### Se vad den gjorde
 

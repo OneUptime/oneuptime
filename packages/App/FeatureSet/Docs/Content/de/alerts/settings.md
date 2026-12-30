@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Was sie bekommt"]
         direction LR
-        label["Beschriftungsregeln"] --> oncall["Bereitschaftsregeln"]
+        label["Beschriftungs-<br/>regeln"] --> oncall["Bereitschafts-<br/>regeln"] --> grouping["Gruppierungs-<br/>regeln"]
     end
     subgraph page["Was sie startet"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Danach"]
         direction LR
-        grouping["Gruppierungsregeln"] --> reminder["Erinnerungsregeln"]
+        reminder["Erinnerungsregeln"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Die Regeln unterscheiden sich darin, wie mehrere Treffer aufgelöst werden:
 
 **Bereitschaftsregeln**, **Eigentümerregeln**, **Beschriftungsregeln** und **Datenschutzregeln** haben zwei Tabs: **Warnungsregeln** für Warnungen und **Episodenregeln**, die auf jede neue Warnungsepisode genauso wirken. Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** im Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein graues **Deaktiviert**.
 
-Die meisten Regeln wirken auf Warnungen und Episoden, die nach dem Speichern erstellt werden. Um eine Eigentümer-, Beschriftungs- oder Datenschutzregel auf bereits vorhandene anzuwenden, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now). Erinnerungsregeln sind die Ausnahme: Das Speichern einer solchen gleicht jede offene Warnung neu ab.
+Die meisten Regeln wirken auf Warnungen und Episoden, die nach dem Speichern erstellt werden. Um eine Eigentümer-, Beschriftungs- oder Datenschutzregel auf bereits vorhandene anzuwenden, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now). Erinnerungsregeln sind die Ausnahme: Das Speichern einer solchen gleicht jede offene Warnung neu ab. Wenn Sie nur den Namen oder die Beschreibung ändern, bleiben die nächsten Erinnerungen, wie sie sind.
 
 ### Bedingungen
 
@@ -153,21 +153,21 @@ Eigentümer erhalten jede Erinnerung als **Warnungserinnerung**, die standardmä
 
 ### Notiz-Vorlagen
 
-**Warnungen → Einstellungen → Notiz-Vorlagen** enthält fertigen Text für private Notizen. Die Karte **Vorlagen für private Notizen für Warnungen** listet sie; **Notizvorlage für Warnungen erstellen** fragt nach **Vorlagenname**, **Vorlagenbeschreibung** und **Notiz**. Eine Vorlage wird angeboten, wenn jemand eine private Notiz zu einer Warnung oder Episode schreibt und wenn jemand eine bestätigt oder behebt, und ihr Text lässt sich vor dem Veröffentlichen bearbeiten. Notizvorlagen für Warnungen sind reiner Text: Anders als Notizvorlagen für Vorfälle füllen sie keine Variablen aus.
+**Warnungen → Einstellungen → Vorlagen & Felder → Notiz-Vorlagen** enthält fertigen Text für private Notizen. Die Karte **Vorlagen für private Notizen für Warnungen** listet sie; **Notizvorlage für Warnungen erstellen** fragt nach **Vorlagenname**, **Vorlagenbeschreibung** und **Notiz**. Eine Vorlage wird angeboten, wenn jemand eine private Notiz zu einer Warnung oder Episode schreibt und wenn jemand eine bestätigt oder behebt, und ihr Text lässt sich vor dem Veröffentlichen bearbeiten. Notizvorlagen für Warnungen sind reiner Text: Anders als Notizvorlagen für Vorfälle füllen sie keine Variablen aus.
 
 ### Benutzerdefinierte Felder
 
-**Warnungen → Einstellungen → Benutzerdefinierte Felder** fügt jeder Warnung eigene Felder hinzu, etwa eine Kundenstufe oder eine Ticketreferenz. Füllen Sie sie auf der Seite **Benutzerdefinierte Felder** einer Warnung aus oder über die API als `customFields`. Ein Feld kann seinen Wert aus einem benutzerdefinierten Feld des Monitors übernehmen, statt eingetippt zu werden: siehe [Von einem Monitor kopierte Felder](/docs/incidents/settings#von-einem-monitor-kopierte-felder), was für Warnungen genauso funktioniert.
+**Warnungen → Einstellungen → Vorlagen & Felder → Benutzerdefinierte Felder** fügt jeder Warnung eigene Felder hinzu, etwa eine Kundenstufe oder eine Ticketreferenz. Füllen Sie sie auf der Seite **Benutzerdefinierte Felder** einer Warnung aus oder über die API als `customFields`. Ein Feld kann seinen Wert aus einem benutzerdefinierten Feld des Monitors übernehmen, statt eingetippt zu werden: siehe [Von einem Monitor kopierte Felder](/docs/incidents/settings#von-einem-monitor-kopierte-felder), was für Warnungen genauso funktioniert.
 
 ### Messungen
 
-**Warnungen → Einstellungen → Messungen** misst, wie lange Dinge bei jeder Warnung dauern. Wählen Sie **Zeit bis zur Bestätigung** oder **Zeit bis zur Behebung** oder zwei eigene Zeitpunkte, etwa wenn **Die Warnung wird erstellt** und wenn sie einen Status erreicht, den Sie wählen. Jede Messung wird auf der Seite der Warnung angezeigt und als `oneuptime.alert.measurement.<key>` in Diagrammen dargestellt. Siehe [Messungen](/docs/incidents/settings#messungen), was für Warnungen genauso funktioniert.
+**Warnungen → Einstellungen → Vorlagen & Felder → Messungen** misst, wie lange Dinge bei jeder Warnung dauern. Wählen Sie **Zeit bis zur Bestätigung** oder **Zeit bis zur Behebung** oder zwei eigene Zeitpunkte, etwa wenn **Die Warnung wird erstellt** und wenn sie einen Status erreicht, den Sie wählen. Jede Messung wird auf der Seite der Warnung angezeigt und als `oneuptime.alert.measurement.<key>` in Diagrammen dargestellt. Siehe [Messungen](/docs/incidents/settings#messungen), was für Warnungen genauso funktioniert.
 
 Die **Zeit bis zur Bestätigung nach der Alarmierung** zählt ab **Jemand wird zum ersten Mal alarmiert**, wenn eine Bereitschaftsrichtlinie oder eine direkte Alarmierung zum ersten Mal jemanden über die Warnung benachrichtigt hat, statt ab ihrer Erstellung: Einer Warnung, die nachts ausgelöst wird und zu der erst morgens jemand alarmiert wird, wird die Nacht nicht angerechnet. Eine Warnung, zu der niemand alarmiert wurde, hat keinen Wert. Siehe [Zeit bis zur Bestätigung nach der Alarmierung](/docs/incidents/settings#zeit-bis-zur-bestätigung-nach-der-alarmierung).
 
 ### Episodenzugehörigkeit
 
-**Warnungen → Einstellungen → Episodenzugehörigkeit** legt fest, ob eine Warnung in mehr als einer Episode sein kann. Schalten Sie **Eine Warnung kann nur in einer Episode sein** ein, wird eine Warnung, die in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis sie aus dieser Episode entfernt ist. Der Schalter ist aus, bis Sie ihn einschalten, und nur Projektinhaber und Projektadministratoren können ihn ändern. Das Einschalten nimmt keine Warnung aus einer Episode heraus. Siehe [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall), was für Warnungen genauso funktioniert.
+**Warnungen → Einstellungen → Vorlagen & Felder → Episodenzugehörigkeit** legt fest, ob eine Warnung in mehr als einer Episode sein kann. Schalten Sie **Eine Warnung kann nur in einer Episode sein** ein, wird eine Warnung, die in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis sie aus dieser Episode entfernt ist. Der Schalter ist aus, bis Sie ihn einschalten, und nur Projektinhaber und Projektadministratoren können ihn ändern. Das Einschalten nimmt keine Warnung aus einer Episode heraus. Siehe [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall), was für Warnungen genauso funktioniert.
 
 ### Nummerierung
 

@@ -593,7 +593,7 @@ Vad det betyder för siffrorna:
 
 ### Priser
 
-Priserna är dina och de är valfria. Utan dem visar sidan användning. Under **Priser**, ställ in en valuta och ett pris per timme för en vCPU, en GB minne, en GB volym, en flytande IP, en GB avbild och en GB ögonblicksbild. **Avancerad** har ett pris per instanstimme per flavor, vilket då är hela den flavorns pris, ett pris per volymtyp och en växel för att utelämna avstängda instanser. En månad är ungefär 730 timmar.
+Priserna är dina och de är valfria. Utan dem visar sidan användning. Under **Priser**, ställ in en valuta och ett pris per timme för en vCPU, en GB minne, en GB volym, en flytande IP, en GB avbild och en GB ögonblicksbild. **Fler fält** har ett pris per instanstimme per flavor, vilket då är hela den flavorns pris, ett pris per volymtyp och en växel för att utelämna avstängda instanser. En månad är ungefär 730 timmar.
 
 Ett pris på noll betyder inget pris, inte ett gratis moln. Det som saknar pris sägs sakna det, och ett projekt som använde något utan pris räknas på sidan, så en total av det som har pris utges aldrig för att vara allt. Dagens priser gäller för hela varje visad period, även förra månadens, så att en prisändring inte ser ut som att ett projekts användning ändras. Ett pris som ändras nu syns inom 15 minuter.
 
@@ -611,7 +611,7 @@ Om molnet kör [CloudKitty](https://github.com/openstack/cloudkitty) ersätter d
 
 ### Budgetar
 
-En budget säger vad ett projekt, eller ett helt moln, får uppgå till på en månad, i valutan för dina priser. Som med [ett anslutet moln budgetar](/docs/telemetry/cloud-costs) ger den ett larm första gången i en månad som uppskattningen passerar varje andel av den (80 % och 100 % om du inte säger något annat), och ett när det som hålls nu skulle passera den innan månaden är slut. En ny månad börjar från noll, och förra månadens larm löses. En budget larmar bara: den stoppar ingenting. Utan priser eller CloudKitty finns inget att jämföra med, så den förblir tyst och dess rad säger att den inte har kontrollerats.
+En budget säger vad ett projekt, eller ett helt moln, får uppgå till på en månad, i valutan för dina priser. Som med [ett anslutet moln budgetar](/docs/telemetry/cloud-costs) ger den ett larm första gången i en månad som uppskattningen passerar varje andel av den (80 % och 100 % om du inte säger något annat), och ett när det som hålls nu skulle passera den innan månaden är slut. En ny månad börjar från noll, och förra månadens larm löses. Att stänga av eller ta bort en budget löser också dess larm. Ändrar du dess belopp under månaden följer nästa läsning det nya: ett larm som inte längre stämmer löses, och när en andel av det nya beloppet passeras ges ett larm igen. En budget larmar bara: den stoppar ingenting. Utan priser eller CloudKitty finns inget att jämföra med, så den förblir tyst och dess rad säger att den inte har kontrollerats.
 
 ### Vad som kan återtas
 
@@ -1536,7 +1536,11 @@ Spara din [OSProfiler](#spåra-begäranden-genom-kontrollplanet)-nyckel på sida
 
 #### Att slå av den
 
-Slå av kontrollen och inga fler körningar startar. Tills inget uppkallat efter den finns kvar kör sonden städaren ensam, vilket är varför autentiseringsuppgiften behålls så länge. Sedan glömmer OneUptime autentiseringsuppgiften och nyckeln, och du kan ta bort projektet. Att ta bort molnet i OneUptime glömmer dem på en gång och städar inte upp något, så slå av kontrollen först och vänta tills sidan slutar säga att den städar upp. Om autentiseringsuppgiften är borta först, hitta det som finns kvar via namn:
+Slå av kontrollen och inga fler körningar startar. Tills inget uppkallat efter den finns kvar kör sonden städaren ensam, vilket är varför autentiseringsuppgiften behålls så länge. Sedan glömmer OneUptime autentiseringsuppgiften och nyckeln, och du kan ta bort projektet.
+
+API-kontrollerna förblir på, med autentiseringsuppgiften som en sond samlar in molnet med. Ett moln som agenten samlar in har ingen på en sond, och kontroller som går till en egen adress eller genom en egen sond kan inte använda den, så de behåller livscykelkontrollens autentiseringsuppgift, och sidan säger det. När den slutar säga att den städar upp väljer du **Redigera** på **API-kontroller** och anger en annan autentiseringsuppgift för dem. Ta bort projektet efter det, annars öppnas **Token Issue Failing** för varje region.
+
+Att ta bort molnet i OneUptime glömmer autentiseringsuppgiften och nyckeln på en gång och städar inte upp något, så slå av kontrollen först och vänta tills sidan slutar säga att den städar upp. Om autentiseringsuppgiften är borta först, hitta det som finns kvar via namn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1741,7 +1745,7 @@ Avbilderna är fastlåsta i `docker-compose.yml`, så det du speglar är exakt d
 
 | Avbild | Var den kommer från | Vad den är till för |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Collectorn. Alltid, och profilerna för [loggar](#tjänstloggar) och [spår](#spåra-begäranden-genom-kontrollplanet) kör samma |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | Collectorn. Alltid, och profilerna för [loggar](#tjänstloggar) och [spår](#spåra-begäranden-genom-kontrollplanet) kör samma |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Den medföljande exportern, och den som läser projektkvoter. Behövs inte om du [kör din egen exporter](#installera-och-starta-agenten) |
 | `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI-agenten](#ai-agent). Behövs inte om du tar bort dess tjänst ur `docker-compose.yml`. Taggen följer din OneUptime-version, så kopiera den nya versionens tagg när du uppgraderar |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Bara [databasvägen](/docs/telemetry/openstack-very-large-clouds#databasvägen) |
@@ -1749,7 +1753,7 @@ Avbilderna är fastlåsta i `docker-compose.yml`, så det du speglar är exakt d
 De två som namnger en digest kopieras via digest, så en spegel som behåller digesten håller samma byte. På en maskin som når internet och ditt register behåller `crane copy` den (`skopeo copy --all --preserve-digests` gör det också). Eller spara dem till en fil med `docker save`, bär över den och kör `docker load` på agentens maskin.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```

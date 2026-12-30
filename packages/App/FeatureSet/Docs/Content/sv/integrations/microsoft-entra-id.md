@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importera inloggningarna, katalogändringarna och riskidentifieringarna i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) till säkerhetshändelserna i OneUptime och, om du vill, inloggningarna som appar gör i bakgrunden och aktiviteten i Exchange, SharePoint, OneDrive och Teams från [Microsoft 365-granskningsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med en appregistrering som du skapar, och ändrar ingenting i din klientorganisation.
+Importera inloggningarna, katalogändringarna och riskidentifieringarna i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) till säkerhetshändelserna i OneUptime och, om du vill, inloggningarna som appar gör i bakgrunden och aktiviteten i Exchange, SharePoint, OneDrive och Teams från [Microsoft 365-granskningsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med en appregistrering som du skapar, och ändrar ingenting i din klientorganisation, om du inte låter dina [playbooks](/docs/telemetry/security-cases#begränsning) stänga av och logga ut användare där.
 
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En appregistrering, dess behörigheter och anslutningens formulär.
@@ -92,7 +92,7 @@ Med **Microsoft 365-granskningslogg** påslaget importeras de poster som ett sä
 | En Exchange-cmdlet, till exempel `New-InboxRule` eller `Set-Mailbox`, en inkorgsregel som skapats i Outlook, eller e-post som skickats som någon annan | API Activity (`6003`) | Medium när den vidarebefordrar e-post, med `microsoft365.forwardsMail` satt till `true` |
 | En tilldelad postlådebehörighet, till exempel `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil som delats i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gäst eller en länk som vem som helst kan öppna, med `microsoft365.sharedOutside` satt till `true` |
-| En administratör för en webbplatssamling som lagts till eller tagits bort | User Access Management (`3005`) | Low |
+| En administratör för en webbplatssamling som lagts till eller tagits bort | User Access Management (`3005`) | Low när en läggs till, Informational när en tas bort |
 | E-post med skadlig kod eller nätfiske som Microsoft Defender for Office 365 hittat | Detection Finding (`2004`) | High för skadlig kod, Medium för nätfiske |
 | Ett larm som Microsoft 365 utlöste | Detection Finding (`2004`) | Larmets egen |
 | En app, en bot eller en connector som lagts till i ett team | Application Lifecycle (`6002`) | Low |

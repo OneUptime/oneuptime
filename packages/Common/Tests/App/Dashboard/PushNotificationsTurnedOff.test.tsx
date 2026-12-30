@@ -125,7 +125,6 @@ import { usePushNotificationsTurnedOff } from "../../../../App/FeatureSet/Dashbo
 import ConnectedWorkspaces from "../../../../App/FeatureSet/Dashboard/src/Utils/Workspace/ConnectedWorkspaces";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
-import { PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE } from "../../../Types/PushNotification/PushNotificationsTurnedOff";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { Tab } from "../../../UI/Components/Tabs/Tab";
 import API from "../../../UI/Utils/API/API";
@@ -133,6 +132,20 @@ import GlobalConfigUtil, {
   GlobalConfigVars,
 } from "../../../UI/Utils/GlobalConfig";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import fs from "fs";
+import path from "path";
+
+const RUST_PUSH_SWITCH_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-notifications/src/push_switch.rs",
+  ),
+  "utf8",
+);
+const RUST_PUSH_TURNED_OFF_PATTERN: RegExp =
+  /pub const PUSH_TURNED_OFF_MESSAGE:\s*&str\s*=\s*"([^"]+)";/;
+const PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE: string =
+  RUST_PUSH_SWITCH_SOURCE.match(RUST_PUSH_TURNED_OFF_PATTERN)?.[1] || "";
 
 interface PendingVars {
   promise: Promise<GlobalConfigVars>;

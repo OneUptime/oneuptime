@@ -1,0 +1,37 @@
+# NOTES.txt for ebpf.logToTraceCorrelation (#18364): the eBPF agent leaves a line
+# of zero bytes in the containers' logs for each line it links to its trace. The
+# notes are where whoever turns it on hears of it.
+suite: notes on linking logs to traces
+release:
+  name: kubernetes-agent
+  namespace: oneuptime-agent
+templates:
+  - templates/NOTES.txt
+set:
+  clusterName: test
+  oneuptime:
+    url: https://oneuptime.example.com
+    ingestionKey: key
+tests:
+  - it: says that each line stands twice in the containers' logs
+    set:
+      ebpf.enabled: true
+      ebpf.logToTraceCorrelation: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "\\nline of a matched process stands twice in its container's log file on the node,\\nonce as zero bytes, so the file fills about twice as fast\\."
+
+  - it: says nothing of it while logs are not linked
+    set:
+      ebpf.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "zero bytes"
+
+  - it: says nothing of it without the eBPF agent
+    set:
+      ebpf.enabled: false
+      ebpf.logToTraceCorrelation: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "zero bytes"

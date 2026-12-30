@@ -29,7 +29,7 @@ Klik op **Runbook aanmaken**, voer een **Naam** in en eventueel een **Beschrijvi
 
 ### Stappen toevoegen
 
-Kies onder **Begin met uw runbook** het type van de eerste stap; onder de laatste stap biedt **Nog een stap toevoegen** dezelfde zeven typen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**. Zodra het runbook een stap heeft, voegt **Stap toevoegen** bovenaan de kaart een Manual-stap toe.
+Kies onder **Begin met uw runbook** het type van de eerste stap. Zodra het runbook een stap heeft, opent **Stap toevoegen** onder de laatste stap dezelfde zeven typen, elk met wat het doet: kies er een om die aan het einde toe te voegen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**.
 
 ### De stappen ordenen
 
@@ -74,7 +74,7 @@ Gebruik dit voor wat alleen een mens kan controleren of doen: "Bevestig in het d
 
 ### JavaScript
 
-Een stukje JavaScript, uitgevoerd in een `isolated-vm`-sandbox op een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
+Een stukje JavaScript, uitgevoerd in de JavaScript-sandbox van een [runbook-agent](/docs/runbooks/agents), niet op de OneUptime Worker: op een van uw eigen, of op een [globale Runner](/docs/runbooks/agents#globale-runners) als de stap er geen kiest.
 
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Een bashscript, uitgevoerd met `bash -c <script>` op een [runbook-agent](/docs/r
 | **Uitvoeringstime-out** | Hoe lang de Runner het script laat lopen voordat hij het met `SIGKILL` stopt. Verhoog dit voor stappen die terecht minuten duren. | 30 seconden |
 | **Time-out voor oppakken** | Hoe lang de Worker wacht tot de Runner de taak oppakt. | 2 minuten |
 
-Het script loopt in de container van de Runner, met de tools die de image meebrengt, zoals `curl`, `wget` en de `ssh`-client, en met de netwerktoegang van de host waarop het draait. Bijvoorbeeld om een dienst te controleren die alleen uw netwerk bereikt:
+Het script loopt in de container van de Runner, met de netwerktoegang van de host waarop het draait. Bijvoorbeeld om een dienst te controleren die alleen uw netwerk bereikt:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Een stap loopt als de gebruiker `node` (UID 1000) van de image, met `/home/node` als thuismap: koppel de sleutels en de kubeconfig die uw stappen gebruiken aan op `/home/node/.ssh` en `/home/node/.kube`, leesbaar voor die gebruiker. De image heeft de basisopdrachten van Debian, en `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` en `xz`.
 
 Is de gekozen Runner offline wanneer de uitvoering deze stap bereikt, dan wacht de stap tot de **claim timeout** (standaard 2 minuten) en mislukt dan door een time-out. Voeg een agent toe onder **Runbooks → Runbook-agenten** voordat u op een Bash-stap vertrouwt.
 

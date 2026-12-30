@@ -1,6 +1,6 @@
 # Перенос OneUptime
 
-Перенесите самостоятельно размещённый OneUptime вместе с его пользователями, мониторами, инцидентами, сохранёнными учётными данными и зондами на новый сервер Docker Compose, из Docker Compose в Kubernetes, в новый кластер Kubernetes или со встроенного PostgreSQL на PostgreSQL, которым управляет ваш облачный провайдер. Команды приведены для OneUptime 18.4, его скриптов и его Helm-чарта.
+Перенесите самостоятельно размещённый OneUptime вместе с его пользователями, мониторами, инцидентами, сохранёнными учётными данными и зондами на новый сервер Docker Compose, из Docker Compose в Kubernetes, в новый кластер Kubernetes или со встроенного PostgreSQL на PostgreSQL, которым управляет ваш облачный провайдер. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Перед переносом](#перед-переносом): Порядок, которого придерживается каждый перенос, и почему.
@@ -23,7 +23,7 @@
 6. **Запустите и проверьте.** OneUptime запускается, только если `ENCRYPTION_SECRET` — тот ключ, которым зашифрованы его данные. Войдите, найдите свои мониторы и откройте **Состояние OneUptime** в Admin Dashboard: исправлять там нечего.
 7. **Переключите DNS и направьте зонды на новую установку.** Держите старую остановленной: две установки с одними и теми же данными обе будут оповещать вашу команду.
 
-Valkey хранит только кэши и очереди: из него ничего не переносится. Сохраняйте старую установку, её тома и её резервные копии, пока новая несколько дней не проработает так, как вы ожидаете.
+Там, где работает Valkey, как в Kubernetes, он хранит кэши, счётчики и блокировки, и из него ничего не переносится. Сохраняйте старую установку, её тома и её резервные копии, пока новая несколько дней не проработает так, как вы ожидаете.
 
 В Enterprise Edition резервные копии, которые создаёт Admin Dashboard, восстанавливаются на новой установке, в Docker Compose или в Kubernetes, поэтому они переносят установку и из Docker Compose в Helm-чарт: см. [Переехать на новый сервер](/docs/installation/backups#переехать-на-новый-сервер). Его первый шаг — первый шаг этой страницы: ключи.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Запустите базы данных нового сервера
 
-На новом сервере запустите только PostgreSQL, ClickHouse и Valkey. PostgreSQL создаёт свою базу данных с паролем из `config.env`, и база данных пуста:
+На новом сервере запустите только PostgreSQL и ClickHouse. PostgreSQL создаёт свою базу данных с паролем из `config.env`, и база данных пуста:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Восстановите ClickHouse на новом сервере
@@ -104,7 +104,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### Установите ту же версию в новом кластере
 
-`helm list -n $NAMESPACE` в старом кластере показывает чарт, на котором работает релиз, например `oneuptime-18.4.0`. Установите эту версию в новом кластере, пока без собственных подов OneUptime:
+`helm list -n $NAMESPACE` в старом кластере показывает чарт, на котором работает релиз, например `oneuptime-19.0.0`. Установите эту версию в новом кластере, пока без собственных подов OneUptime:
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -361,7 +361,7 @@ CREATE DATABASE oneuptimedb OWNER oneuptime;
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

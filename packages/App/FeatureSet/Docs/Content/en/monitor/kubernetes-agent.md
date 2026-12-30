@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 The log tailer then runs next to the node collectors, for the pods on Windows nodes only. Linux pods keep the cheaper file tailing, and the two split the pods by node OS, so no log line is sent twice.
 
-- **Tailer image version.** The Windows-only split is built into the `kubernetes-log-tailer` image. An older image ignores it and tails *every* pod, sending each Linux pod's logs twice. Don't pin `logs.api.image.tag` to a version older than the chart's release, and if a node may have cached an old `release` image, add `--set logs.api.image.pullPolicy=Always` to the upgrade.
+- **Tailer image version.** The Windows-only split is built into the log tailer, which runs from the `oneuptime/agent` image. The chart refuses values that still name the `kubernetes-log-tailer` image it replaced: set `logs.api.image.repository` to `oneuptime/agent`, or to your mirror of it. Don't pin `logs.api.image.tag` to a version older than the chart's release, and if a node may have cached an old `release` image, add `--set logs.api.image.pullPolicy=Always` to the upgrade.
 - **Severity filtering.** With `filters.logs.minSeverity` set, a line with no recognisable severity is dropped on the node collector's path but kept on the log tailer's - see [Filtering by Log Severity](/docs/telemetry/kubernetes-agent#filtering-by-log-severity). Windows pods can then send more lines without a level than Linux pods.
 
 ## Application traces with eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Turns on OBI's log enricher and the node collector's `trace_id` lift. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Which processes the enricher touches. Each entry is an OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) selector, with fields such as `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` and `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Also link plain-text (non-JSON) log lines. Changes the line the container's log file keeps. |
+
+> [!NOTE]
+> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
 
 #### APM agents that crash with it
 
@@ -339,7 +342,7 @@ The [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetr
 
 **Profiling is off by default:** it costs more CPU and memory per node than the eBPF instrumentation. Turn it on with `--set profiling.enabled=true`.
 
-With eBPF instrumentation on too (the default), each sample carries the trace it belongs to, so a span has its own flame graph. For that, the chart asks OBI to keep the running trace context available (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), which costs instrumented apps a little on every async context switch. Set `profiling.obiProcessContext=false` for flame graphs without the link to spans.
+With eBPF instrumentation on too (off by default), each sample carries the trace it belongs to, so a span has its own flame graph. For that, the chart asks OBI to keep the running trace context available (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), which costs instrumented apps a little on every async context switch. Set `profiling.obiProcessContext=false` for flame graphs without the link to spans.
 
 Profiling needs **Linux 5.10** or later, and a privileged pod with the node's process IDs: it cannot run on GKE Autopilot or EKS Fargate, and their presets leave it off. On nodes that are themselves containers, such as kind or k3d, it cannot tell processes apart, and almost no sample links to a span.
 
@@ -487,16 +490,15 @@ An APM agent that loads through `LD_PRELOAD` is in the same pods: see [APM agent
 :::
 
 :::details One log tailer is not enough for the cluster (api mode)
-Split the namespaces between several releases, each installed with its own namespace rules:
+Raise the number of log tailers. They share the pods among them, so the logs of each pod are read, and sent, by one of them:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Raising `logs.api.replicas` adds tailers, but each one reads every allowed namespace, so you still need to split namespaces to avoid duplicates.
+One log tailer reads a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own, and all pods of one Deployment read the same.
 :::
 
 ## Next steps

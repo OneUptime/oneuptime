@@ -4,15 +4,21 @@ import {
   ServerCannotSendChannel,
   getServerCannotSendFixUrl,
 } from "../../NotificationMethods/ServerCannotSendPanel";
+import { PagingMethodChoice, findMethodChoice } from "./PagingLadderMethods";
+import URL from "Common/Types/API/URL";
 import {
+  PagingLadderStep,
   PagingMethodColumn,
   getChannelForPagingMethodColumn,
 } from "Common/Types/NotificationRule/PagingLadder";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { ProjectCanSendAnswer } from "Common/Types/ServerSending/ProjectCanSend";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { ADMIN_DASHBOARD_URL } from "Common/UI/Config";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import UserUtil from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -36,6 +42,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * not be read, or is yes - always, on OneUptime Cloud - the ladder says
  * what it always did. A project whose own Twilio config sends SMS and calls
  * is answered yes for them, so its SMS and call steps are not marked.
+ *
+ * So is a step on a custom channel that the server's admin turned off
+ * (#20730), which stays in everybody's rules: it is named, marked, and said
+ * to be off by its name.
  */
 
 // What a step that cannot go out says, beside its method.
@@ -100,6 +110,19 @@ export const DEFAULT_LADDER_NOT_SENT_COPY: Readonly<
   },
 };
 
+// What is said of a custom channel that is turned off.
+const CHANNEL_TURNED_OFF_COPY: { member: string; admin: string } = {
+  member: translationKey(
+    "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.",
+  ),
+  admin: translationKey(
+    "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.",
+  ),
+};
+
+// The Admin Dashboard's Settings > Custom Channels, under ADMIN_DASHBOARD_URL.
+const ADMIN_CUSTOM_CHANNELS_ROUTE: string = "/settings/custom-channels";
+
 export const STEPS_NOT_SENT_NOW_TEST_ID: string = "paging-ladder-not-sent-now";
 
 // The channels of the answer, in the order Notification Methods lists them.
@@ -153,17 +176,43 @@ export const getChannelsNotSentNow: (
   });
 };
 
-// Whether a step goes out through a channel that can't send right now.
+/*
+ * Whether a step goes out through a channel that can't send right now, or
+ * through `choice`, a custom channel that is turned off.
+ */
 export const isStepNotSentNow: (
   step: { methodColumn: PagingMethodColumn },
   channelsNotSentNow: ReadonlyArray<OnCallPageChannel>,
+  choice?: PagingMethodChoice | undefined,
 ) => boolean = (
   step: { methodColumn: PagingMethodColumn },
   channelsNotSentNow: ReadonlyArray<OnCallPageChannel>,
+  choice?: PagingMethodChoice | undefined,
 ): boolean => {
-  return channelsNotSentNow.includes(
-    getChannelForPagingMethodColumn(step.methodColumn),
+  return (
+    Boolean(choice?.isTurnedOff) ||
+    channelsNotSentNow.includes(
+      getChannelForPagingMethodColumn(step.methodColumn),
+    )
   );
+};
+
+// The custom channels of the steps that are turned off, each once.
+export const getChannelsTurnedOffInSteps: (
+  steps: ReadonlyArray<PagingLadderStep>,
+  methods: ReadonlyArray<PagingMethodChoice>,
+) => Array<PagingMethodChoice> = (
+  steps: ReadonlyArray<PagingLadderStep>,
+  methods: ReadonlyArray<PagingMethodChoice>,
+): Array<PagingMethodChoice> => {
+  return methods.filter((choice: PagingMethodChoice): boolean => {
+    return (
+      Boolean(choice.isTurnedOff) &&
+      steps.some((step: PagingLadderStep): boolean => {
+        return findMethodChoice([choice], step) !== undefined;
+      })
+    );
+  });
 };
 
 /*
@@ -210,6 +259,8 @@ export const NotSentNowMark: FunctionComponent = (): ReactElement => {
 export interface StepsNotSentNowNoticeProps {
   // The channels the steps use that can't send right now (getChannelsNotSentNowInSteps).
   channels: ReadonlyArray<OnCallPageChannel>;
+  // The custom channels the steps use that are turned off (getChannelsTurnedOffInSteps).
+  channelsTurnedOff?: ReadonlyArray<PagingMethodChoice> | undefined;
   // True on the project's Default Ladder for New Members, whose steps are channels (#9473).
   isDefaultLadder?: boolean | undefined;
 }
@@ -277,6 +328,44 @@ export const getStepsNotSentNowLines: (
   return lines;
 };
 
+// That a custom channel is turned off, with a master admin's link to where it is turned on.
+const ChannelTurnedOffSentence: FunctionComponent<{ name: string }> = (props: {
+  name: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const channel: ReactElement = <IsolatedText text={props.name} />;
+
+  if (!UserUtil.isMasterAdmin()) {
+    return (
+      <TranslatedSentence
+        template={CHANNEL_TURNED_OFF_COPY.member}
+        slots={{ channel }}
+      />
+    );
+  }
+
+  return (
+    <TranslatedSentence
+      template={CHANNEL_TURNED_OFF_COPY.admin}
+      slots={{
+        channel,
+        customChannels: (
+          <a
+            href={URL.fromString(ADMIN_DASHBOARD_URL.toString())
+              .addRoute(ADMIN_CUSTOM_CHANNELS_ROUTE)
+              .toString()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium underline"
+          >
+            {translator.translateText("Custom Channels")}
+          </a>
+        ),
+      }}
+    />
+  );
+};
+
 /*
  * Why the marked steps are not sent, once for the page: a sentence a
  * channel, as Notification Methods says it over that channel's list, and
@@ -290,8 +379,10 @@ export const StepsNotSentNowNotice: FunctionComponent<
     props.channels,
     props.isDefaultLadder,
   );
+  const channelsTurnedOff: ReadonlyArray<PagingMethodChoice> =
+    props.channelsTurnedOff || [];
 
-  if (lines.length === 0) {
+  if (lines.length === 0 && channelsTurnedOff.length === 0) {
     return <></>;
   }
 
@@ -334,6 +425,16 @@ export const StepsNotSentNowNotice: FunctionComponent<
                 ) : (
                   <></>
                 )}
+              </p>
+            );
+          })}
+          {channelsTurnedOff.map((channel: PagingMethodChoice) => {
+            return (
+              <p
+                key={channel.methodId}
+                data-testid={`${STEPS_NOT_SENT_NOW_TEST_ID}-turned-off`}
+              >
+                <ChannelTurnedOffSentence name={channel.identifier} />
               </p>
             );
           })}

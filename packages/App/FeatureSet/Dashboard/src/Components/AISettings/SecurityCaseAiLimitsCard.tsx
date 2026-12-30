@@ -69,7 +69,7 @@ import React, {
  * change it sees it locked and why. Under each row: what the kind covers,
  * and what the choice in force means for it.
  *
- * Block addresses' On its own is a Security Admin's confirmation (the
+ * Block addresses' On its own is confirmed by whoever sets it (the
  * dialog before it saves), which the server stamps with who and when
  * (ProjectService.stampSecurityCaseAiOnItsOwn): the row says when it was
  * given, or that none has been yet, so OneUptime AI asks until it is. The
@@ -381,7 +381,7 @@ const SecurityCaseAiLimitRow: FunctionComponent<RowProps> = (
 
           const mode: SecurityCaseAiMode = readSecurityCaseAiMode(value);
 
-          // Blocking without asking is a Security Admin's to confirm first.
+          // Blocking without asking is confirmed first.
           if (
             isEdge &&
             mode === SecurityCaseAiMode.OnItsOwn &&

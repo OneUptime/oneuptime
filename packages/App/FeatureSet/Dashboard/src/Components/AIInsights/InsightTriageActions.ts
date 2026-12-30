@@ -170,6 +170,8 @@ export function canUndoInsightAction(
 export async function postInsightTriageAction(
   insightId: string,
   action: InsightQuickTriageAction | "reopen",
+  // Reopens what was only noted: it is noted again, and asks for nothing.
+  asNoted: boolean = false,
 ): Promise<void> {
   const payload: JSONObject =
     action === "confirm" || action === "dismiss"
@@ -180,7 +182,7 @@ export async function postInsightTriageAction(
               ? AIInsightHumanVerdict.Confirmed
               : AIInsightHumanVerdict.Dismissed,
         }
-      : { insightId: insightId };
+      : { insightId: insightId, ...(asNoted ? { asNoted: asNoted } : {}) };
 
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
     await API.post<JSONObject>({
@@ -214,7 +216,11 @@ export async function restoreInsightFromSnapshot(
     return;
   }
 
-  await postInsightTriageAction(snapshot.insightId, "reopen");
+  await postInsightTriageAction(
+    snapshot.insightId,
+    "reopen",
+    snapshot.status === AIInsightStatus.Detected,
+  );
   if (snapshot.humanVerdict === AIInsightHumanVerdict.Confirmed) {
     await postInsightTriageAction(snapshot.insightId, "confirm");
   }

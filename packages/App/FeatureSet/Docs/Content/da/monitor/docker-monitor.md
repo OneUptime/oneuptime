@@ -161,7 +161,7 @@ Agenten bruger OpenTelemetry-modtageren `docker_stats` mod Docker-socketten hver
 | `container.restarts.increase` | Genstarter siden agentens forrige måling af containeren, sendt med hver måling. Deres sum over et vindue er genstarterne i det, så advar på denne frem for på tælleren over hele levetiden. |
 | `container.pids.count` | Opgaver i containeren. Cgroup'ens pids-controller tæller tråde lige så vel som processer. |
 
-`container.cpu.throttling_data.throttled_periods` er ikke på listen; forespørg den fra **Avanceret**.
+`container.cpu.throttling_data.throttled_periods` er ikke på listen **Docker-metrik**; forespørg den fra **Avanceret**.
 
 ## Overvågningskriterier
 
@@ -191,7 +191,7 @@ En monitor, som du ikke bygger ud fra en skabelon, starter med to kriterier:
 | 2 | Tjek, om _monitornavn_ er online | Den første forespørgsel har data | Markerer monitoren som **I drift**. |
 
 > [!IMPORTANT]
-> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+> En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Det samme gælder én ressource, der bliver tavs, mens andre rapporterer, indtil den rapporterer igen, arkiveres eller har været tavs i 24 timer. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
 ## Indsamlede logs
 

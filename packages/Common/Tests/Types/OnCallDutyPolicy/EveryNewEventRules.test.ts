@@ -24,7 +24,7 @@ import {
   FIRST_STRONG_ISOLATE,
   getRecordWordsTranslator,
   POP_DIRECTIONAL_ISOLATE,
-} from "../../../Server/Utils/ServerTranslation";
+} from "../../Helpers/ServerTranslationTestHelper";
 import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 
 /*

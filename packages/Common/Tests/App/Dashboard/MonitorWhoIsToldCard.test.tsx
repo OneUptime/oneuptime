@@ -63,6 +63,7 @@ import {
   getBreakSentence,
   getDeclaresSentence,
   getFixLink,
+  getNothingStopsSentence,
   getOwnerMatchSentence,
   getOwnersSentences,
   getPagedOwnersSentence,
@@ -102,6 +103,8 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkflowTrigger,
+  WhoIsToldWorkspaceEventKind,
   getWhoIsToldBreaks,
   makeWhoIsToldBreak,
 } from "../../../Types/Monitor/WhoIsTold";
@@ -123,7 +126,7 @@ import {
 } from "../../../Types/Exception/UnexplainedError";
 import fs from "fs";
 import path from "path";
-import { isolated } from "../../Helpers/IsolateMarks";
+import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * "WHEN THIS GOES DOWN" ON A MONITOR'S OVERVIEW (#6810): what happens and
@@ -588,6 +591,16 @@ describe("a break, in the reader's words, with where to fix it", () => {
     expect(BREAK_SENTENCES.nobodyPagedNoPolicy).toBe(
       "Nobody is paged: this project has no on-call policy yet.",
     );
+    // Their grouping rule notifies on the episode instead (#18921).
+    expect(
+      brk({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+        recordKind: OnCallTestPageRecordKind.Alert,
+      }),
+    ).toBe(
+      "Nobody is paged once this monitor's alerts are in an episode: their grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    );
     expect(
       brk({
         kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -722,6 +735,17 @@ describe("a break, in the reader's words, with where to fix it", () => {
         RouteMap[PageMap.ALERTS_SETTINGS_ON_CALL_RULES] as Route,
       ).toString(),
     );
+    expect(
+      link({
+        kind: WhoIsToldBreakKind.EpisodePagesNobody,
+        fix: WhoIsToldFix.AlertGroupingRules,
+      }),
+    ).toEqual({
+      text: "Open Grouping Rules",
+      route: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.ALERTS_SETTINGS_GROUPING_RULES] as Route,
+      ),
+    });
     expect(
       link({
         kind: WhoIsToldBreakKind.PolicyHasNoLevels,
@@ -1465,7 +1489,7 @@ describe("MonitorWhoIsToldCard", () => {
       }),
     ).toEqual([
       `Ana Lopez${mark}SMS, Email`,
-      `Ben Ito${mark}Schedule Primary${mark}Email${mark}Picked by the fallback: no on-call rule of theirs covers this severity`,
+      `Ben Ito${mark}Schedule Primary${mark}Email${mark}Picked by the fallback: no on-call rule of theirs can page them for this severity`,
     ]);
     // Said once, on the fallback's line only.
     expect(screen.getAllByTestId("who-is-told-fallback")).toHaveLength(1);
@@ -2040,6 +2064,99 @@ describe("the card says an owner the page reaches first is not emailed as an own
 
       expect(screen.queryByTestId("who-is-told-paged-owners")).toBeNull();
     });
+  });
+});
+
+/*
+ * OWNERS THE READER CAN'T SEE (#20117). The Created email also goes to the
+ * owners of a network device, host, cluster or service the event is about.
+ * The server names them to who may read that resource, and tells anybody
+ * else that there are some (hasHiddenOwners).
+ */
+describe("the card says that the email also goes to owners the reader can't see", () => {
+  function withHidden(
+    overrides: Partial<WhoIsToldEvent["owners"]> = {},
+  ): WhoIsToldEvent["owners"] {
+    return {
+      source: WhoIsToldOwnersSource.Named,
+      userNames: ["Ben Ito"],
+      teamNames: [],
+      hasHiddenOwners: true,
+      ...overrides,
+    };
+  }
+
+  test("after the owners it names, however many those are", () => {
+    expect(getOwnersSentences(withHidden(), translator)).toEqual([
+      "It emails its owners (Ben Ito and owners you can't see).",
+    ]);
+    expect(
+      getOwnersSentences(
+        withHidden({
+          source: WhoIsToldOwnersSource.OwnerRules,
+          userNames: ["Ana Lopez", "Ben Ito", "Cara Diaz"],
+          teamNames: ["Checkout SRE"],
+        }),
+        translator,
+      ),
+    ).toEqual([
+      "It emails the owners added by owner rules (Ana Lopez, Ben Ito, Cara Diaz, 1 more and owners you can't see).",
+    ]);
+  });
+
+  test("with nobody to name, the sentence names nobody", () => {
+    const nobodyNamed: WhoIsToldEvent["owners"] = withHidden({ userNames: [] });
+
+    expect(getOwnersSentences(nobodyNamed, translator)).toEqual([
+      "It emails its owners.",
+    ]);
+    expect(
+      getOwnersSentences(
+        { ...nobodyNamed, pagedOwners: [{ userId: ANA, name: "Ana Lopez" }] },
+        translator,
+      ),
+    ).toEqual([
+      "It emails its owners.",
+      "Ana Lopez is paged, so isn't emailed as an owner too.",
+    ]);
+  });
+
+  describe("in the chain", () => {
+    afterEach(() => {
+      cleanup();
+      jest.restoreAllMocks();
+    });
+
+    test.each([
+      { userNames: ["Ben Ito"], row: "EmailsBen Ito, owners you can't see" },
+      { userNames: [], row: "EmailsOwners you can't see" },
+    ])(
+      "the Emails row says it: $row",
+      async (data: { userNames: Array<string>; row: string }) => {
+        jest.spyOn(WhoIsToldApi, "getForMonitor").mockResolvedValue(
+          result([
+            offline({
+              events: [
+                event({ owners: withHidden({ userNames: data.userNames }) }),
+              ],
+            }),
+          ]),
+        );
+
+        render(
+          <MemoryRouter>
+            <MonitorWhoIsToldCard monitorId={MONITOR_ID} />
+          </MemoryRouter>,
+        );
+
+        fireEvent.click(await screen.findByTestId("who-is-told-chain-toggle"));
+
+        const chain: HTMLElement = screen.getByTestId("who-is-told-chain");
+
+        expect(chain).toHaveTextContent(data.row);
+        expect(chain).not.toHaveTextContent("Nobody");
+      },
+    );
   });
 });
 
@@ -2642,7 +2759,7 @@ describe("what the record's own rules make of it", () => {
       );
     });
 
-    test("an episode that pages nobody adds nothing: the alert pages nobody, and the grouping rule shows as before", async () => {
+    test("an older server's episode that pages nobody adds nothing: the alert pages nobody, and the grouping rule shows as before", async () => {
       const alone: WhoIsToldEvent = groupedAlert({
         episode: episode({ rules: [], policies: [] }),
       });
@@ -2784,6 +2901,553 @@ describe("what the record's own rules make of it", () => {
         `OneUptime opens an alert (High). It emails the Project Owners (Owner One). If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
       );
     });
+
+    /*
+     * AN EPISODE'S OWN EMAILS AND CHAT POSTS (#19183): it has owners of its
+     * own, and chat rules for episodes post it, whether it pages or not.
+     */
+    describe("whom it emails and which chats post it (#19183)", () => {
+      const PROJECT_OWNERS: WhoIsToldEpisode["owners"] = {
+        source: WhoIsToldOwnersSource.ProjectOwners,
+        userNames: ["Owner Two"],
+        teamNames: [],
+      };
+
+      async function episodeRows(
+        item: WhoIsToldEvent,
+      ): Promise<{ chain: HTMLElement; shown: HTMLElement }> {
+        renderWith(result([offline({ events: [item] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        return {
+          chain: chain,
+          shown: within(chain).getByTestId("who-is-told-episode"),
+        };
+      }
+
+      test("the chain says both under the grouping rule, with the owner rules that add its owners and who is paged first", async () => {
+        const { shown } = await episodeRows(
+          groupedAlert({
+            notifiesOnEpisodeOnly: true,
+            episode: episode({
+              owners: {
+                source: WhoIsToldOwnersSource.Named,
+                userNames: ["Ben Ito"],
+                teamNames: ["Platform"],
+                pagedOwners: [{ userId: ANA, name: "Ana Lopez" }],
+              },
+              ownerRules: [
+                {
+                  id: "68102222-0000-4000-8000-0000000000c4",
+                  name: "Owners of checkout",
+                },
+                { id: "68102222-0000-4000-8000-0000000000c5", name: "" },
+              ],
+              workspaceRules: [
+                {
+                  id: "68102222-0000-4000-8000-0000000000c6",
+                  name: "Checkout episodes",
+                  workspaceType: "Slack",
+                  channelNames: ["checkout"],
+                  createsNewChannel: true,
+                  eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+                },
+                {
+                  id: "68102222-0000-4000-8000-0000000000c7",
+                  name: "",
+                  workspaceType: "MicrosoftTeams",
+                  channelNames: [],
+                  createsNewChannel: false,
+                  eventKind: WhoIsToldWorkspaceEventKind.AlertEpisode,
+                },
+              ],
+            }),
+          }),
+        );
+
+        const emails: HTMLElement = within(shown).getByTestId(
+          "who-is-told-episode-emails",
+        );
+
+        expect(emails).toHaveTextContent("Ben Ito, Platform");
+        expect(emails).toHaveTextContent(
+          "Ana Lopez is paged, so isn't emailed as an owner too.",
+        );
+        expect(
+          within(shown).getByTestId("who-is-told-episode-owner-rules"),
+        ).toHaveTextContent("Owners of checkout, A rule you can't see");
+        expect(
+          within(shown).getByTestId("who-is-told-episode-policies"),
+        ).toHaveTextContent("Checkout on-call");
+
+        const chats: HTMLElement = within(shown).getByTestId(
+          "who-is-told-episode-workspace-rules",
+        );
+
+        expect(chats).toHaveTextContent("Slack: #checkout and a new channel");
+        expect(chats).toHaveTextContent(
+          "A Microsoft Teams notification rule you can't see",
+        );
+      });
+
+      test("an episode that pages nobody says whom it emails, and shows no policy as missing", async () => {
+        const { chain, shown } = await episodeRows(
+          event({
+            groupingRule: groupingRule({
+              kind: OnCallTestPageRecordKind.Incident,
+              episode: episode({
+                rules: [],
+                policies: [],
+                recordsToOpen: 2,
+                owners: PROJECT_OWNERS,
+                ownerRules: [],
+              }),
+            }),
+          }),
+        );
+
+        expect(
+          within(shown).getByTestId("who-is-told-episode-emails"),
+        ).toHaveTextContent("Owner Two");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(
+          "The episode opens only once 2 matching incidents are ongoing.",
+        );
+
+        for (const row of ["owner-rules", "policies", "workspace-rules"]) {
+          expect(
+            within(shown).queryByTestId(`who-is-told-episode-${row}`),
+          ).not.toBeInTheDocument();
+        }
+
+        expect(chain).not.toHaveTextContent("nobody is paged");
+      });
+    });
+
+    /*
+     * THE STATUS PAGES IT SHOWS ON (#20123): an incident episode shows on
+     * pages of its own, by its grouping rule's option and theirs, and its
+     * own privacy decides, not that of the incident that opens it.
+     */
+    describe("the status pages it shows on (#20123)", () => {
+      async function chainOf(
+        shown: Partial<WhoIsToldEpisode>,
+      ): Promise<HTMLElement> {
+        renderWith(
+          result([
+            offline({
+              events: [
+                event({
+                  statusPages: [{ id: "s", name: "Public status", groups: [] }],
+                  groupingRule: groupingRule({
+                    kind: OnCallTestPageRecordKind.Incident,
+                    episode: episode(shown),
+                  }),
+                }),
+              ],
+            }),
+          ]),
+        );
+
+        return await openChain();
+      }
+
+      test("are a row under the grouping rule, each with the group it shows the monitor through, one the reader can't see as such", async () => {
+        const chain: HTMLElement = await chainOf({
+          statusPages: [
+            {
+              id: "s2",
+              name: "Payments status",
+              groups: [{ id: "g1", name: "Checkout" }],
+            },
+            { id: "s3", name: "" },
+          ],
+        });
+
+        expect(
+          within(within(chain).getByTestId("who-is-told-episode")).getByTestId(
+            "who-is-told-episode-status-pages",
+          ),
+        ).toHaveTextContent(
+          "Payments status (through Checkout), A status page you can't see",
+        );
+        expect(
+          within(chain).getByTestId("who-is-told-status-pages"),
+        ).toHaveTextContent("Public status");
+      });
+
+      test("are none when it is private, though its incident shows on one", async () => {
+        const chain: HTMLElement = await chainOf({
+          isPrivateOffStatusPages: true,
+        });
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-status-pages"),
+        ).toHaveTextContent("None: it's private");
+        expect(
+          within(chain).getByTestId("who-is-told-status-pages"),
+        ).toHaveTextContent("Public status");
+      });
+
+      test("have no row when it shows on none", async () => {
+        expect(
+          within(await chainOf({})).queryByTestId(
+            "who-is-told-episode-status-pages",
+          ),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    /*
+     * A RULE THAT NOTIFIES ON THE EPISODE INSTEAD OF EACH ALERT (#18921). An
+     * alert in its episode pages nobody, emails no owners and posts nothing
+     * in chat itself: from the first alert, or once the rule has waited for
+     * enough of them.
+     */
+    describe("of a rule that notifies on the episode instead of each alert (#18921)", () => {
+      const INSTEAD: string =
+        "The alert itself pages nobody, emails no owners and posts nothing in chat: its grouping rule notifies on the episode instead.";
+      const FROM_THEN_ON: string =
+        "From then on, alerts in it no longer page, email owners or post in chat themselves.";
+      const WAITS_FOR_THREE: string =
+        "The episode opens only once 3 matching alerts are ongoing.";
+      const PAGES_NOBODY: WhoIsToldEpisode = episode({
+        rules: [],
+        policies: [],
+      });
+
+      function quietAlert(
+        rule: Partial<WhoIsToldGroupingRule> = {},
+      ): WhoIsToldEvent {
+        return groupedAlert({ notifiesOnEpisodeOnly: true, ...rule });
+      }
+
+      test("the first words say that the alert tells nobody itself, then whom the episode pages", () => {
+        expect(summaryOf(quietAlert())).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call.`,
+        );
+      });
+
+      test("the chain leaves out whom the alert would email and which on-call rules match it, and says why at the grouping rule", async () => {
+        renderWith(result([offline({ events: [quietAlert()] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(INSTEAD);
+        expect(chain).not.toHaveTextContent("Owner One");
+        expect(
+          within(chain).queryByTestId("who-is-told-rules"),
+        ).not.toBeInTheDocument();
+        expect(
+          within(chain).getByTestId("who-is-told-episode-pages-instead"),
+        ).toHaveTextContent("None of its own: its episode pages");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-policies"),
+        ).toHaveTextContent("Checkout on-call");
+        expect(screen.getByTestId("who-is-told-no-breaks")).toBeInTheDocument();
+      });
+
+      test("when its episode pages nobody, nobody is paged, and the break opens the grouping rules", async () => {
+        const silent: WhoIsToldEvent = quietAlert({ episode: PAGES_NOBODY });
+
+        expect(summaryOf(silent)).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} Nobody is paged.`,
+        );
+
+        renderWith(result([offline({ events: [silent] })]));
+
+        const brk: HTMLElement = await screen.findByTestId("who-is-told-break");
+
+        expect(brk).toHaveAttribute(
+          "data-kind",
+          WhoIsToldBreakKind.EpisodePagesNobody,
+        );
+        expect(brk).toHaveTextContent(BREAK_SENTENCES.episodePagesNobody);
+        expect(within(brk).getByTestId("who-is-told-fix")).toHaveTextContent(
+          "Open Grouping Rules",
+        );
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("None: nobody is paged");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(INSTEAD);
+      });
+
+      test("a rule that waits for more alerts leaves each its own until the episode opens", async () => {
+        const waiting: WhoIsToldEvent = {
+          ...quietAlert({ episode: episode({ recordsToOpen: 3 }) }),
+          rules: [{ id: "r", name: "Every alert" }],
+          policies: [policy({ people: [BEN_ITO] })],
+        };
+
+        expect(summaryOf(waiting)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It pages Ben Ito through Primary. It's grouped into an episode by Checkout outages, which pages Ana Lopez through Checkout on-call. ${WAITS_FOR_THREE} ${FROM_THEN_ON}`,
+        );
+
+        renderWith(result([offline({ events: [waiting] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("Owner One");
+        expect(
+          within(chain).getByTestId("who-is-told-rules"),
+        ).toHaveTextContent("Every alert");
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(WAITS_FOR_THREE);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(FROM_THEN_ON);
+      });
+
+      test("such a rule whose episode pages nobody says so in a break, and in the chain from when", async () => {
+        const waiting: WhoIsToldEvent = {
+          ...quietAlert({ episode: { ...PAGES_NOBODY, recordsToOpen: 3 } }),
+          policies: [policy()],
+        };
+
+        renderWith(result([offline({ events: [waiting] })]));
+
+        expect(await screen.findByTestId("who-is-told-break")).toHaveAttribute(
+          "data-kind",
+          WhoIsToldBreakKind.EpisodePagesNobody,
+        );
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(WAITS_FOR_THREE);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(FROM_THEN_ON);
+      });
+
+      test("the incident an alert incident rule declares from it still pages", () => {
+        expect(
+          summaryOf({
+            ...quietAlert({ episode: PAGES_NOBODY }),
+            declares: {
+              rule: {
+                id: "68102222-0000-4000-8000-0000000000b1",
+                name: "Database alerts",
+              },
+              waitInMinutes: 30,
+              incident: event(),
+            },
+          }),
+        ).toBe(
+          `OneUptime opens an alert (Warning). ${INSTEAD} If it's still open after 30${NO_BREAK_SPACE}minutes, alert incident rule Database alerts declares an incident (Critical) from it. It pages Ana Lopez through Primary.`,
+        );
+      });
+
+      test("a rule that leaves each alert its own notifications says nothing of it", async () => {
+        renderWith(result([offline({ events: [groupedAlert()] })]));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(chain).toHaveTextContent("Owner One");
+        expect(
+          within(chain).getByTestId("who-is-told-rules"),
+        ).toBeInTheDocument();
+        expect(
+          within(chain).queryByTestId("who-is-told-episode-notifies-instead"),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    /*
+     * A PRIVATE EPISODE THE READER CAN'T SEE (#20484) is told as a private
+     * incident or alert is: that it opens, how bad it is and what makes it
+     * private - nothing of whom it tells.
+     */
+    describe("that is private, and not the reader's to see (#20484)", () => {
+      const HIDDEN: WhoIsToldEpisode = {
+        severityName: "Warning",
+        rules: [],
+        policies: [],
+        isPrivate: true,
+        privacyRules: [PRIVACY_RULE, { id: "hidden-rule", name: "" }],
+        isHidden: true,
+      };
+      const CANT_SEE: string =
+        "It's grouped into an episode by Checkout outages. The episode is private, so you can't see who it tells.";
+
+      // What the server answers them: no break is about what they can't see.
+      function answer(item: WhoIsToldEvent): WhoIsToldResult {
+        return result([offline({ events: [item] })], { breaks: [] });
+      }
+
+      test("the first words say that it is private, after whom the alert pages itself, and never that nobody is paged", () => {
+        const alone: WhoIsToldEvent = groupedAlert({ episode: HIDDEN });
+
+        expect(summaryOf(alone)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). ${CANT_SEE}`,
+        );
+        expect(summaryOf({ ...alone, policies: [policy()] })).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). It pages Ana Lopez through Primary. ${CANT_SEE}`,
+        );
+        expect(
+          summaryOf(groupedAlert({ name: "", episode: HIDDEN })),
+        ).toContain(
+          "It's grouped into an episode by a grouping rule you can't see. The episode is private, so you can't see who it tells.",
+        );
+      });
+
+      test.each([
+        { kind: OnCallTestPageRecordKind.Incident },
+        { kind: OnCallTestPageRecordKind.Alert },
+      ])(
+        "the chain of an $kind says how bad its episode is and what makes it private, and nothing of whom it tells",
+        async (grouped: { kind: OnCallTestPageRecordKind }) => {
+          renderWith(
+            answer({
+              ...groupedAlert({ kind: grouped.kind, episode: HIDDEN }),
+              kind: grouped.kind,
+            }),
+          );
+
+          const chain: HTMLElement = await openChain();
+          const shown: HTMLElement = within(chain).getByTestId(
+            "who-is-told-episode",
+          );
+
+          expect(shown).toHaveAttribute("data-hidden", "true");
+          expect(shown.textContent).toBe(
+            "OpensAn episode (Warning)PrivatePrivacy rules Payments are private and A rule you can't see make it private.It's private, so you can't see who it tells.",
+          );
+          expect(
+            within(chain).getByTestId("who-is-told-grouping-rule"),
+          ).toHaveTextContent("Checkout outages");
+          // Whom it pages is not known to them, so not said to be nobody.
+          expect(
+            within(chain).getByTestId("who-is-told-episode-may-page"),
+          ).toHaveTextContent(
+            "None of its own: its episode is private, so you can't see who it pages",
+          );
+          expect(chain).not.toHaveTextContent("None: nobody is paged");
+        },
+      );
+
+      test("a rule that waits for more alerts, and notifies on it instead of them, says so of it too", async () => {
+        const waiting: WhoIsToldEvent = groupedAlert({
+          notifiesOnEpisodeOnly: true,
+          episode: { ...HIDDEN, recordsToOpen: 3 },
+        });
+        const opens: string =
+          "The episode opens only once 3 matching alerts are ongoing.";
+        const fromThenOn: string =
+          "From then on, alerts in it no longer page, email owners or post in chat themselves.";
+
+        expect(summaryOf(waiting)).toBe(
+          `OneUptime opens an alert (Warning). It emails the Project Owners (Owner One). ${CANT_SEE} ${opens} ${fromThenOn}`,
+        );
+
+        renderWith(answer(waiting));
+
+        const chain: HTMLElement = await openChain();
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-opens"),
+        ).toHaveTextContent(opens);
+        expect(
+          within(chain).getByTestId("who-is-told-episode-notifies-instead"),
+        ).toHaveTextContent(fromThenOn);
+      });
+
+      test("nothing is said to stop the chain only of what they can see", async () => {
+        const seen: WhoIsToldEvent = groupedAlert();
+        const hidden: WhoIsToldEvent = groupedAlert({ episode: HIDDEN });
+
+        for (const [item, sentence] of [
+          [seen, "Nothing stops the chain."],
+          [hidden, "Nothing you can see stops the chain."],
+          [
+            event({ isPrivate: true, isHidden: true }),
+            "Nothing you can see stops the chain.",
+          ],
+          [
+            {
+              ...seen,
+              declares: {
+                rule: { id: "declares", name: "Lasting alerts" },
+                waitInMinutes: 0,
+                incident: hidden,
+              },
+            },
+            "Nothing you can see stops the chain.",
+          ],
+        ] as Array<[WhoIsToldEvent, string]>) {
+          expect(getNothingStopsSentence(answer(item), translator)).toBe(
+            sentence,
+          );
+        }
+
+        renderWith(answer(hidden));
+
+        expect(
+          await screen.findByTestId("who-is-told-no-breaks"),
+        ).toHaveTextContent("Nothing you can see stops the chain.");
+      });
+    });
+  });
+
+  test("each workflow says what starts it, a new incident or alert episode too (#20123)", async () => {
+    renderWith(
+      result([offline()], {
+        workflows: [
+          {
+            id: "w1",
+            name: "Post the status",
+            trigger: WhoIsToldWorkflowTrigger.MonitorStatusUpdated,
+          },
+          {
+            id: "w2",
+            name: "Open a ticket",
+            trigger: WhoIsToldWorkflowTrigger.IncidentCreated,
+          },
+          {
+            id: "w3",
+            name: "Restart it",
+            trigger: WhoIsToldWorkflowTrigger.AlertCreated,
+          },
+          {
+            id: "w4",
+            name: "Call a meeting",
+            trigger: WhoIsToldWorkflowTrigger.IncidentEpisodeCreated,
+          },
+          {
+            id: "w5",
+            name: "",
+            trigger: WhoIsToldWorkflowTrigger.AlertEpisodeCreated,
+          },
+        ],
+      }),
+    );
+
+    const row: HTMLElement = within(await openChain()).getByTestId(
+      "who-is-told-workflows",
+    );
+
+    expect(
+      within(row)
+        .getAllByRole("listitem")
+        .map((item: HTMLElement): string => {
+          return withoutIsolateMarks(item.textContent || "");
+        }),
+    ).toEqual([
+      "Post the status (on monitor status change)",
+      "Open a ticket (on incident created)",
+      "Restart it (on alert created)",
+      "Call a meeting (on incident episode created)",
+      "A workflow you can't see (on alert episode created)",
+    ]);
   });
 
   describe("owners no Created email reaches (#7572)", () => {
@@ -2919,6 +3583,131 @@ describe("what the record's own rules make of it", () => {
         ).toString(),
       );
     });
+
+    test.each([
+      [
+        "incident",
+        OnCallTestPageRecordKind.Incident,
+        PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+        PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+      ],
+      [
+        "alert",
+        OnCallTestPageRecordKind.Alert,
+        PageMap.ALERTS_SETTINGS_GROUPING_RULES,
+        PageMap.ALERTS_SETTINGS_OWNER_RULES,
+      ],
+    ])(
+      "an episode's owners are listed with the grouping rule or the episode owner rule that names them, and its page: of an %s (#20122)",
+      async (
+        _name: string,
+        kind: OnCallTestPageRecordKind,
+        groupingRules: PageMap,
+        ownerRules: PageMap,
+      ) => {
+        const inGroupingRule: WhoIsToldOwnerNotReached = {
+          kind: WhoIsToldOwnerKind.User,
+          id: "68102222-0000-4000-8000-0000000000a9",
+          name: "",
+          problem: WhoIsToldOwnerProblem.NotInProject,
+          addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+          rule: { id: "g", name: "Checkout outages" },
+        };
+        const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = {
+          kind: WhoIsToldOwnerKind.Team,
+          id: "68102222-0000-4000-8000-0000000000a8",
+          name: "",
+          problem: WhoIsToldOwnerProblem.TeamOfAnotherProject,
+          addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+          rule: { id: "o3", name: "Owners of episodes" },
+        };
+        const opened: WhoIsToldEvent = event({
+          kind: kind,
+          groupingRule: {
+            id: "g",
+            name: "Checkout outages",
+            kind: kind,
+            episodePolicies: [],
+            episode: {
+              rules: [],
+              policies: [],
+              owners: {
+                source: WhoIsToldOwnersSource.ProjectOwners,
+                userNames: ["Owner One"],
+                teamNames: [],
+                notReached: [
+                  inGroupingRule,
+                  {
+                    ...inGroupingRule,
+                    id: "68102222-0000-4000-8000-0000000000a7",
+                    rule: { id: "g2", name: "" },
+                  },
+                  byEpisodeOwnerRule,
+                  { ...byEpisodeOwnerRule, rule: { id: "o4", name: "" } },
+                  {
+                    ...byEpisodeOwnerRule,
+                    id: TEAM_ID,
+                    name: "Night Shift",
+                    problem: WhoIsToldOwnerProblem.TeamHasNobodyInProject,
+                  },
+                ],
+              },
+            },
+          },
+        });
+
+        // Two criteria open the same: each owner is said once.
+        renderWith(
+          result([
+            offline({ events: [opened] }),
+            offline({ id: "degraded", name: "Degraded", events: [opened] }),
+          ]),
+        );
+
+        const list: HTMLElement = await screen.findByTestId(
+          "who-is-told-owners-not-emailed",
+        );
+
+        expect(
+          within(list)
+            .getAllByTestId("who-is-told-owner-not-emailed")
+            .map((line: HTMLElement): string => {
+              return line.textContent || "";
+            }),
+        ).toEqual([
+          "Someone named as an owner isn't a member of this project, so isn't emailed.Named as an episode owner in grouping rule Checkout outages.Open Grouping Rules",
+          "Someone named as an owner isn't a member of this project, so isn't emailed.Named as an episode owner in a grouping rule you can't see.Open Grouping Rules",
+          "A team of another project is named as an owner, so nobody is emailed through it.Added by episode owner rule Owners of episodes.Open Owner Rules",
+          "A team of another project is named as an owner, so nobody is emailed through it.Added by an episode owner rule you can't see.Open Owner Rules",
+          "Team Night Shift has nobody in it who is a member of this project, so nobody is emailed through it.Added by episode owner rule Owners of episodes.Open Team",
+        ]);
+
+        const page: (pageMap: PageMap) => string = (
+          pageMap: PageMap,
+        ): string => {
+          return RouteUtil.populateRouteParams(
+            RouteMap[pageMap] as Route,
+          ).toString();
+        };
+
+        expect(
+          within(list)
+            .getAllByTestId("who-is-told-owner-fix")
+            .map((link: HTMLElement): string | null => {
+              return link.getAttribute("href");
+            }),
+        ).toEqual([
+          page(groupingRules),
+          page(groupingRules),
+          `${page(ownerRules)}?tab=episode-rules`,
+          `${page(ownerRules)}?tab=episode-rules`,
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.TEAM_VIEW_MEMBERS] as Route,
+            { modelId: new ObjectID(TEAM_ID) },
+          ).toString(),
+        ]);
+      },
+    );
 
     test("nobody left out: no list", async () => {
       renderWith(result([offline()]));

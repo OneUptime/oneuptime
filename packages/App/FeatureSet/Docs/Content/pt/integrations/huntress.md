@@ -91,7 +91,7 @@ Depois do gatilho, **Incidente de outra ferramenta** faz o que cada **Evento** p
 
 ### Severidades
 
-O Huntress dá a cada relatório de incidente uma de três severidades. A **ID da gravidade do incidente** do gatilho é a severidade de incidente com que o relatório abre: a que a configuração dela escolhe, ou então a ordem das suas severidades de incidente, como **Incidentes → Configurações → Severidade do incidente** as lista:
+O Huntress dá a cada relatório de incidente uma de três severidades. A **ID da gravidade do incidente** do gatilho é a severidade de incidente com que o relatório abre: a que a configuração dela escolhe, ou então a ordem das suas severidades de incidente, como **Incidentes → Configurações → Estados e gravidades → Severidade do incidente** as lista:
 
 | Severidade no Huntress | O que o Huntress quer dizer | Configuração | Severidade de incidente quando a configuração está vazia |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ O gatilho abre no Huntress: a sua URL, uma marca ao lado de cada etapa de config
 
 | Valor | O que contém |
 | --- | --- |
-| **Evento** | `created`, `comment-added` ou `closed`. Um relatório já fechado ou descartado é `closed`, seja qual for o evento que o trouxe. |
+| **Evento** | `created`, `comment-added` ou `closed`. Um comentário é `comment-added`, seja qual for o status do relatório. Qualquer outro evento de um relatório já fechado ou descartado é `closed`. |
 | **ID do relatório** | O número do relatório no Huntress. |
 | **Gravidade** | `critical`, `high` ou `low`. |
 | **Status** | O status do relatório no Huntress, como `sent`, `closed` ou `dismissed`. |
@@ -174,7 +174,7 @@ O workflow foi excluído ou arquivado, o gatilho dele não é mais **Relatório 
 :::
 
 :::details Nenhum incidente foi aberto
-Abra as execuções do workflow e a execução do relatório. Se **Incidente de outra ferramenta** falhou com `This project has no incident severities to put the incident at.`, adicione uma em **Incidentes → Configurações → Severidade do incidente**.
+Abra as execuções do workflow e a execução do relatório. Se **Incidente de outra ferramenta** falhou com `This project has no incident severities to put the incident at.`, adicione uma em **Incidentes → Configurações → Estados e gravidades → Severidade do incidente**.
 :::
 
 :::details Ninguém foi acionado

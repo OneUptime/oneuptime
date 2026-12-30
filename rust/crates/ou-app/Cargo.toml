@@ -1,0 +1,114 @@
+[package]
+name = "ou-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on PostgreSQL, ClickHouse, and Valkey (or local cache in single-node mode)"
+
+[lints]
+workspace = true
+
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = ["ou-workers/testkit"]
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+hex.workspace = true
+ou-admin = { version = "19.0.0", path = "../ou-admin" }
+ou-ai = { version = "19.0.0", path = "../ou-ai" }
+ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
+ou-auth.workspace = true
+ou-base-api.workspace = true
+ou-billing.workspace = true
+ou-blob.workspace = true
+ou-cache.workspace = true
+ou-code-host.workspace = true
+ou-codegen.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-ch = { workspace = true, features = ["openssl"] }
+ou-db-pg.workspace = true
+ou-domain-core = { version = "19.0.0", path = "../ou-domain-core" }
+ou-domain-incidents = { version = "19.0.0", path = "../ou-domain-incidents" }
+ou-domain-platform = { version = "19.0.0", path = "../ou-domain-platform" }
+ou-domain-security = { version = "19.0.0", path = "../ou-domain-security" }
+ou-frontend-host = { version = "19.0.0", path = "../ou-frontend-host" }
+# The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
+ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-ingest = { version = "19.0.0", path = "../ou-ingest" }
+ou-jobs.workspace = true
+ou-mcp.workspace = true
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-monitor.workspace = true
+ou-notifications = { version = "19.0.0", path = "../ou-notifications" }
+ou-realtime.workspace = true
+ou-runbook.workspace = true
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-setup.workspace = true
+ou-telemetry.workspace = true
+ou-telemetry-jobs = { version = "19.0.0", path = "../ou-telemetry-jobs" }
+ou-wire.workspace = true
+ou-workers = { version = "19.0.0", path = "../ou-workers" }
+ou-workflow = { version = "19.0.0", path = "../ou-workflow" }
+parking_lot.workspace = true
+percent-encoding.workspace = true
+# OneUptime's own metrics are sent over OTLP (`own_telemetry`).
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+futures.workspace = true
+http-body-util.workspace = true
+ou-ai = { version = "19.0.0", path = "../ou-ai", features = ["testkit"] }
+# The Database Agent's own client, for the conversation it has with the server.
+ou-agent = { workspace = true, features = ["testkit"] }
+ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api", features = ["testkit"] }
+ou-app = { path = ".", features = ["testkit"] }
+ou-auth = { workspace = true, features = ["testing"] }
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-blob = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-delivery-ledger.workspace = true
+ou-domain-core = { version = "19.0.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-domain-incidents = { version = "19.0.0", path = "../ou-domain-incidents", features = ["testing"] }
+ou-domain-platform = { version = "19.0.0", path = "../ou-domain-platform", features = ["testkit"] }
+ou-domain-security = { version = "19.0.0", path = "../ou-domain-security", features = ["testkit"] }
+ou-frontend-host = { version = "19.0.0", path = "../ou-frontend-host", features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-ingest = { version = "19.0.0", path = "../ou-ingest", features = ["testkit"] }
+ou-mcp = { workspace = true, features = ["testkit"] }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
+# The probe's own client and reports, for what it sends to the server.
+ou-probe = { workspace = true, features = ["testkit"] }
+ou-realtime = { workspace = true, features = ["testkit"] }
+ou-runbook = { workspace = true, features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
+# The approval inbox tests build a workflow engine with in-memory parts.
+ou-workflow = { version = "19.0.0", path = "../ou-workflow", features = ["testing"] }
+reqwest.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true

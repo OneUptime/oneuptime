@@ -158,7 +158,7 @@ Een transcriptie lezen is AI-werk zoals een onderzoek: het draait alleen zolang 
 
 Deze sectie gaat over het koppelen van een provider met de service-identiteit van je eigen app: een Zoom-app van het type Server-to-Server OAuth, een Google-serviceaccount, een Microsoft Entra-appregistratie. Een service-identiteit hangt nooit af van een persoon, dus ze blijft werken wie er ook vertrekt. Zie [Koppelen met één klik](#koppelen-met-één-klik) om in plaats daarvan door aanmelden te koppelen.
 
-Inloggegevens worden versleuteld opgeslagen en worden nooit door de API teruggegeven. Als je een koppeling bewerkt, behoudt een leeg gelaten inloggegeven het opgeslagen gegeven.
+Inloggegevens worden versleuteld opgeslagen en worden nooit door de API teruggegeven. Als je een koppeling bewerkt, behoudt een leeg gelaten inloggegeven het opgeslagen gegeven. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de tenant of het account wordt er opnieuw om gevraagd.
 
 **Start test meeting** in het koppelingsformulier, en **Testen** in de rij van een koppeling, maken een echte vergadering aan met de instellingen van de koppeling en tonen de link ervan. Het is de enige controle die bewijst dat de inloggegevens, het recht aan de kant van de provider en de host samen werken. Er wordt nergens iets geplaatst.
 

@@ -91,6 +91,7 @@ So werden diese Schlüssel gelesen:
 
 - **Jeder Schlüssel wird auch mit dem Präfix `resource.` gelesen.** Der OTLP-Ingest speichert Ressourcenattribute unter diesem Präfix, `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` kommt also als `resource.team.id` an. Die Schlüssel ohne Präfix werden zuerst probiert, sodass ein Wert am Span einen Wert für den ganzen Prozess schlägt.
 - **Der Tab Nutzung zeigt die E-Mail einer Person, wenn der Aufruf eine hat, und sonst die ID.** Zeilen mit derselben E-Mail werden zusammengezählt, sodass ein Entwickler auf zwei Rechnern eine Zeile ist.
+- **Ein Aufruf, der niemanden nennt, zählt zu der Person, die die Nutzungsmetriken seiner Sitzung nennen.** Gemini CLI setzt `user.email` bei seinen Metriken und nicht bei seinen Aufrufen, und die ID der Sitzung bei beiden. Darf Ihre Rolle Traces, aber keine Metriken lesen, zählt der Tab Nutzung solche Aufrufe unter **Nicht zugeordnet**.
 - **Eine Person oder ein Team, die eine Bereinigungsregel verborgen hat, bekommt nie Kosten zugerechnet.** Ein Aufruf, dessen E-Mail eine Regel verborgen hat, wird unter seiner ID gezeigt, wenn die Regel die ID unverändert ließ. Sonst zählt der Tab Nutzung ihn in einer Zeile für Kosten, die eine Bereinigungsregel verborgen hat, ob die Regel geschwärzt, maskiert oder gehasht hat.
 - **Identität wird nur aus KI-Aufrufen gelesen.** `user.id`, `user.email` und `team.id` sind generische Schlüssel, die auch Browser- und Backend-Spans tragen; nur Spans, die bereits als KI-Aufrufe erkannt sind, bekommen die Spalten.
 - **Log-Einträge werden nicht auf Identität gelesen.** Das betrifft Codex, das `user.email` nur in seine Logs schreibt.
@@ -185,14 +186,13 @@ Prompts und Antworten sind die riskantesten Daten in dieser Pipeline: Sie enthal
 | GitHub Copilot | Aus: `captureContent`, das verwaltete Einstellungen mit `lockCaptureContent` festschreiben können |
 | LiteLLM | An mit dem Standard-Callback `otel` (abschalten mit `turn_off_message_logging`); aus im OpenTelemetry-v2-Modus |
 
-Codex sendet seine Metriken außerdem standardmäßig an OpenAI: siehe [OpenAI Codex](/docs/telemetry/openai-codex). Wo Sie Inhalte bewusst erfassen, gelten die **Scrub-Regeln** und **Drop-Filter** der Traces dafür wie für jede andere Telemetrie.
+Codex sendet seine Metriken außerdem standardmäßig an OpenAI: siehe [OpenAI Codex](/docs/telemetry/openai-codex). Wo Sie Inhalte bewusst erfassen, maskieren oder verwerfen Sie sie vor dem Speichern mit den Regeln der Stelle, an der sie ankommen. Claude Code, Cursor, Codex und Gemini CLI senden sie in Log-Ereignissen, daher gelten die **Scrub-Regeln** und **Drop-Filter** der Logs unter **Protokolle → Einstellungen**. Für das, was ein Tool oder ein Gateway auf Spans ablegt, gelten die eigenen der Traces unter **Traces → Einstellungen**. Eine Regel für das eine berührt das andere nicht: siehe [Sensible Daten bereinigen](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen).
 
 ## Was OneUptime noch nicht tut
 
 - **Kein Admin-Connector für Coding-Tools außer dem von Cursor.** OneUptime liest die Konten bei OpenAI, Anthropic, Azure, Bedrock und Vertex AI hinter den Tools und die Admin-API eines Cursor-Teams ([KI-Anbieterkonten](/docs/telemetry/ai-provider-accounts)), aber nicht die Copilot-Abrechnung von GitHub oder die APIs von Windsurf oder JetBrains.
 - **Kosten sind eine Schätzung, außer ein Tool meldet sie.** Gemeldete Kosten werden unverändert verwendet; sonst bepreist OneUptime Tokens zu Listenpreisen. `cursor.cost.usage` von Cursor ist selbst eine Schätzung.
 - **Identität aus Log-Einträgen wird nicht gelesen.** Die `user.email` von Codex, die es nur in Logs sendet, wird nicht mit den Ausgaben verknüpft.
-- **`cursor.user.email` von Cursor wird noch nicht gelesen**, Cursor-Benutzer erscheinen also als ihre Ganzzahl `cursor.user.id`.
 - **Codex-Spans nennen kein Modell**, daher kann OneUptime sie nicht bepreisen: Codex zeigt Tokens pro Person und seine Kosten nur in den Summen.
 - **Tools ändern sich schnell.** Wenn diese Seite sagt, ein Tool habe keinen Export, prüfen Sie seine aktuelle Dokumentation, bevor Sie um ein Gateway herum bauen.
 

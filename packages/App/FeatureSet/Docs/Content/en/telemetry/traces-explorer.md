@@ -97,7 +97,7 @@ A large trace loads 500 spans at a time. Click the button at the bottom of the t
 
 The chart above the list plots the number of spans over time, split by status. Pick another measure in the chart's header to plot their average, median (P50) or P95 response time instead.
 
-For more, switch the list from **Spans** to **Analytics**. Pick a time series, a top list or a table; measure request counts, error counts or response times (average, P50, P90, P95, P99, minimum or maximum); and group by span name, service, status, span kind or any attribute, then by a second field. A top list or a table shows the top 5 to 100 groups.
+For more, switch the list from **Spans** to **Analytics**. Pick a time series, a top list or a table; measure request counts, error counts or response times (average, P50, P90, P95, P99, minimum or maximum); and group by span name, service, status, span kind or any attribute. A time series or a table can be grouped by a second field too. A top list or a table shows the top 5 to 100 groups.
 
 ## Follow, save and share
 
@@ -113,11 +113,11 @@ The **Insights** tab sums up the requests in a time range:
 - a health table of your services, sorted by error rate, so the services that need attention come first;
 - the most recent failed requests, and the slowest ones.
 
-Scope it to some services with the dropdown beside the time picker.
+Scope it to some services with the dropdown beside the time picker. When a time range holds too much to count at once, the tab describes its newest part, and says since when.
 
 ## Find and fix slow and failing operations with AI
 
-Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 An operation is a service's spans of one name, such as `GET /orders`. OneUptime reads a service once it sent at least 100 spans in the last hour, and files three kinds of finding:
 
@@ -127,17 +127,19 @@ An operation is a service's spans of one name, such as `GET /orders`. OneUptime 
 | **Failing Operation** | At least 20 of the operation's spans failed, 5% or more of them, and the most recent failures say why, with an exception or an error message. | Fixes why it fails. |
 | **Missing Tracing** | The traces cannot say why: every one of a service's 500 or more spans was the root of its trace, with no span of the service under it, a slow request spent 60% or more of its time (and 500 ms or more) in one span with nothing traced under it, or an operation's failures recorded no error message and no exception. | Adds the tracing it lacks. |
 
+Each hour OneUptime reads up to three services closely for each kind of problem: three with slow operations, three with failing operations, and three with no spans inside their requests. In each, it looks at the two slowest operations and the two that fail the most. When more services have a problem, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
+
 OneUptime AI opens a failing operation's pull request on its own only once it finds the code at fault. A failure that comes from somewhere else, such as a dependency that is down, gets no pull request unless someone asks for one with **Fix with AI**.
 
 ### Turn it on
 
 **Traces → AI → Settings** holds two switches: **Find slow and failing operations**, on by default for every project (read-only; changes no code), and **Fix slow and failing operations with pull requests**, off until you turn it on. With **Enable AI** off, slow and failing operations are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your traces right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your traces, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -145,7 +147,7 @@ With no rule, OneUptime AI looks into every problem it finds in your traces righ
 | **Investigate** | **Right away**, or **Only if still found after a wait**: a problem that goes away during the wait is not looked into. |
 | **Fix** | **Don't fix**, **Ask before fixing** or **Fix without asking**. Asking first leaves the pull request to a person: the finding offers **Fix with AI**. |
 
-Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider.
+Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider. Its **AI context** holds [notes about what it matches](/docs/ai/ai-context#an-ai-rules-own-notes), which OneUptime AI reads after the project's.
 
 ### See what it did
 

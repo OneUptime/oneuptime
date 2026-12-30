@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -24,15 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -92,10 +81,6 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
  * main list hides archived rows, the Archived page shows only them), so
  * the pair is indexed together, like every other archivable resource.
  */
-@Index(["projectId", "isArchived"])
-@Entity({
-  name: "OnCallDutyPolicy",
-})
 @TableMetadata({
   tableName: "OnCallDutyPolicy",
   singularName: "On-Call Policy",
@@ -135,18 +120,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -178,11 +151,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -213,7 +181,6 @@ export default class OnCallDutyPolicy extends BaseModel {
       Permission.EditProjectOnCallDutyPolicy,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -221,11 +188,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
     example: "24/7 Production Support",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -265,23 +227,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "OnCallDutyPolicyLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -320,11 +265,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     example:
       "Primary on-call rotation for production incidents and critical alerts",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -355,12 +295,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     computed: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -393,17 +327,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -433,11 +356,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -495,11 +413,6 @@ export default class OnCallDutyPolicy extends BaseModel {
      */
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -528,10 +441,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "When this on-call policy was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -556,17 +465,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -588,11 +486,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -631,11 +524,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     title: "Repeat Policy If No One Acknowledges",
     description: "Repeat the policy if no one acknowledges the alert",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public repeatPolicyIfNoOneAcknowledges?: boolean = undefined;
 
@@ -676,11 +564,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "How many more times the policy starts again from its first escalation rule when nobody acknowledges: a whole number of 1 or more while Repeat Policy If No One Acknowledges is on.",
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
   })
   public repeatPolicyIfNoOneAcknowledgesNoOfTimes?: number = undefined;
 
@@ -733,10 +616,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "Page again when something this policy paged about is acknowledged but not resolved within this many minutes (5 to 1440). Empty: never.",
     example: 30,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public acknowledgementTimeoutInMinutes?: number = undefined;
 
@@ -794,18 +673,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "The role given to everybody this policy pages about an incident or an incident episode, so they are listed in its incident roles. Empty: no role.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentRoleId" })
   public incidentRole?: IncidentRole = undefined;
 
   @ColumnAccessControl({
@@ -843,7 +710,6 @@ export default class OnCallDutyPolicy extends BaseModel {
    * before, not what that policy gives the people it pages. Nothing reads
    * it through one: the Incident Role card reads it on the policy itself.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -853,11 +719,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     description:
       "ID of the incident role given to everybody this policy pages about an incident or an incident episode. Empty: no role.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentRoleId?: ObjectID = undefined;
 
@@ -896,10 +757,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -913,10 +770,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     type: TableColumnType.JSON,
     title: "Post Updates To Workspace Channel Name",
     description: "Post Updates To Workspace Channel Name",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public postUpdatesToWorkspaceChannels?: Array<NotificationRuleWorkspaceChannel> =
     undefined;

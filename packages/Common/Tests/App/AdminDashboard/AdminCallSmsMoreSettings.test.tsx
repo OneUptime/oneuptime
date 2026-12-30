@@ -12,12 +12,10 @@ import UnverifiedAdminPhonePolicyCard, {
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/UnverifiedAdminPhonePolicyCard";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
-import ServerTwilioEnvironment, {
-  SERVER_TWILIO_ENVIRONMENT_ROUTE,
-  ServerTwilioEnvironmentAnswer,
-} from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { SERVER_TWILIO_ENVIRONMENT_ROUTE } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
 import { JSONObject } from "../../../Types/JSON";
 import API from "../../../UI/Utils/API/API";
+import { answerSendingEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 jest.setTimeout(60000);
@@ -125,15 +123,8 @@ describe("Admin Dashboard > Settings > Call and SMS > More settings", () => {
     config.allowUnverifiedAdminPhoneNotifications = false;
     mockGetItem.mockResolvedValue(config);
 
-    const twilioEnv: ServerTwilioEnvironmentAnswer =
-      ServerTwilioEnvironment.toAnswer(
-        ServerTwilioEnvironment.read({}),
-        ServerTwilioEnvironment.readCallVoice({}),
-        ServerTwilioEnvironment.readLetProjectsChooseCallVoice(
-          {},
-          { isBillingEnabled: false },
-        ),
-      );
+    const answerNothingSet: () => Promise<HTTPResponse<JSONObject>> =
+      answerSendingEnvironmentAs("twilio", "nothing is set");
 
     const mockApiResponse: (args: {
       url?: { toString?: () => string };
@@ -142,11 +133,7 @@ describe("Admin Dashboard > Settings > Call and SMS > More settings", () => {
     }): Promise<HTTPResponse<JSONObject>> => {
       const urlStr: string = args?.url?.toString?.() || "";
       if (urlStr.includes(SERVER_TWILIO_ENVIRONMENT_ROUTE)) {
-        return new HTTPResponse<JSONObject>(
-          200,
-          JSON.parse(JSON.stringify(twilioEnv)) as JSONObject,
-          {},
-        );
+        return answerNothingSet();
       }
 
       return new HTTPResponse<JSONObject>(200, { checks: [] }, {});

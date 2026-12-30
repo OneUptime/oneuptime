@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -375,7 +373,7 @@ OneUptime leverer OTLP/gRPC på samme vært som webappen, på port 443 over TLS.
 
 En selvhostet installation tager imod OTLP/gRPC via TLS på port 443, når den selv leverer HTTPS, og uden TLS på port 4317, OpenTelemetrys standard: sæt `OTEL_EXPORTER_OTLP_ENDPOINT` til `http://your-oneuptime-host:4317`, hvis `http://` slår TLS fra, eller sæt `tls.insecure: true` i en collectors `otlp`-eksportør. På port 443 afvises en forbindelse med almindelig HTTP (h2c). På Docker Compose publicerer `ONEUPTIME_OTLP_GRPC_PORT` port 4317 (se [Send OTLP via gRPC](/docs/installation/docker-compose#send-otlp-via-grpc)), og på Kubernetes gør Helm-chartets `nginx.ports.otlpGrpc` det.
 
-To af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Grænse for anmodninger pr. minut** og dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med, og tælles ikke med i grænsen.
+Én af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med.
 
 ### Svar
 
@@ -409,7 +407,7 @@ Hver nøgles side under **Projektindstillinger → Telemetri og APM → Indtagel
 | **Fastgjort tjenestenavn** | Når den er sat, erstatter den `service.name` på alt, der sendes med denne nøgle over OTLP/HTTP. |
 | **Aktiveret** | Slå den fra for straks at holde op med at acceptere data, der sendes med nøglen, uden at slette den. |
 | **Udløber den** | Efter denne dato afvises nøglen. Tom betyder, at den aldrig udløber. |
-| **Grænse for anmodninger pr. minut** | Det højeste antal OTLP/HTTP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
+| **Grænse for anmodninger pr. minut** | Det højeste antal OTLP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
 | **Senest brugt den** | Hvornår der sidst blev accepteret data med nøglen. Brug den til at finde nøgler, der trygt kan roteres eller slettes. |
 
 **Nulstil hemmelig nøgle** på nøglens side erstatter hemmeligheden. Alle applikationer og collectors, der sender med den gamle, afvises, indtil du opdaterer dem. Om browsernøgler, sikker udskiftning af en nøgle og hvad hver afvisning betyder, se [Indtagelsesnøgler](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ Gennemsøgningen af brødteksten passer til logs i ren tekst som rå stdout, jou
 
 Registreringen er slået til som standard. På en selvhostet installation slår du den fra ved at sætte `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` på tjenesten `app` — og også på `worker`, hvis du kører Helm-chartets dedikerede worker.
 
+## Løbende totaler og deltaer
+
+Et OpenTelemetry-SDK sender tællere og histogrammer som løbende totaler, medmindre du beder om andet: hver eksport indeholder alt, siden din proces startede. Med denne variabel indeholder hver eksport det, der er sket siden den forrige, en delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime læser begge dele. Forskellen er, hvad et diagram og en [metrik-monitor](/docs/monitor/metrics-monitor) kan fortælle dig:
+
+| Metrik | Som løbende totaler | Som deltaer |
+| --- | --- | --- |
+| Et histogram, såsom en forespørgsels varighed | Gennemsnittet, antallet og percentilerne for et tidsrum er dem for det, der blev målt i det. Den laveste og den højeste værdi læses ud fra dets buckets. | Det samme, med den nøjagtige laveste og højeste værdi. |
+| En tæller, såsom afgivne ordrer | Et diagram viser totalen siden starten. **Omregn til rate pr. sekund** i [Metrikudforskeren](/docs/telemetry/metrics-explorer) viser, hvor hurtigt den vokser. | **Sum** er, hvor mange der var i hvert trin af diagrammet. |
+
+En webside bør sende deltaer, som i [Browseropsætning](/docs/rum/browser-setup#tilføj-logs-og-metrikker), fordi dens fane kan sove i timevis mellem to eksporter. Behold løbende totaler, når din collector også sender metrikkerne til Prometheus, som forventer dem.
+
 ## Fejlfinding
 
 :::details Der vises ingen data, og exporteren logger `401`
@@ -460,7 +475,7 @@ SDK'et eksporterer sandsynligvis over gRPC til et HTTP-endpoint eller til `local
 :::
 
 :::details Collectoren logger `Exporting failed` med `413`
-En batch er større end størrelsesgrænsen. Gør batches mindre, for eksempel med `send_batch_max_size: 1000` på processoren `batch`. Hvis du selvhoster bag din egen proxy, så tjek også proxyens grænse for body-størrelse.
+En batch er større end størrelsesgrænsen. Gør batches mindre, for eksempel med `max_size: 1000` under `sending_queue.batch` på eksportøren. Hvis du selvhoster bag din egen proxy, så tjek også proxyens grænse for body-størrelse.
 :::
 
 :::details Data lander under den forkerte tjeneste eller under "Ukendt tjeneste"

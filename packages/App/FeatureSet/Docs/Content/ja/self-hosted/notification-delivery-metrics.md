@@ -29,7 +29,7 @@ flowchart TB
 
 ## 有効にする
 
-OneUptime に OpenTelemetry エクスポーターが設定されるまで、何も記録されません。エクスポーターがなければ、メトリクスには何のコストもかからず、どこにも保存されません。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime にはエンドポイントとヘッダーの両方が必要です。�
 
 ### OneUptime プロジェクトにデルタを送信する
 
-OneUptime は、OpenTelemetry の既定どおりにカウンターとヒストグラムを送信します。各ポイントは、そのサーバープロセスが起動してからの累計を持ちます。メトリクスエクスプローラーはグラフの各ステップ内のポイントを合計するため、時間範囲の件数とパーセンタイルを正確に読めるのは、デルタ、つまり前のポイント以降に起きたことを持つポイントからだけです。メトリクスを OneUptime プロジェクトに送るときは、デルタを送信してください。
+OneUptime は、OpenTelemetry の既定どおりにカウンターとヒストグラムを送信します。各ポイントは、そのサーバープロセスが起動してからの累計を持ちます。メトリクスエクスプローラーはグラフの各ステップ内のカウンターのポイントを合計するため、時間範囲に起きたことを数えられるのは、デルタ、つまり前のポイント以降に起きたことを持つポイントからだけです。メトリクスを OneUptime プロジェクトに送るときは、デルタを送信してください。
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | SIP Voice Gateway がステータスを報告するまで |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 測定しません。受領通知は Apple や Google がプッシュを受け取ったかどうかを示しますが、いつかは示しません |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | Meta がステータスを報告するまで |
-| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | メールサービスが報告するまで |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered`、`failed` | メールサービスが報告するまで |
 
-呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の SMS と通話のプロバイダーでの SMS と通話だけです。
+呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。メールサービスが送信しなかったメールや、配信の試行をやめたメールは `failed` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の SMS と通話のプロバイダーでの SMS と通話だけです。
 
 ステータスが届くのは、プロバイダーが報告できる場合だけです。
 
@@ -272,7 +272,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` と `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` の両方が設定されていること、Docker Compose では `DISABLE_TELEMETRY_FOR_APP` が `false` であることを確認してから、OneUptime を再起動します。OneUptime は起動時に、読み取れないヘッダーがあるときや何も送信しないときに、警告をログに出力します。メトリクスは何かが記録されて初めて現れるので、まず通知を送信してください。
 :::
 
-:::details 件数が増え続けるだけ、またはパーセンタイルがほとんど動かない
+:::details 件数が増え続けるだけ
 メトリクスが累計として届いています。デルタを送信してください。[OneUptime プロジェクトにデルタを送信する](#oneuptime-プロジェクトにデルタを送信する)を参照してください。
 :::
 

@@ -9,33 +9,19 @@ import ErrorClass, {
   tagErrorClassAuthoritative,
   toErrorClass,
 } from "../../../Types/Telemetry/ErrorClass";
-import ExceptionAIClassification from "../../../Types/AI/ExceptionAIClassification";
 import Exception from "../../../Types/Exception/Exception";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import APIException from "../../../Types/Exception/ApiException";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import BadOperationException from "../../../Types/Exception/BadOperationException";
-import BadRequestException from "../../../Types/Exception/BadRequestException";
-import ConflictException from "../../../Types/Exception/ConflictException";
-import DatabaseNotConnectedException from "../../../Types/Exception/DatabaseNotConnectedException";
 import ForbiddenException from "../../../Types/Exception/ForbiddenException";
-import MasterPasswordRequiredException from "../../../Types/Exception/MasterPasswordRequiredException";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
-import NotFoundException from "../../../Types/Exception/NotFoundException";
 import NotImplementedException from "../../../Types/Exception/NotImplementedException";
-import PayloadTooLargeException from "../../../Types/Exception/PayloadTooLargeException";
-import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredException";
 import SSOAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
-import ServerException from "../../../Types/Exception/ServerException";
-import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
-import TenantNotFoundException from "../../../Types/Exception/TenantNotFoundException";
-import TimeoutException from "../../../Types/Exception/TimeoutException";
-import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutException";
-import TooManyRequestsException from "../../../Types/Exception/TooManyRequestsException";
-import UnableToReachServer from "../../../Types/Exception/UnableToReachServer";
-import WebsiteRequestException from "../../../Types/Exception/WebsiteRequestException";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * THE CLASS TABLE, IN EXECUTABLE FORM.
@@ -62,48 +48,12 @@ const CLASS_TABLE: Array<{
     },
     expected: ErrorClass.UserError,
   },
-  {
-    name: "BadRequestException",
-    make: (): Exception => {
-      return new BadRequestException("bad");
-    },
-    expected: ErrorClass.UserError,
-  },
-  {
-    name: "NotFoundException",
-    make: (): Exception => {
-      return new NotFoundException("nope");
-    },
-    expected: ErrorClass.UserError,
-  },
-  {
-    name: "TenantNotFoundException",
-    make: (): Exception => {
-      return new TenantNotFoundException("nope");
-    },
-    expected: ErrorClass.UserError,
-  },
-  {
-    name: "PayloadTooLargeException",
-    make: (): Exception => {
-      return new PayloadTooLargeException("too big");
-    },
-    expected: ErrorClass.UserError,
-  },
 
   // expected-denial — a check we deliberately wrote, doing its job.
   {
     name: "NotAuthenticatedException",
     make: (): Exception => {
       return new NotAuthenticatedException("who?");
-    },
-    expected: ErrorClass.ExpectedDenial,
-  },
-  {
-    // Inherits from NotAuthenticatedException and needs no override of its own.
-    name: "MasterPasswordRequiredException",
-    make: (): Exception => {
-      return new MasterPasswordRequiredException("master password required");
     },
     expected: ErrorClass.ExpectedDenial,
   },
@@ -128,77 +78,12 @@ const CLASS_TABLE: Array<{
     },
     expected: ErrorClass.ExpectedDenial,
   },
-  {
-    name: "PaymentRequiredException",
-    make: (): Exception => {
-      return new PaymentRequiredException("pay up");
-    },
-    expected: ErrorClass.ExpectedDenial,
-  },
-  {
-    name: "TooManyRequestsException",
-    make: (): Exception => {
-      return new TooManyRequestsException("slow down");
-    },
-    expected: ErrorClass.ExpectedDenial,
-  },
-  /*
-   * A save made to a graph someone else has saved over since (issue #6257):
-   * the check that refuses it is doing its job.
-   */
-  {
-    name: "ConflictException",
-    make: (): Exception => {
-      return new ConflictException("saved by someone else first");
-    },
-    expected: ErrorClass.ExpectedDenial,
-  },
 
   // infrastructure — the environment failed. STILL AN ISSUE.
-  {
-    name: "TimeoutException",
-    make: (): Exception => {
-      return new TimeoutException("timed out");
-    },
-    expected: ErrorClass.Infrastructure,
-  },
-  /*
-   * A read the database stopped at its time limit (issue #4707): a capacity
-   * limit, not a code fault — the span of a slow log search used to record
-   * a SyntaxError as one.
-   */
-  {
-    name: "QueryTimeoutException",
-    make: (): Exception => {
-      return new QueryTimeoutException("took longer than 45 seconds");
-    },
-    expected: ErrorClass.Infrastructure,
-  },
-  {
-    name: "UnableToReachServer",
-    make: (): Exception => {
-      return new UnableToReachServer("unreachable");
-    },
-    expected: ErrorClass.Infrastructure,
-  },
-  {
-    name: "ServiceUnavailableException",
-    make: (): Exception => {
-      return new ServiceUnavailableException("down");
-    },
-    expected: ErrorClass.Infrastructure,
-  },
   {
     name: "APIException",
     make: (): Exception => {
       return new APIException("upstream said no");
-    },
-    expected: ErrorClass.Infrastructure,
-  },
-  {
-    name: "WebsiteRequestException",
-    make: (): Exception => {
-      return new WebsiteRequestException("request failed");
     },
     expected: ErrorClass.Infrastructure,
   },
@@ -212,23 +97,9 @@ const CLASS_TABLE: Array<{
     expected: ErrorClass.CodeFault,
   },
   {
-    name: "ServerException",
-    make: (): Exception => {
-      return new ServerException("boom");
-    },
-    expected: ErrorClass.CodeFault,
-  },
-  {
     name: "NotImplementedException",
     make: (): Exception => {
       return new NotImplementedException();
-    },
-    expected: ErrorClass.CodeFault,
-  },
-  {
-    name: "DatabaseNotConnectedException",
-    make: (): Exception => {
-      return new DatabaseNotConnectedException("no db");
     },
     expected: ErrorClass.CodeFault,
   },
@@ -307,10 +178,8 @@ describe("ErrorClass: the class table", () => {
   );
 
   /*
-   * COMPLETENESS. Every concrete subclass file in Common/Types/Exception must
-   * appear in CLASS_TABLE above. Enumerated from the enum rather than from the
-   * filesystem so this test stays a pure unit test; ExceptionCode gains a
-   * member whenever a class is added.
+   * COMPLETENESS. Every ExceptionCode member that still has a concrete
+   * subclass file in Common/Types/Exception must appear in CLASS_TABLE above.
    */
   test("every exception class in the codebase is covered by the table", () => {
     const covered: Set<string> = new Set(
@@ -319,15 +188,24 @@ describe("ErrorClass: the class table", () => {
       }),
     );
 
-    /*
-     * The classes whose names differ from their ExceptionCode member, plus the
-     * base class and the one subclass with no code of its own.
-     */
+    const exceptionDir: string = path.resolve(
+      __dirname,
+      "../../../Types/Exception",
+    );
+    const presentFiles: Set<string> = new Set(
+      fs
+        .readdirSync(exceptionDir)
+        .filter((file: string): boolean => {
+          return file.endsWith(".ts");
+        })
+        .map((file: string): string => {
+          return file.replace(/\.ts$/, "").toLowerCase();
+        }),
+    );
+
     const KNOWN_NAME_ALIASES: Record<string, string> = {
-      UnabletoReachServerException: "UnableToReachServer",
       SsoAuthorizationException: "SSOAuthorizationException",
       ApiException: "APIException",
-      WebRequestException: "WebsiteRequestException",
       GeneralException: "Exception",
     };
 
@@ -339,7 +217,7 @@ describe("ErrorClass: the class table", () => {
         return KNOWN_NAME_ALIASES[key] || key;
       })
       .filter((name: string): boolean => {
-        return !covered.has(name);
+        return presentFiles.has(name.toLowerCase()) && !covered.has(name);
       });
 
     expect(uncovered).toEqual([]);
@@ -347,13 +225,12 @@ describe("ErrorClass: the class table", () => {
 });
 
 describe("ErrorClass: vocabulary", () => {
-  test("the AI classification enum is literally the same object", () => {
-    expect(ExceptionAIClassification).toBe(ErrorClass);
-    expect(ExceptionAIClassification.CodeFault).toBe("code-fault");
-    expect(ExceptionAIClassification.UserError).toBe("user-error");
-    expect(ExceptionAIClassification.ExpectedDenial).toBe("expected-denial");
-    expect(ExceptionAIClassification.Infrastructure).toBe("infrastructure");
-    expect(ExceptionAIClassification.Unknown).toBe("unknown");
+  test("holds the five canonical error classes", () => {
+    expect(ErrorClass.CodeFault).toBe("code-fault");
+    expect(ErrorClass.UserError).toBe("user-error");
+    expect(ErrorClass.ExpectedDenial).toBe("expected-denial");
+    expect(ErrorClass.Infrastructure).toBe("infrastructure");
+    expect(ErrorClass.Unknown).toBe("unknown");
   });
 
   /*

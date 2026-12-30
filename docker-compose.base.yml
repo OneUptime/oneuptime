@@ -83,6 +83,8 @@ x-common-variables: &common-variables
   # the keys starts as it did.
   OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
   OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+  OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
   # Record OneUptime AI's prompts and answers in that telemetry (see
   # config.example.env). Defaulted off so a config.env without the key keeps
   # them out.
@@ -206,14 +208,13 @@ x-common-runtime-variables: &common-runtime-variables
   CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
   CUSTOM_DOMAIN_CERTIFICATE_EMAILS: ${CUSTOM_DOMAIN_CERTIFICATE_EMAILS:-}
 
-  # Cache and queues. VALKEY_* is the current name; the `:-${REDIS_*}` fallback is
+  # The cache. VALKEY_* is the current name; the `:-${REDIS_*}` fallback is
   # what lets a config.env written before the rename keep working with no edits.
   VALKEY_USERNAME: ${VALKEY_USERNAME:-${REDIS_USERNAME:-}}
   VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
   VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-}}
   VALKEY_PORT: ${VALKEY_PORT:-${REDIS_PORT:-}}
   VALKEY_DB: ${VALKEY_DB:-${REDIS_DB:-}}
-  VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   VALKEY_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
   # TLS with no CA, certificate or key (#12856); no image before it reads it.
@@ -228,7 +229,6 @@ x-common-runtime-variables: &common-runtime-variables
   REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-}}
   REDIS_PORT: ${VALKEY_PORT:-${REDIS_PORT:-}}
   REDIS_DB: ${VALKEY_DB:-${REDIS_DB:-}}
-  REDIS_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   REDIS_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   REDIS_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
 
@@ -278,7 +278,7 @@ x-common-runtime-variables: &common-runtime-variables
   # uncompressed. It runs on this host, so compressing them would spend CPU
   # on both sides for bytes that never leave the machine. When CLICKHOUSE_HOST
   # is another machine, set CLICKHOUSE_COMPRESSION_REQUEST=true in config.env:
-  # inserts then go as zstd, or as gzip with CLICKHOUSE_INSERT_COMPRESSION=gzip
+  # inserts then go as gzip, or as zstd with CLICKHOUSE_INSERT_COMPRESSION=zstd
   # (#12228).
   CLICKHOUSE_COMPRESSION_REQUEST: ${CLICKHOUSE_COMPRESSION_REQUEST:-false}
   CLICKHOUSE_INSERT_COMPRESSION: ${CLICKHOUSE_INSERT_COMPRESSION:-}
@@ -286,16 +286,7 @@ x-common-runtime-variables: &common-runtime-variables
   # they answer, and says which and why in its log (#12920). Set this in
   # config.env, in milliseconds, to have it exit after that long instead.
   DATASTORE_BOOT_WAIT_TIMEOUT_MS: ${DATASTORE_BOOT_WAIT_TIMEOUT_MS:-}
-  # An error the app's code did not catch ends the app, after a short
-  # graceful shutdown, and Docker starts it again (#12922). Set
-  # EXIT_ON_UNCAUGHT_EXCEPTION=false in config.env to keep it running instead.
-  EXIT_ON_UNCAUGHT_EXCEPTION: ${EXIT_ON_UNCAUGHT_EXCEPTION:-}
-  EXIT_ON_UNHANDLED_REJECTION: ${EXIT_ON_UNHANDLED_REJECTION:-}
 
-  AVERAGE_SPAN_ROW_SIZE_IN_BYTES: ${AVERAGE_SPAN_ROW_SIZE_IN_BYTES:-1024}
-  AVERAGE_LOG_ROW_SIZE_IN_BYTES: ${AVERAGE_LOG_ROW_SIZE_IN_BYTES:-1024}
-  AVERAGE_METRIC_ROW_SIZE_IN_BYTES: ${AVERAGE_METRIC_ROW_SIZE_IN_BYTES:-1024}
-  AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES: ${AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES:-1024}
 
   WORKFLOW_SCRIPT_TIMEOUT_IN_MS: ${WORKFLOW_SCRIPT_TIMEOUT_IN_MS}
   WORKFLOW_TIMEOUT_IN_MS: ${WORKFLOW_TIMEOUT_IN_MS}
@@ -305,7 +296,6 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_AUTOMATIC_ALERT_CREATION: ${DISABLE_AUTOMATIC_ALERT_CREATION}
 
   DISABLE_TELEMETRY_INGESTION: ${DISABLE_TELEMETRY_INGESTION}
-  TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT: ${TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT}
   TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: ${TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT}
 
   # The products every project offers as the server starts (#6815). Unset in
@@ -369,12 +359,12 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_MCP_OAUTH: ${DISABLE_MCP_OAUTH:-false}
   DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS: ${DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS:-false}
 
+
   # Outbound timeouts (ms) when OneUptime AI calls External MCP servers.
   # Defaulted so an existing config.env upgraded in place gets the defaults.
   EXTERNAL_MCP_CONNECT_TIMEOUT_MS: ${EXTERNAL_MCP_CONNECT_TIMEOUT_MS:-20000}
   EXTERNAL_MCP_LIST_TIMEOUT_MS: ${EXTERNAL_MCP_LIST_TIMEOUT_MS:-30000}
   EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: ${EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS:-300000}
-
   # Browser source map upload / symbolication limits. Blank means "use the
   # built-in default", so a config.env upgraded in place keeps today's
   # behaviour. maxFilesPerRequest and maxFileSizeBytes can only be lowered --
@@ -470,7 +460,6 @@ x-common-runtime-variables: &common-runtime-variables
   VERCEL_MARKETPLACE_CLIENT_SECRET: ${VERCEL_MARKETPLACE_CLIENT_SECRET:-}
 
   # Inbound Email Configuration (for Incoming Email Monitor)
-  INBOUND_EMAIL_PROVIDER: ${INBOUND_EMAIL_PROVIDER}
   INBOUND_EMAIL_DOMAIN: ${INBOUND_EMAIL_DOMAIN}
   INBOUND_EMAIL_WEBHOOK_SECRET: ${INBOUND_EMAIL_WEBHOOK_SECRET}
 
@@ -503,33 +492,23 @@ x-settings-by-name: &settings-by-name
   ACME_DNS_ROUTE53_SECRET_ACCESS_KEY:
   ACME_EAB_HMAC_KEY:
   ACME_EAB_KID:
-  AIRTABLE_API_KEY:
-  AIRTABLE_BASE_ID:
   ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN:
   ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN:
   ALLOW_BILLING_WITHOUT_ENTERPRISE:
-  AVERAGE_PROFILE_ROW_SIZE_IN_BYTES:
-  AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES:
-  AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES:
-  AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES:
   BILLING_METERED_REPORT_CONCURRENCY:
   BILLING_STRIPE_MIN_INTERVAL_MS:
   CACHE_GENERATIONS_PUBSUB_ENABLED:
   CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS:
   CACHE_GENERATIONS_SHARED_READ_TTL_MS:
-  CALL_PROVIDER:
   CEPH_INVENTORY_STALE_MINUTES:
   CLICKHOUSE_BACKGROUND_MAX_BYTES_TO_READ:
   CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS:
   CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ:
   CLICKHOUSE_CLUSTER_NAME:
-  CLICKHOUSE_COMPRESSION_RESPONSE:
-  CLICKHOUSE_CONNECT_NON_FATAL:
   CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS:
   CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ:
   CLICKHOUSE_EXPORT_MAX_RESULT_ROWS:
   CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ:
-  CLICKHOUSE_INSERT_JSON_COMPACT:
   CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ:
   CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS:
   CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ:
@@ -559,6 +538,8 @@ x-settings-by-name: &settings-by-name
   COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE:
   DATABASE_CONNECTION_MAX_LIFETIME_MS:
   DATABASE_CONNECTION_TIMEOUT_MS:
+  DATABASE_DIRECT_HOST:
+  DATABASE_DIRECT_PORT:
   DATABASE_DISABLE_JIT:
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:
   DATABASE_IDLE_SESSION_TIMEOUT_MS:
@@ -573,7 +554,6 @@ x-settings-by-name: &settings-by-name
   DATABASE_MIGRATION_WAIT_TIMEOUT_MS:
   DATABASE_PASSWORD_FILE:
   DATABASE_QUERY_TIMEOUT_MS:
-  DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS:
   DATABASE_READ_REPLICA_HOST:
   DATABASE_READ_REPLICA_PASSWORD:
   DATABASE_READ_REPLICA_PORT:
@@ -592,7 +572,6 @@ x-settings-by-name: &settings-by-name
   ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY:
   ENTERPRISE_LICENSE_TOKEN:
   ENTERPRISE_LICENSE_TOKEN_FILE:
-  ERROR_STACK_TRACE_LIMIT:
   FORM_RATE_LIMIT_PER_FORM_AND_IP_PER_WINDOW:
   FORM_RATE_LIMIT_PER_IP_PER_WINDOW:
   FORM_RATE_LIMIT_WINDOW_SECONDS:
@@ -680,10 +659,7 @@ x-settings-by-name: &settings-by-name
   MONITOR_INGEST_CONCURRENCY:
   MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS:
   MONITOR_SWEEP_INLINE_ONLY:
-  MQTT_BATCH_MAX_PENDING_MIB:
-  MQTT_BATCH_MAX_WAIT_MS:
   MQTT_MAX_CONNECTIONS:
-  NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS:
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW:
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW:
   NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW:
@@ -717,6 +693,8 @@ x-settings-by-name: &settings-by-name
   PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW:
   PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW:
   PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS:
+  PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT:
+  PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP:
   PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT:
   PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP:
   PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT:
@@ -742,22 +720,12 @@ x-settings-by-name: &settings-by-name
   PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP:
   PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP:
   PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS:
-  PUBSUB_BATCH_MAX_PENDING_MIB:
   PVE_INVENTORY_STALE_MINUTES:
   PVE_NATIVE_NODE_SILENCE_DETECTION:
   PVE_SILENT_NODE_RETENTION_HOURS:
   RECORDING_RULE_CONCURRENCY:
   REDIS_COMMAND_TIMEOUT_MS:
   REDIS_CONNECT_TIMEOUT_MS:
-  REDIS_QUEUE_DB:
-  REDIS_QUEUE_HOST:
-  REDIS_QUEUE_PASSWORD:
-  REDIS_QUEUE_PORT:
-  REDIS_QUEUE_SENTINELS:
-  REDIS_QUEUE_SENTINEL_NAME:
-  REDIS_QUEUE_SENTINEL_PASSWORD:
-  REDIS_QUEUE_SENTINEL_USERNAME:
-  REDIS_QUEUE_USERNAME:
   REDIS_SENTINELS:
   REDIS_SENTINEL_NAME:
   REDIS_SENTINEL_PASSWORD:
@@ -771,10 +739,8 @@ x-settings-by-name: &settings-by-name
   SERVERLESS_INSTANCE_STALE_MINUTES:
   SESSION_REPLAY_DEBUG:
   SESSION_REPLAY_INGEST_ENABLED:
-  SESSION_REPLAY_INLINE_STAGING_MAX_BYTES:
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE:
   SESSION_REPLAY_TRUSTED_GEO_HEADER:
-  SESSION_REPLAY_WORKER_CONCURRENCY:
   SKIP_PRE_UPGRADE_BACKUP:
   SLO_EVALUATION_CONCURRENCY:
   SMTP_EMAIL:
@@ -782,7 +748,6 @@ x-settings-by-name: &settings-by-name
   SMTP_FROM_NAME:
   SMTP_HOST:
   SMTP_IS_SECURE:
-  SMTP_MAX_TRANSPORTER_POOLS:
   SMTP_PASSWORD:
   SMTP_PORT:
   SMTP_USERNAME:
@@ -790,33 +755,15 @@ x-settings-by-name: &settings-by-name
   STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW:
   STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_WINDOW_SECONDS:
   STORAGE_ARRAY_INVENTORY_STALE_MINUTES:
-  SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB:
   SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT:
   SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY:
   TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS:
   TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS:
   TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES:
-  TELEMETRY_BODY_STORE_COMPRESS:
-  TELEMETRY_BODY_TTL_SECONDS:
-  TELEMETRY_COMPATIBLE_INGEST_THREADS:
   TELEMETRY_DECODE_MAX_INFLIGHT_BYTES:
-  TELEMETRY_ERROR_CLASS_ENABLED:
-  TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE:
-  TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS:
-  TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING:
-  TELEMETRY_FANIN_HOLD_MAX_MS:
-  TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS:
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY:
   TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED:
-  TELEMETRY_LOG_FLUSH_BATCH_SIZE:
   TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT:
-  TELEMETRY_METRIC_FLUSH_BATCH_SIZE:
   TELEMETRY_MONITOR_EVALUATION_CONCURRENCY:
-  TELEMETRY_PROFILE_FLUSH_BATCH_SIZE:
-  TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE:
-  TELEMETRY_TRACE_FLUSH_BATCH_SIZE:
-  TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN:
-  TELEMETRY_USAGE_TRACKER_FLUSH_MS:
   TELEMETRY_WRITER_COMPRESS:
   TELEMETRY_WRITER_MAX_INFLIGHT_BYTES:
   TELEMETRY_WRITER_NDJSON:
@@ -828,17 +775,6 @@ x-settings-by-name: &settings-by-name
   VALKEY_COMMAND_TIMEOUT_MS:
   VALKEY_CONNECT_TIMEOUT_MS:
   VALKEY_PASSWORD_FILE:
-  VALKEY_QUEUE_DB:
-  VALKEY_QUEUE_HOST:
-  VALKEY_QUEUE_PASSWORD:
-  VALKEY_QUEUE_PASSWORD_FILE:
-  VALKEY_QUEUE_PORT:
-  VALKEY_QUEUE_SENTINELS:
-  VALKEY_QUEUE_SENTINEL_NAME:
-  VALKEY_QUEUE_SENTINEL_PASSWORD:
-  VALKEY_QUEUE_SENTINEL_PASSWORD_FILE:
-  VALKEY_QUEUE_SENTINEL_USERNAME:
-  VALKEY_QUEUE_USERNAME:
   VALKEY_SENTINELS:
   VALKEY_SENTINEL_NAME:
   VALKEY_SENTINEL_PASSWORD:
@@ -874,20 +810,19 @@ services:
       oneuptime:
         aliases:
           - redis
-    # A memory cap, and noeviction because BullMQ needs it: a full Valkey
-    # refuses writes with an OOM error - telemetry the app cannot queue is
-    # answered with a retryable 503, and while it uses more than
-    # TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of the cap bulk telemetry
-    # is answered 429 - instead of growing until the host runs out of memory
-    # (#11439). Reading $$VALKEY_MAX_MEMORY and $$VALKEY_PASSWORD inside the
+    # A memory cap, and noeviction because locks and rate limit counters are
+    # kept here: a full Valkey refuses writes with an OOM error - and while it
+    # uses more than TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of the cap
+    # bulk telemetry is answered 429 - instead of growing until the host runs
+    # out of memory (#11439). Reading $$VALKEY_MAX_MEMORY and $$VALKEY_PASSWORD inside the
     # container (via sh -c + exec) ensures overlay files such as
     # docker-compose.low-ram.yml that override environment variables actually
     # take effect instead of being shadowed by host-side interpolation (#11754).
     #
-    # VALKEY_APPEND_ONLY=yes keeps what Valkey holds across a restart of it, a
-    # reboot or an update: the jobs waiting to run and the telemetry already
-    # accepted, written to an append-only file in the valkey volume (at most
-    # a second of writes lost). Off by default, as before.
+    # VALKEY_APPEND_ONLY=yes keeps what Valkey holds - caches, and short-lived
+    # counters and locks - across a restart of it, a reboot or an update, in an
+    # append-only file in the valkey volume (at most a second of writes lost).
+    # Off by default, as before: the jobs waiting to run are in PostgreSQL.
     command: >-
       sh -c 'exec valkey-server
       --requirepass "$$VALKEY_PASSWORD"
@@ -984,7 +919,9 @@ services:
     profiles:
       - sip-voice-gateway
     restart: always
-    stop_grace_period: 30s
+    # Once stopped it takes no new call, and lets those in progress go on for up
+    # to a minute.
+    stop_grace_period: 90s
     networks:
       - oneuptime
     environment:
@@ -1015,6 +952,7 @@ services:
     ports:
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/udp"
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/tcp"
+      # The sound of the calls. Only the telephone system needs to reach these ports.
       - "${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}:${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}/udp"
     volumes:
       - sip-voice-gateway-voices:/voices
@@ -1106,11 +1044,13 @@ services:
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
-    # The server's own /ping over HTTP, as Helm's probes ask it: no
-    # clickhouse-client start, login or query every 10 s, and no rows in
-    # system.query_log (#12143).
+    # The server's own /ping over HTTP plus the embedded Keeper's /ready
+    # endpoint (Clickhouse/config.d/cluster.xml): no clickhouse-client start,
+    # login or query every 10 s, no rows in system.query_log (#12143), and
+    # the App does not start ON CLUSTER DDL before embedded Keeper has elected
+    # its leader.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping", "http://127.0.0.1:9182/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -1233,8 +1173,6 @@ services:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${TEST_SERVER_PORT}
-      DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_TEST_SERVER}
-      ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_TEST_SERVER}
     logging:
       driver: "json-file"
       options:
@@ -1256,13 +1194,6 @@ services:
       # Its own LOG_LEVEL, or LOG_LEVEL (#12835). docker-compose.scale.yml's
       # worker and telemetry writer, which extend this, set theirs.
       LOG_LEVEL: ${APP_LOG_LEVEL:-${LOG_LEVEL:-}}
-      # The most memory, in MB, the app's Node.js heap may take: the image's
-      # start script takes the smaller of this and three quarters of a
-      # container memory limit. Empty is 8096 MB with no container limit.
-      # npm start sets APP_NODE_MAX_HEAP_MB in config.env on a server with
-      # less than 16 GB, so that a busy moment has V8 collect harder rather
-      # than run the server out of memory (#12131).
-      NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       # How this server was installed: Server Setup in the Admin Dashboard
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
@@ -1285,9 +1216,9 @@ services:
       # docker-compose.scale.yml extend this.
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       # How npm start ran Compose, for OneUptime Health > Capacity > Plan
-      # (#12915): the config.env lines it prints keep the files and
-      # profiles config.env names. Not settings: docker-compose.scale.yml
-      # sets the last to true.
+      # (#12915, #15298): which profile this server runs, and the config.env
+      # lines it prints keep the files and profiles config.env names.
+      # docker-compose.scale.yml sets the last to true.
       ONEUPTIME_COMPOSE_FILE: ${COMPOSE_FILE:-}
       ONEUPTIME_COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
       ONEUPTIME_COMPOSE_PATH_SEPARATOR: ${COMPOSE_PATH_SEPARATOR:-}
@@ -1312,7 +1243,6 @@ services:
       # the oneuptime network scrapes app:<port>. The worker and telemetry
       # writer of docker-compose.scale.yml, which extend this, serve theirs.
       OPENTELEMETRY_PROMETHEUS_PORT: ${OPENTELEMETRY_PROMETHEUS_PORT:-}
-      ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_APP}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
@@ -1321,12 +1251,9 @@ services:
       # once, and whether they are used at all — see config.example.env.
       # Empty falls back to the code defaults (20, used).
       RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
-      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
-      # Audit log jobs this container stores at once, and whether audited
-      # changes queue their entries at all — see config.example.env.
-      # Empty falls back to the code defaults (50, queued).
+      # Audit log jobs this container stores at once — see
+      # config.example.env. Empty falls back to the code default (50).
       AUDIT_LOG_WRITE_CONCURRENCY: ${AUDIT_LOG_WRITE_CONCURRENCY:-}
-      AUDIT_LOG_WRITE_IN_QUEUE: ${AUDIT_LOG_WRITE_IN_QUEUE:-}
       # Percent of AI investigations that keep a recording for a replay — see
       # config.example.env. Empty falls back to the code default (0: none).
       AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
@@ -1355,10 +1282,8 @@ services:
       TELEMETRY_FANIN_MAX_BATCH_ROWS: ${TELEMETRY_FANIN_MAX_BATCH_ROWS}
       TELEMETRY_FANIN_MAX_WAIT_MS: ${TELEMETRY_FANIN_MAX_WAIT_MS}
       TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS: ${TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS}
-      TELEMETRY_FANIN_MAX_PENDING_ROWS: ${TELEMETRY_FANIN_MAX_PENDING_ROWS}
       TELEMETRY_FANIN_MAX_BATCH_BYTES: ${TELEMETRY_FANIN_MAX_BATCH_BYTES:-}
       TELEMETRY_FANIN_MAX_PENDING_BYTES: ${TELEMETRY_FANIN_MAX_PENDING_BYTES:-}
-      TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: ${TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS}
       TELEMETRY_FANIN_RETRY_BASE_DELAY_MS: ${TELEMETRY_FANIN_RETRY_BASE_DELAY_MS}
       TELEMETRY_FANIN_RETRY_MAX_DELAY_MS: ${TELEMETRY_FANIN_RETRY_MAX_DELAY_MS}
       TELEMETRY_WAIT_FOR_ASYNC_INSERT: ${TELEMETRY_WAIT_FOR_ASYNC_INSERT}
@@ -1366,6 +1291,14 @@ services:
       TELEMETRY_WRITER_REQUEST_TIMEOUT_MS: ${TELEMETRY_WRITER_REQUEST_TIMEOUT_MS}
       TELEMETRY_WRITER_MAX_BODY_BYTES: ${TELEMETRY_WRITER_MAX_BODY_BYTES}
       TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS: ${TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS}
+      # The telemetry the app has accepted and not yet written to ClickHouse
+      # (its write-ahead log), on the telemetry-wal volume mounted below, so a
+      # container replaced while ClickHouse is away loses none of it (#14872).
+      # Each container keeps a directory of its own there, and one that starts
+      # writes what those no running container holds to ClickHouse. The
+      # worker, critical worker and telemetry writer of
+      # docker-compose.scale.yml, which extend this, share the volume.
+      TELEMETRY_WAL_DIR: ${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       # MQTT ingest for IoT devices. MQTT-over-WebSocket rides the
       # ingress at /mqtt out of the box; the raw TCP listener stays
@@ -1377,14 +1310,21 @@ services:
     # NODE_EXTRA_CA_CERTS above points (#12974). With none named,
     # certs/README.md stands in, as Docker mounts only a file that is there,
     # and nothing reads it. npm start checks the file before Docker mounts it
-    # (Scripts/Install/TrustedCaCertificates.js).
+    # (Scripts/Install/TrustedCaCertificates.js). And the telemetry-wal
+    # volume, where TELEMETRY_WAL_DIR above points: the image gives that
+    # directory to the app's user, which a new volume takes (#14872).
     volumes:
       - type: bind
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
+      - type: volume
+        source: telemetry-wal
+        target: ${TELEMETRY_WAL_DIR:-/var/lib/oneuptime/telemetry-wal}
+    # Distroless Rust app image has no shell or curl; oneuptime-healthcheck
+    # checks http://127.0.0.1:$PORT/status/ready directly.
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -1426,32 +1366,27 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
-    # All the memory the probe may take: its Node.js process and its
-    # synthetic checks' browsers, which it fits to this limit. On a server
-    # under 16 GB npm start sets 2048m, room for one check at a time of up to
-    # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
-    # limit.
+    # The most memory the probe may take. browser-runner below, where its
+    # synthetic checks' browsers run, has the same limit, and fits the checks
+    # to it: on a server under 16 GB npm start sets 2048m, room there for one
+    # check at a time of up to 1.5 GiB (Scripts/Install/MemoryBudget.js,
+    # #12514). 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
-    # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
-    # browsers do not use it: Playwright starts Chromium with
-    # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
-    # per-execution run directory under /tmp, and Firefox uses memfd.
+    # As browser-runner's. The probe itself needs none.
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
-    # The probe remains root so its trusted supervisor can assign a unique UID
-    # to every synthetic execution. Drop everything except the capabilities it
-    # needs to prepare, terminate, and clean up those workers (plus NET_RAW for
-    # ping/traceroute monitors). no-new-privileges is inherited by workers.
+    # The Rust probe runs as nonroot 65532:65532 (synthetic browsers run in
+    # browser-runner). It keeps two capabilities: NET_RAW for its pings,
+    # traceroutes and packet captures, and NET_BIND_SERVICE for receivers on
+    # ports below 1024, as SNMP traps come to port 162.
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
+      - NET_BIND_SERVICE
+    # Not no-new-privileges: with it, Docker before 26 gives a user other than
+    # root neither capability, and the probe cannot ping. No program in the
+    # image can take the rights of another user.
     security_opt:
-      - no-new-privileges:true
       # Playwright's official Docker profile
       # (https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json)
       # with one change: chroot is allowed next to clone/setns/unshare.
@@ -1463,7 +1398,7 @@ services:
       # the syscall in the profile, rather than adding the capability back,
       # keeps chroot(2) unusable for the root supervisor itself.
       # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
-      - seccomp=./packages/Probe/seccomp_profile.json
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
@@ -1478,8 +1413,8 @@ services:
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_1_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
-      # Empty: the probe fits both to its container's memory limit, if any
-      # (see config.example.env).
+      # Empty: browser-runner fits both to its memory limit, if any (see
+      # config.example.env).
       PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
       PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
@@ -1487,6 +1422,10 @@ services:
       # user namespace and the chroot inside it, so the Chromium sandbox can
       # be required instead of silently falling back to --no-sandbox.
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # browser-runner below runs this probe's synthetic browser checks: the
+      # probe image is the Rust probe, which ships no browsers (#14006).
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
       PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}
       # Honored here too (issue #3879). This one config.env value applies to
       # both bundled probes, which auto-register as global probes, so "true"
@@ -1522,36 +1461,94 @@ services:
       # probe hands them to its synthetic monitors' browsers too (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_1_PORT}
-      # The probe's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
-      # Its synthetic monitors' browsers run beside it, outside this heap.
-      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${GLOBAL_PROBE_1_LOG_LEVEL:-${LOG_LEVEL:-}}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
-      ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
       # OneUptime's own metrics for a Prometheus to scrape (see
       # config.example.env), on a port of this probe's own: the probes share
       # this computer's network, so they listen on 127.0.0.1 only.
       OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
       OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
-    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974), plus the
+    # shared key directory for authenticating to the browser-runner sidecar.
     volumes:
       - type: bind
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
+      - browser-runner-key:/run/oneuptime-browser-runner
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 45s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # The browser runner (packages/BrowserRunner): where probe-1's synthetic
+  # monitors run their scripts in Chromium and Firefox. It starts with the
+  # stack, as the browsers in the probe's own image did up to 18.7: a synthetic
+  # monitor nothing can run keeps its last status and looks healthy (#16934).
+  # At rest it takes about 20 MiB. It shares the host network and listens on
+  # 127.0.0.1 only, and takes a check only with the key it writes at each start
+  # to the shared browser-runner-key volume, a 0600 file of numeric nonroot
+  # 65532:65532 (matching rust/Dockerfile.probe).
+  browser-runner:
+    restart: always
+    stop_grace_period: 30s
+    network_mode: host
+    user: "65532:65532"
+    # Its checks' browsers are held to this, one at a time under the 2048m npm
+    # start sets on a server under 16 GB. 0, when empty: no limit.
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
+    # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
+    # browsers do not use it: Playwright starts Chromium with
+    # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
+    # per-execution run directory under /tmp, and Firefox uses memfd.
+    shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
+    environment:
+      BIND_HOST: 127.0.0.1
+      PORT: ${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+      # The probe runs as many checks at once as both of them take.
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
+      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
+      PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # The probe's proxy, which its checks' browsers go through too.
+      HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
+      HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
+      NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
+      - browser-runner-key:/run/oneuptime-browser-runner
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4100) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     logging:
       driver: "json-file"
       options:
@@ -1567,18 +1564,14 @@ services:
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
     # per-execution run directory under /tmp, and Firefox uses memfd.
     shm_size: ${GLOBAL_PROBE_2_SHM_SIZE:-512m}
+    # As probe-1's.
     cap_drop:
       - ALL
     cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - KILL
       - NET_RAW
-      - SETGID
-      - SETUID
+      - NET_BIND_SERVICE
     security_opt:
-      - no-new-privileges:true
-      - seccomp=./packages/Probe/seccomp_profile.json
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
@@ -1593,8 +1586,6 @@ services:
       PROBE_KEY: ${GLOBAL_PROBE_2_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
       PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
-      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
-      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
       PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}
       # Honored here too (issue #3879). This one config.env value applies to
@@ -1628,17 +1619,17 @@ services:
       # Your own certificate authorities, as probe-1 takes them (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
       PORT: ${GLOBAL_PROBE_2_PORT}
-      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${GLOBAL_PROBE_2_LOG_LEVEL:-${LOG_LEVEL:-}}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
-      ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
       # As probe-1's, on a port of its own.
       OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_2_PROMETHEUS_PORT:-}
       OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
@@ -1649,7 +1640,7 @@ services:
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -1702,12 +1693,10 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
       OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_RUNNER}
-      ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_RUNNER}
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
-      # The Runner's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
-      # Its sandboxes run beside it, outside this heap.
-      NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
     # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
     volumes:
       - type: bind
@@ -1806,13 +1795,10 @@ services:
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
-      # Fixed port for the ingress Node.js status/certificate sidecar (matches
+      # Fixed port for the ingress Rust status/certificate sidecar (matches
       # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
       # can probe /status/ready deterministically.
       PORT: "7851"
-      # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
-      # nginx itself runs beside it, outside this heap.
-      NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
       # Your own certificate authorities, as the app takes them, for the
       # sidecar's calls: an ACME server of your own, say (#12974).
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
@@ -1860,11 +1846,16 @@ services:
       # nginx keeps its connections to the app open and sends the next request
       # on one of them, rather than open a connection for every request: up
       # to 16 idle ones in each worker for the app's API, and as many for
-      # telemetry. It looks the app's address up again every 30 seconds, so
-      # it follows the app to a new address when its container is recreated.
-      # false in config.env opens a connection for every request instead.
+      # telemetry. It looks the app's address up again every 5 seconds
+      # (NGINX_RESOLVER_VALID below), so it follows the app to a new bridge IP
+      # quickly when its container is recreated instead of timing out against
+      # the old address for 30 seconds. false in config.env opens a connection
+      # for every request instead.
       NGINX_UPSTREAM_KEEPALIVE: ${NGINX_UPSTREAM_KEEPALIVE:-true}
       NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}
+      # Docker's embedded DNS (127.0.0.11) is local in-memory, so a 5s TTL
+      # avoids 30s stale-IP upstream timeouts when `app` is recreated in place.
+      NGINX_RESOLVER_VALID: "5s"
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first
@@ -1938,6 +1929,10 @@ volumes:
   clamav:
   sip-voice-gateway-voices:
   valkey:
+  browser-runner-key:
+  # The telemetry the app has accepted and not yet written to ClickHouse
+  # (TELEMETRY_WAL_DIR, #14872).
+  telemetry-wal:
 
 networks:
   oneuptime:

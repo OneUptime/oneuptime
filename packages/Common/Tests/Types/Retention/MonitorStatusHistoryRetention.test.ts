@@ -14,8 +14,8 @@ import {
 } from "../../../Types/Retention/MonitorStatusHistoryRetention";
 import { KEPT_STATUS_HISTORY_DAYS } from "../../../Types/StateTimeline/RowsKeptOnDelete";
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * HOW LONG A SERVER KEEPS ITS MONITORS' STATUS HISTORY (issue #12211):
@@ -66,17 +66,17 @@ describe("the monitor status history's length", () => {
     }
   });
 
-  test("the longest SLO window is the one ServiceLevelObjectiveService accepts", () => {
-    const service: string = fs.readFileSync(
-      path.join(COMMON, "Server/Services/ServiceLevelObjectiveService.ts"),
-      "utf8",
+  test("the longest SLO window is the one the server accepts, a full leap year", () => {
+    const repoRoot: string = path.resolve(COMMON, "../..");
+    const hooks: string = readRustModuleSource(
+      path.join(repoRoot, "rust/crates/ou-model-hooks/src/resource_defaults"),
     );
 
     expect(LONGEST_SLO_WINDOW_IN_DAYS).toBe(366);
-    expect(service).toContain(
-      `windowDays < 1 || windowDays > ${LONGEST_SLO_WINDOW_IN_DAYS}`,
+    expect(hooks).toContain(
+      `if !(1..=${LONGEST_SLO_WINDOW_IN_DAYS}).contains(&days) {`,
     );
-    expect(service).toContain(
+    expect(hooks).toContain(
       `SLO window must be a whole number of days between 1 and ${LONGEST_SLO_WINDOW_IN_DAYS}.`,
     );
   });

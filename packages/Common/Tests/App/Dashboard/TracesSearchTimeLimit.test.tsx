@@ -632,6 +632,47 @@ describe("when only the chart or the counts stopped", () => {
     expect(sectionFor("Has Exception")).not.toHaveTextContent(NOT_COUNTED);
   });
 
+  test("REGRESSION: counts the server could not make are named with its words, and the others stay", async () => {
+    facetsAnswer = () => {
+      return {
+        facets: {
+          statusCode: [{ value: "1", count: 1100 }],
+          isRootSpan: [],
+          isEntrySpan: [],
+          hasException: [{ value: "true", count: 12 }],
+          kind: [{ value: "SPAN_KIND_SERVER", count: 7400 }],
+        },
+        timedOutFacets: [],
+        failedFacets: {
+          isRootSpan: "The query read too many rows.",
+          isEntrySpan: "The query read too many rows.",
+        },
+        sampledFacets: { kind: 10000 },
+      };
+    };
+
+    await renderExplorer();
+
+    const note: HTMLElement | undefined = messageWith(
+      "Filter counts could not load",
+    );
+    expect(note).toHaveTextContent("The query read too many rows.");
+    expect(note).toHaveTextContent("Not counted: Span Type");
+
+    const spanType: HTMLElement = sectionFor("Span Type");
+    expect(spanType).toHaveTextContent(NOT_COUNTED);
+    expect(within(spanType).queryByText("0")).not.toBeInTheDocument();
+
+    const status: HTMLElement = sectionFor("Status");
+    expect(status).not.toHaveTextContent(NOT_COUNTED);
+    expect(status).toHaveTextContent("1,100");
+
+    // A count of the newest spans alone never passes for one of all of them.
+    const kind: HTMLElement = sectionFor("Span Kind");
+    expect(kind).toHaveTextContent("Counted in the newest 10,000 spans");
+    expect(status).not.toHaveTextContent("Counted in the newest");
+  });
+
   test("Try again in the counts' note runs the counts again", async () => {
     let stopped: boolean = true;
     facetsAnswer = () => {

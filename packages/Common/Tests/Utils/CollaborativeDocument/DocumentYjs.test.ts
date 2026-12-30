@@ -6,6 +6,7 @@ import {
   DocumentNodeType,
 } from "../../../Utils/CollaborativeDocument/DocumentJson";
 import {
+  applyDocumentToYFragment,
   applyMarkdownToYDoc,
   base64ToBytes,
   bytesToBase64,
@@ -14,6 +15,7 @@ import {
   encodeYDocState,
   getDocumentFragment,
   getMentionedIds,
+  getMentionedIdsInsertedBy,
   isBase64,
   markNameFromAttribute,
   MAX_BLOCK_COMPARISONS,
@@ -399,6 +401,267 @@ describe("getMentionedIds", () => {
         ]),
       ),
     ).toEqual([bob, alice]);
+  });
+});
+
+/*
+ * Who an edit mentions anew is read from the edit alone (#13703), so the
+ * message that tells them names the person whose edit mentioned them, not
+ * whoever edited the postmortem last.
+ */
+describe("getMentionedIdsInsertedBy", () => {
+  const alice: string = "6f1e8f8e-2f1a-4e43-9c55-8d2f7c3c0a11";
+  const bob: string = "7a2e8f8e-2f1a-4e43-9c55-8d2f7c3c0a22";
+  const carol: string = "8b3e8f8e-2f1a-4e43-9c55-8d2f7c3c0a33";
+
+  const mention: (id: unknown, label: string) => DocumentNode = (
+    id: unknown,
+    label: string,
+  ): DocumentNode => {
+    return {
+      type: DocumentNodeType.Mention,
+      attrs: { id: id as string, label: label },
+    };
+  };
+
+  // A page with the postmortem open: its own copy of the document.
+  const openPage: () => Y.Doc = (): Y.Doc => {
+    const page: Y.Doc = new Y.Doc();
+    Y.applyUpdate(
+      page,
+      Y.encodeStateAsUpdate(createYDocFromMarkdown("## Summary\n\nShared.")),
+    );
+    return page;
+  };
+
+  // What a change the page makes sends: its updates, as one.
+  const sent: (page: Y.Doc, change: () => void) => Uint8Array = (
+    page: Y.Doc,
+    change: () => void,
+  ): Uint8Array => {
+    const updates: Array<Uint8Array> = [];
+    const listener: (update: Uint8Array) => void = (
+      update: Uint8Array,
+    ): void => {
+      updates.push(update);
+    };
+
+    page.on("update", listener);
+    change();
+    page.off("update", listener);
+
+    return Y.mergeUpdates(updates);
+  };
+
+  // A paragraph put at the end of the page's document, as the editor writes one.
+  const addParagraph: (page: Y.Doc, content: Array<DocumentNode>) => void = (
+    page: Y.Doc,
+    content: Array<DocumentNode>,
+  ): void => {
+    const document: DocumentNode = yDocToDocument(page);
+
+    applyDocumentToYFragment({
+      fragment: getDocumentFragment(page),
+      document: createDocument([
+        ...(document.content || []),
+        { type: DocumentNodeType.Paragraph, content: content },
+      ]),
+      origin: "editor",
+    });
+  };
+
+  test("an edit that puts mentions in names each person once, in the order it holds them, in lower case", () => {
+    const page: Y.Doc = openPage();
+
+    const update: Uint8Array = sent(page, (): void => {
+      addParagraph(page, [
+        { type: DocumentNodeType.Text, text: "Owner: " },
+        mention(bob.toUpperCase(), "Bob"),
+        { type: DocumentNodeType.Text, text: ", with " },
+        mention(alice, "Alice"),
+        mention(` ${bob} `, "Bob again"),
+      ]);
+    });
+
+    expect(getMentionedIdsInsertedBy(update)).toEqual([bob, alice]);
+  });
+
+  test("an edit that only types, or writes blocks with no mention in them, mentions nobody", () => {
+    const page: Y.Doc = openPage();
+
+    expect(
+      getMentionedIdsInsertedBy(
+        sent(page, (): void => {
+          applyMarkdownToYDoc({
+            document: page,
+            markdown: "## Summary\n\nShared.\n\n- [ ] Rotate the disk.",
+            origin: "editor",
+          });
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("an edit beside a mention already in the document mentions nobody anew", () => {
+    const page: Y.Doc = openPage();
+    sent(page, (): void => {
+      addParagraph(page, [mention(alice, "Alice")]);
+    });
+
+    // Typed next to it, and a block written after it.
+    const paragraph: Y.XmlElement = getDocumentFragment(page).get(
+      2,
+    ) as Y.XmlElement;
+
+    expect(
+      getMentionedIdsInsertedBy(
+        sent(page, (): void => {
+          const text: Y.XmlText = new Y.XmlText();
+          text.insert(0, "Thanks ");
+          paragraph.insert(0, [text]);
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      getMentionedIdsInsertedBy(
+        sent(page, (): void => {
+          addParagraph(page, [
+            { type: DocumentNodeType.Text, text: "No one here." },
+          ]);
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("an edit that changes who a mention already in the document names is no mention anew", () => {
+    const page: Y.Doc = openPage();
+    sent(page, (): void => {
+      addParagraph(page, [mention(alice, "Alice")]);
+    });
+
+    const element: Y.XmlElement = (
+      getDocumentFragment(page).get(2) as Y.XmlElement
+    ).get(0) as Y.XmlElement;
+
+    expect(element.nodeName).toBe(DocumentNodeType.Mention);
+    expect(
+      getMentionedIdsInsertedBy(
+        sent(page, (): void => {
+          element.setAttribute("id", carol);
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a mention put in and taken out again in the same edit is no mention", () => {
+    const page: Y.Doc = openPage();
+
+    const update: Uint8Array = sent(page, (): void => {
+      page.transact((): void => {
+        addParagraph(page, [mention(alice, "Alice")]);
+        const fragment: Y.XmlFragment = getDocumentFragment(page);
+        fragment.delete(fragment.length - 1, 1);
+      });
+    });
+
+    expect(getMentionedIdsInsertedBy(update)).toEqual([]);
+  });
+
+  test("the edits of a while, merged: everyone they put in and kept", () => {
+    const page: Y.Doc = openPage();
+
+    const first: Uint8Array = sent(page, (): void => {
+      addParagraph(page, [mention(alice, "Alice")]);
+    });
+    const second: Uint8Array = sent(page, (): void => {
+      addParagraph(page, [mention(bob, "Bob"), mention(alice, "Alice")]);
+    });
+    const removed: Uint8Array = sent(page, (): void => {
+      const fragment: Y.XmlFragment = getDocumentFragment(page);
+      fragment.delete(fragment.length - 1, 1);
+    });
+
+    expect(getMentionedIdsInsertedBy(Y.mergeUpdates([first, second]))).toEqual([
+      alice,
+      bob,
+    ]);
+    // Bob's paragraph taken out again: only Alice is left mentioned.
+    expect(
+      getMentionedIdsInsertedBy(Y.mergeUpdates([first, second, removed])),
+    ).toEqual([alice]);
+  });
+
+  test("an id that is no id, or no text, or none at all, names nobody", () => {
+    const page: Y.Doc = openPage();
+
+    const update: Uint8Array = sent(page, (): void => {
+      addParagraph(page, [
+        mention("not-an-id", "Nobody"),
+        mention(42, "A number"),
+        { type: DocumentNodeType.Mention, attrs: { label: "No id" } },
+        mention(carol, "Carol"),
+      ]);
+    });
+
+    expect(getMentionedIdsInsertedBy(update)).toEqual([carol]);
+  });
+
+  test("an element that is no mention names nobody, whatever its id", () => {
+    const page: Y.Doc = openPage();
+
+    const update: Uint8Array = sent(page, (): void => {
+      const element: Y.XmlElement = new Y.XmlElement(
+        DocumentNodeType.Paragraph,
+      );
+      element.setAttribute("id", alice);
+      getDocumentFragment(page).insert(0, [element]);
+    });
+
+    expect(getMentionedIdsInsertedBy(update)).toEqual([]);
+  });
+
+  test("a mention whose person is named only in a later edit: that edit names nobody either", () => {
+    const page: Y.Doc = openPage();
+    let element: Y.XmlElement | null = null;
+
+    const made: Uint8Array = sent(page, (): void => {
+      element = new Y.XmlElement(DocumentNodeType.Mention);
+      getDocumentFragment(page).insert(0, [element]);
+    });
+    const named: Uint8Array = sent(page, (): void => {
+      element!.setAttribute("id", alice);
+    });
+
+    expect(getMentionedIdsInsertedBy(made)).toEqual([]);
+    expect(getMentionedIdsInsertedBy(named)).toEqual([]);
+  });
+
+  test("anything that is no update names nobody", () => {
+    for (const bytes of [
+      new Uint8Array([]),
+      new Uint8Array([255, 255, 255]),
+      new TextEncoder().encode("this is not a yjs update at all"),
+    ]) {
+      expect(getMentionedIdsInsertedBy(bytes)).toEqual([]);
+    }
+  });
+
+  test("the update as bytes of any kind, or already read, says the same", () => {
+    const page: Y.Doc = openPage();
+
+    const update: Uint8Array = sent(page, (): void => {
+      addParagraph(page, [mention(carol, "Carol"), mention(alice, "Alice")]);
+    });
+
+    expect(getMentionedIdsInsertedBy(update)).toEqual([carol, alice]);
+    expect(getMentionedIdsInsertedBy(Buffer.from(update))).toEqual([
+      carol,
+      alice,
+    ]);
+    expect(getMentionedIdsInsertedBy(Y.decodeUpdate(update))).toEqual([
+      carol,
+      alice,
+    ]);
   });
 });
 

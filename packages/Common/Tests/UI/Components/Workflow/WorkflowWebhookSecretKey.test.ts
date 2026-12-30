@@ -54,15 +54,9 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
 });
 
 import Workflow from "../../../../Models/DatabaseModels/Workflow";
-import DatabaseRequestType from "../../../../Server/Types/BaseDatabase/DatabaseRequestType";
-import ColumnPermissions from "../../../../Server/Types/Database/Permissions/ColumnPermission";
-import SelectPermission from "../../../../Server/Types/Database/Permissions/SelectPermission";
-import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
 import ObjectID from "../../../../Types/ObjectID";
-import Permission, {
-  UserPermission,
-  UserTenantAccessPermission,
-} from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
 import {
   WEBHOOK_SECRET_KEY_COLUMN,
   canSeeWebhookSecretKey,
@@ -109,74 +103,42 @@ const PERMISSION_SETS: Array<Array<Permission>> = [
   [Permission.ReadAllOperationalResources, Permission.WorkflowMember],
 ];
 
-const projectId: ObjectID = ObjectID.generate();
-
-function serverProps(
-  permissions: Array<Permission>,
-): DatabaseCommonInteractionProps {
-  const userPermissions: Array<UserPermission> = permissions.map(
-    (permission: Permission) => {
-      return {
-        _type: "UserPermission" as const,
-        permission: permission,
-        labelIds: [],
-        isBlockPermission: false,
-      };
-    },
-  );
-
-  const tenantPermission: UserTenantAccessPermission = {
-    projectId,
-    _type: "UserTenantAccessPermission",
-    permissions: userPermissions,
-  };
-
-  return {
-    userId: ObjectID.generate(),
-    tenantId: projectId,
-    userTenantAccessPermission: {
-      [projectId.toString()]: tenantPermission,
-    },
-  };
-}
-
 type ServerAllowsFunction = (permissions: Array<Permission>) => boolean;
 
 const serverAllowsRead: ServerAllowsFunction = (
   permissions: Array<Permission>,
 ): boolean => {
-  try {
-    SelectPermission.checkSelectPermission(
-      Workflow,
-      // The server's own Select type; the column is all that matters here.
-      { [WEBHOOK_SECRET_KEY_COLUMN]: true } as never,
-      serverProps(permissions),
-    );
+  const workflow: Workflow = new Workflow();
 
-    return true;
-  } catch {
-    return false;
-  }
+  return HeldPermissionsUtil.holdsColumnPermission(
+    HeldPermissionsUtil.fromPermissions(permissions),
+    {
+      isOperationalResource: workflow.isOperationalResource,
+      operation: "read",
+      tablePermissions: workflow.getReadPermissions(),
+      columnPermissions:
+        workflow.getColumnAccessControlFor(WEBHOOK_SECRET_KEY_COLUMN)?.read ||
+        [],
+    },
+  );
 };
 
 const serverAllowsReset: ServerAllowsFunction = (
   permissions: Array<Permission>,
 ): boolean => {
-  const data: Workflow = new Workflow();
-  data.webhookSecretKey = "0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+  const workflow: Workflow = new Workflow();
 
-  try {
-    ColumnPermissions.checkDataColumnPermissions(
-      Workflow,
-      data,
-      serverProps(permissions),
-      DatabaseRequestType.Update,
-    );
-
-    return true;
-  } catch {
-    return false;
-  }
+  return HeldPermissionsUtil.holdsColumnPermission(
+    HeldPermissionsUtil.fromPermissions(permissions),
+    {
+      isOperationalResource: workflow.isOperationalResource,
+      operation: "update",
+      tablePermissions: workflow.getUpdatePermissions(),
+      columnPermissions:
+        workflow.getColumnAccessControlFor(WEBHOOK_SECRET_KEY_COLUMN)?.update ||
+        [],
+    },
+  );
 };
 
 const updateById: MockFunction = ModelAPI.updateById as unknown as MockFunction;

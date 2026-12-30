@@ -451,7 +451,7 @@ Dens egne variabler, i samme `.env` (compose-filen sender dem bare til AI-agente
 | `ONEUPTIME_AI_DATABASE_USERNAME` | overvåkingsinnloggingen | AI-agentens egen innlogging, som brukes i stedet for `DATABASE_USERNAME` / `DATABASE_PASSWORD` når en av disse to er satt. Skrives slik den er: i motsetning til collectorens innlogging dobles ikke `$` |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Passordet til den innloggingen; sett det i enkle anførselstegn |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: databasen agenten kobler til. MongoDB: innloggingens autentiseringsdatabase |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | En PEM-CA-pakke, montert i containeren (se de utkommenterte `volumes` for `oneuptime-database-ai-agent`), som serverens sertifikat bekreftes mot når `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | En PEM-CA-pakke, montert i containeren (se de utkommenterte `volumes` for `oneuptime-database-ai-agent`), som serverens sertifikat bekreftes mot når `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | collectorens identitet | Registrerer AI-agenten som en annen database enn collectorens: id-en dens i OneUptime eller `<engine>\|<address>:<port>`. La den stå tom |
 | `LOG_LEVEL` | `info` | AI-agentens loggnivå: `debug`, `info`, `warn` eller `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lar agenten lese serverens databaser for Dataobserverbarhet; alt annet lar det være slått av |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Legg den til i `logs`-pipelinen, før `batch`.
+Legg den til i `logs`-pipelinen.
 
 ## Endepunkter og regelen om én eier
 
@@ -651,7 +651,7 @@ En databases **Oversikt** sier det samme: tilstanden i toppfeltet (_Tilstand ukj
 
 ## Varsler for en database
 
-Fanene **Varsler** og **Hendelser** for en database viser hva monitorene som navngir den, har åpnet. Mens databasen er i et pågående vindu for planlagt vedlikehold, åpner disse monitorene ingen nye hendelser eller varsler, med mindre de også navngir en ressurs utenfor vinduet. Statusen deres oppdateres fortsatt, og det de åpnet før vinduet, løses fortsatt. Databaser kan også knyttes manuelt til hendelser, varsler og planlagt vedlikehold, som alle andre ressurser: oppretter du en fra databasens egen fane **Hendelser**, **Varsler** eller **Planlagt vedlikehold**, er databasen allerede valgt.
+Fanene **Varsler** og **Hendelser** for en database viser hva monitorene som navngir den, har åpnet. Mens databasen er i et pågående vindu for planlagt vedlikehold, åpner disse monitorene ingen nye hendelser eller varsler, med mindre de også overvåker noe utenfor vinduet. Statusen deres oppdateres fortsatt, og det de åpnet før vinduet, løses fortsatt. Databaser kan også knyttes manuelt til hendelser, varsler og planlagt vedlikehold, som alle andre ressurser: oppretter du en fra databasens egen fane **Hendelser**, **Varsler** eller **Planlagt vedlikehold**, er databasen allerede valgt.
 
 ### Anbefalte monitorer
 
@@ -672,7 +672,7 @@ Den raskeste måten å bygge en på er fra selve grafen: en graf som er åpnet f
 
 ### Hva du bør varsle på
 
-Gauges med terskel (tilkoblinger mot grensen, minne, replikeringsforsinkelse, treffrate i hurtigbufferen, blokkerte økter) eller et forhold mellom to gauges fra samme skraping. En kumulativ teller (trege spørringer, vranglåser, avviste tilkoblinger, evictions) bare vokser, og monitorer har ingen ratefunksjon, så en terskel på råverdien utløses én gang og faller aldri tilbake; fanen **Målinger** viser den likevel som rate. For å varsle på en av dem gjør du den om til deltaer i collectoren med en `cumulativetodelta`-prosessor: hvert punkt er da økningen siden det forrige, og en sum over monitorens vindu setter terskelen. I agentens `otel-collector-config.yaml` legger du til prosessoren og plasserer den i `metrics`-pipelinen før `batch`:
+Gauges med terskel (tilkoblinger mot grensen, minne, replikeringsforsinkelse, treffrate i hurtigbufferen, blokkerte økter) eller et forhold mellom to gauges fra samme skraping. En kumulativ teller (trege spørringer, vranglåser, avviste tilkoblinger, evictions) bare vokser, og monitorer har ingen ratefunksjon, så en terskel på råverdien utløses én gang og faller aldri tilbake; fanen **Målinger** viser den likevel som rate. For å varsle på en av dem gjør du den om til deltaer i collectoren med en `cumulativetodelta`-prosessor: hvert punkt er da økningen siden det forrige, og en sum over monitorens vindu setter terskelen. I agentens `otel-collector-config.yaml` legger du til prosessoren og plasserer den i `metrics`-pipelinen:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 List bare tellerne du varsler på: fra da av viser databasens grafer disse målingene per intervall. En oppgradering erstatter konfigurasjonen og beholder den redigerte kopien din ved siden av (se [Oppgradering og avinstallering](#oppgradering-og-avinstallering)), så bruk endringen på nytt etterpå.
@@ -711,7 +711,6 @@ Selvhostede installasjoner kan justere oppdagelsen med disse miljøvariablene p�
 
 | Variabel | Standard | Hva den styrer |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Spørringer et endepunkt trenger innenfor 15-minuttersvinduet som hver 10-minutterskjøring ser på, før spor oppretter en database for det (tilkoblingsspan som `pg.connect` teller ikke) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, ikke-arkiverte oppdagede databaser et prosjekt kan ha før spor, Kubernetes, Docker, Podman og collectorer slutter å opprette nye. Bare databaser som er opprettet manuelt, er unntatt; `0` slår av automatisk oppretting |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dager uten observasjon før en urørt oppdaget database arkiveres (minst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutter med stillhet fra collectoren før Engine metrics viser Frakoblet (minst 10): minst så lenge etter de siste dataene, og opptil omtrent 12 minutter mer (se [Livssyklus](#livssyklus-arkivering-og-oppbevaring)) |

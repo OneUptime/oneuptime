@@ -37,7 +37,7 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 ## Voordat u begint
 
 - **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
-- **Een sonde die de site kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de site, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een site in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+- **Een sonde die de site kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de site, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. De controles dragen de `User-Agent` `OneUptime-Probe/<version>`, dus een botfilter kan ze doorlaten op de naam `OneUptime-Probe`. Elke client kan die naam sturen, dus ga af op de adressen waar u ze kent. Een site in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 
 ## Een websitemonitor maken
 
@@ -219,7 +219,7 @@ Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde peri
 :::details De monitor is offline, maar de site laadt in mijn browser
 De sonde kreeg een ander antwoord dan uw browser. De hoofdoorzaak van het incident, en **Monitoringlogboeken** bij de monitor, tonen wat de sonde zag. Veelvoorkomende oorzaken:
 
-- Een firewall of botfilter blokkeert de sondes. Sta de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe.
+- Een firewall of botfilter blokkeert de sondes. Sta de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een botfilter kan de controles ook doorlaten op de `User-Agent` die ze dragen, `OneUptime-Probe/<version>`.
 - De site is alleen in uw netwerk bereikbaar. Gebruik een [aangepaste sonde](/docs/probe/custom-probe) daarbinnen.
 - Het certificaat is zelfondertekend of van een private certificeringsinstantie. Zet **Zelfondertekende certificaten toestaan** aan, of bewaak het certificaat apart met een [SSL-certificaatmonitor](/docs/monitor/ssl-certificate-monitor).
 :::

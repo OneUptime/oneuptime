@@ -17,6 +17,7 @@ import ProcessHealthUtil, {
   PROCESS_FINDING_IDS,
   PROCESS_LOG_FIXES,
   PROCESS_MEMORY_FIXES,
+  PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS,
   PROCESS_MIXED_VERSIONS_FIXES,
   PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_WORDS,
@@ -33,7 +34,7 @@ import ProcessHealthUtil, {
   ProcessSample,
   ProcessView,
 } from "../../../Types/InstallationHealth/ProcessHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 
@@ -58,7 +59,7 @@ const sample: (heapPercent: number, longestStallMs: number) => ProcessSample = (
   heapPercent: number,
   longestStallMs: number,
 ): ProcessSample => {
-  return { heapPercent, longestStallMs };
+  return { heapPercent, memoryPercent: null, longestStallMs };
 };
 
 function view(overrides: Partial<ProcessView> = {}): ProcessView {
@@ -306,8 +307,9 @@ describe("a host that keeps restarting", () => {
       "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown, probably out of memory: it last used 97% of its memory.",
     );
     expect(compose.fix).toBe(PROCESS_MEMORY_FIXES.dockerCompose);
-    expect(compose.fixSentence).toContain(
-      "raise APP_NODE_MAX_HEAP_MB in config.env",
+    // No Node.js heap to raise (#14756): its container's limit holds it, or the server's memory.
+    expect(compose.fixSentence).toBe(
+      "Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of app in docker-compose.override.yml and run npm start. If it has none, give the server more memory.",
     );
 
     const kubernetes: InstallationHealthFinding = findingsOf(
@@ -322,7 +324,7 @@ describe("a host that keeps restarting", () => {
     )[0]!;
 
     expect(kubernetes.fixSentence).toBe(
-      "Give it more memory: raise telemetryWriter.nodeMaxHeapMb and telemetryWriter.resources.limits.memory in your Helm values, and run helm upgrade.",
+      "Give it more memory: raise telemetryWriter.resources.limits.memory in your Helm values, and run helm upgrade.",
     );
 
     // Where OneUptime cannot tell the install, both.
@@ -334,8 +336,10 @@ describe("a host that keeps restarting", () => {
     )[0]!;
 
     expect(unknown.fix).toBe(PROCESS_MEMORY_FIXES.unknown);
-    expect(unknown.fixSentence).toContain("WORKER_NODE_MAX_HEAP_MB");
-    expect(unknown.fixSentence).toContain("worker.nodeMaxHeapMb");
+    expect(unknown.fixSentence).toContain("give the server more memory");
+    expect(unknown.fixSentence).toContain("worker.resources.limits.memory");
+    expect(unknown.fixSentence).not.toContain("NODE_MAX_HEAP_MB");
+    expect(unknown.fixSentence).not.toContain("nodeMaxHeapMb");
   });
 
   test("ten restarts in an hour are something to fix", () => {
@@ -741,8 +745,50 @@ describe("a process under strain", () => {
       "The app process on oneuptime-app-1 used more than 90% of its heap (1.9\u00A0GB of 2\u00A0GB) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
     );
     expect(finding.fixSentence).toBe(
-      "Give it more memory: raise app.nodeMaxHeapMb and app.resources.limits.memory in your Helm values, and run helm upgrade.",
+      "Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.",
     );
+  });
+
+  test("above 90% of its container's memory limit in each of its last three reports, a process is named before it is ended", () => {
+    const used: (percents: Array<number>) => ProcessView = (
+      percents: Array<number>,
+    ): ProcessView => {
+      return view({
+        heapUsedBytes: null,
+        heapLimitBytes: null,
+        rssBytes: 1900 * MB,
+        memoryLimitBytes: 2000 * MB,
+        samples: percents.map((percent: number): ProcessSample => {
+          return {
+            heapPercent: null,
+            memoryPercent: percent,
+            longestStallMs: 10,
+          };
+        }),
+      });
+    };
+    const finding: InstallationHealthFinding = findingsOf(
+      fleetOf({ views: [used([92, 94, 95])], installKind: "kubernetes" }),
+    )[0]!;
+
+    expect(finding.id).toBe("process-heap-pressure-all-oneuptime-app-1");
+    expect(finding.title).toBe("Process memory");
+    expect(finding.level).toBe(InstallationHealthLevel.Warn);
+    expect(finding.sentence).toBe(
+      "The app process on oneuptime-app-1 used more than 90% of its container's memory limit (1.9\u00A0GB of 2\u00A0GB) in each of its last three reports. At the limit, the system ends the process, and it starts again.",
+    );
+    expect(finding.fixSentence).toBe(
+      "Give it more memory: raise app.resources.limits.memory in your Helm values, and run helm upgrade.",
+    );
+
+    // In two of three reports, at 90%, or before three reports, it is not named.
+    for (const percents of [
+      [92, 60, 95],
+      [90, 90, 90],
+      [95, 96],
+    ]) {
+      expect(specsOf(fleetOf({ views: [used(percents)] }))).toEqual([]);
+    }
   });
 
   test("a role gone without a clean stop is named, one scaled to zero is not", () => {
@@ -810,6 +856,13 @@ describe("what a process writes, read strictly", () => {
     expect(
       ProcessHealthUtil.readView(JSON.parse(JSON.stringify(view()))),
     ).toEqual(view());
+    // A report of a release before 19.0.0 does not say what share of its container's memory was used.
+    expect(
+      ProcessHealthUtil.readView({
+        ...view(),
+        samples: [{ heapPercent: 20, longestStallMs: 30 }],
+      })!.samples,
+    ).toEqual([sample(20, 30)]);
   });
 
   test("a boot record keeps an error only for a crash or a failed start, bounded and on one line", () => {
@@ -1078,6 +1131,23 @@ describe("processes on different versions", () => {
     expect(finding!.sentence).toContain(
       "18.3.2: worker (oneuptime-worker-1); 18.4.0: app (oneuptime-app-1)",
     );
+  });
+
+  test("beside servers of a Node.js release it says who runs the scheduled jobs", () => {
+    const [spec] = specsOf(
+      fleetOf({
+        views: [
+          view({ ...APP, version: "19.0.0", startedAt: at(12) }),
+          view({ ...WORKER, version: "18.7.6", startedAt: at(3 * 24 * 60) }),
+        ],
+      }),
+    );
+
+    expect(spec!.words).toBe(PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS);
+    expect(spec!.values).toEqual({
+      versions:
+        "18.7.6: worker (oneuptime-worker-1); 19.0.0: app (oneuptime-app-1)",
+    });
   });
 
   test("a rolling upgrade that completes in 5 minutes says nothing, while it runs or after", () => {
@@ -1365,14 +1435,16 @@ describe("what each process says of its settings", () => {
       views: [
         view({
           ...APP,
-          config: configOf({ invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"] }),
+          config: configOf({
+            invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"],
+          }),
         }),
         view({
           ...WORKER,
           config: configOf({
             isTlsVerifyDisabled: true,
             invalidEnvVars: [
-              "DATABASE_QUERY_TIMEOUT_MS",
+              "DATABASE_STATEMENT_TIMEOUT_MS",
               "DATABASE_MAX_OPEN_CONNECTIONS",
             ],
           }),
@@ -1399,7 +1471,7 @@ describe("what each process says of its settings", () => {
     ).toEqual(["oneuptime-worker-1"]);
     expect(ProcessHealthUtil.getInvalidEnvVars(fleet)).toEqual([
       { name: "DATABASE_MAX_OPEN_CONNECTIONS", roles: ["worker"] },
-      { name: "DATABASE_QUERY_TIMEOUT_MS", roles: ["app", "worker"] },
+      { name: "DATABASE_STATEMENT_TIMEOUT_MS", roles: ["app", "worker"] },
     ]);
   });
 

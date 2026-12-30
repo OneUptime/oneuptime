@@ -298,10 +298,10 @@ entries_other_than() {
 # ---------------------------------------------------------------------------
 # 0. The chart hands over the variables the app reads: no more, no fewer.
 # ---------------------------------------------------------------------------
-APP_READER="${TESTS_DIR}/../../packages/Common/Types/Email/ServerEmailEnvironment.ts"
+APP_READER="${TESTS_DIR}/../../rust/crates/ou-auth/src/server_email/environment.rs"
 app_names="$(grep -o '"GLOBAL_EMAIL_[A-Z_]*"' "$APP_READER" | tr -d '"' | sort -u)"
 chart_names="$(printf '%s\n' "${ENV_NAMES[@]}" | sort -u)"
-assert_eq "the suite checks every GLOBAL_EMAIL_ variable ServerEmailEnvironment.ts reads, and no other" "$app_names" "$chart_names"
+assert_eq "the suite checks every GLOBAL_EMAIL_ variable the app reads, and no other" "$app_names" "$chart_names"
 
 # The documents of a render that hold <text>, one "<kind>@<metadata.name>" per
 # line: where a credential set in the values ends up (#12865).

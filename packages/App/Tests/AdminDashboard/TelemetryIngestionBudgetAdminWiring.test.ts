@@ -2,6 +2,7 @@ import PageMap from "../../FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import {
   DAILY_BUDGET_TITLES,
+  DAILY_BUDGETS_COUNT_WHAT_IS_STORED,
   getDailyBudgetFormFields,
   getRateLimitFormFields,
   IngestionBudgetLevel,
@@ -139,6 +140,7 @@ const NESTED_KEYS: ReadonlyArray<string> = [
 const FLAT_STRINGS: ReadonlyArray<string> = [
   ...Object.values(DAILY_BUDGET_TITLES),
   ...Object.values(RATE_LIMIT_TITLES),
+  DAILY_BUDGETS_COUNT_WHAT_IS_STORED,
   "Warning Threshold (%)",
   "Reset Time",
   "Reset Time Zone",
@@ -290,6 +292,26 @@ describe("the Admin Dashboard's ingestion budget pages", () => {
     );
     expect(page).toContain("modelId:ObjectID.getZeroObjectID()");
   });
+
+  /*
+   * A budget from 18.7 or before is used up sooner (#18806). Whoever opens
+   * the dialog to set one reads why; the card has no room for it.
+   */
+  test("the dialogs that set a daily budget, a signal's or the total, say what it counts", () => {
+    for (const [page, ...file] of [
+      ["settings", "Pages", "Settings", "IngestionBudgets", "Index.tsx"],
+      ["projectView", "Pages", "Projects", "View", "IngestionBudgets.tsx"],
+    ]) {
+      for (const card of ["daily", "total"]) {
+        expect(compact(read(...file))).toContain(
+          `editModalTitle={t("pages.${page}.ingestionBudgets.${card}EditButton")}editModalDescription={DAILY_BUDGETS_COUNT_WHAT_IS_STORED}`,
+        );
+      }
+    }
+
+    // Two short lines under the dialog's title, as every dialog's (ShortDescriptionsGuard).
+    expect(DAILY_BUDGETS_COUNT_WHAT_IS_STORED.length).toBeLessThanOrEqual(150);
+  });
 });
 
 describe("the budget and rate fields", () => {
@@ -425,6 +447,19 @@ describe("the Admin locales", () => {
           });
         }
       }
+    },
+  );
+
+  test.each(LANGUAGES)(
+    "%s says in its own words that a budget from 18.7 or before may have to be larger",
+    (language: string) => {
+      const words: unknown = readLocale(
+        path.join(ADMIN_SRC, "Locales"),
+        language,
+      )[DAILY_BUDGETS_COUNT_WHAT_IS_STORED];
+
+      expect(words).toEqual(expect.stringContaining("18.7"));
+      expect(words).not.toBe(DAILY_BUDGETS_COUNT_WHAT_IS_STORED);
     },
   );
 

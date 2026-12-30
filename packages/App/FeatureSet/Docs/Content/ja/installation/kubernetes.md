@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 スナップショットは、知らせない限り OneUptime からは見えません。バックアップが終わるたびに、バックアップツールにこのコマンドを実行させてください。失敗したバックアップでは、`succeeded` の代わりに `failed` を使います:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 このコマンドはクラスターのキーを持つ OneUptime の app Pod で実行され、ちょうどバックアップが終わったことを OneUptime に知らせます。`kubectl` がクラスターに届く場所ならどこでも実行できます。
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 バックアップでこのコマンドを実行できない場合は、代わりにバックアップの項目で **このサーバーはバックアップされています** をクリックすると、OneUptime はその申告を受け入れます。
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** Pod が要求する CPU やメモリのあるノードがないか、ボリュームクレームがバインドされていません。どちらかは `kubectl describe pod` でわかります。
-- **Running だが準備完了ではない:** app、ワーカー、テレメトリライター、取り込みの各 Pod は、起動時に PostgreSQL、Valkey、ClickHouse が応答するまで待つため、Kubernetes に再起動されません。ログに、どれを待っているかとその理由（データベースが拒否するパスワードなど）が示されます。その行が示すものを Helm の values で直してから、`helm upgrade` を実行します。アップグレード後は、新しい Pod がリリースのマイグレーションも待ちます。 [migrate Job が失敗した](#migrate-job-が失敗した) を参照してください。
+- **Running だが準備完了ではない:** app、ワーカー、テレメトリライター、取り込みの各 Pod は、起動時に PostgreSQL が応答するまで待つため、Kubernetes に再起動されません。ログに、待っている理由（データベースが拒否するパスワードなど）が示されます。その行が示すものを Helm の values で直してから、`helm upgrade` を実行します。ClickHouse や Valkey を待つ Pod はありません。どちらかが応答しないときは、Pod のログと **OneUptime Health** がそれを示します。アップグレード後は、新しい Pod がリリースのマイグレーションも待ちます。 [migrate Job が失敗した](#migrate-job-が失敗した) を参照してください。
 - **CrashLoopBackOff:** 最後の再起動前の実行のログに停止した理由があり、`diagnose.sh` はコンテナー、最後の実行がどう終わったか、その実行のログの最初のエラー行を示します。`kubectl describe pod` の `OOMKilled` は、メモリが足りないことを意味します。Helm の values のそのセクションで `resources.limits.memory` を上げてから、`helm upgrade` を実行します。
 - **ImagePullBackOff:** クラスターがイメージをプルできません。ノードがレジストリに届くことを確認してください。
 

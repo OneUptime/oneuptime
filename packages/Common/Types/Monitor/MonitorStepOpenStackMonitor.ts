@@ -41,7 +41,8 @@ export interface OpenStackResourceFilters {
   serviceName?: string | undefined;
   /*
    * → `tenant_id` on Nova's and Cinder's series and on Neutron's networks and
-   * subnets, and `project_id` on floating IPs, routers and address availability.
+   * subnets, `project_id` on floating IPs, routers and address availability, and
+   * `openstack.project.id` on what OneUptime works out for each instance.
    */
   projectId?: string | undefined;
 }
@@ -57,7 +58,10 @@ const FILTER_LABELS: ReadonlyArray<{
   { filter: "availabilityZone", labels: ["availability_zone", "zone"] },
   { filter: "hypervisorName", labels: ["hostname", "hypervisor_hostname"] },
   { filter: "serviceName", labels: ["service"] },
-  { filter: "projectId", labels: ["tenant_id", "project_id"] },
+  {
+    filter: "projectId",
+    labels: ["tenant_id", "project_id", "openstack.project.id"],
+  },
 ];
 
 /*

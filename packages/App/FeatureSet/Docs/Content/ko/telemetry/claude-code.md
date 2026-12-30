@@ -161,7 +161,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 표준 속성은 `session.id`, `app.version`, `app.entrypoint`, `organization.id`, `user.account_uuid`, `user.account_id`, `user.id`, `user.email`, `terminal.type`과 `OTEL_RESOURCE_ATTRIBUTES`입니다. 일부는 끌 수 있습니다. [메트릭 양 줄이기](#메트릭-양-줄이기)를 참조하세요.
 
-- 캐시 토큰 종류는 카멜 표기법으로 `cacheRead`와 `cacheCreation`입니다. Claude Code의 `input`에는 이들이 빠져 있으므로 OneUptime은 이들도 입력 토큰으로 셉니다.
+- 캐시 토큰 종류는 카멜 표기법(camelCase)으로 `cacheRead`와 `cacheCreation`입니다. Claude Code의 `input`에는 이들이 빠져 있으므로 OneUptime은 이들도 입력 토큰으로 셉니다.
 - 비용과 토큰 메트릭에서 자체 에이전트와 MCP 서버, 서드파티 플러그인과 스킬의 이름은 `OTEL_LOG_TOOL_DETAILS=1`을 설정하지 않으면(Claude Code 2.1.273 이상) `custom` 또는 `third-party`로 표시됩니다.
 
 ## 이벤트
@@ -210,7 +210,9 @@ Claude Code는 각각을 켜지 않는 한 프롬프트, 답변, 도구 인수, 
 | `OTEL_LOG_TOOL_CONTENT` | 꺼짐 | 도구 입력과 출력. 트레이스 스팬에서만 |
 | `OTEL_LOG_RAW_API_BODIES` | 꺼짐 | API 요청과 응답의 전체 본문(`file:<dir>`은 대신 디스크에 씀) |
 
-꺼 두기를 권장합니다. 메트릭과 마스킹된 이벤트만으로도 누가 어떤 모델에 얼마를 썼고 수락률이 얼마인지 알 수 있습니다. 내용을 수집하면 프롬프트, 소스 코드, 도구 출력이 저장소와는 다른 접근 제어를 가진 텔레메트리 저장소로 옮겨집니다. 조사를 위해 켠다면 `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`(기본값 `61440`)로 레코드당 전송량을 제한할 수 있고, **트레이스 → 설정** 에 있는 트레이스의 **스크럽 규칙** 과 **드롭 필터** 로 저장 전에 마스킹하거나 버릴 수 있습니다.
+꺼 두기를 권장합니다. 메트릭과 마스킹된 이벤트만으로도 누가 어떤 모델에 얼마를 썼고 수락률이 얼마인지 알 수 있습니다. 내용을 수집하면 프롬프트, 소스 코드, 도구 출력이 저장소와는 다른 접근 제어를 가진 텔레메트리 저장소로 옮겨집니다. 조사를 위해 켠다면 `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`(기본값 `61440`)로 레코드당 전송량을 제한할 수 있습니다.
+
+저장 전에 마스킹하거나 버리려면 내용이 도착하는 곳의 규칙을 사용하세요. 이벤트는 로그이므로 로그의 **스크럽 규칙** 과 **드롭 필터** 가 적용되며 둘 다 **로그 → 설정** 에 있습니다. 스팬의 규칙은 **트레이스 → 설정** 에 따로 있습니다. `OTEL_LOG_TOOL_CONTENT` 는 텍스트를 스팬에만 넣고, 트레이스를 보내면 프롬프트와 도구 세부 정보가 이벤트와 스팬 양쪽에 들어갑니다. 한쪽의 규칙은 다른 쪽에 적용되지 않습니다. [민감한 데이터 스크럽](/docs/telemetry/drop-filters-and-scrub-rules#민감한-데이터-스크럽)을 참고하세요.
 
 ## 메트릭은 델타로 들어옵니다
 

@@ -10,13 +10,15 @@ import {
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
-import React from "react";
+import React, { FunctionComponent, ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import ChannelProvidersCard, {
   CHANNEL_PROVIDERS_CARD_TEST_ID,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/ChannelProvidersCard";
+import useSavedProviders from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/SavedProviders";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { readTwilioEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const mockGetItem: MockFunction = getJestMockFunction();
@@ -62,6 +64,21 @@ async function createAdminI18n(): Promise<i18n> {
   return instance;
 }
 
+// The card with what is saved as its page reads it, where no variable names a provider.
+const TheCard: FunctionComponent<{ onSaveSuccess?: () => void }> = (props: {
+  onSaveSuccess?: () => void;
+}): ReactElement => {
+  return (
+    <ChannelProvidersCard
+      environment={readTwilioEnvironmentAs("nothing is set")}
+      saved={useSavedProviders()}
+      onSaveSuccess={() => {
+        props.onSaveSuccess?.();
+      }}
+    />
+  );
+};
+
 describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call providers)", () => {
   beforeEach(() => {
     mockGetItem.mockReset();
@@ -94,7 +111,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={i18nInstance}>
-        <ChannelProvidersCard />
+        <TheCard />
       </I18nextProvider>,
     );
 
@@ -123,7 +140,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={i18nInstance}>
-        <ChannelProvidersCard
+        <TheCard
           onSaveSuccess={() => {
             onSaveSuccess();
           }}
@@ -131,7 +148,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
       </I18nextProvider>,
     );
 
-    fireEvent.click(screen.getByTestId("configure-sms-provider-btn"));
+    fireEvent.click(await screen.findByTestId("configure-sms-provider-btn"));
 
     // Select SMPP for SMS (voice-only SIP Gateway must not appear in SMS picker)
     expect(
@@ -186,5 +203,31 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
     await waitFor(() => {
       expect(onSaveSuccess).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test("says that the saved providers cannot be read, names none, and reads them again when asked", async () => {
+    const config: GlobalConfig = new GlobalConfig();
+    config.smsProvider = CallAndSmsProviderType.Telnyx;
+    mockGetItem.mockRejectedValueOnce(new Error("The server is starting."));
+    mockGetItem.mockResolvedValue(config);
+
+    render(
+      <I18nextProvider i18n={await createAdminI18n()}>
+        <TheCard />
+      </I18nextProvider>,
+    );
+
+    expect(
+      await screen.findByText("The server is starting."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-sms-provider-name")).toBeNull();
+    expect(screen.queryByTestId("configure-sms-provider-btn")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("refresh-button"));
+
+    expect(
+      await screen.findByTestId("admin-sms-provider-name"),
+    ).toHaveTextContent("Telnyx");
+    expect(screen.queryByText("The server is starting.")).toBeNull();
   });
 });

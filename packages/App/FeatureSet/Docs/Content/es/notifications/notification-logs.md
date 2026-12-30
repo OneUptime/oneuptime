@@ -1,6 +1,6 @@
 # Registros de notificación
 
-Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos.
+Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos. En el mensaje de un aviso, `[link]` ocupa el lugar de los enlaces que lo reconocen y lo escalan, que son solo para la persona a la que se envió.
 
 :::cards
 - [Cómo leer un estado](#cómo-leer-un-estado): Su color dice dónde está el mensaje, y al señalarlo dice qué significa.
@@ -83,8 +83,8 @@ Un código que no es de Twilio, como el estado HTTP con el que respondió tu pas
 
 | Estado | Qué significa |
 | --- | --- |
-| **Llamando** | Twilio realizó la llamada. Cambia en cuanto Twilio informa de cómo terminó la llamada. |
-| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta. |
+| **Llamando** | El proveedor realizó la llamada. Cambia en cuanto el proveedor informa de cómo terminó la llamada. |
+| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta, salvo que la pasarela informe de cómo terminan las llamadas. |
 | **Llamada perdida** | La llamada sonó sin respuesta: nadie contestó. |
 | **Ocupado** | La línea estaba ocupada, o se rechazó la llamada. |
 | **Buzón de voz** | El buzón de voz contestó una llamada de guardia. **Ver mensaje de estado** indica si se dejó un mensaje. |
@@ -101,7 +101,7 @@ Telegram no informa de nada después de aceptar un mensaje, así que el estado *
 
 Estas pestañas dicen **Éxito** o **Error**, y un correo puede decir más, como se ve abajo. **Éxito** significa que el servidor de correo aceptó el correo, que el servicio push aceptó la notificación, que la dirección del webhook respondió que recibió la solicitud o que el espacio de trabajo hizo lo que se pidió, y una notificación push cambia a **Error** si el servicio push informa más tarde de que no se entregó.
 
-Donde el servidor lee los rebotes y las quejas de spam de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam)), un correo enviado con los ajustes del propio servidor pasa de **Éxito** a **Entregados** en cuanto el servidor de correo del destinatario lo acepta, a **Rebotado** si ese servidor lo rechazó de forma definitiva, o a **Marcado como spam** si el destinatario lo marcó así. En los demás casos, y para un correo enviado a través del servidor de correo propio de tu proyecto, **Éxito** es su último estado.
+Donde el servidor lee los rebotes y las quejas de spam de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam)), un correo enviado con los ajustes del propio servidor pasa de **Éxito** a **Entregados** en cuanto el servidor de correo del destinatario lo acepta, a **Rebotado** si ese servidor lo rechazó de forma definitiva, o a **Marcado como spam** si el destinatario lo marcó así. Un correo que el servicio de correo no envió, o que dejó de intentar entregar, pasa a **Error**. En los demás casos, y para un correo enviado a través del servidor de correo propio de tu proyecto, **Éxito** es su último estado.
 
 **Ver mensaje de estado** indica por qué un mensaje está en **Error** o **Rebotado**, como hace **Motivo** en la pestaña **Espacio de trabajo**.
 

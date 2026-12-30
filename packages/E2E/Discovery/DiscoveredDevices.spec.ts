@@ -876,7 +876,7 @@ test("the list at 1280, 1024, 768 and 390 pixels, dark, German and Persian, neve
     return fontRoute.fulfill({
       path: path.join(
         repository,
-        "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+        "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
       ),
       contentType: "font/woff2",
     });

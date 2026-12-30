@@ -251,6 +251,39 @@ describe("a destination's health", () => {
       Red,
     ],
     [
+      "the last send failed, and events were refused before",
+      {
+        isEnabled: true,
+        lastError: "HTTP 403",
+        lastSentAt: new Date(),
+        lastSendResult: { failure: "HTTP 403", notSent: 2 },
+      },
+      SecurityEventDestinationHealth.Failing,
+      Red,
+    ],
+    [
+      "the SIEM refused an event and took others",
+      {
+        isEnabled: true,
+        lastError: "Splunk refused 1 event",
+        lastSentAt: new Date(),
+        lastSendResult: { failure: "", notSent: 1 },
+      },
+      SecurityEventDestinationHealth.Partial,
+      Yellow,
+    ],
+    [
+      "events were stored too late to be sent, and nobody could count them",
+      {
+        isEnabled: true,
+        lastError: "Not sent: events that arrived",
+        lastSentAt: new Date(),
+        lastSendResult: { failure: "", notSent: 0 },
+      },
+      SecurityEventDestinationHealth.Partial,
+      Yellow,
+    ],
+    [
       "events reached it",
       { isEnabled: true, lastSentAt: new Date(), lastAttemptAt: new Date() },
       SecurityEventDestinationHealth.Sending,

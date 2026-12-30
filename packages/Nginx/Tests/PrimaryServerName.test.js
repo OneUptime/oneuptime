@@ -48,6 +48,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   withoutOtlpGrpcPort,
@@ -56,6 +57,7 @@ const {
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
+const { scriptPath } = require("./StubNginx");
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
@@ -191,7 +193,7 @@ function runScript(templateText, environment) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         ...environment,
@@ -311,9 +313,10 @@ function namesListedTwice(names) {
 /*
  * The template rendered for `host` with envsubst, from the script's exports
  * as NginxConfigParser models them (the listens of `listens`, the primary's
- * names, HTTP/2 at its default). With PROVISION_SSL on, the script writes
- * the primary's certificate under /etc/nginx/certs, which only the image
- * allows, so the PROVISION_SSL listens are rendered from the model here.
+ * names, HTTP/2 and the resolver's `valid=` at their defaults). With
+ * PROVISION_SSL on, the script writes the primary's certificate under
+ * /etc/nginx/certs, which only the image allows, so the PROVISION_SSL
+ * listens are rendered from the model here.
  * IngressListensOnIpv6.test.js, PrimaryServerHttp2.test.js and the script
  * test below hold the model to the script.
  */
@@ -321,6 +324,7 @@ function renderModelled(host, listens, overrides = {}) {
   const containerEnv = containerEnvironment({ HOST: host });
   const environment = {
     ...containerEnv,
+    NGINX_RESOLVER_VALID: overrides.NGINX_RESOLVER_VALID || "30s",
     SERVER_INGEST_HOSTNAME:
       overrides.SERVER_INGEST_HOSTNAME ||
       overrides.SERVER_APP_HOSTNAME ||
@@ -341,6 +345,7 @@ function renderModelled(host, listens, overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
     ...overrides,
   };
   // The script's own removals, for the settings left unset here.
@@ -448,7 +453,7 @@ function scriptLog(host) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         ...containerEnvironment({ HOST: host }),
@@ -700,8 +705,8 @@ test(
 );
 
 /*
- * The Node side of the ingress renders the template again when the primary's
- * certificate changes (NginxConfigurator.ensurePrimarySslConfigured), with
+ * The ingress's certificate sidecar renders the template again when the
+ * primary's certificate changes (rust/crates/ou-ingress/src/nginx.rs), with
  * PRIMARY_DOMAIN set to the certificate's name. The server name still comes
  * from HOST, so both renders name the primary server alike.
  */

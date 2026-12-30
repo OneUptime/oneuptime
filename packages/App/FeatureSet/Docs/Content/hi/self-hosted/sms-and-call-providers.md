@@ -69,17 +69,17 @@ Admin Dashboard में **सेटिंग्स > कॉल और SMS** �
 
 ### प्रति-प्रोजेक्ट ओवरराइड
 
-प्रोजेक्ट एक ही सर्वर पर मौजूद अन्य प्रोजेक्ट्स को प्रभावित किए बिना अपने स्वयं के SMS या वॉइस प्रदाता क्रेडेंशियल ला सकते हैं। **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल** खोलें, एक प्रदाता कॉन्फ़िगरेशन जोड़ें, और **इसके लिए उपयोग करें** को **केवल SMS**, **केवल कॉल**, या **कॉल और SMS** पर सेट करें।
+प्रोजेक्ट एक ही सर्वर पर मौजूद अन्य प्रोजेक्ट्स को प्रभावित किए बिना अपने स्वयं के SMS या वॉइस प्रदाता क्रेडेंशियल ला सकते हैं। **प्रोजेक्ट सेटिंग्स > सूचनाएं > सूचना चैनल** खोलें, एक प्रदाता कॉन्फ़िगरेशन जोड़ें, और **इसके लिए उपयोग करें** को **केवल SMS**, **केवल कॉल**, या **कॉल और SMS** पर सेट करें। सहेजा गया क्रेडेंशियल केवल उसी पते पर भेजा जाता है जिसके लिए उसे दर्ज किया गया था: पता बदलने पर उसे फिर माँगा जाता है।
 
 ## एनवायरनमेंट और Helm ओवरराइड
 
-GitOps, Terraform, या Kubernetes डिप्लॉयमेंट्स के लिए जो क्रेडेंशियल को PostgreSQL के बजाय Secrets में संग्रहीत करते हैं, `GLOBAL_SMS_PROVIDER` और `GLOBAL_CALL_PROVIDER` को स्वतंत्र रूप से सेट करें। सेट होने पर, Admin Dashboard सक्रिय प्रदाता को एनवायरनमेंट कॉन्फ़िगरेशन द्वारा प्रबंधित दिखाता है।
+GitOps, Terraform, या Kubernetes डिप्लॉयमेंट्स के लिए जो क्रेडेंशियल को PostgreSQL के बजाय Secrets में संग्रहीत करते हैं, `GLOBAL_SMS_PROVIDER` और `GLOBAL_CALL_PROVIDER` को स्वतंत्र रूप से सेट करें। जब तक इनमें से कोई एक सेट है, Admin Dashboard उसका बताया हुआ प्रदाता और उसकी सेटिंग्स में जो भी गलत है, वह दिखाता है। प्रदाता वहाँ नहीं बदला जाता: वेरिएबल बदलें और OneUptime को रीस्टार्ट करें।
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP वॉइस गेटवे | लागू नहीं | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Admin Dashboard सर्वर के अपने प्रदाता के लिए ये रिपोर्ट पढ़ता है। जब एक घंटे के भीतर तीन या ज़्यादा नंबरों पर भेजे गए पाँच SMS, प्रदाता के स्वीकार करने के बाद भी, डिलीवर नहीं होते, तो वह SMS को विफल बताता है, जब तक उसी नंबर से कोई SMS डिलीवर न हो जाए। जो कॉल कनेक्ट नहीं हो सकीं, वे भी इसी तरह गिनी जाती हैं। Twilio के लिए त्रुटि कोड भी गिना जाता है: [डिलीवरी और कॉलबैक का अलग-अलग परीक्षण करें](/docs/self-hosted/twilio-integration#4-डिलीवरी-और-कॉलबैक-का-अलग-अलग-परीक्षण-करें) देखें।
 
 ## अगले कदम
 

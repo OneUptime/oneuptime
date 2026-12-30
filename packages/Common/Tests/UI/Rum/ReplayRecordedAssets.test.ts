@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import SessionReplayMaskingMode from "../../../Types/Rum/SessionReplayMaskingMode";
-import slugify from "../../../Server/Types/MarkdownSlugify";
+import slugify from "../../../Utils/MarkdownSlugify";
 import {
   REPLAY_ASSET_FAILURE_DOCS_ANCHOR,
   REPLAY_ASSET_FAILURE_DOCS_PATH,

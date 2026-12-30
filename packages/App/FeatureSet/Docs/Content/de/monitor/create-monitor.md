@@ -104,6 +104,8 @@ Alle anderen Typen außer Manuell werden auf dem Schritt **Kriterien** erstellt.
 
 Eine Monitorvorlage und die Links, die an anderen Stellen in OneUptime einen Monitor erstellen (an einem Metrikdiagramm, einem Netzwerkgerät oder einer Erkennungsregel), öffnen **Monitor erstellen** mit bereits gewähltem Typ und ausgefüllten übrigen Angaben. Klicken Sie auf **Ändern**, um einen anderen Typ zu wählen. Das Formular einer Vorlage verwendet dieselbe Typauswahl: siehe [Monitorvorlagen](/docs/monitor/monitor-templates).
 
+Um einen weiteren Monitor wie einen vorhandenen anzulegen, klicken Sie unter **Monitore** im Menü seiner Zeile auf **Duplizieren** oder auf seiner Seite **Einstellungen** auf **Monitor duplizieren**. Die Kopie hat die Einstellungen, Abhängigkeiten und Sonden des Originals, jede ein- oder ausgeschaltet wie dort. Sie startet mit ausgeschalteter Überwachung, damit sie nicht zweimal wegen desselben Problems alarmiert. Eigentümer und die Verknüpfung mit einer Vorlage bleiben beim Original, ebenso sein Zugriff auf [Monitor-Geheimnisse](/docs/monitor/monitor-secrets): Wählen Sie die Kopie auch bei jedem Geheimnis aus, das ihre Prüfungen verwenden.
+
 Jeder Monitortyp hat eine eigene Seite mit seinen Einstellungen, seinen Standardkriterien und Beispielen. Gute nächste Ziele:
 
 :::cards

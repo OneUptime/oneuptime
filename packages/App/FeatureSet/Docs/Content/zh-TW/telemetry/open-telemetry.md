@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -375,7 +373,7 @@ OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 4
 
 自行託管的安裝在自己提供 HTTPS 時，會在連接埠 443 上透過 TLS 接收 OTLP/gRPC，並在 OpenTelemetry 的預設連接埠 4317 上不使用 TLS 接收：將 `OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `http://your-oneuptime-host:4317`（其中的 `http://` 會關閉 TLS），或在 Collector 的 `otlp` 匯出器中設定 `tls.insecure: true`。連接埠 443 會拒絕純 HTTP（h2c）連線。在 Docker Compose 上，`ONEUPTIME_OTLP_GRPC_PORT` 會發布連接埠 4317（請參閱 [透過 gRPC 傳送 OTLP](/docs/installation/docker-compose#透過-grpc-傳送-otlp)），在 Kubernetes 上則是 Helm chart 的 `nginx.ports.otlpGrpc`。
 
-金鑰的兩項設定只對 OTLP/HTTP 生效：**每分鐘請求數上限** 與 **固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`，也不計入限額。
+金鑰的一項設定只對 OTLP/HTTP 生效：**固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`。
 
 ### 回應
 
@@ -409,7 +407,7 @@ OneUptime 重新啟動或升級期間，會以 `503` 與 `Retry-After: 5` 回應
 | **固定的服務名稱** | 設定後，會取代透過 OTLP/HTTP 以此金鑰傳送之所有資料的 `service.name`。 |
 | **已啟用** | 關閉後會立即停止接受以此金鑰傳送的資料，而不需刪除金鑰。 |
 | **到期於** | 超過此日期後金鑰會被拒絕。留空表示永不過期。 |
-| **每分鐘請求數上限** | 使用此金鑰的所有用戶端合計，每分鐘可被接受的 OTLP/HTTP 請求數上限。留空時，伺服器金鑰沒有上限，瀏覽器金鑰為 6,000。 |
+| **每分鐘請求數上限** | 使用此金鑰的所有用戶端合計，每分鐘可被接受的 OTLP 請求數上限。留空時，伺服器金鑰沒有上限，瀏覽器金鑰為 6,000。 |
 | **上次使用時間** | 最近一次以此金鑰接受資料的時間。可用來找出能安全輪替或刪除的金鑰。 |
 
 金鑰頁面上的 **重設密鑰** 會取代密鑰。所有仍以舊密鑰傳送的應用程式與 Collector 都會被拒絕，直到你更新它們。關於瀏覽器金鑰、如何安全輪換金鑰以及每種拒絕的含義，請參閱 [擷取金鑰](/docs/telemetry/ingestion-keys)。
@@ -437,6 +435,23 @@ OneUptime 會在你的 **日誌** 中尋找例外，並將它們匯入追蹤錯�
 
 偵測預設為開啟。在自行託管的安裝中，在 `app` 服務上設定 `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` 即可關閉；若你執行了 Helm chart 的專用 worker，也要在 `worker` 上設定。
 
+## 累計總數與差量
+
+除非另行設定，OpenTelemetry SDK 會以累計總數的形式傳送計數器和直方圖：每次匯出都包含自程序啟動以來的全部內容。設定此變數後，每次匯出只包含自上一次匯出以來發生的內容，也就是差量：
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime 兩種都能讀取。差別在於圖表和[指標監控](/docs/monitor/metrics-monitor)能告訴你什麼：
+
+| 指標 | 以累計總數傳送 | 以差量傳送 |
+| --- | --- | --- |
+| 直方圖，例如請求持續時間 | 一個時間範圍的平均值、計數和百分位數來自在其中測量到的內容。最低值和最高值從桶中讀取。 | 相同，並且最低值和最高值是精確的。 |
+| 計數器，例如下單數 | 圖表顯示自啟動以來的總數。[指標瀏覽器](/docs/telemetry/metrics-explorer)中的 **轉換為每秒速率** 顯示它增長得多快。 | **Sum** 是圖表每個步長內的數量。 |
+
+網頁應當像 [瀏覽器端設定](/docs/rum/browser-setup#加入日誌和指標) 中那樣傳送差量，因為它的分頁可能在兩次匯出之間休眠數小時。如果你的 Collector 還會把指標傳送到需要累計總數的 Prometheus，請保留累計總數。
+
 ## 疑難排解
 
 :::details 沒有出現資料，匯出器記錄了 `401`
@@ -460,7 +475,7 @@ SDK 很可能正透過 gRPC 匯出到 HTTP 端點或 `localhost`。設定 `OTEL_
 :::
 
 :::details Collector 記錄了帶 `413` 的 `Exporting failed`
-某個批次超過大小限制。縮小批次大小，例如在 `batch` 處理器上設定 `send_batch_max_size: 1000`。若你在自己的代理伺服器後方自行託管，也要檢查該代理伺服器的本文大小限制。
+某個批次超過大小限制。縮小批次大小，例如在匯出器的 `sending_queue.batch` 中設定 `max_size: 1000`。若你在自己的代理伺服器後方自行託管，也要檢查該代理伺服器的本文大小限制。
 :::
 
 :::details 資料進入錯誤的服務，或進入「未知服務」

@@ -38,6 +38,7 @@ import MetricCharts from "./MetricCharts";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
@@ -1378,9 +1379,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                           const metricName: string | undefined =
                             matchedQuery.metricQueryData?.filterData?.metricName?.toString();
                           const matchedType: MetricType | undefined =
-                            metricTypes.find((m: MetricType) => {
-                              return m.name === metricName;
-                            });
+                            findMetricType(metricTypes, metricName);
                           const candidate: string | undefined =
                             matchedType?.unit ||
                             matchedQuery.metricAliasData?.legendUnit ||

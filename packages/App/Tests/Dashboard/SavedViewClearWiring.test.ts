@@ -369,6 +369,18 @@ describe("the logs explorer offers the same way out", () => {
     expect(missing).toEqual([]);
   });
 
+  test("applying a view writes every piece of state clearing one writes", () => {
+    /*
+     * The other way round: what clearing puts back that applying leaves alone
+     * is still the search before the view, over the view's list.
+     */
+    const applied: Array<string> = stateSettersIn(APPLY_BODY);
+
+    expect(applied).toContain("setSearchQuery(");
+    expect(applied).toContain("setSubmittedSearch(");
+    expect(applied).toEqual(stateSettersIn(CLEAR_BODY));
+  });
+
   test("the fields clearing resets are the ones a saved view can carry", () => {
     // A readable spelling of the same contract, so a failure above is legible.
     for (const setter of [

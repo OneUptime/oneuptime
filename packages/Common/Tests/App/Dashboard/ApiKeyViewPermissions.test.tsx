@@ -150,8 +150,10 @@ import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import ApiKey from "../../../Models/DatabaseModels/ApiKey";
 import ApiKeyPermission from "../../../Models/DatabaseModels/ApiKeyPermission";
+import Label from "../../../Models/DatabaseModels/Label";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
+import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
@@ -246,7 +248,15 @@ beforeEach(() => {
   );
   getJestSpyOn(Navigation, "navigate").mockImplementation((): void => {});
 
-  getItemMock.mockImplementation(async (): Promise<any> => {
+  getItemMock.mockImplementation(async (params: any): Promise<any> => {
+    if (params.modelType === ApiKeyPermission) {
+      return (
+        [...allowRows, ...blockRows].find((row: ApiKeyPermission): boolean => {
+          return row._id?.toString() === params.id?.toString();
+        }) || null
+      );
+    }
+
     return apiKey();
   });
 
@@ -828,6 +838,73 @@ describe("someone who may read a key but not change what it can do", () => {
 });
 
 /*
+ * The API saves labels on any permission. A row's Scope says how far the
+ * server lets it reach, not that it was saved with some.
+ */
+describe("the Scope of a permission the API saved with labels", () => {
+  function labelled(
+    permission: Permission,
+    isBlockPermission?: boolean,
+  ): ApiKeyPermission {
+    const payments: Label = new Label();
+    payments._id = ObjectID.generate().toString();
+    payments.name = "Payments";
+    payments.color = new Color("#336699");
+
+    const row: ApiKeyPermission = permissionRow(permission, isBlockPermission);
+    row.labels = [payments];
+    return row;
+  }
+
+  function scopeOf(table: string, permission: Permission): string {
+    const row: HTMLElement | null = within(card(table))
+      .getAllByText(PermissionHelper.getTitle(permission))[0]!
+      .closest("tr");
+
+    return within(row!).getAllByTestId("permission-scope-cell")[0]!
+      .textContent!;
+  }
+
+  test("is its labels where they narrow it, the whole project where they do not, and a block's labels", async () => {
+    allowRows = [
+      labelled(Permission.CreateWorkflow),
+      labelled(Permission.CreateProjectTeam),
+      labelled(Permission.CreateRunbookExecution),
+      labelled(Permission.EditRunbookExecution),
+    ];
+    blockRows = [
+      labelled(Permission.CreateProjectTeam, true),
+      labelled(Permission.CreateRunbookExecution, true),
+      labelled(Permission.EditRunbookExecution, true),
+    ];
+
+    await renderPage();
+
+    expect(scopeOf("Permissions", Permission.CreateWorkflow)).toBe(
+      "Only resources with certain labelsPayments",
+    );
+    expect(scopeOf("Permissions", Permission.CreateProjectTeam)).toBe(
+      "All resources in the project",
+    );
+    expect(scopeOf("Permissions", Permission.CreateRunbookExecution)).toBe(
+      "All resources in the project",
+    );
+    expect(scopeOf("Permissions", Permission.EditRunbookExecution)).toBe(
+      "All resources in the project",
+    );
+    expect(scopeOf("Block Permissions", Permission.CreateProjectTeam)).toBe(
+      "Only resources with certain labelsPayments",
+    );
+    expect(
+      scopeOf("Block Permissions", Permission.CreateRunbookExecution),
+    ).toBe("Only resources with certain labelsPayments");
+    expect(scopeOf("Block Permissions", Permission.EditRunbookExecution)).toBe(
+      "Only resources with certain labelsPayments",
+    );
+  });
+});
+
+/*
  * AN API KEY'S PERMISSION IS NARROWED BY LABELS WHEREVER LABELS NARROW IT
  * (issue #5602). A key owns nothing, so its permission has no Scope - it
  * reaches every resource, or the ones carrying the labels picked - and the
@@ -912,6 +989,77 @@ describe("the labels one permission takes", () => {
 
     await pickPermission(modal, Permission.CreateWorkflow);
     await settle();
+
+    expect(
+      await within(modal).findByText(LABELS_DESCRIPTION),
+    ).toBeInTheDocument();
+  });
+
+  test("Create and Edit Runbook Execution ask for no labels when granted, but do ask for labels on a block (#18832)", async () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      const grantModal: HTMLElement = await addPermissionDialog();
+
+      await pickPermission(grantModal, permission);
+      await settle();
+
+      expect(within(grantModal).queryByText(LABELS_DESCRIPTION)).toBeNull();
+      cleanup();
+
+      await renderPage();
+      fireEvent.click(advancedHeader());
+
+      const blockModal: HTMLElement = await openModal(
+        cardButton(card("Block Permissions"), "Add Block Permission"),
+      );
+
+      await pickPermission(blockModal, permission);
+      await settle();
+
+      expect(
+        await within(blockModal).findByText(LABELS_DESCRIPTION),
+      ).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("editing a saved grant of Create Runbook Execution that holds labels keeps the Labels field shown (#18832)", async () => {
+    const payments: Label = new Label();
+    payments._id = ObjectID.generate().toString();
+    payments.name = "Payments";
+    payments.color = new Color("#336699");
+
+    const saved: ApiKeyPermission = permissionRow(
+      Permission.CreateRunbookExecution,
+    );
+    saved.labels = [payments];
+    allowRows = [saved];
+
+    await renderPage();
+
+    const permissions: HTMLElement = card("Permissions");
+
+    await within(permissions).findByText(
+      PermissionHelper.getTitle(Permission.CreateRunbookExecution),
+    );
+
+    const editButton: HTMLElement = await waitFor((): HTMLElement => {
+      const found: HTMLElement | undefined = within(permissions)
+        .getAllByRole("button")
+        .find((candidate: HTMLElement): boolean => {
+          return (candidate.textContent || "").trim() === "Edit";
+        });
+
+      if (!found) {
+        throw new Error("No Edit button yet");
+      }
+
+      return found;
+    });
+
+    const modal: HTMLElement = await openModal(editButton);
 
     expect(
       await within(modal).findByText(LABELS_DESCRIPTION),

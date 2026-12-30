@@ -33,7 +33,7 @@ Welchen Sie verwenden:
 | [Ping](/docs/monitor/ping-monitor) | Einen Hostnamen oder eine IP-Adresse | Sie kennen den Host beim Namen; der Name wird bei jeder Prüfung aufgelöst, sodass der Monitor DNS-Änderungen folgt. |
 
 > [!NOTE]
-> Manche Hosting-Anbieter blockieren ICMP auf den Maschinen, auf denen eine Sonde läuft. Eine Sonde, die überhaupt keine Pings senden kann, prüft stattdessen den TCP-Port `80` der Adresse, sodass der Monitor trotzdem sagt, ob sie erreichbar ist. Paketverlust und Jitter werden dann nicht gemessen.
+> Manche Hosting-Anbieter blockieren ICMP auf den Maschinen, auf denen eine Sonde läuft. Eine Sonde, die überhaupt keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` der Adresse. Eine Adresse, die die Verbindung annimmt oder ablehnt, ist online, und eine, die dort nicht mehr antwortet, ist offline. Paketverlust und Jitter werden dann nicht gemessen.
 
 Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebnis und kann Ihre Adresse daher nicht als offline markieren.
 
@@ -90,7 +90,7 @@ Kriterien entscheiden, wann die Adresse als online, beeinträchtigt oder offline
 | **Antwortzeit (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Die durchschnittliche Umlaufzeit der Antworten. |
 | **Paketverlust (in %)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Der Anteil der fünf Echo-Anfragen, die keine Antwort bekommen haben. |
 | **Jitter (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Die Standardabweichung der Umlaufzeiten über die Pakete einer Prüfung. |
-| **Zeitüberschreitung der Anfrage** | **Wahr**, **Falsch** | Ob der Ping bei jedem Versuch in ein Zeitlimit gelaufen ist. |
+| **Zeitüberschreitung der Anfrage** | **Wahr**, **Falsch** | Ob der Ping bei jedem Versuch in ein Zeitlimit gelaufen ist. Dazu zählt auch ein Host, der als nicht erreichbar gemeldet wird, aber kein Ping, den die Sonde nicht senden konnte. |
 
 Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutreffen müssen oder **Beliebig** einer genügt. Die **Aktionen** eines Kriteriums legen fest, was es tut: den Monitorstatus ändern, eine Warnung erstellen, einen Vorfall melden oder mehreres davon.
 
@@ -102,6 +102,8 @@ Ein neuer IP-Monitor beginnt mit zwei Kriterien:
 - **Online** — die Adresse antwortet. Der Monitor wird als **Betriebsbereit** markiert.
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet, was passiert. Trifft keines zu, zeigt der Monitor seinen Standardstatus: **Betriebsbereit**, sofern Sie unter **Weitere Felder** unterhalb der Kriterien keinen anderen wählen.
+
+Eine Adresse, die keine der Echo-Anfragen beantwortet, hat einen Paketverlust von 100 %, also trifft auch ein Kriterium für **Paketverlust (in %)** auf sie zu. Setzen Sie es unter das Kriterium für **Ist online**, damit die Adresse als offline und nicht nur als beeinträchtigt markiert wird. Steht es darüber, prüft OneUptime trotzdem zuerst das Kriterium für **Ist online**, wenn keine Antwort zurückkommt.
 
 ### Über einen Zeitraum auswerten
 
@@ -144,12 +146,18 @@ Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere
 Die Adresse oder eine Firewall davor beantwortet keine ICMP-Echo-Anfragen der Sonde. Lassen Sie ICMP-Echo-Anfragen von den Sonden zu, oder beobachten Sie stattdessen einen Dienst an dieser Adresse mit einem [Port-Monitor](/docs/monitor/port-monitor). **Netzwerkpfad zum Zeitpunkt des Fehlers** zeigt bei der fehlgeschlagenen Prüfung, wie weit die Route gekommen ist.
 :::
 
+:::details Keine Sonde kann diesen Monitor prüfen
+Keine seiner Sonden kann Pings senden, und die Adresse antwortet auch auf TCP-Port `80` nicht, daher sagt nichts, ob sie erreichbar ist. Der Status des Monitors bleibt der zuletzt aufgezeichnete, und nach 15 Minuten werden seine Eigentümer benachrichtigt. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum sie nicht pingen kann. Führen Sie den Monitor auf einer Sonde aus, die es kann, oder geben Sie dieser ihre Pings zurück: siehe [was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
+:::
+
 :::details Eine IPv6-Adresse schlägt immer fehl
 Die Sonde, die die Prüfung ausgeführt hat, hat keine IPv6-Konnektivität; die Fehlermeldung sagt es. Führen Sie den Monitor auf einer Sonde mit IPv6 aus: siehe [Benutzerdefinierte Sonden](/docs/probe/custom-probe).
 :::
 
 :::details Paketverlust und Jitter sind leer
-Die Sonde, die die Prüfung ausgeführt hat, kann keine Pings senden und hat deshalb stattdessen den TCP-Port `80` geprüft, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
+Ist nur der Jitter leer, hat die Adresse keine der Echo-Anfragen beantwortet: Der Paketverlust beträgt 100 %, und ohne Antworten gibt es keinen Jitter.
+
+Sind beide leer, hat die Sonde keine Pings gesendet. Eine Sonde, die keine Pings senden kann, prüft stattdessen den TCP-Port `80`, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
 :::
 
 ## Nächste Schritte

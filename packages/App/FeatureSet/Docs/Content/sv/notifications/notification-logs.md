@@ -1,6 +1,6 @@
 # Aviseringsloggar
 
-Aviseringsloggar visar varje meddelande som OneUptime har skickat för ditt projekt, med en flik per kanal, och vad som hände med vart och ett: om det gick ut, om det kom fram och, om inte, varför. Öppna dem under **Projektinställningar → Aviseringar → Aviseringsloggar**, eller under **Aviseringsloggar** på en incident, ett larm, en underhållshändelse, en statussida eller en jourpolicy, för det som skickades om den.
+Aviseringsloggar visar varje meddelande som OneUptime har skickat för ditt projekt, med en flik per kanal, och vad som hände med vart och ett: om det gick ut, om det kom fram och, om inte, varför. Öppna dem under **Projektinställningar → Aviseringar → Aviseringsloggar**, eller under **Aviseringsloggar** på en incident, ett larm, en underhållshändelse, en statussida eller en jourpolicy, för det som skickades om den. I ett larms meddelande står `[link]` i stället för länkarna som bekräftar och eskalerar det: de är bara till för personen det skickades till.
 
 :::cards
 - [Så läser du en status](#så-läser-du-en-status): Färgen visar var meddelandet är, och pekar du på den säger den vad den betyder.
@@ -83,8 +83,8 @@ En kod som inte är Twilios, som HTTP-statusen som din sms- och samtalsgateway s
 
 | Status | Vad det betyder |
 | --- | --- |
-| **Ringer** | Twilio ringde upp. Det ändras så snart Twilio rapporterar hur samtalet slutade. |
-| **Framgång** | Samtalet besvarades, och **Visa statusmeddelande** visar hur länge det varade. Ett samtal som serverns egen sms- och samtalsgateway tog emot är **Framgång** så snart gatewayen accepterar det. |
+| **Ringer** | Leverantören ringde upp. Det ändras så snart leverantören rapporterar hur samtalet slutade. |
+| **Framgång** | Samtalet besvarades, och **Visa statusmeddelande** visar hur länge det varade. Ett samtal som serverns egen sms- och samtalsgateway tog emot är **Framgång** så snart gatewayen accepterar det, om inte gatewayen rapporterar hur samtal slutar. |
 | **Missat samtal** | Samtalet ringde ut: ingen svarade. |
 | **Upptagen** | Linjen var upptagen, eller så avvisades samtalet. |
 | **Röstbrevlåda** | Röstbrevlådan svarade på ett joursamtal. **Visa statusmeddelande** visar om ett meddelande lämnades. |
@@ -101,7 +101,7 @@ Telegram rapporterar inget efter att det tagit emot ett meddelande, så **Skicka
 
 De här flikarna visar **Framgång** eller **Fel**, och ett e-postmeddelande kan visa mer, som nedan. **Framgång** betyder att e-postservern tog emot e-postmeddelandet, push-tjänsten tog emot aviseringen, webhookens adress svarade att den tagit emot begäran, eller arbetsytan gjorde det som efterfrågades, och en push-avisering går till **Fel** om push-tjänsten senare rapporterar att den inte levererades.
 
-Där servern läser sin e-posttjänsts studsar och spamklagomål (se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål)) går ett e-postmeddelande som skickats via serverns egna inställningar vidare från **Framgång**: till **Levererade** när mottagarens e-postserver tar emot det, till **Studsat** om den servern avvisade det för gott, eller till **Markerat som spam** om mottagaren markerade det så. Annars, och för ett e-postmeddelande som skickats via ditt projekts egen e-postserver, är **Framgång** dess sista status.
+Där servern läser sin e-posttjänsts studsar och spamklagomål (se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål)) går ett e-postmeddelande som skickats via serverns egna inställningar vidare från **Framgång**: till **Levererade** när mottagarens e-postserver tar emot det, till **Studsat** om den servern avvisade det för gott, eller till **Markerat som spam** om mottagaren markerade det så. Ett e-postmeddelande som e-posttjänsten inte skickade, eller slutade försöka leverera, går till **Fel**. Annars, och för ett e-postmeddelande som skickats via ditt projekts egen e-postserver, är **Framgång** dess sista status.
 
 **Visa statusmeddelande** visar varför ett meddelande är **Fel** eller **Studsat**, så som **Orsak** gör på fliken **Arbetsyta**.
 

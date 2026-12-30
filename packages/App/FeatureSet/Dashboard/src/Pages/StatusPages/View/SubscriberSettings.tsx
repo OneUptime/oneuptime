@@ -62,6 +62,8 @@ import {
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import {
   getTemplateConfigurationWarning,
+  getUnusedTemplateReasons,
+  SubscriberTemplateKind,
   TemplateConfigurationWarning,
 } from "../../../Components/StatusPage/SubscriberTemplateConfiguration";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -92,13 +94,12 @@ const StatusPageSubscriberSettings: FunctionComponent<
   const [notificationsRevision, setNotificationsRevision] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   /*
-   * The notification method of every template linked to this page, or null
+   * The channel and the event of every template linked to this page, or null
    * until they are known. Read again each time the table below loads, so
-   * linking or unlinking one updates the warning above it.
+   * linking or unlinking one updates the warnings above it.
    */
-  const [linkedMethods, setLinkedMethods] = useState<Array<
-    StatusPageSubscriberNotificationMethod | undefined
-  > | null>(null);
+  const [linkedTemplates, setLinkedTemplates] =
+    useState<Array<SubscriberTemplateKind> | null>(null);
 
   // Fetch status page to check SMTP and Twilio config
   useAsyncEffect(async () => {
@@ -125,7 +126,7 @@ const StatusPageSubscriberSettings: FunctionComponent<
     }
   }, [modelId.toString()]);
 
-  const fetchLinkedMethods: () => Promise<void> = async (): Promise<void> => {
+  const fetchLinkedTemplates: () => Promise<void> = async (): Promise<void> => {
     try {
       const linked: ListResult<StatusPageSubscriberNotificationTemplateStatusPage> =
         await ModelAPI.getList<StatusPageSubscriberNotificationTemplateStatusPage>(
@@ -138,6 +139,7 @@ const StatusPageSubscriberSettings: FunctionComponent<
               _id: true,
               statusPageSubscriberNotificationTemplate: {
                 notificationMethod: true,
+                eventType: true,
               },
             },
             limit: LIMIT_PER_PROJECT,
@@ -146,13 +148,18 @@ const StatusPageSubscriberSettings: FunctionComponent<
           },
         );
 
-      setLinkedMethods(
+      setLinkedTemplates(
         linked.data.map(
           (
             link: StatusPageSubscriberNotificationTemplateStatusPage,
-          ): StatusPageSubscriberNotificationMethod | undefined => {
-            return link.statusPageSubscriberNotificationTemplate
-              ?.notificationMethod;
+          ): SubscriberTemplateKind => {
+            return {
+              notificationMethod:
+                link.statusPageSubscriberNotificationTemplate
+                  ?.notificationMethod,
+              eventType:
+                link.statusPageSubscriberNotificationTemplate?.eventType,
+            };
           },
         ),
       );
@@ -168,13 +175,18 @@ const StatusPageSubscriberSettings: FunctionComponent<
    * page had no Custom SMTP or no Twilio Config, linked templates or not.
    */
   const templateWarning: TemplateConfigurationWarning | null =
-    !isLoading && statusPage && linkedMethods
+    !isLoading && statusPage && linkedTemplates
       ? getTemplateConfigurationWarning({
-          linkedMethods: linkedMethods,
+          linkedTemplates: linkedTemplates,
           hasCustomSmtp: Boolean(statusPage.smtpConfig),
           hasCustomTwilio: Boolean(statusPage.callSmsConfig),
         })
       : null;
+
+  // Why some of them are never used, whatever the page has.
+  const unusedTemplateReasons: Array<string> = getUnusedTemplateReasons(
+    linkedTemplates || [],
+  );
 
   const getMethodColor: (
     method: StatusPageSubscriberNotificationMethod | undefined,
@@ -509,6 +521,19 @@ const StatusPageSubscriberSettings: FunctionComponent<
           }
         />
       )}
+      {unusedTemplateReasons.length > 0 && (
+        <Alert
+          type={AlertType.WARNING}
+          strongTitle="Some Linked Templates Are Not Used"
+          dataTestId="linked-templates-not-used"
+          className="mb-5"
+          title={unusedTemplateReasons
+            .map((reason: string): string => {
+              return translator.translateText(reason) || reason;
+            })
+            .join(" ")}
+        />
+      )}
       <ModelTable<StatusPageSubscriberNotificationTemplateStatusPage>
         modelType={StatusPageSubscriberNotificationTemplateStatusPage}
         id="status-page-subscriber-notification-templates-table"
@@ -541,7 +566,7 @@ const StatusPageSubscriberSettings: FunctionComponent<
         }
         showRefreshButton={true}
         onFetchSuccess={() => {
-          void fetchLinkedMethods();
+          void fetchLinkedTemplates();
         }}
         formFields={[
           {
@@ -552,10 +577,19 @@ const StatusPageSubscriberSettings: FunctionComponent<
             description:
               "Select a notification template to use for this status page. You can create templates in Status Pages → Settings → Subscriber Templates.",
             fieldType: FormFieldSchemaType.Dropdown,
+            // No Webhook template: none is ever used.
             dropdownModal: {
               type: StatusPageSubscriberNotificationTemplate,
               labelField: "templateName",
               valueField: "_id",
+              query: {
+                notificationMethod: new Includes([
+                  StatusPageSubscriberNotificationMethod.Email,
+                  StatusPageSubscriberNotificationMethod.SMS,
+                  StatusPageSubscriberNotificationMethod.Slack,
+                  StatusPageSubscriberNotificationMethod.MicrosoftTeams,
+                ]),
+              },
             },
             required: true,
             placeholder: "Select Template",

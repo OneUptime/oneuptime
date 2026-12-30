@@ -88,7 +88,6 @@ const {
 } = require("./Preflight");
 const { imageRegistryFindings } = require("./ImageRegistry");
 const { MARKS, listed } = require("./StartOutput");
-const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 const { probeReceiverPortHint } = require("./ProbeReceiverPorts");
 const { diskAt } = require("./DataDisk");
 const {
@@ -96,14 +95,18 @@ const {
   linesSinceDatastoreWait,
 } = require("./DatastoreWaitLine");
 const { runningFindings } = require("./ScaleTiers");
-const { composeEnvOf } = require("./ComposeFiles");
+const { composeEnvOf, isEnvLinkTo } = require("./ComposeFiles");
 const { outOfMemoryAdvice } = require("./LowRamProfile");
 const {
   changedDefaultFindings,
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
-const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  knownSettingNames,
+  notReadSettingOf,
+  settingNameFindings,
+} = require("./ConfigSettings");
 // What OneUptime makes of each value in config.env (#12879).
 const {
   readSettingRegistry,
@@ -473,28 +476,6 @@ const fromPreflight = (list) => {
   });
 };
 
-// What node prints as it stops when its heap is full.
-const HEAP_OUT_OF_MEMORY_PATTERN =
-  /JavaScript heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit/i;
-
-/*
- * Pure: what to change when a Node.js service's last lines say its heap ran
- * out, or "" when they do not: the setting of its heap ceiling (#12131),
- * with what config.env has in it.
- */
-const heapOutOfMemoryHint = (service, serviceLogs, settings) => {
-  const setting = NODE_HEAP_SETTINGS[service];
-
-  if (!setting || !HEAP_OUT_OF_MEMORY_PATTERN.test(serviceLogs.join("\n"))) {
-    return "";
-  }
-
-  const value = settings ? settings.get(setting) : "";
-  const now = value ? `${setting}=${value} now` : "empty now: 8096 MB";
-
-  return ` Its Node.js heap ran out of memory: raise ${setting} in ${CONFIG_FILE} (${now}), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever ${setting} says.`;
-};
-
 /*
  * What OneUptime logs, whatever LOG_LEVEL is but OFF, when ENCRYPTION_SECRET
  * is not the key its database was encrypted with (#12874,
@@ -752,6 +733,158 @@ const sslConfigFindings = (settings) => {
  * generated secret that still holds config.example.env's placeholder, Let's
  * Encrypt account/contact configuration, and HTTP/2 turned off for HOST.
  */
+/*
+ * Lines of config.env that Docker Compose reads differently from WithConfig.sh,
+ * or refuses outright ("failed to read .env: line N"), when `.env` is the link
+ * `oneuptime init` makes to config.env (#14015). Values are never echoed so
+ * secrets never leak into doctor output.
+ */
+const MAX_COMPOSE_ENV_DETAIL_LINES = 12;
+
+const composeEnvLineProblem = (rawLine, lineNumber) => {
+  const line = rawLine.replace(/\r$/, "").trim();
+
+  if (!line || line.startsWith("#")) {
+    return null;
+  }
+
+  if (line.startsWith("//")) {
+    return `line ${lineNumber}: starts with "//" (Docker Compose only accepts "#" comments and fails to read .env)`;
+  }
+
+  const eq = line.indexOf("=");
+
+  if (eq === -1) {
+    return `line ${lineNumber}: has no "=" (Docker Compose may fail or inherit from the shell instead of skipping it)`;
+  }
+
+  const rawKey = line
+    .slice(0, eq)
+    .trim()
+    .replace(/^export[ \t]+/, "");
+  const label = rawKey
+    ? `line ${lineNumber} (${rawKey})`
+    : `line ${lineNumber}`;
+  const value = line.slice(eq + 1).trim();
+
+  if (!value) {
+    return null;
+  }
+
+  const first = value[0];
+
+  if (first === "'" || first === '"') {
+    if (value.length < 2 || value[value.length - 1] !== first) {
+      return `${label}: quote is not closed (Docker Compose refuses unclosed quotes)`;
+    }
+
+    const inner = value.slice(1, -1);
+
+    if (first === "'") {
+      if (inner.includes("'")) {
+        return `${label}: single-quoted value contains "'" (Docker Compose stops at the inner quote)`;
+      }
+      if (inner !== inner.trim()) {
+        return `${label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose`;
+      }
+      return null;
+    }
+
+    // Double-quoted value.
+    let escaped = false;
+    let hasEscape = false;
+
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+
+      if (escaped) {
+        if (
+          ch === "n" ||
+          ch === "r" ||
+          ch === "t" ||
+          ch === "\\" ||
+          ch === '"'
+        ) {
+          hasEscape = true;
+        }
+        escaped = false;
+        continue;
+      }
+
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+
+      if (ch === '"') {
+        return `${label}: double-quoted value contains an unescaped '"' (Docker Compose stops at the inner quote)`;
+      }
+    }
+
+    if (escaped) {
+      return `${label}: double-quoted value ends with an unescaped "\\" (Docker Compose treats the closing quote as escaped)`;
+    }
+
+    if (inner.includes("$")) {
+      return `${label}: contains "$" outside single quotes (Docker Compose expands variables and rejects malformed \${...})`;
+    }
+
+    if (hasEscape) {
+      return `${label}: double-quoted value contains backslash escapes that Docker Compose interprets`;
+    }
+
+    if (inner !== inner.trim()) {
+      return `${label}: spaces just inside quotes are trimmed by npm start but kept by Docker Compose`;
+    }
+
+    return null;
+  }
+
+  if (value.includes("$")) {
+    return `${label}: contains "$" outside single quotes (Docker Compose expands variables and rejects malformed \${...})`;
+  }
+
+  if (/[ \t]#/.test(value)) {
+    return `${label}: unquoted value contains " #" (Docker Compose strips the rest of the line as a comment)`;
+  }
+
+  return null;
+};
+
+const composeEnvFileFindings = (rawConfig) => {
+  const problems = [];
+  const lines = String(rawConfig || "").split("\n");
+
+  for (let i = 0; i < lines.length; i++) {
+    const problem = composeEnvLineProblem(lines[i], i + 1);
+
+    if (problem) {
+      problems.push(problem);
+    }
+  }
+
+  if (problems.length === 0) {
+    return [];
+  }
+
+  const shown = problems.slice(0, MAX_COMPOSE_ENV_DETAIL_LINES);
+
+  if (problems.length > MAX_COMPOSE_ENV_DETAIL_LINES) {
+    shown.push(
+      `... and ${problems.length - MAX_COMPOSE_ENV_DETAIL_LINES} more`,
+    );
+  }
+
+  const entry = finding(
+    "config-compose-env-differs",
+    "warn",
+    `${CONFIG_FILE} has ${problems.length} ${problems.length === 1 ? "line" : "lines"} that a plain docker compose command reads differently or refuses through the .env link (npm start and oneuptime commands are unaffected).`,
+    `Rewrite those lines in ${CONFIG_FILE} so Docker Compose and npm start read them alike (use # for comments, wrap values containing $ or " #" in single quotes, and avoid unclosed or nested quotes), or run Compose through npm start or sh Scripts/Install/WithConfig.sh docker compose ...`,
+  );
+  entry.details = shown;
+  return [entry];
+};
+
 const configFindings = (settings, interfaces, options) => {
   const given = options || {};
   const findings = fromPreflight(
@@ -937,12 +1070,10 @@ const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
 const INTEGER_SETTING_NAMES = [
   "DATABASE_STATEMENT_TIMEOUT_MS",
   "DATABASE_LOCK_TIMEOUT_MS",
-  "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS",
   "DATABASE_CONNECTION_TIMEOUT_MS",
   "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
   "DATABASE_MAX_OPEN_CONNECTIONS",
   "WORKFLOW_TIMEOUT_IN_MS",
-  "CLICKHOUSE_REQUEST_TIMEOUT_MS",
   "VALKEY_CONNECT_TIMEOUT_MS",
   "PROBE_MONITORING_WORKERS",
   "PROBE_MONITOR_FETCH_LIMIT",
@@ -1082,8 +1213,11 @@ const day2ConfigFindings = (settings) => {
     }
   };
 
+  // A setting nothing reads is named as one (ConfigSettings.js, #14400), not checked.
   for (const key of INTEGER_SETTING_NAMES) {
-    checkNumericKey(key);
+    if (!notReadSettingOf(key)) {
+      checkNumericKey(key);
+    }
   }
 
   for (const key of settings.keys()) {
@@ -1098,7 +1232,7 @@ const day2ConfigFindings = (settings) => {
         "setting-not-an-integer",
         "warn",
         `Non-integer numeric ${invalidNumeric.length === 1 ? "setting" : "settings"} in ${CONFIG_FILE}: ${invalidNumeric.join(", ")}. Timeouts and pool/worker limits must be plain integers without units.`,
-        `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
+        `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_CONNECTION_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
       ),
     );
   }
@@ -1352,7 +1486,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           { id: "service-restarting", component: service },
           "fix",
           `The ${service} service keeps restarting, so it never stays up. Its last lines:`,
-          `${logFix}${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
+          `${logFix}${probePortHint(serviceLogs)}`,
           serviceLogs,
         ),
       );
@@ -1371,7 +1505,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
           { id: "service-stopped", component: service },
           "fix",
           `The ${service} service stopped${how}. Its last lines:`,
-          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
+          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}`,
           serviceLogs,
         ),
       );
@@ -2707,6 +2841,11 @@ const run = async (options) => {
     ]);
   }
 
+  // Lines Compose reads differently or refuses via the `.env -> config.env` link (#14015).
+  if (isEnvLinkTo(cwd, CONFIG_FILE, given.fileSystem)) {
+    add(composeEnvFileFindings(rawConfig));
+  }
+
   // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
   add(
     settingNameFindings(settings, knownSettingNames(cwd, settings)).map(
@@ -2900,7 +3039,6 @@ const run = async (options) => {
           now: now,
           composeFile: composeEnv.COMPOSE_FILE,
           composePathSeparator: composeEnv.COMPOSE_PATH_SEPARATOR,
-          heapHint: heapOutOfMemoryHint,
           linesOf: (output) => {
             return logDetailsOf(logLinesOf(output, ERROR_SEARCH_LINES));
           },
@@ -2966,7 +3104,7 @@ const run = async (options) => {
 
     // The disk each database's volume is on, read inside its container (#12825).
     const rootDf = docker.docker.rootDirectory
-      ? runInCwd("df", ["-Pk", docker.docker.rootDirectory])
+      ? runInCwd("df", ["-Pk", "--", docker.docker.rootDirectory])
       : null;
 
     const volumeDisks = volumeDiskFindings(
@@ -3517,6 +3655,7 @@ module.exports = {
   applySafeConfigFixes,
   sslConfigFindings,
   day2ConfigFindings,
+  composeEnvFileFindings,
   configFindings,
   containersOf,
   logLinesOf,
@@ -3528,7 +3667,6 @@ module.exports = {
   dependsOnOf,
   waitingServicesOf,
   withWaitingServices,
-  heapOutOfMemoryHint,
   ENCRYPTION_SECRET_MISMATCH_LINE,
   encryptionSecretMismatchFindings,
   recentErrorsOf,

@@ -204,15 +204,9 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          command:
-            - bash
-            - -c
-            - |
-              until (exec 3<>/dev/tcp/"$PGHOST"/"$PGPORT") 2>/dev/null; do
-                echo "waiting for postgres at $PGHOST:$PGPORT ..."
-                sleep 3
-              done
-              echo "postgres reachable at $PGHOST:$PGPORT"
+          # The app image holds no shell: the binary waits, trying again
+          # every 3 seconds (ou-ops' wait_for.rs).
+          command: ["/usr/local/bin/oneuptime", "wait-for", "postgres", "--host", "$(PGHOST)", "--port", "$(PGPORT)"]
           env:
             - name: PGHOST
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
@@ -231,15 +225,7 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          command:
-            - bash
-            - -c
-            - |
-              until (exec 3<>/dev/tcp/"$CHHOST"/"$CHPORT") 2>/dev/null; do
-                echo "waiting for clickhouse at $CHHOST:$CHPORT ..."
-                sleep 3
-              done
-              echo "clickhouse reachable at $CHHOST:$CHPORT"
+          command: ["/usr/local/bin/oneuptime", "wait-for", "clickhouse", "--host", "$(CHHOST)", "--port", "$(CHPORT)"]
           env:
             - name: CHHOST
               {{- if include "oneuptime.clickhouse.onAltinity" . }}
@@ -258,14 +244,13 @@ spec:
         - name: {{ .Release.Name }}-migrate
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          workingDir: /usr/src/app
-          command: ["npm", "run", "migrate"]
+          command: ["/usr/local/bin/oneuptime", "migrate"]
           {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "ExtraEnv" $migrateExtraEnv) | nindent 12 }}
             {{- /* DirectPostgres bypasses pgbouncer so migrations talk straight to the backend. RUN_DATABASE_MIGRATIONS_ON_BOOT is intentionally NOT set here, so it defaults true and this Job runs migrations. */ -}}
             {{- /* IntegrationsOptional: a pre-upgrade hook runs before Helm applies <release>-integrations (templates/_integrations.tpl, #12865). ReleaseKeysSecret: it reads the keys set in the values from the hook Secret above, for the same reason. */ -}}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "ExtraEnv" $migrateExtraEnv "DirectPostgres" true "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}
             {{- /* Explicit nil check (not `with`): 0 is a meaningful ClickHouse value (enqueue and return immediately) and must render. */ -}}
             {{- if not (kindIs "invalid" .Values.migrate.clickhouseDistributedDdlTaskTimeoutSeconds) }}
             - name: CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS
@@ -280,7 +265,6 @@ spec:
             {{- with (include "oneuptime.env.preUpgradeBackup" . | trim) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "Resources" $migrateEffResources) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $migrateExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $migrateExtraEnv }}
             {{- $migrateExtraEnv | nindent 12 }}

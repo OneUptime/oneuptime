@@ -16,7 +16,7 @@ Ein Server-/VM-Monitor überwacht einen einzelnen Rechner über den OneUptime-In
 
 Der Agent läuft als Systemdienst. Alle 30 Sekunden erstellt er einen Bericht und sendet ihn, signiert mit dem geheimen Schlüssel des Monitors, an Ihre OneUptime-URL. OneUptime speichert die Werte als Metriken des Monitors und prüft den Bericht anhand der Kriterien des Monitors.
 
-Stille wird separat geprüft. Jede Minute wertet OneUptime die **Ist online**-Kriterien jedes Server-/VM-Monitors neu aus, der seit 3 Minuten oder länger nichts gemeldet hat, und ein Server, der länger schweigt, als seine Kriterien erlauben (standardmäßig 3 Minuten), gilt als offline. Ein Monitor ohne **Ist online**-Kriterium wird nie allein deshalb als offline markiert, weil der Agent verstummt ist. Zu dieser Stille zählt nur Zeit, in der OneUptime Daten empfangen hat: Zeit, in der OneUptime selbst neu startete, aktualisiert wurde oder Rückstände aufholte, zählt nicht, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+Stille wird separat geprüft. Jede Minute wertet OneUptime die **Ist online**-Kriterien jedes Server-/VM-Monitors neu aus, der seit 3 Minuten oder länger nichts gemeldet hat, und ein Server, der länger schweigt, als seine Kriterien erlauben (standardmäßig 3 Minuten), gilt als offline. Ein Monitor ohne **Ist online**-Kriterium wird nie allein deshalb als offline markiert, weil der Agent verstummt ist. Was die anderen Kriterien geöffnet haben, bleibt so lange offen: Ein Vorfall wegen einer vollen Festplatte wird durch eine spätere Meldung behoben, nicht durch die Stille. Zu dieser Stille zählt nur Zeit, in der OneUptime Daten empfangen hat: Zeit, in der OneUptime selbst neu startete, aktualisiert wurde oder Rückstände aufholte, zählt nicht, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
 
 ```mermaid title="Wie ein Server-/VM-Monitor seine Daten erhält"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - Ein Server-/VM-Monitor in Ihrem Projekt.
 - Die Berechtigung, Monitore zu bearbeiten. Der geheime Schlüssel und die Einrichtungsbefehle, die ihn enthalten, werden nur Personen angezeigt, die Monitore bearbeiten dürfen.
 - Root-Rechte (Linux, macOS) oder Administratorrechte (Windows) auf dem Server. Der Agent installiert sich als Systemdienst.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Ausgehendes HTTPS vom Server zu Ihrer OneUptime-URL, direkt oder über einen HTTP-Proxy.
 
 ## Den Agent verbinden
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Beim Start prüft der Agent den geheimen Schlüssel bei OneUptime und sendet sofort seinen ersten Bericht. Solange er OneUptime nicht erreicht, versucht er es weiter: nach 5 Sekunden erneut, dann jeweils doppelt so lange, bis zu alle 5 Minuten.
+Beim Start prüft der Agent den geheimen Schlüssel bei OneUptime und sendet sofort seinen ersten Bericht. Solange er OneUptime nicht erreicht, versucht er es weiter: nach 5 Sekunden erneut, dann jeweils doppelt so lange, bis zu etwa einmal pro Minute.
 
 ### Prüfen, ob er meldet
 
@@ -151,6 +152,12 @@ Führen Sie `sudo oneuptime-infrastructure-agent status` aus (unter Windows ohne
 :::
 
 ## Agent-Referenz
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### Befehle
 
@@ -209,6 +216,8 @@ Jeder Bericht enthält den Hostnamen des Servers und:
 
 Werte, die das Betriebssystem nicht liefert, werden weggelassen, und ein Kriterium für einen Wert, den der Bericht nicht enthält, ist nicht erfüllt: Ein fehlender Wert ist nicht 0. Der Tab **Metriken** des Monitors stellt Verfügbarkeit, CPU, Arbeitsspeicher, Festplattenauslastung und I/O, Lastdurchschnitte, Swap, Netzwerkverkehr und -fehler, Verbindungen, Betriebszeit und die Anzahl der Prozesse in Diagrammen dar.
 
+Unter macOS teilen sich die Volumes eines Datenträgers dessen freien Speicherplatz. Die Auslastung jedes einzelnen, etwa von `/`, ist deshalb die des ganzen Datenträgers. `df` zählt dort nur die Dateien des einen Volumes als belegt.
+
 ## Überwachungskriterien
 
 Kriterien entscheiden, wann der Monitor online, beeinträchtigt oder offline ist und wann er eine Warnung oder einen Vorfall auslöst. Jeder Filter in einem Kriterium hat einen **Filtertyp**, eine **Filterbedingung** und bei den meisten Typen einen Wert.
@@ -264,7 +273,7 @@ Die Option **Alle Werte** trifft erst zu, wenn das Zeitfenster tatsächlich mit 
 
 :::details Der Agent meldet nichts
 - Prüfen Sie, ob der Dienst läuft: `sudo oneuptime-infrastructure-agent status`.
-- Lesen Sie sein Protokoll: `sudo oneuptime-infrastructure-agent logs -n 50`. Eine Zeile `Metrics successfully pushed to OneUptime server` bedeutet, dass OneUptime einen Bericht empfangen hat, nicht, dass es ihn angenommen hat: OneUptime antwortet, bevor es den geheimen Schlüssel prüft. Dass der Tab **Metriken** des Monitors den Server in Diagrammen darstellt, zeigt, dass es die Berichte angenommen hat.
+- Lesen Sie sein Protokoll: `sudo oneuptime-infrastructure-agent logs -n 50`. Eine Zeile `Metrics successfully pushed to OneUptime server` bedeutet, dass OneUptime den geheimen Schlüssel geprüft und einen Bericht angenommen hat. Der Tab **Metriken** des Monitors stellt den Server in Diagrammen dar, sobald OneUptime den Bericht verarbeitet hat.
 - Der Agent prüft den geheimen Schlüssel beim Start und beendet sich, wenn OneUptime ihn ablehnt; er protokolliert dann `Secret key is invalid`. Vergleichen Sie den Schlüssel mit dem auf der Seite **Einstellungen** des Monitors unter **Geheimen Schlüssel für Server-Überwachung zurücksetzen**. Solange OneUptime nicht erreichbar ist, protokolliert der Agent `The secret key could not be verified with OneUptime yet` und versucht es erneut.
 - Stellen Sie sicher, dass der Server Ihre OneUptime-URL über HTTPS erreicht und keine Firewall ausgehende Verbindungen blockiert.
 :::

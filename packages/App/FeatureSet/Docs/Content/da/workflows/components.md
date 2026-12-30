@@ -109,7 +109,7 @@ Forbind **Succes** til de blokke, der bruger svaret, og **Fejl** til en reservel
 
 ## Slack
 
-Post en besked i en Slack-kanal via en indgående webhook.
+Post en besked i en Slack-kanal via dit projekts Slack-forbindelse eller en indgående webhook.
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Post en besked i en Slack-kanal via en indgående webhook.
 | **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
 | **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
-**Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Disse blokke poster gennem webhooken i deres indstillinger, ikke gennem dit projekts Slack-forbindelse.
+**Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Er **Tilsluttet Slack-kanal** sat, poster blokken gennem dit projekts Slack-forbindelse, ellers gennem webhooken i sine indstillinger.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Post en besked i en Microsoft Teams-kanal. Blokken hedder **Send besked til Team
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tilsluttet Teams-team** | Valgfri. Et team fra dit tilsluttede Microsoft Teams-arbejdsområde eller et team-ID, som bruges sammen med en tilsluttet Teams-kanal. |
 | **Tilsluttet Teams-kanal** | Valgfri. En kanal fra dit tilsluttede Microsoft Teams-arbejdsområde eller et kanalnavn eller ID. Lad feltet stå tomt for at bruge en Teams Incoming Webhook URL nedenfor. |
-| **Teams-webhook-URL til indgående beskeder** | Kanalens webhook, der skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts vejledning viser, hvordan du [opretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-webhook-URL til indgående beskeder** | Kanalens webhook, der skal postes til, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` eller `environment.api.powerplatform.com`. Microsofts vejledning viser, hvordan du [opretter en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Beskedtekst**               | Teksten, der skal sendes. En besked, der er større, end en indgående webhook tager imod (cirka 12.000 tegn, målt som den sendes), afkortes og slutter med "… (truncated — see OneUptime for the full text)".                                    |
 | **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
 | **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
@@ -295,7 +295,7 @@ return {
 
 En senere blok læser den korte titel som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden kører i en sandkasse med `args`, `console.log` (skrevet til kørslens log), `axios` til HTTP-forespørgsler, `crypto` og `sleep`. Den har intet filsystem og ingen proces, og dens forespørgsler er underlagt de samme adresseregler som API-blokken. Den har 5 sekunder som standard; en selvhostet installation ændrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden kører i en sandkasse med `args`, `console.log` (skrevet til kørslens log), `axios` til HTTP-forespørgsler, `crypto` og `sleep`. Den har intet filsystem og ingen proces, og dens forespørgsler er underlagt de samme adresseregler som API-blokken. Den har 5 sekunder som standard; en selvhostet installation ændrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Selve sproget er komplet, bortset fra [det, der med vilje er udeladt](/docs/monitor/custom-code-monitor#moduler-der-er-tilgængelige-i-scriptet).
 
 **Succes** udløses med den returnerede **Værdi**, og **Fejl**, når koden kaster en fejl eller løber tør for tid, med meddelelsen i **Fejl**. Til tungere scripts bruger du i stedet en [Runbook](/docs/runbooks/index).
 
@@ -725,7 +725,7 @@ En forespørgsel er altid begrænset til det projekt, arbejdsgangen kører i. Du
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nøgle, der ikke er en kolonne, ignoreres i stedet for at blive afvist — kørslens log nævner dem, der blev droppet, så kig der, når et felt ikke lander. **Felter, der sendes videre**, på Find-komponenterne og triggerne, vælges fra en liste; dens **Rediger som JSON** viser de samme kolonnenøgler med værdien `true`: `{"_id": true, "name": true}`. Felterne i en relateret post står under dens nøgle, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender kun dens id videre.
+I Create-komponenterne udelades en nøgle, der ikke er en kolonne, og kørslens log nævner den, så kig der, når et felt ikke lander. En Update med sådan en nøgle afvises, og kørslens log nævner nøglen. **Felter, der sendes videre**, på Find-komponenterne og triggerne, vælges fra en liste; dens **Rediger som JSON** viser de samme kolonnenøgler med værdien `true`: `{"_id": true, "name": true}`. Felterne i en relateret post står under dens nøgle, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender kun dens id videre.
 
 **Brugerdefinerede felter** er én kolonne, `customFields`, der rummer hvert brugerdefineret felts værdi under feltets navn. Update-komponenterne ændrer kun de brugerdefinerede felter, du nævner, og alle andre beholder deres værdi:
 

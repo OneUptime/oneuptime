@@ -29,7 +29,7 @@ Jede Nachricht zählt in `notification.send.count`, auf jedem Kanal, nicht nur B
 
 ## Metriken aktivieren
 
-Nichts wird aufgezeichnet, bis OneUptime einen OpenTelemetry-Exporter hat: Ohne ihn kosten die Metriken nichts und werden nirgends aufbewahrt. Richten Sie ihn auf ein OneUptime-Projekt, mit einem [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts vom Typ Server, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt. Mit oder ohne ihn zählt die Seite Zustellung unter OneUptime-Zustand im Admin-Dashboard die Nachrichten jedes Projekts vom letzten Tag und warum sie fehlschlugen.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Richten Sie ihn auf ein OneUptime-Projekt, mit einem [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) dieses Projekts vom Typ Server, oder auf ein beliebiges Backend, das OTLP über HTTP annimmt. Mit oder ohne ihn zählt die Seite Zustellung unter OneUptime-Zustand im Admin-Dashboard die Nachrichten jedes Projekts vom letzten Tag und warum sie fehlschlugen.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime braucht sowohl den Endpunkt als auch die Header: Ohne Header sendet es
 
 ### Deltas an ein OneUptime-Projekt senden
 
-OneUptime sendet Zähler und Histogramme so, wie OpenTelemetry es standardmäßig tut: Jeder Punkt enthält die laufende Summe seit dem Start dieses Serverprozesses. Der Metrik-Explorer addiert die Punkte in jedem Schritt eines Diagramms, daher liest er die Anzahlen und Perzentile eines Zeitraums nur aus Deltas genau, aus Punkten, die enthalten, was seit dem vorherigen geschehen ist. Wenn die Metriken an ein OneUptime-Projekt gehen, senden Sie Deltas:
+OneUptime sendet Zähler und Histogramme so, wie OpenTelemetry es standardmäßig tut: Jeder Punkt enthält die laufende Summe seit dem Start dieses Serverprozesses. Der Metrik-Explorer addiert die Punkte eines Zählers in jedem Schritt eines Diagramms, daher zählt er das, was in einem Zeitraum geschah, nur aus Deltas, aus Punkten, die enthalten, was seit dem vorherigen geschehen ist. Wenn die Metriken an ein OneUptime-Projekt gehen, senden Sie Deltas:
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Bis das SIP Voice Gateway den Status meldet |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Nicht gemessen: Eine Quittung sagt, ob Apple oder Google den Push angenommen hat, nicht wann |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Bis Meta den Status meldet |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Bis der Maildienst es meldet |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Bis der Maildienst es meldet |
 
-Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über den eigenen SMS- und Anrufanbieter eines Projekts.
+Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine E-Mail, die der Maildienst nicht gesendet hat oder nicht länger zuzustellen versucht, ist `failed`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über den eigenen SMS- und Anrufanbieter eines Projekts.
 
 Status kommen nur dort an, wo der Anbieter sie melden kann:
 
@@ -272,7 +272,7 @@ Die Formel `$b / $a * 100` ist der nicht zugestellte Anteil. Netzbetreiber und a
 Prüfen Sie, dass `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` und `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` beide gesetzt sind und in Docker Compose `DISABLE_TELEMETRY_FOR_APP` auf `false` steht, und starten Sie OneUptime dann neu. Beim Start protokolliert OneUptime eine Warnung, wenn es einen Header nicht lesen kann oder wenn es nichts sendet. Eine Metrik erscheint erst, wenn etwas erfasst wurde, senden Sie also zuerst eine Benachrichtigung.
 :::
 
-:::details Eine Anzahl wächst nur, oder ein Perzentil bewegt sich kaum
+:::details Eine Anzahl wächst nur
 Die Metriken kommen als laufende Summen an. Senden Sie Deltas: siehe [Deltas an ein OneUptime-Projekt senden](#deltas-an-ein-oneuptime-projekt-senden).
 :::
 

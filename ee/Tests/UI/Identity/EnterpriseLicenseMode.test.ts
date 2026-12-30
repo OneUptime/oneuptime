@@ -63,7 +63,7 @@ import {
 import EnterpriseFeature, {
   ENTERPRISE_FEATURE_WILDCARD,
   RETIRED_ENTERPRISE_FEATURE_VALUES,
-} from "Common/Server/Enterprise/EnterpriseFeature";
+} from "Common/Types/EnterpriseLicense/EnterpriseFeature";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";

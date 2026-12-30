@@ -7,11 +7,8 @@ import {
   getGlobalRunnerTooOldForGitLabRefusal,
   isRepositoryKeptOffGlobalRunners,
 } from "../../../Types/Runner/GlobalRunnerRepositoryTokens";
-import GlobalRunnerRepositoryTokens, {
-  GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING,
-} from "../../../Server/Utils/Runner/GlobalRunnerRepositoryTokens";
 import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType";
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { describe, expect, test } from "@jest/globals";
 
 /*
  * WHICH REPOSITORIES GLOBAL RUNNERS STAY OUT OF (#6115, #8915, #8912).
@@ -157,115 +154,5 @@ describe("isRepositoryKeptOffGlobalRunners", () => {
     expect(
       getGlobalRunnerKeptOffRefusal(GlobalRunnerKeptOffReason.TokenNotMinted),
     ).toBe(GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL);
-  });
-});
-
-describe("GlobalRunnerRepositoryTokens, the server's reading", () => {
-  let billing: string | undefined;
-  let gitHubOnly: string | undefined;
-
-  beforeEach(() => {
-    billing = process.env["BILLING_ENABLED"];
-    gitHubOnly = process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING];
-    delete process.env["BILLING_ENABLED"];
-    delete process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING];
-  });
-
-  afterEach(() => {
-    restore("BILLING_ENABLED", billing);
-    restore(GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING, gitHubOnly);
-  });
-
-  function restore(name: string, value: string | undefined): void {
-    if (value === undefined) {
-      delete process.env[name];
-    } else {
-      process.env[name] = value;
-    }
-  }
-
-  test("OneUptime Cloud is billing on, read when asked", () => {
-    process.env["BILLING_ENABLED"] = "true";
-    expect(
-      GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-    ).toBe(true);
-    expect(
-      GlobalRunnerRepositoryTokens.isRepositoryKeptOff(
-        CodeRepositoryType.Forgejo,
-      ),
-    ).toBe(true);
-    // GitLab is kept off only once GitLab refused to make its token.
-    expect(
-      GlobalRunnerRepositoryTokens.isRepositoryKeptOff(
-        CodeRepositoryType.GitLab,
-      ),
-    ).toBe(false);
-    expect(
-      GlobalRunnerRepositoryTokens.getKeptOffReason({
-        repositoryHostedAt: CodeRepositoryType.GitLab,
-        mintedTokenRefusedAt: new Date(),
-      }),
-    ).toBe(GlobalRunnerKeptOffReason.TokenNotMinted);
-
-    for (const value of ["false", "", "TRUE "]) {
-      process.env["BILLING_ENABLED"] = value;
-      expect(
-        GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-      ).toBe(false);
-    }
-
-    delete process.env["BILLING_ENABLED"];
-    expect(
-      GlobalRunnerRepositoryTokens.isRepositoryKeptOff({
-        repositoryHostedAt: CodeRepositoryType.GitLab,
-        mintedTokenRefusedAt: new Date(),
-      }),
-    ).toBe(false);
-  });
-
-  /*
-   * #8915: a self-hosted multi-tenant install turns the rule on with
-   * GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY, billing off.
-   */
-  test("the self-hosted setting keeps the tokens off with billing off, and only for =true", () => {
-    process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING] = "true";
-    expect(
-      GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-    ).toBe(true);
-    expect(
-      GlobalRunnerRepositoryTokens.isRepositoryKeptOff(
-        CodeRepositoryType.Forgejo,
-      ),
-    ).toBe(true);
-    // GitHub is unchanged either way.
-    expect(
-      GlobalRunnerRepositoryTokens.isRepositoryKeptOff(
-        CodeRepositoryType.GitHub,
-      ),
-    ).toBe(false);
-
-    for (const value of ["false", "", "1", "yes"]) {
-      process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING] = value;
-      expect(
-        GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-      ).toBe(false);
-    }
-  });
-
-  test("billing on or the setting on - either keeps them off", () => {
-    expect(
-      GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-    ).toBe(false);
-
-    process.env["BILLING_ENABLED"] = "true";
-    expect(
-      GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-    ).toBe(true);
-
-    delete process.env["BILLING_ENABLED"];
-    process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING] = "true";
-    expect(
-      GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
-    ).toBe(true);
   });
 });

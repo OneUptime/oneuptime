@@ -64,6 +64,8 @@ export interface ComponentProps {
   serviceName: string;
   hostId: ObjectID;
   hostIdentifier: string;
+  // How Windows starts it, when its metrics say.
+  startupMode?: string | undefined;
 }
 
 const HostServiceMonitorsCard: FunctionComponent<ComponentProps> = (
@@ -105,6 +107,7 @@ const HostServiceMonitorsCard: FunctionComponent<ComponentProps> = (
       serviceName: props.serviceName,
       hostId: props.hostId.toString(),
       hostIdentifier: props.hostIdentifier,
+      startupMode: props.startupMode,
     })
       .then((found: Array<HostServiceMonitorMatch>) => {
         if (!isCancelled) {
@@ -126,6 +129,7 @@ const HostServiceMonitorsCard: FunctionComponent<ComponentProps> = (
     props.serviceName,
     props.hostId.toString(),
     props.hostIdentifier,
+    props.startupMode,
     readCount,
   ]);
 

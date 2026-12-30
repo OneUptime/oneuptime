@@ -17,7 +17,6 @@ import { withDaysShown } from "../../../../App/FeatureSet/Dashboard/src/Componen
 import { hasWeeklyWindowsToCheck } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerSummary";
 import RestrictionTimesFieldElement, {
   getShownDay,
-  getShownTimezone,
   getWindowToCheckNote,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -35,6 +34,7 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
+import { getPagedTimezone } from "../../../Types/OnCallDutyPolicy/ScheduleTimezone";
 import WeeklyWindowDays from "../../../Types/OnCallDutyPolicy/WeeklyWindowDays";
 import Permission from "../../../Types/Permission";
 import Timezone from "../../../Types/Timezone";
@@ -220,12 +220,7 @@ describe("the zones are set apart", () => {
   });
 });
 
-describe("getShownTimezone and getShownDay", () => {
-  test("times are shown in the schedule's zone, or for a schedule without one in the reader's", () => {
-    expect(getShownTimezone(WARSAW)).toBe(WARSAW);
-    expect(getShownTimezone(undefined)).toBe(SETTINGS_ZONE.toString());
-  });
-
+describe("getShownDay", () => {
   test("the day shown is the day the time falls on in that zone", () => {
     const window: WeeklyResctriction =
       movedByAZoneChange().weeklyRestrictionTimes[0]!;
@@ -381,20 +376,20 @@ describe("withDaysShown: what Save Layer stores", () => {
     ).toBe(DayOfWeek.Wednesday);
   });
 
-  test("a schedule without a zone stores the days as the reader sees them, which the server takes", () => {
-    // Monday 00:30 in New York, the settings zone: Monday 05:30 UTC.
+  test("a schedule without a zone stores the days in UTC, as its form shows them and the server takes them", () => {
+    // Sunday 22:00 in New York, the settings zone: Monday 03:00 UTC.
     const restrictionTimes: RestrictionTimes = weekly([
       {
         startDay: DayOfWeek.Tuesday,
         endDay: DayOfWeek.Tuesday,
-        startTime: at("2026-01-05 00:30", NEW_YORK),
+        startTime: at("2026-01-04 22:00", NEW_YORK),
         endTime: at("2026-01-05 08:00", NEW_YORK),
       },
     ]);
 
     const saved: OnCallDutyPolicyScheduleLayer = withDaysShown(
       layerWith(restrictionTimes),
-      undefined,
+      getPagedTimezone(undefined),
     );
 
     expect(
@@ -404,7 +399,7 @@ describe("withDaysShown: what Save Layer stores", () => {
     expect(() => {
       return WeeklyWindowDays.checkWrittenWindows(
         RestrictionTimes.fromJSON(saved.restrictionTimes!),
-        { timezone: null },
+        { timezone: "UTC" },
       );
     }).not.toThrow();
   });

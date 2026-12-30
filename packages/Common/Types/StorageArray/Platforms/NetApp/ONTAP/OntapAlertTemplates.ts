@@ -52,7 +52,12 @@ function stateTemplate(
 ): StorageArrayAlertTemplateSpec {
   return {
     ...spec,
-    aggregationType: MetricsAggregationType.Max,
+    /*
+     * Min, not Max: shelf power supplies and fans group by `shelf` across
+     * multiple redundant units (psu_id / fan_id). Max lets one healthy unit
+     * (1) mask a failed unit (0) until every redundant unit fails at once.
+     */
+    aggregationType: MetricsAggregationType.Min,
     rollingTime: spec.rollingTime || RollingTime.Past10Minutes,
     fire: { filterType: FilterType.LessThan, value: 1 },
     /*
@@ -124,7 +129,7 @@ const ONTAP_ALERT_TEMPLATES: Array<StorageArrayAlertTemplateSpec> = [
     name: "Emergency EMS Event",
     summary: "ONTAP logs an event of emergency severity.",
     description:
-      "Alert when ONTAP logs an EMS event of emergency severity, the level at which the system is unusable (netapp_ems_events, severity emergency), one incident per message. It closes an hour after the last such event, or once ONTAP logs the event that clears it.",
+      "Alert when ONTAP logs an EMS event of emergency severity, the level at which the system is unusable (netapp_ems_events, severity emergency), one incident per message. It closes an hour after the last such event.",
     category: "Array Health",
     severity: "Critical",
     metricAlias: "emergency_events",
@@ -148,7 +153,7 @@ const ONTAP_ALERT_TEMPLATES: Array<StorageArrayAlertTemplateSpec> = [
     name: "Alert EMS Event",
     summary: "ONTAP logs an event of alert severity.",
     description:
-      "Alert when ONTAP logs an EMS event of alert severity, the level at which something needs action now (netapp_ems_events, severity alert), one incident per message. It closes an hour after the last such event, or once ONTAP logs the event that clears it.",
+      "Alert when ONTAP logs an EMS event of alert severity, the level at which something needs action now (netapp_ems_events, severity alert), one incident per message. It closes an hour after the last such event.",
     category: "Array Health",
     severity: "Critical",
     metricAlias: "alert_events",
@@ -581,7 +586,7 @@ const ONTAP_ALERT_TEMPLATES: Array<StorageArrayAlertTemplateSpec> = [
      */
     aggregationType: MetricsAggregationType.Max,
     rollingTime: RollingTime.Past15Minutes,
-    fire: { filterType: FilterType.GreaterThan, value: 0 },
+    fire: { filterType: FilterType.GreaterThan, value: 0, onAnyReading: true },
     recover: { filterType: FilterType.LessThanOrEqualTo, value: 0 },
     incidentTitle: "[Storage Array] FC Port Link Failures",
     incidentDescription:

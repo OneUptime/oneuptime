@@ -1,9 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import {
-  extractProviderOutboundUrls,
-  extractProviderTcpTargets,
-  validateProviderConfiguration,
-} from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import { validateProviderConfiguration } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
@@ -149,6 +145,19 @@ describe("CallAndSmsProviderConfig validation", () => {
       }),
     ).toBeNull();
 
+    // The private key as the dashboards' form names it.
+    for (const kind of [TwilioMessageKind.SMS, TwilioMessageKind.Call]) {
+      expect(
+        validateProviderConfiguration({
+          providerType: CallAndSmsProviderType.Vonage,
+          config: { applicationId: "app-id", fromNumber: "+15551234567" },
+          secrets: { privateKeyPem: "-----BEGIN PRIVATE KEY-----" },
+          scope: "project",
+          kind,
+        }),
+      ).toBeNull();
+    }
+
     expect(
       validateProviderConfiguration({
         providerType: CallAndSmsProviderType.Plivo,
@@ -197,44 +206,6 @@ describe("CallAndSmsProviderConfig validation", () => {
         kind: TwilioMessageKind.Call,
       }),
     ).toBeNull();
-  });
-
-  test("extractProviderOutboundUrls lists all user-configured URLs for SSRF checking", () => {
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.HttpTemplate, {
-        url: "http://smseagle.lan/api/v2/messages/sms",
-        callUrl: "http://smseagle.lan/api/v2/calls/tts",
-        tokenUrl:
-          "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
-      }),
-    ).toEqual([
-      "http://smseagle.lan/api/v2/messages/sms",
-      "http://smseagle.lan/api/v2/calls/tts",
-      "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
-    ]);
-
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.SipVoiceGateway, {
-        gatewayUrl: "http://sip-gateway.internal:3200",
-      }),
-    ).toEqual(["http://sip-gateway.internal:3200"]);
-
-    expect(
-      extractProviderTcpTargets(CallAndSmsProviderType.Smpp, {
-        host: "smpp.carrier.example",
-        port: 2776,
-      }),
-    ).toEqual([
-      { host: "smpp.carrier.example", port: 2776, label: "SMPP server" },
-    ]);
-
-    expect(
-      extractProviderTcpTargets(CallAndSmsProviderType.Snpp, {
-        host: "pager.hospital.example",
-      }),
-    ).toEqual([
-      { host: "pager.hospital.example", port: 444, label: "SNPP server" },
-    ]);
   });
 
   test("validates HttpTemplate OAuth2 client_credentials and custom-login token-exchange settings", () => {

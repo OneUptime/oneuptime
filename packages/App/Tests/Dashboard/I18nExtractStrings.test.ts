@@ -1203,6 +1203,17 @@ describe("a root that marks its keys", () => {
       "Custom SQL must start with SELECT or WITH.",
       "Custom SQL may only read.",
       "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.",
+      "Custom SQL has unbalanced parentheses.",
+      "Take the zero character (NUL) out of the query: databases read it in two ways.",
+      "Write a quote inside a text twice (''), not with a backslash before it: databases read a backslash in two ways.",
+      "Take out the comment that begins with /*! or /*M!: some databases run what is in it.",
+      "Take out the comment inside a comment: databases read it in two ways.",
+      "Begin a comment with -- and a blank: without the blank, or with # or //, databases read it in two ways.",
+      "Begin a comment after a currency sign ($) or an unfinished number (5e) on a new line: databases read -- there in two ways.",
+      "End each line with a line feed (LF or CR LF): databases read a carriage return (CR) alone in two ways.",
+      "Write a text between single quotes ('), not between dollar signs ($$).",
+      "Close every square bracket, and leave quotes and comments out of them: databases read those in two ways.",
+      "The query holds a quote, a square bracket or a comment that does not end.",
       // A MongoDB custom check's pipeline.
       "A custom check needs an aggregation pipeline.",
       "The aggregation pipeline is too long.",
@@ -1213,6 +1224,20 @@ describe("a root that marks its keys", () => {
       "The reconciliation's source needs a table.",
       "The reconciliation's target needs a table.",
       "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+      // A save that left the record's monitor as it is.
+      "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
+      "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
+      "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
+      "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
+      "You do not have permission to change its monitor. The monitor was left as it is.",
+      "You do not have permission to delete its monitor. The monitor was left as it is.",
+      // Why the monitor of a check, a data product or a BI tool was not made.
+      "Data check not found.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.",
+      "Data product not found.",
+      "This project is missing an operational or degraded monitor status, or an incident or alert severity. Add them in Settings, then save the data product again.",
+      "No such BI tool in this project.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.",
     ];
 
     expect([...textsOf(result)].sort()).toEqual([...refusals].sort());
@@ -1708,6 +1733,8 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/Team/TeamComplianceFindings.ts",
       // Why a team or a label may not take a name: another one of the project has it (#9674).
       "keys packages/Common/Types/Database/UniqueName.ts",
+      // Why a recording rule may not have an output metric name: another rule has it (#18721).
+      "keys packages/Common/Types/Metrics/RecordingRuleOutputMetricName.ts",
       // What a picker says of records that share a name: a twin's pill and its day (#10064, #10314).
       "keys packages/Common/Types/Database/SharedNameMarks.ts",
       // What escalating a page did, as the Escalate dialog and the page's call say it (#11066).
@@ -1749,8 +1776,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Utils/Slo/SloMetricType.ts",
       // What is wrong with a one-time code monitor secret's setup key (#9703).
       "keys packages/Common/Utils/Totp/TotpSecret.ts",
-      // What the server stores as each monitor series' description.
-      "keys packages/Common/Server/Utils/Monitor/MonitorMetricUtil.ts",
       // A duration in milliseconds: the views' and the overview hero's "{{value}} ms".
       "ui packages/Common/Utils/Milliseconds.ts",
       // Every widget's settings: the Incident List's filters (#8164), a Chart's type (#8479).
@@ -1867,7 +1892,6 @@ describe("the real source roots", () => {
       // An error nobody explained: what happened, what to do, where to look.
       "keys packages/Common/Types/Exception/UnexplainedError.ts",
       "keys packages/Common/Types/UserNotification/ChannelVerificationMessages.ts",
-      "keys packages/Common/Server/Utils/Errors.ts",
       "keys packages/Common/Types/Billing/PlanRequiredRefusal.ts",
       // Why a project's plan, trial or balance was not changed (#11059).
       "keys packages/Common/Types/Billing/ProjectBillingRefusals.ts",
@@ -1920,8 +1944,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Utils/Telemetry/CloudChangeTitle.ts",
       // A health event's description: OneUptime's sentences, never the provider's words.
       "keys packages/Common/Utils/Telemetry/CloudHealthDescription.ts",
-      // The column titles of OneUptime AI's tables - not its prompts.
-      "keys packages/Common/Server/Utils/AI/Toolbox",
       // What an AI action's approval card says, and the kinds of resource it names.
       "keys packages/Common/Types/AI/AIActionWords.ts",
       // What Ask AI's Data Security actions say on their cards.
@@ -1960,19 +1982,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/Monitor/CriteriaFilterTerms.ts",
       // A SAN switch's Fibre Channel counters and port types (#11014, #11015).
       "keys packages/Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel.ts",
-      "keys packages/Common/Server/Utils/Monitor/Criteria/CompareCriteria.ts",
-      "keys packages/Common/Server/Utils/Monitor/Criteria/APIRequestCriteria.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaExpectationBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaMessageBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaObservationBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/EvaluationEventText.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorResource.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorIncident.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorAlert.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorNotEvaluated.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorDependencySuppression.ts",
-      "keys packages/Common/Server/Utils/Monitor/LogGroupCriteriaFanOut.ts",
       // The checks a table's columns call for, worded for each reader (#7221).
       "keys packages/Common/Types/DataObservability/DataCheckSuggestions.ts",
       // Why a data alert most likely happened, worded for each reader (#8343).

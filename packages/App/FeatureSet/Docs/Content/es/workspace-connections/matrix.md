@@ -74,7 +74,7 @@ Ve a **Ajustes de usuario** > **Espacio de trabajo** > **Matrix**, haz clic en *
 
 ### Abrir el enlace desde tus mensajes directos de Matrix
 
-OneUptime crea o reutiliza una sala de mensajes directos contigo y envía un enlace de verificación. Ábrelo en el mismo navegador antes de 15 minutos.
+OneUptime te invita a una sala de mensajes directos y envía allí un enlace de verificación, cada enlace en una sala nueva. Ábrelo en el mismo navegador antes de 15 minutos.
 :::
 
 Cada enlace de verificación es de un solo uso, está vinculado a la sesión del navegador que lo solicitó y caduca tras 15 minutos. Nadie puede vincular la cuenta de Matrix de otra persona sin controlar a la vez la sesión de OneUptime y la cuenta de Matrix.
@@ -85,6 +85,7 @@ Las reglas de notificación de Matrix funcionan en los siete productos bajo **Es
 
 - **Salas existentes**: escribe nombres de sala, alias (`#ops:matrix.internal.gov`) o IDs canónicos (`!roomid:matrix.internal.gov`) separados por comas.
 - **Salas de incidentes automáticas**: OneUptime crea una sala Matrix por incidente, alerta, episodio o evento de mantenimiento con la visibilidad de sala predeterminada del proyecto (de forma predeterminada, privada y solo con invitación), invita a los responsables que han vinculado sus cuentas de Matrix y añade un botón **Abrir en Matrix** y una tarjeta de miembros **Sala de Matrix** en la página del registro.
+- **Temas de sala**: una sala que OneUptime crea para un incidente, una alerta, un episodio o un evento de mantenimiento dice en su tema en qué punto está el registro, y cambia con él, como lo hace el tema de un canal de Slack: consulte [Temas de canal](/docs/workspace-connections/slack#temas-de-canal). Para dejar el tema a las personas, desactive **Mantener actualizado el tema del canal** en **Más campos**, en el paso **Destino** de la regla.
 - **Mensajes formateados**: OneUptime publica cada actualización tanto en texto plano (`body`) como en HTML saneado `org.matrix.custom.html` (`formatted_body`), neutralizando `@room` en títulos o descripciones de incidentes citados para que un texto no confiable nunca notifique a toda una sala.
 
 ## Comandos de bot y Appservice

@@ -133,6 +133,12 @@ interface ParsedCron {
  */
 const DIGITS_ONLY: RegExp = /^\d+$/;
 
+/*
+ * "FRIL" is the last Friday of a month on the server, and "FRI#2" its second.
+ * By their first three letters they would be every Friday.
+ */
+const ONE_WEEKDAY_OF_A_MONTH: RegExp = /l$|#/;
+
 const MONTH_NAMES: Array<string> = [
   "jan",
   "feb",
@@ -517,8 +523,10 @@ export default class CronTab {
     if (DIGITS_ONLY.test(token)) {
       value = parseInt(token, 10);
     } else if (names) {
+      const isOneOfAMonth: boolean =
+        names === DAY_NAMES && ONE_WEEKDAY_OF_A_MONTH.test(token);
       const index: number = names.indexOf(token.slice(0, 3));
-      if (index === -1) {
+      if (index === -1 || isOneOfAMonth) {
         throw new Error(
           `Invalid ${fieldName} field: "${raw}" is not a recognized value.`,
         );

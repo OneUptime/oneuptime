@@ -92,21 +92,21 @@ receivers:
     # Series Azure returns per metric and resource (default 10).
     maximum_number_of_records_per_resource: 50
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -248,20 +248,20 @@ receivers:
         # Metrics read per scrape, at most. Each costs 4 GetMetricData queries.
         limit: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/ec2, aws_cloudwatch/ebs, aws_cloudwatch/applicationelb, aws_cloudwatch/rds, aws_cloudwatch/lambda, aws_cloudwatch/dynamodb]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -306,21 +306,21 @@ receivers:
       cert_file: /etc/otelcol-contrib/tls/server.crt
       key_file: /etc/otelcol-contrib/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -388,20 +388,20 @@ receivers:
       - metric_descriptor_filter: 'metric.type = starts_with("redis.googleapis.com/")'
       - metric_descriptor_filter: 'metric.type = starts_with("run.googleapis.com/")'
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **보고 중**은 공급자가 지난 한 시간 안에 그 리소스의 메트릭을 보냈다는 뜻이며, 메트릭 없이 한 시간이 지나면 **보고 없음**이 됩니다. 아무도 호출하지 않은 Key Vault나, CloudWatch가 스토리지 메트릭을 하루에 한 번만 게시하는 버킷처럼 원래 조용한 리소스도 있으며, 이런 리소스는 다음 데이터 포인트와 함께 돌아옵니다.
 - **7일 동안 메트릭을 보내지 않는** 리소스는 자동으로 보관됩니다. Auto Scaling 그룹이 교체한 인스턴스, 삭제된 볼륨, 사라진 버킷 등입니다. 레이블, 소유자, 기록은 **클라우드 → 고급 → 보관됨**에 남고, 다시 보고하는 즉시 저절로 복원됩니다. 직접 보관한 리소스는 보관된 상태로 남고, 조용한 동안 복원한 리소스는 보고할 때까지 목록에 남습니다.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - 공급자가 아직 보고하는 리소스를 삭제해도 소용이 없습니다. 다음 메트릭으로 다시 발견됩니다. 대신 보관하세요.
 - 프로젝트에 보관되지 않은 활성 리소스가 **5,000**개가 되면 발견 과정이 리소스 만들기를 멈추고 경고를 기록합니다. 보관된 리소스는 세지 않습니다.
 
@@ -626,7 +627,6 @@ stateDiagram-v2
 | 변수 | 기본값 | 의미 |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | 리소스가 보관되기까지 메트릭이 없는 일수(최소 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | 발견 과정이 더 만들기를 멈추기 전까지 프로젝트가 가질 수 있는 활성 리소스 수(`0`이면 발견을 끔) |
 
 ## 리소스 경고
 

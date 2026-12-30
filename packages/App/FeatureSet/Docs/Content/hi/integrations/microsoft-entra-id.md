@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) के साइन-इन, डायरेक्टरी बदलाव और जोखिम पहचान OneUptime के सुरक्षा इवेंट में आयात करें, और चाहें तो ऐप के बैकग्राउंड में किए गए साइन-इन और [Microsoft 365 ऑडिट लॉग](https://learn.microsoft.com/en-us/purview/audit-log-activities) से Exchange, SharePoint, OneDrive और Teams की गतिविधि भी। वहां आप उन्हें अपने लॉग, ट्रेस और मेट्रिक्स के साथ खोजते हैं, हर दूसरे स्रोत के साथ उनका सहसंबंध देखते हैं, और ज़रूरी चीज़ों के लिए ऑन-कॉल को पेज करते हैं। OneUptime उन्हें आपके बनाए ऐप रजिस्ट्रेशन से पढ़ता है, और आपके टेनेंट में कुछ नहीं बदलता।
+[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) के साइन-इन, डायरेक्टरी बदलाव और जोखिम पहचान OneUptime के सुरक्षा इवेंट में आयात करें, और चाहें तो ऐप के बैकग्राउंड में किए गए साइन-इन और [Microsoft 365 ऑडिट लॉग](https://learn.microsoft.com/en-us/purview/audit-log-activities) से Exchange, SharePoint, OneDrive और Teams की गतिविधि भी। वहां आप उन्हें अपने लॉग, ट्रेस और मेट्रिक्स के साथ खोजते हैं, हर दूसरे स्रोत के साथ उनका सहसंबंध देखते हैं, और ज़रूरी चीज़ों के लिए ऑन-कॉल को पेज करते हैं। OneUptime उन्हें आपके बनाए ऐप रजिस्ट्रेशन से पढ़ता है, और आपके टेनेंट में कुछ नहीं बदलता, जब तक आप अपनी [प्लेबुक](/docs/telemetry/security-cases#रोकथाम) को वहां उपयोगकर्ताओं को निलंबित और साइन आउट करने की अनुमति न दें।
 
 :::cards
 - [कनेक्शन सेट करें](#कनेक्शन-सेट-करें): एक ऐप रजिस्ट्रेशन, उसकी अनुमतियां, और कनेक्शन का फ़ॉर्म।
@@ -92,7 +92,7 @@ flowchart TB
 | कोई Exchange cmdlet, जैसे `New-InboxRule` या `Set-Mailbox`, Outlook में बना इनबॉक्स नियम, या किसी और के नाम से भेजा गया मेल | API Activity (`6003`) | मेल फ़ॉरवर्ड करने पर Medium, `microsoft365.forwardsMail` को `true` पर सेट करके |
 | दी गई मेलबॉक्स अनुमति, जैसे `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | SharePoint या OneDrive में शेयर की गई फ़ाइल | File Hosting Activity (`6006`) | किसी मेहमान या ऐसे लिंक के साथ जिसे कोई भी खोल सके, Low, `microsoft365.sharedOutside` को `true` पर सेट करके |
-| जोड़ा या हटाया गया साइट कलेक्शन एडमिनिस्ट्रेटर | User Access Management (`3005`) | Low |
+| जोड़ा या हटाया गया साइट कलेक्शन एडमिनिस्ट्रेटर | User Access Management (`3005`) | जोड़ने पर Low, हटाने पर Informational |
 | Microsoft Defender for Office 365 का पकड़ा मैलवेयर या फ़िशिंग मेल | Detection Finding (`2004`) | मैलवेयर के लिए High, फ़िशिंग के लिए Medium |
 | Microsoft 365 का उठाया अलर्ट | Detection Finding (`2004`) | अलर्ट की अपनी |
 | किसी टीम में जोड़ा गया ऐप, बॉट या कनेक्टर | Application Lifecycle (`6002`) | Low |

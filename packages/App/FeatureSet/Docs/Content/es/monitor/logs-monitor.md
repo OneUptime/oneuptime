@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Ninguno| Default["Estado predeterminado"]
 ```
 
-Cada minuto, OneUptime cuenta los registros que coinciden con los filtros del monitor y llegaron dentro de su ventana de tiempo. Compara ese recuento con los criterios del monitor de arriba abajo, y el primer criterio que coincide decide qué pasa. Si no coincide ninguno, el monitor vuelve a su estado predeterminado.
+Cada minuto, OneUptime cuenta los registros que coinciden con los filtros del monitor y se escribieron dentro de su ventana de tiempo. Compara ese recuento con los criterios del monitor de arriba abajo, y el primer criterio que coincide decide qué pasa. Si no coincide ninguno, el monitor vuelve a su estado predeterminado.
 
 ## Antes de empezar
 
@@ -97,7 +97,7 @@ Un registro sin número de gravedad toma su gravedad de su texto de gravedad, en
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de registros no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
-- **Un número por evaluación.** El monitor cuenta los registros que coinciden con todos los filtros y llegaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
+- **Un número por evaluación.** El monitor cuenta los registros que coinciden con todos los filtros y se escribieron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
 - **Sin registros, el recuento es 0.** Un servicio que deja de escribir registros produce 0, que es lo que busca **Los registros dejan de llegar**.
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criterios de arriba abajo.** Decide el primer criterio que coincide, así que pon primero el más grave. Un monitor agrupado funciona de otra forma: comprueba todos los criterios para cada grupo; consulta [La evaluación de los criterios es distinta](#la-evaluación-de-los-criterios-es-distinta).
@@ -119,7 +119,7 @@ Los criterios de un monitor de registros tienen un único **Tipo de filtro**: **
 | **Anómalamente bajo** | por debajo de ese rango |
 | **Anómalo** | fuera de ese rango, en cualquier sentido |
 
-Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia solo abarca los servicios y las gravedades del monitor: sus filtros de texto y de atributos no forman parte de ella. Los minutos sin logs también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron logs, y solo con al menos 20, 10 o 5 logs con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni las primeras líneas de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
+Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia cuenta con todos los filtros del monitor, incluidos los de texto y de atributos. Un monitor con alguno de estos necesita los registros almacenados de más de dos semanas: donde se conservan menos tiempo, el criterio sigue aprendiendo y nunca se dispara. Los minutos sin logs también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron logs, y solo con al menos 20, 10 o 5 logs con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni las primeras líneas de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
 
 Un monitor de registros creado en Crear monitor empieza con la regla de lo que elegiste en **¿Sobre qué debe avisarte este monitor?**:
 
@@ -129,7 +129,7 @@ Un monitor de registros creado en Crear monitor empieza con la regla de lo que e
 | **Aparece un mensaje** | **Más de** `0` en **Últimos 5 minutos** | Crea una alerta, que se resuelve sola |
 | **Los registros dejan de llegar** | **Exactamente** `0` en **Últimos 10 minutos** | Declara un incidente, que se resuelve solo |
 
-Un monitor de registros creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de registros creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ El valor de cada atributo de Group By es una [variable de plantilla](/docs/monit
 - Hasta 10 atributos. Cada combinación distinta de sus valores es un grupo.
 - Un registro que no lleva un atributo de Group By se cuenta con un **valor vacío** para él, así que los registros sin el atributo forman su propio grupo, cuya alerta no nombra ningún valor para él. Si todas las alertas llegan sin valor de grupo, comprueba la clave del atributo: una canalización de registros con un prefijo de destino guarda `con_name` como `sophos.con_name`.
 - Los valores de grupo de más de 256 caracteres se recortan a 256.
-- Se evalúan como mucho **100 grupos** por comprobación: los 100 con más registros. Cuando coinciden más, el resto se omite en esa comprobación y se registra una advertencia; acota los filtros del monitor para cubrirlos.
+- **Cada grupo se evalúa en cada comprobación**, hasta 10.000 grupos. Cuando coinciden más, la comprobación toma primero los grupos con una alerta o un incidente abierto y luego los que tienen más registros. Para el resto, en esa comprobación nada se abre ni se resuelve, y el registro del monitor dice cuántos son. Entonces acota los filtros del monitor o agrupa por atributos con menos valores.
 
 ### La evaluación de los criterios es distinta
 
@@ -250,7 +250,7 @@ Los criterios se comprueban de arriba abajo y decide la primera coincidencia. Un
 :::
 
 :::details Un criterio de anomalía nunca se dispara
-Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
+Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial, o el monitor filtra por texto o atributo y sus registros no se conservan más de dos semanas. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
 :::
 
 :::details Las alertas de grupo llegan sin valor de grupo

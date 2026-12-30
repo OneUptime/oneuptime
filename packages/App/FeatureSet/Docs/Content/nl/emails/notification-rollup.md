@@ -69,6 +69,9 @@ Nooit vertraagd en nooit meegeteld:
 | Gezondheid van de instantie | Waarschuwingen over Postgres, Valkey en ClickHouse aan beheerders van de instantie |
 | Abonnees van statuspagina's | Elke e-mail die je statuspagina naar je eigen abonnees stuurt |
 | SLA-schendingen | Een incident waarvan u eigenaar bent dat de SLA-deadline voor reactie of oplossing niet haalt |
+| Beveiligingszaken | Een zaak met Kritiek, een stap die op uw goedkeuring wacht, een reactiedoel dat bijna wordt gemist, of is gemist |
+| Goedkeuring van openbare notities | Een openbare notitie die op uw goedkeuring wacht |
+| Cloudkostenrapporten | Elk rapport dat naar u of naar een team waar u in zit wordt gestuurd, met het bestand |
 
 Alleen e-mail is betrokken. Sms, telefoongesprekken, pushmeldingen, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost en webhooks worden meteen bezorgd, precies zoals voorheen — ook voor de meldingen waarvan de e-mail werd tegengehouden.
 
@@ -82,6 +85,8 @@ Alleen e-mail is betrokken. Sms, telefoongesprekken, pushmeldingen, WhatsApp, Te
 | Extra vertraging voor een tegengehouden melding | In het slechtste geval ongeveer zes minuten. |
 
 Het plafond per uur wordt door de database afgedwongen, niet door een timer, dus het houdt stand, ook tijdens een storm die uren duurt.
+
+Wanneer de mailserver een overzichtsmail niet aanneemt, gaat er niets verloren: de meldingen ervan blijven in de wachtrij en gaan vijf minuten later mee met het volgende overzicht, samen met wat er sindsdien is tegengehouden. OneUptime blijft het een dag lang proberen, of een uur lang wanneer de mailserver de e-mail zelf weigert.
 
 ## Het overzicht voor jezelf uitzetten
 

@@ -137,30 +137,28 @@ describe("TRUSTED_PROXY_HOPS, read as OneUptime reads it", () => {
     expect(trustedProxyHopsOf(value)).toBe(hops);
   });
 
-  test("the rule is EnvironmentConfig's: empty is 1, and so is anything not a whole number of 0 or more", () => {
+  test("the rule is the server's: empty is 1, and so is anything not a whole number of 0 or more", () => {
     const source = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/EnvironmentConfig.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/client_ip.rs"),
       "utf8",
     );
-
-    /*
-     * By the shared parser since #12876: unset or blank is the default, 1,
-     * and so is a value that is not a whole number of 0 or more.
-     */
     const parser = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/Utils/EnvParse.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/node_env.rs"),
       "utf8",
     );
 
     expect(source).toContain(
-      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+      "pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;",
+    );
+    expect(source).toContain(
+      'parse_whole_number(\n            env,\n            "TRUSTED_PROXY_HOPS",\n            DEFAULT_TRUSTED_PROXY_HOPS as u64,\n            Least::Zero,\n        );',
     );
     expect(parser).toContain(
-      'return rawValue === undefined || rawValue.trim() === ""\n    ? undefined\n    : rawValue;',
+      "env.get(name).filter(|raw| !js_trim(raw).is_empty())",
     );
-    expect(parser).toContain("const value: number = Number(rawValue.trim());");
+    expect(parser).toContain('None => "expected a whole number",');
     expect(parser).toContain(
-      "!Number.isFinite(value) ||\n    (options?.isInteger && !Number.isSafeInteger(value))",
+      'Some(value) if value < 0 => "must be at least 0",',
     );
   });
 });
@@ -520,7 +518,7 @@ describe("npm start runs it", () => {
     // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       commands[at + 1].startsWith(
-        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ",
       ),
     ).toBe(true);
     expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
@@ -633,7 +631,11 @@ describe("npm start runs it", () => {
         "set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env",
       );
       expect(recorded).toContain("compose up --remove-orphans -d");
-      expect(recorded[recorded.length - 1]).toBe("status-check");
+      // After it only which services config.env turns off (StopTurnedOffServices.js --after-start).
+      expect(recorded.slice(-2)).toEqual([
+        "status-check",
+        "compose config --format json",
+      ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

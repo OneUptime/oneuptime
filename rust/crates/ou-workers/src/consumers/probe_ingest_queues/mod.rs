@@ -1,0 +1,437 @@
+//! Raw-queue consumers for probe diagnostics, packet captures,
+//! agentless collections/connection tests, and OpenStack checks (`#14020`).
+//!
+//! What probes report of the databases they read ([`PROBE_DATA_SECURITY_QUEUE`],
+//! [`PROBE_DATA_OBSERVABILITY_QUEUE`]) is recorded by `ou-domain-platform`, which registers
+//! those two queues.
+//!
+//! Each queue matches the exact queue name enqueued by `ou-ingest`'s
+//! `INGEST_JOB_QUEUES` and persists results directly into PostgreSQL scoped to the
+//! authenticating `probeId` so no probe can mutate another probe's resources.
+
+mod check_readings;
+mod check_report;
+#[cfg(test)]
+mod check_tests;
+mod checks;
+#[cfg(test)]
+mod collection_tests;
+mod collections;
+mod handlers;
+mod helpers;
+mod readings;
+#[cfg(test)]
+mod tests;
+
+pub use helpers::*;
+
+use super::PROBE_REPORT_TIMEOUT_MS;
+use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use crate::executors::support::ExecutorDeps;
+use crate::queues::QueueName;
+use crate::WorkerRuntime;
+use async_trait::async_trait;
+use collections::{HOSTS, OPENSTACK_CLOUDS, STORAGE_ARRAYS, VCENTERS};
+use ou_model_hooks::packet_capture::{
+    self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub const PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE: &str = "probe-network-device-diagnostic";
+pub const PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE: &str = "probe-packet-capture-capability";
+pub const PROBE_PACKET_CAPTURE_QUEUE: &str = "probe-packet-capture";
+
+pub const PROBE_HOST_COLLECTION_QUEUE: &str = "probe-host-collection";
+pub const PROBE_VMWARE_COLLECTION_QUEUE: &str = "probe-vmware-collection";
+pub const PROBE_XCP_NG_COLLECTION_QUEUE: &str = "probe-xcp-ng-collection";
+pub const PROBE_STORAGE_ARRAY_COLLECTION_QUEUE: &str = "probe-storage-array-collection";
+pub const PROBE_OPENSTACK_COLLECTION_QUEUE: &str = "probe-openstack-collection";
+
+pub const PROBE_HOST_TEST_QUEUE: &str = "probe-host-test";
+pub const PROBE_VMWARE_TEST_QUEUE: &str = "probe-vmware-test";
+pub const PROBE_XCP_NG_TEST_QUEUE: &str = "probe-xcp-ng-test";
+pub const PROBE_STORAGE_ARRAY_TEST_QUEUE: &str = "probe-storage-array-test";
+pub const PROBE_OPENSTACK_TEST_QUEUE: &str = "probe-openstack-test";
+
+pub const PROBE_OPENSTACK_CHECKS_QUEUE: &str = "probe-openstack-checks";
+pub const PROBE_DATA_SECURITY_QUEUE: &str = "probe-data-security";
+pub const PROBE_DATA_OBSERVABILITY_QUEUE: &str = "probe-data-observability";
+
+/// All 16 non-monitor-evaluator raw probe ingest queues.
+pub const PROBE_INGEST_RAW_QUEUES: [&str; 16] = [
+    PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE,
+    PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE,
+    PROBE_PACKET_CAPTURE_QUEUE,
+    PROBE_HOST_COLLECTION_QUEUE,
+    PROBE_VMWARE_COLLECTION_QUEUE,
+    PROBE_XCP_NG_COLLECTION_QUEUE,
+    PROBE_STORAGE_ARRAY_COLLECTION_QUEUE,
+    PROBE_OPENSTACK_COLLECTION_QUEUE,
+    PROBE_HOST_TEST_QUEUE,
+    PROBE_VMWARE_TEST_QUEUE,
+    PROBE_XCP_NG_TEST_QUEUE,
+    PROBE_STORAGE_ARRAY_TEST_QUEUE,
+    PROBE_OPENSTACK_TEST_QUEUE,
+    PROBE_OPENSTACK_CHECKS_QUEUE,
+    PROBE_DATA_SECURITY_QUEUE,
+    PROBE_DATA_OBSERVABILITY_QUEUE,
+];
+
+pub(super) const MAX_STATUS_MESSAGE_CHARS: usize = 500;
+
+/// Which raw probe ingest queue a consumer instance processes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeIngestQueueKind {
+    NetworkDeviceDiagnostic,
+    PacketCaptureCapability,
+    PacketCapture,
+    HostCollection,
+    VmwareCollection,
+    XcpNgCollection,
+    StorageArrayCollection,
+    OpenStackCollection,
+    HostTest,
+    VmwareTest,
+    XcpNgTest,
+    StorageArrayTest,
+    OpenStackTest,
+    OpenStackChecks,
+}
+
+impl ProbeIngestQueueKind {
+    pub const fn queue_name(self) -> &'static str {
+        match self {
+            Self::NetworkDeviceDiagnostic => PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE,
+            Self::PacketCaptureCapability => PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE,
+            Self::PacketCapture => PROBE_PACKET_CAPTURE_QUEUE,
+            Self::HostCollection => PROBE_HOST_COLLECTION_QUEUE,
+            Self::VmwareCollection => PROBE_VMWARE_COLLECTION_QUEUE,
+            Self::XcpNgCollection => PROBE_XCP_NG_COLLECTION_QUEUE,
+            Self::StorageArrayCollection => PROBE_STORAGE_ARRAY_COLLECTION_QUEUE,
+            Self::OpenStackCollection => PROBE_OPENSTACK_COLLECTION_QUEUE,
+            Self::HostTest => PROBE_HOST_TEST_QUEUE,
+            Self::VmwareTest => PROBE_VMWARE_TEST_QUEUE,
+            Self::XcpNgTest => PROBE_XCP_NG_TEST_QUEUE,
+            Self::StorageArrayTest => PROBE_STORAGE_ARRAY_TEST_QUEUE,
+            Self::OpenStackTest => PROBE_OPENSTACK_TEST_QUEUE,
+            Self::OpenStackChecks => PROBE_OPENSTACK_CHECKS_QUEUE,
+        }
+    }
+}
+
+pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 14] = [
+    ProbeIngestQueueKind::NetworkDeviceDiagnostic,
+    ProbeIngestQueueKind::PacketCaptureCapability,
+    ProbeIngestQueueKind::PacketCapture,
+    ProbeIngestQueueKind::HostCollection,
+    ProbeIngestQueueKind::VmwareCollection,
+    ProbeIngestQueueKind::XcpNgCollection,
+    ProbeIngestQueueKind::StorageArrayCollection,
+    ProbeIngestQueueKind::OpenStackCollection,
+    ProbeIngestQueueKind::HostTest,
+    ProbeIngestQueueKind::VmwareTest,
+    ProbeIngestQueueKind::XcpNgTest,
+    ProbeIngestQueueKind::StorageArrayTest,
+    ProbeIngestQueueKind::OpenStackTest,
+    ProbeIngestQueueKind::OpenStackChecks,
+];
+
+/// Registers the 14 non-monitor-evaluator probe ingest raw queue consumers of this crate on
+/// `runtime` under parent queue [`QueueName::MonitorIngest`].
+pub fn register_probe_ingest_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
+    let dict = runtime.dictionary();
+    for kind in ALL_KINDS {
+        let queue_name = kind.queue_name();
+        let handler: Arc<dyn WorkerJobHandler> =
+            Arc::new(ProbeIngestQueueConsumer::new(deps.clone(), kind));
+        dict.register_handler(queue_name, Some(PROBE_REPORT_TIMEOUT_MS), handler);
+        runtime.also_work_raw_queue(queue_name, QueueName::MonitorIngest, queue_name);
+    }
+}
+
+/// Queue consumer handling probe diagnostic, packet-capture, and agentless
+/// result payloads enqueued by `ou-ingest`.
+#[derive(Debug, Clone)]
+pub struct ProbeIngestQueueConsumer {
+    pub(super) deps: ExecutorDeps,
+    pub(super) kind: ProbeIngestQueueKind,
+}
+
+impl ProbeIngestQueueConsumer {
+    pub fn new(deps: ExecutorDeps, kind: ProbeIngestQueueKind) -> Self {
+        Self { deps, kind }
+    }
+
+    pub async fn process_payload(&self, raw_payload: &Value) -> Result<(), HandlerError> {
+        let body = raw_payload.get("data").unwrap_or(raw_payload);
+        let Some(probe_id) = parse_uuid_field(body, "probeId") else {
+            return Ok(());
+        };
+        match self.kind {
+            ProbeIngestQueueKind::NetworkDeviceDiagnostic => {
+                self.handle_network_device_diagnostic(probe_id, body).await
+            }
+            ProbeIngestQueueKind::PacketCaptureCapability => {
+                self.handle_packet_capture_capability(probe_id, body).await
+            }
+            ProbeIngestQueueKind::PacketCapture => self.handle_packet_capture(probe_id, body).await,
+            ProbeIngestQueueKind::HostCollection => {
+                self.handle_collection(probe_id, body, &HOSTS).await
+            }
+            ProbeIngestQueueKind::VmwareCollection => {
+                self.handle_collection(probe_id, body, &VCENTERS).await
+            }
+            ProbeIngestQueueKind::XcpNgCollection => {
+                self.handle_xcp_ng_collection(probe_id, body).await
+            }
+            ProbeIngestQueueKind::StorageArrayCollection => {
+                self.handle_collection(probe_id, body, &STORAGE_ARRAYS)
+                    .await
+            }
+            ProbeIngestQueueKind::OpenStackCollection => {
+                self.handle_collection(probe_id, body, &OPENSTACK_CLOUDS)
+                    .await
+            }
+            ProbeIngestQueueKind::HostTest => {
+                self.handle_connection_test(
+                    probe_id,
+                    body,
+                    ConnectionTestTarget {
+                        table: "HostConnectionTest",
+                        id_field: "hostConnectionTestId",
+                        id_field_alias: None,
+                        identity_col: Some("presentedIdentity"),
+                        identity_field: Some("presentedIdentity"),
+                        secret_cols: &[
+                            "password",
+                            "sshPrivateKey",
+                            "sshPassphrase",
+                            "snmpCommunity",
+                            "snmpV3AuthKey",
+                            "snmpV3PrivKey",
+                        ],
+                    },
+                )
+                .await
+            }
+            ProbeIngestQueueKind::VmwareTest => {
+                self.handle_connection_test(
+                    probe_id,
+                    body,
+                    ConnectionTestTarget {
+                        table: "VMwareVCenterConnectionTest",
+                        id_field: "vmwareVCenterConnectionTestId",
+                        id_field_alias: Some("vmwareConnectionTestId"),
+                        identity_col: Some("presentedCertificate"),
+                        identity_field: Some("presentedCertificate"),
+                        secret_cols: &["vcenterPassword"],
+                    },
+                )
+                .await
+            }
+            ProbeIngestQueueKind::XcpNgTest => {
+                self.handle_xcp_ng_test(
+                    probe_id,
+                    body,
+                    ConnectionTestTarget {
+                        table: "XcpNgConnectionTest",
+                        id_field: "xcpNgConnectionTestId",
+                        id_field_alias: None,
+                        identity_col: Some("presentedCertificate"),
+                        identity_field: Some("presentedCertificate"),
+                        secret_cols: &["password", "apiToken", "openMetricsSecret"],
+                    },
+                )
+                .await
+            }
+            ProbeIngestQueueKind::StorageArrayTest => {
+                self.handle_connection_test(
+                    probe_id,
+                    body,
+                    ConnectionTestTarget {
+                        table: "StorageArrayConnectionTest",
+                        id_field: "storageArrayConnectionTestId",
+                        id_field_alias: None,
+                        identity_col: Some("presentedCertificate"),
+                        identity_field: Some("presentedCertificate"),
+                        secret_cols: &["password"],
+                    },
+                )
+                .await
+            }
+            ProbeIngestQueueKind::OpenStackTest => {
+                self.handle_connection_test(
+                    probe_id,
+                    body,
+                    ConnectionTestTarget {
+                        table: "OpenStackCloudConnectionTest",
+                        id_field: "openStackCloudConnectionTestId",
+                        id_field_alias: None,
+                        identity_col: Some("presentedCertificate"),
+                        identity_field: Some("presentedCertificate"),
+                        secret_cols: &["credentialSecret"],
+                    },
+                )
+                .await
+            }
+            ProbeIngestQueueKind::OpenStackChecks => {
+                self.handle_openstack_checks(probe_id, body).await
+            }
+        }
+    }
+
+    pub(super) async fn handle_network_device_diagnostic(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+    ) -> Result<(), HandlerError> {
+        let payload = body.get("payload").unwrap_or(body);
+        let Some(diag_id) = parse_uuid_field(payload, "networkDeviceDiagnosticId") else {
+            return Ok(());
+        };
+        let status = match payload.get("status").and_then(Value::as_str) {
+            Some("Completed") => "Completed",
+            Some("Failed") => "Failed",
+            _ => return Ok(()),
+        };
+        let status_message = payload
+            .get("statusMessage")
+            .and_then(Value::as_str)
+            .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS));
+        let ping_result = payload.get("pingResult").filter(|v| !v.is_null());
+        let trace_route_result = payload.get("traceRouteResult").filter(|v| !v.is_null());
+        let snmp_walk_result = payload.get("snmpWalkResult").filter(|v| !v.is_null());
+
+        sqlx::query(
+            r#"UPDATE "NetworkDeviceDiagnostic"
+               SET "status" = $3,
+                   "statusMessage" = COALESCE($4, "statusMessage"),
+                   "pingResult" = COALESCE($5, "pingResult"),
+                   "traceRouteResult" = COALESCE($6, "traceRouteResult"),
+                   "snmpWalkResult" = COALESCE($7, "snmpWalkResult"),
+                   "completedAt" = NOW(),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "probeId" = $2
+                 AND "deletedAt" IS NULL
+                 AND "status" <> 'Completed'"#,
+        )
+        .bind(diag_id)
+        .bind(probe_id)
+        .bind(status)
+        .bind(status_message)
+        .bind(ping_result)
+        .bind(trace_route_result)
+        .bind(snmp_walk_result)
+        .execute(&self.deps.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(super) async fn handle_packet_capture_capability(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+    ) -> Result<(), HandlerError> {
+        let payload = body.get("payload").unwrap_or(body);
+        let Some(sanitized) =
+            packet_capture::sanitize_capability(payload.get("packetCaptureCapability"))
+        else {
+            return Ok(());
+        };
+        // Only non-global project probes advertise packet capture capability.
+        packet_capture::record_probe_capability_pg(&self.deps.pool, probe_id, &sanitized)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(super) async fn handle_packet_capture(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+    ) -> Result<(), HandlerError> {
+        let payload = body.get("payload").unwrap_or(body);
+        let Some(capture_id) = parse_uuid_field(payload, "packetCaptureId") else {
+            return Ok(());
+        };
+        let status = match payload.get("status").and_then(Value::as_str) {
+            Some("Completed") => "Completed",
+            Some("Failed") => "Failed",
+            _ => return Ok(()),
+        };
+        let status_message = payload.get("statusMessage").and_then(Value::as_str);
+
+        if status == "Failed" {
+            packet_capture::record_failure_pg(
+                &self.deps.pool,
+                probe_id,
+                capture_id,
+                status_message.unwrap_or(""),
+            )
+            .await
+            .map_err(db_err)?;
+            return Ok(());
+        }
+
+        let pcap: Option<Vec<u8>> = match payload.get("pcapBase64") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) if text.len() <= PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH => {
+                let Some(decoded) = packet_capture::decode_pcap_base64(text) else {
+                    tracing::warn!(
+                        capture_id = %capture_id,
+                        probe_id = %probe_id,
+                        "Dropped queued packet capture completion with invalid base64 payload"
+                    );
+                    return Ok(());
+                };
+                Some(decoded)
+            }
+            Some(_) => {
+                tracing::warn!(
+                    capture_id = %capture_id,
+                    probe_id = %probe_id,
+                    "Dropped queued packet capture completion exceeding size limit"
+                );
+                return Ok(());
+            }
+        };
+
+        let end_reason = packet_capture::parse_end_reason(payload.get("endReason"));
+
+        match packet_capture::record_completion_pg(
+            &self.deps.pool,
+            probe_id,
+            capture_id,
+            pcap.as_deref(),
+            end_reason,
+            status_message,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(PacketCaptureDbError::BadData(reason)) => {
+                tracing::warn!(
+                    capture_id = %capture_id,
+                    probe_id = %probe_id,
+                    reason,
+                    "Dropped queued packet capture completion with invalid pcap upload"
+                );
+                Ok(())
+            }
+            Err(PacketCaptureDbError::Database(err)) => Err(db_err(err)),
+        }
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for ProbeIngestQueueConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        self.process_payload(&ctx.payload).await
+    }
+}

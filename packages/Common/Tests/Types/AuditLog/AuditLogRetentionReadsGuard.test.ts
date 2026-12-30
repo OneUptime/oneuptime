@@ -36,26 +36,7 @@ interface ListedRead {
 }
 
 // Reads the rule does not take, each for its reason. The list only shrinks.
-const LISTED: ReadonlyArray<ListedRead> = [
-  {
-    file: "packages/Common/Server/Services/ProjectService.ts",
-    within: "widensAuditLogging",
-    reason:
-      "The value a write sends: one that is not a number counts as widening, and a number is compared by the rule.",
-  },
-  {
-    file: "packages/Common/Server/Services/ProjectService.ts",
-    within: "applyAuditLogRetentionRules",
-    reason:
-      "The write check itself: it refuses what the rule would not save, and stores the rest as numbers.",
-  },
-  {
-    file: "packages/Common/Server/Services/ProjectService.ts",
-    within: "findAuditLogSettingsInCallerScope",
-    reason:
-      "Carries each stored value to widensAuditLogging, which reads it by the rule.",
-  },
-];
+const LISTED: ReadonlyArray<ListedRead> = [];
 
 const isListed: (read: AuditLogRetentionRead) => boolean = (
   read: AuditLogRetentionRead,
@@ -106,7 +87,6 @@ describe("every read of a project's audit log retention goes through the one rul
       expect(files.length).toBeGreaterThan(1000);
       expect(files).toEqual(
         expect.arrayContaining([
-          "packages/Common/Server/Services/ProjectService.ts",
           "packages/Common/Types/AuditLog/AuditLogRetention.ts",
           "packages/Common/Models/DatabaseModels/Project.ts",
         ]),
@@ -152,23 +132,6 @@ describe("every read of a project's audit log retention goes through the one rul
           stillReads: true,
         });
       }
-    },
-    SCAN_TIMEOUT_IN_MS,
-  );
-
-  test(
-    "ProjectService compares the stored retention by the rule",
-    () => {
-      expect(
-        readsInPackages().some((read: AuditLogRetentionRead): boolean => {
-          return (
-            read.file === "packages/Common/Server/Services/ProjectService.ts" &&
-            read.within === "widensAuditLogging" &&
-            read.throughRule &&
-            read.text.includes("current.auditLogsRetentionInDays")
-          );
-        }),
-      ).toBe(true);
     },
     SCAN_TIMEOUT_IN_MS,
   );

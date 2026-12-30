@@ -121,7 +121,7 @@ NeuVector 接続に **コントローラー URL** と認証情報が設定され
 | ワークロードを隔離できないと報告される | ホストネットワーク Pod (`hostNetwork: true`) や NeuVector 自身のシステムコンテナは NeuVector 側で `cap_quarantine: false` になっており、隔離できません。 |
 
 :::details NeuVector はアラートを送信するが、何も保存されない
-NeuVector が送信したものは、バックグラウンド worker が保存します。ジョブを処理する別の worker デプロイがないままアプリで `DISABLE_QUEUE_WORKERS=true` になっているセルフホスト環境では、アラートは受け付けられても保存されません。**接続をテスト** では、**Background workers** のチェックの失敗として表示されます。`false` に設定するか、worker デプロイを実行します（Helm: `worker.enabled: true`）。
+OneUptime は、NeuVector が送信したものを、それを届けたリクエストの中で保存します。バックグラウンド worker が動いているかどうかには関係なく、後から保存されるものはありません。アラートを保存できないときは `Retry-After` 付きの `503` を返し、**接続をテスト** では **Security event storage** のチェックが失敗します。セルフホスト環境では、ClickHouse が動いていて、アプリから到達できることを確認してください。
 :::
 
 ## 次のステップ

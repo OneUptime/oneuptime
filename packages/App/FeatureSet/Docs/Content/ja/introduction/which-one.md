@@ -141,15 +141,15 @@ OneUptimeには用途別に6つのAI機能があります。質問応答、イ�
 
 ## Cloud、App Platforms、Serverlessのどれを使うか?
 
-3つともクラウドプロバイダーからテレメトリとインベントリを取得します。ワークロードが動く抽象化レイヤーで選びます。
+3つともクラウドプロバイダーで動かしているものを表示します。ワークロードが動く抽象化レイヤーで選びます。
 
 | 画面 | 追跡対象 | 使う場面 |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | クラウドアカウント（AWS、GCP、Azure）、インフラリソース、IAM状況、クラウド費用。 | VM、バケット、ネットワーク、請求をアカウント全体で把握したいとき。 |
-| [App Platforms](/docs/telemetry/cloud-environments) | Vercel、Render、Fly.io、Heroku、Railwayなどのマネージドデプロイ基盤。 | ビルド、デプロイ、ログがプラットフォーム上にあるPaaSでアプリを動かしているとき。 |
+| [App Platforms](/docs/telemetry/cloud-environments) | アプリが動くマネージド基盤: Amazon ECS と Fargate、Elastic Beanstalk、App Runner、Google Cloud Run、App Engine、Azure Container Apps、Container Instances、App Service。 | ビルド、デプロイ、ログがプラットフォーム上にあるPaaSでアプリを動かしているとき。 |
 | [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda、Cloud Functions、Azure FunctionsなどのFunction-as-a-Serviceワークロード。 | 関数ごとの呼び出し回数、コールドスタート、実行時間、エラーを追いたいとき。 |
 
-クラウドアカウントを一度接続すれば、CloudとServerlessの両方にデータが反映されます。
+クラウドアカウントを接続すると、関数を含め、その中にあるものがCloudに一覧表示されます。マネージド基盤上のアプリはApp Platformsに、関数はServerlessに、最初のOpenTelemetryデータが届いたときに表示されます。
 
 ## どのデータベース製品を使うべきか?
 

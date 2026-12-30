@@ -45,7 +45,7 @@ Il link di un modello è il link del modulo: funziona finché il modulo è in **
 
 ### Disattivare un modulo
 
-Per smettere di accettare invii senza eliminare il modulo, disattiva **Accetta invii**. Il link mostra allora "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.", e la scheda **Link di condivisione** ti ricorda che il modulo è disattivato. Riattivalo e lo stesso link funziona di nuovo. I domini personalizzati del modulo mostrano lo stesso messaggio finché è disattivato.
+Per smettere di accettare invii senza eliminare il modulo, disattiva **Accetta invii**. Il link mostra allora "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.", e la scheda **Link di condivisione** ti ricorda che il modulo è disattivato. Riattivalo e lo stesso link funziona di nuovo. I domini personalizzati del modulo mostrano lo stesso messaggio finché è disattivato. Le richieste già ricevute restano aperte per [le persone che le seguono](/docs/forms/follow-ups).
 
 ### Il messaggio di ringraziamento
 
@@ -162,7 +162,7 @@ Ogni riga è una di queste:
 | --- | --- | --- |
 | Un indirizzo IPv4 | `203.0.113.7` | |
 | Un indirizzo IPv6 | `2001:db8::7` | Corrisponde comunque sia scritto, in maiuscolo o con gli zeri per esteso. |
-| Un intervallo IPv4, in notazione CIDR | `10.0.0.0/8` | Gli intervalli IPv6 non sono supportati — elenca ogni indirizzo IPv6 su una riga a sé. |
+| Un intervallo IPv4 o IPv6, in notazione CIDR | `10.0.0.0/8`, `2001:db8::/32` | Gli intervalli `/0` vengono rifiutati — lascia l'elenco vuoto per consentire ogni rete. |
 
 Un indirizzo IPv4 deve essere scritto come tale: scritto alla maniera IPv6, come `::ffff:203.0.113.7`, viene rifiutato. L'elenco viene controllato ogni volta che viene salvato — dalla dashboard, dall'API, da Terraform o da un flusso di lavoro —, e una riga che non potrebbe mai corrispondere viene rifiutata con un messaggio che la indica. Lascia l'elenco vuoto per consentire tutte le reti. Non appena ha una voce, una richiesta il cui indirizzo non può essere determinato viene rifiutata.
 
@@ -210,7 +210,7 @@ Quando la tua istanza OneUptime ha hCaptcha attivo, il modulo mostra un captcha,
 
 Un'installazione self-hosted può far analizzare con ClamAV ogni file inviato prima di salvarlo: i file di un modulo e quelli che le persone caricano dopo l'accesso o con una chiave API. Imposta `CLAMAV_HOST` (e `CLAMAV_PORT`, `3310` per impostazione predefinita) sull'indirizzo di un demone ClamAV. Con Docker Compose, `COMPOSE_PROFILES=clamav` e `CLAMAV_HOST=clamav` in `config.env` avviano il ClamAV incluso in OneUptime; con Helm, attiva `clamav.enabled`. Un file segnalato da ClamAV viene rifiutato, indicandone il nome, e nulla dell'invio viene salvato. Finché ClamAV non risponde, ogni file viene rifiutato con "Al momento non è possibile controllare i file per i virus, quindi non sono stati accettati. Riprova tra qualche minuto." (503), così nessun file viene salvato senza controllo. Senza `CLAMAV_HOST` i file non vengono analizzati, come prima.
 
-Il ClamAV incluso in OneUptime scarica le sue firme da `database.clamav.net` all'avvio e le tiene aggiornate: una connessione verso l'esterno della tua rete. In una rete senza accesso a Internet, imposta `CLAMAV_HOST` (`clamav.host` nel chart Helm) sull'indirizzo di un tuo demone ClamAV, tenuto aggiornato da un mirror all'interno di quella rete: vedi [Installazione air-gapped](/docs/installation/air-gapped#cosa-si-collega-ancora-allesterno). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+Il ClamAV incluso in OneUptime scarica le sue firme da `database.clamav.net` all'avvio e le tiene aggiornate: una connessione verso l'esterno della tua rete. In una rete senza accesso a Internet, imposta `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` su Docker Compose) per scaricarle da un mirror interno di firme CVD (con `ssl.trustedCaBundle` o `TRUSTED_CA_CERTIFICATES_FILE` per i mirror HTTPS con una CA interna), imposta `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) con le firme precaricate in `clamav.existingSignaturesPvc`, oppure imposta `CLAMAV_HOST` (`clamav.host` nel chart Helm) sull'indirizzo di un tuo demone ClamAV: vedi [Installazione air-gapped](/docs/installation/air-gapped#cosa-si-collega-ancora-allesterno).
 
 ## Risoluzione dei problemi
 
@@ -265,7 +265,7 @@ La risposta di un modello viene usata solo finché si adatta ancora alla sua dom
 :::
 
 :::details Nessuno è stato chiamato
-L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni e dal suo modello, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente; l'avviso di un modulo, le policy indicate dalle sue impostazioni e ciò che aggiungono le tue regole di reperibilità degli avvisi. Senza nessuna di queste, nessuno viene chiamato. Un avviso che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno, di proposito. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti o avvisi — per un'etichetta che il modulo aggiunge sempre, per esempio.
+L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni, o dal suo modello quando quelle non ne indicano, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente; l'avviso di un modulo, le policy indicate dalle sue impostazioni e ciò che aggiungono le tue regole di reperibilità degli avvisi. Senza nessuna di queste, nessuno viene chiamato. Un avviso che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno, di proposito. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti o avvisi — per un'etichetta che il modulo aggiunge sempre, per esempio.
 :::
 
 ## Passaggi successivi

@@ -79,7 +79,7 @@ Inden for et minut eller to viser feedets række **Senest hentet**, og **Oversig
 | **Hændelsesalvor** | Som **Advarselsalvor**, for hændelser. |
 | **Skriv Detection Finding ved match** | Slået til som standard: hvert match skriver et fund ind i begivenhedsstrømmen. |
 
-Et feeds tokens, nøgler og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token. For et CrowdSec-feed beder **Opdater legitimationsoplysninger** kun om en ny **Bouncer-API-nøgle**, og feedets næste hentning læser alle beslutninger igen.
+Et feeds tokens, nøgler og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token. For et CrowdSec-feed beder **Opdater legitimationsoplysninger** kun om en ny **Bouncer-API-nøgle**, og feedets næste hentning læser alle beslutninger igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ### Sådan hentes et feed
 
@@ -87,7 +87,7 @@ Hver hentning beder om de objekter, der er tilføjet siden den forrige, via TAXI
 
 Hentningerne præsenterer sig med user agent `OneUptime/<version> (+https://oneuptime.com)`. Hvis udbyderens firewall svarer `403`, så bed dem om at tillade den: mange firewalls blokerer anmodninger, der ligner et unavngivet script.
 
-Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede har, bliver ved med at mærke nye begivenheder, indtil de udløber.
+Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede har, bliver ved med at mærke nye begivenheder, indtil de udløber. Når du sletter et feed, holder dets indikatorer også op med at matche.
 
 ### Sådan læses en liste
 
@@ -154,6 +154,7 @@ En indikator kan angive et interval af IPv4- eller IPv6-adresser: en listes `198
 
 - En indikator matcher fra sin `valid_from` til sin `valid_until`. Uden `valid_until` forbliver den aktiv i 365 dage fra `valid_from`, og en ny hentning forlænger ikke det.
 - En tilbagekaldt indikator, eller en, der er opdateret med en `valid_until` i fortiden, holder op med at matche, så snart opdateringen er hentet. Det samme gælder en værdi, som udbyderen fjerner fra et opdateret mønster.
+- Når du ændrer et feeds **Mindste sikkerhed** eller **Sikkerhed**, læser det sin kilde igen fra begyndelsen, og den nye værdi gælder for alle dets indikatorer. De, der ligger under det nye minimum, holder op med at matche.
 - Værdier gemmes med små bogstaver og matches uanset store og små bogstaver.
 
 Tabellen **Indikatorer** viser indikatorerne, som de er gemt, med en **Status** på **Aktiv**, **Udløbet** eller **Tilbagekaldt**. En genhentet indikator kan vises to gange i et stykke tid, og en udløbet eller tilbagekaldt række bliver stående på listen, indtil oprydningen i lageret fjerner den, op til omkring en måned efter at den er udløbet. Matchning tjekker altid gyldighed og tilbagekaldelse, så sådan en række matcher aldrig.
@@ -192,11 +193,13 @@ Mærkningen kender kun de indikatorer, der findes, når en begivenhed ankommer: 
 
 ### Matchet hvert minut
 
-Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder, hvis begivenhedstidspunkt ligger efter feedets forrige tjek. Det fanger intelligens, der ankom, efter at en begivenhed blev mærket.
+Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder, der er ankommet siden feedets forrige tjek, frem til for et halvt minut siden, også når de skete op til et døgn før. Det fanger intelligens, der ankom, efter at en begivenhed blev mærket.
 
-- Det første tjek dækker de seneste 15 minutter. Efter et nedbrud indhenter det næste tjek højst de seneste 24 timer.
-- Hvert vindue tjekkes én gang. Intelligens, der ankommer, efter at dens vindue er tjekket, gælder kun for senere begivenheder.
-- En begivenhed, der ankommer sent, med et tidspunkt fra før det forrige tjek, mærkes stadig ved ankomst, men matches ikke.
+- Det første tjek dækker de seneste 15 minutter. Efter et nedbrud indhenter tjekkene højst de seneste 24 timer.
+- Hver begivenhed tjekkes én gang. Intelligens, der ankommer derefter, gælder kun for senere begivenheder.
+- Et tjek, der mislykkes, fordi dets begivenheder ikke kan læses, eller fordi en sag, en advarsel eller en hændelse ikke kan skrives, gøres igen hvert minut og åbner intet to gange. Det, der afvises tre gange eller stadig mislykkes efter en time, opgives, og feedets **Seneste matchfejl** siger i et døgn, hvad der mangler.
+- En begivenhed, der ankommer mere end et døgn efter, at den skete, mærkes ved ankomst, men matches ikke.
+- Mens begivenheder, der er ankommet, venter på at blive gemt, venter tjekkene med dem, ligesom detektionsreglernes kørsler gør: se [Sikkerhedsbegivenheder](/docs/telemetry/security-events).
 - Hvert tjek registrerer hver matchet indikatorværdi som et Detection Finding, op til 10.000 pr. feed. Advarsler, hændelser og sager åbnes for de 100 værdier, der ses i flest begivenheder; resten deler én sag om feedet, og feedets **Seneste matchfejl** fortæller, hvor mange der matchede.
 
 ### Hvad et match gør

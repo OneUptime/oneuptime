@@ -440,6 +440,8 @@ export const AI_READ_CITATIONS: {
   onCallPagesInHoursPaged: string;
   onCallPagesInDays: string;
   onCallPagesInDaysPaged: string;
+  onCallPagesBetween: string;
+  onCallPagesBetweenPaged: string;
   statusPages: string;
   statusPage: string;
   statusPageAnnouncements: string;
@@ -555,6 +557,12 @@ export const AI_READ_CITATIONS: {
   ),
   onCallPagesInDaysPaged: translationKey(
     "On-call pages, last {{days}}d ({{count}} of {{total}})",
+  ),
+  onCallPagesBetween: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} found)",
+  ),
+  onCallPagesBetweenPaged: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})",
   ),
   statusPages: translationKey("Status pages ({{count}} total)"),
   // {{name}} is the status page's name, or its ID.
@@ -822,7 +830,7 @@ export const AI_READ_AI_RUN_STATUSES: Record<AIRunStatus, string> = {
  * InsightPresentation reads these): "ActionRequired" is "Needs Attention".
  */
 export const AI_INSIGHT_STATUS_LABELS: Record<AIInsightStatus, string> = {
-  [AIInsightStatus.Detected]: translationKey("Detected"),
+  [AIInsightStatus.Detected]: translationKey("Noted"),
   [AIInsightStatus.ActionRequired]: translationKey("Needs Attention"),
   /*
    * A fix task is attached. Where it stands - in progress, its pull request
@@ -1622,6 +1630,8 @@ export const AI_READ_TABLE_TERMS: ReadonlyArray<string> = [
   ...AI_READ_NOTIFICATION_STATUSES,
   ...Object.values(AI_READ_AI_RUN_STATUSES),
   ...Object.values(AI_INSIGHT_STATUS_LABELS),
+  // What a noted insight was called in the tables of answers stored before.
+  translationKey("Detected"),
   ...Object.values(AI_INSIGHT_SEVERITY_LABELS),
   ...Object.values(AI_READ_TRIAGE_LABELS),
   ...AI_READ_DATA_SECURITY_TERMS,

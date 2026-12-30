@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime ne fait que lire, et seulement à l'adresse que vous donnez.** Il n'appelle que l'URL de l'API OnCall que vous collez, au plus une fois par seconde, ce qui reste dans la limite de Grafana OnCall de 300 requêtes par jeton en cinq minutes. Quand Grafana OnCall lui demande de ralentir, il attend puis réessaie.
 - **L'adresse est vérifiée avant chaque requête.** OneUptime n'appelle jamais la machine sur laquelle il tourne ni un service de métadonnées cloud, et ne suit jamais de redirection. Sur OneUptime Cloud, l'adresse doit en plus être publique et commencer par `https://`. Un OneUptime auto-hébergé peut aussi lire un Grafana OnCall sur votre propre réseau, sauf si son administrateur l'a désactivé, comme décrit dans [Private Network Access](/docs/self-hosted/private-network-access).
 - **Rien n'est créé avant que vous lanciez l'import.** L'aperçu indique, pour chaque élément, s'il est nouveau, déjà dans OneUptime (et utilisé tel quel), repris par un import précédent, ou pourquoi il ne peut pas être importé.
-- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant Grafana OnCall. Relancez-le après avoir ajouté des personnes ou des plannings dans Grafana OnCall : seuls les nouveaux sont créés.
+- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant Grafana OnCall. Relancez-le après avoir ajouté des personnes ou des plannings dans Grafana OnCall : seuls les nouveaux sont créés. Ce qu'un import précédent n'a pas pu terminer est proposé à nouveau, et l'import ajoute ce qui manque.
 
 ## Avant de commencer
 

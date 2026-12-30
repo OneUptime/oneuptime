@@ -8,7 +8,6 @@ import {
   test,
 } from "@jest/globals";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -51,7 +50,6 @@ import { HeaderActionButton } from "../../../../App/FeatureSet/Dashboard/src/Com
 import UserOverrideOverlapsMark from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideOverlapsMark";
 import SubscriberNotificationPreviewButton from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/SubscriberNotificationPreviewButton";
 import { SpanStatus } from "../../../Models/AnalyticsModels/Span";
-import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Service from "../../../Models/DatabaseModels/Service";
 import Color from "../../../Types/Color";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -62,13 +60,11 @@ import DetailIdLine from "../../../UI/Components/Detail/DetailIdLine";
 import HeaderAlert, {
   HeaderAlertType,
 } from "../../../UI/Components/HeaderAlert/HeaderAlert";
-import HeaderModelAlert from "../../../UI/Components/HeaderAlert/HeaderModelAlert";
 import ExplainedPill from "../../../UI/Components/Pill/ExplainedPill";
 import RoleLabel from "../../../UI/Components/RoleLabel/RoleLabel";
 import Toggle, {
   TOGGLE_HELP_BUTTON_TEST_ID,
 } from "../../../UI/Components/Toggle/Toggle";
-import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 
@@ -292,7 +288,7 @@ describe.each(LANGUAGES)("in $code", (language: Language) => {
     });
   });
 
-  describe("a header alert (HeaderAlert, HeaderModelAlert)", () => {
+  describe("a header alert (HeaderAlert)", () => {
     test("looks English up once", () => {
       const holder: HTMLElement = renderIn(
         language,
@@ -321,39 +317,6 @@ describe.each(LANGUAGES)("in $code", (language: Language) => {
 
       expect(tooltipOver(holder.firstElementChild!)).toBe(word);
     });
-
-    test.each([
-      [false, "looks English up once"],
-      [true, `hands its flag on: ${word}, never ${twice}`],
-    ])(
-      "a count's alert, said translated %s: %s",
-      async (isTranslated: boolean) => {
-        jest.spyOn(ModelAPI, "count").mockResolvedValue(2 as never);
-
-        const holder: HTMLElement = renderIn(
-          language,
-          <HeaderModelAlert<Monitor>
-            icon={IconProp.Alert}
-            modelType={Monitor}
-            singularName="Monitor"
-            pluralName="Monitors"
-            query={{}}
-            alertType={HeaderAlertType.ERROR}
-            tooltip={isTranslated ? word : english}
-            isTooltipTranslated={isTranslated}
-          />,
-        );
-
-        await act(async () => {
-          for (let index: number = 0; index < 5; index++) {
-            await Promise.resolve();
-          }
-        });
-
-        expect(holder).toHaveTextContent("2");
-        expect(tooltipOver(holder.firstElementChild!)).toBe(word);
-      },
-    );
   });
 
   describe("a switch (Toggle)", () => {

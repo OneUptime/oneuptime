@@ -1,6 +1,6 @@
 # OneUptime umziehen
 
-Ziehen Sie ein selbst gehostetes OneUptime mit seinen Benutzern, Monitoren, Vorfällen, gespeicherten Anmeldedaten und Sonden um: auf einen neuen Docker-Compose-Server, von Docker Compose auf Kubernetes, auf einen neuen Kubernetes-Cluster oder vom mitgelieferten PostgreSQL auf eines, das Ihr Cloud-Anbieter betreibt. Die Befehle sind die von OneUptime 18.4, seinen Skripten und seinem Helm-Chart.
+Ziehen Sie ein selbst gehostetes OneUptime mit seinen Benutzern, Monitoren, Vorfällen, gespeicherten Anmeldedaten und Sonden um: auf einen neuen Docker-Compose-Server, von Docker Compose auf Kubernetes, auf einen neuen Kubernetes-Cluster oder vom mitgelieferten PostgreSQL auf eines, das Ihr Cloud-Anbieter betreibt. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Bevor Sie umziehen](#bevor-sie-umziehen): Die Reihenfolge, die jeder Umzug einhält, und warum.
@@ -23,7 +23,7 @@ Jeder Umzug folgt denselben Schritten, in dieser Reihenfolge:
 6. **Starten und prüfen.** OneUptime startet nur, wenn `ENCRYPTION_SECRET` der Schlüssel ist, mit dem seine Daten verschlüsselt wurden. Melden Sie sich an, suchen Sie Ihre Monitore und öffnen Sie im Admin-Dashboard **OneUptime-Zustand**: Dort ist nichts zu beheben.
 7. **DNS umstellen und Ihre Sonden auf die neue Installation richten.** Lassen Sie die alte angehalten: Zwei Installationen mit denselben Daten alarmieren beide Ihr Team.
 
-Valkey enthält nur Caches und Warteschlangen: Darin wird nichts umgezogen. Behalten Sie die alte Installation, ihre Volumes und ihre Backups, bis die neue einige Tage lang wie erwartet gelaufen ist.
+Wo ein Valkey läuft, wie auf Kubernetes, enthält es Caches, Zähler und Sperren, und davon zieht nichts um. Behalten Sie die alte Installation, ihre Volumes und ihre Backups, bis die neue einige Tage lang wie erwartet gelaufen ist.
 
 In der Enterprise Edition lassen sich die Backups, die das Admin-Dashboard erstellt, auf der neuen Installation wiederherstellen, unter Docker Compose wie unter Kubernetes, sodass sie eine Installation auch von Docker Compose auf das Helm-Chart umziehen: siehe [Auf einen neuen Server umziehen](/docs/installation/backups#auf-einen-neuen-server-umziehen). Ihr erster Schritt ist der erste Schritt dieser Seite: die Schlüssel.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Die Datenbanken des neuen Servers starten
 
-Starten Sie auf dem neuen Server nur PostgreSQL, ClickHouse und Valkey. PostgreSQL legt seine Datenbank mit dem Passwort aus `config.env` an, und die Datenbank ist leer:
+Starten Sie auf dem neuen Server nur PostgreSQL und ClickHouse. PostgreSQL legt seine Datenbank mit dem Passwort aus `config.env` an, und die Datenbank ist leer:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### ClickHouse auf dem neuen Server wiederherstellen
@@ -104,7 +104,7 @@ Kopieren Sie das Backup von ClickHouse in sein Volume, machen Sie ClickHouse zu 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Ermitteln Sie die Version, die der Docker-Compose-Server ausführt, und installi
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ Kopieren Sie das Backup von ClickHouse in seinen Pod, machen Sie ClickHouse zu s
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ Schlüssel, die Sie in eigenen Secrets aufbewahren, benannt durch die Werte `exi
 
 ### Dieselbe Version auf dem neuen Cluster installieren
 
-`helm list -n $NAMESPACE` zeigt auf dem alten Cluster das Chart, das das Release ausführt, etwa `oneuptime-18.4.0`. Installieren Sie diese Version auf dem neuen Cluster, vorerst ohne die eigenen Pods von OneUptime:
+`helm list -n $NAMESPACE` zeigt auf dem alten Cluster das Chart, das das Release ausführt, etwa `oneuptime-19.0.0`. Installieren Sie diese Version auf dem neuen Cluster, vorerst ohne die eigenen Pods von OneUptime:
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -361,7 +361,7 @@ Verwenden Sie unter Docker Compose die Hauptversion, die Ihre Installation betre
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ Melden Sie sich an, suchen Sie Ihre Monitore und öffnen Sie im Admin-Dashboard 
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword` oder `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

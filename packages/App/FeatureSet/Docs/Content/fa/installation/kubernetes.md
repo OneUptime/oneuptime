@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime نمی‌تواند اسنپ‌شات‌های شما را ببیند، مگر آنکه به آن خبر دهند. ابزار پشتیبان‌گیری‌تان را طوری تنظیم کنید که هر بار پشتیبان‌گیری‌ای تمام می‌شود این فرمان را اجرا کند، و برای پشتیبان‌گیری‌ای که ناموفق ماند `failed` را به‌جای `succeeded` بگذارد:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 این فرمان در پاد برنامهٔ OneUptime اجرا می‌شود، که کلید خوشه را در خود دارد، و به OneUptime می‌گوید که همان لحظه یک پشتیبان‌گیری تمام شد. آن را هر جا که `kubectl` به خوشهٔ شما می‌رسد اجرا کنید.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 اگر پشتیبان‌گیری‌هایتان نمی‌توانند این فرمان را اجرا کنند، به‌جای آن در مورد نسخه‌های پشتیبان روی **از این سرور پشتیبان گرفته می‌شود** کلیک کنید، و OneUptime حرف شما را می‌پذیرد.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** هیچ گره‌ای CPU یا حافظه‌ای را که پاد درخواست می‌کند ندارد، یا درخواست حجم آن به حجمی متصل نشده است. `kubectl describe pod` می‌گوید کدام‌یک.
-- **Running، اما آماده نیست:** هنگام راه‌اندازی، هر پاد برنامه، کارگرها، نویسنده تله‌متری و دریافت صبر می‌کند تا PostgreSQL، Valkey و ClickHouse پاسخ دهند، پس Kubernetes آن را دوباره راه‌اندازی نمی‌کند. لاگ آن می‌گوید منتظر کدام‌یک است و چرا، مانند رمز عبوری که پایگاه داده نمی‌پذیرد. آنچه را خط لاگ نام می‌برد در مقادیر Helm خود درست کنید، سپس `helm upgrade` را اجرا کنید. پس از یک ارتقا، پادهای تازه منتظر مهاجرت‌های نسخهٔ تازه هم می‌مانند: [Job مهاجرت ناموفق شد](#job-مهاجرت-ناموفق-شد) را ببینید.
+- **Running، اما آماده نیست:** هنگام راه‌اندازی، هر پاد برنامه، کارگرها، نویسنده تله‌متری و دریافت صبر می‌کند تا PostgreSQL پاسخ دهد، پس Kubernetes آن را دوباره راه‌اندازی نمی‌کند. لاگ آن می‌گوید چرا منتظر است، مانند رمز عبوری که پایگاه داده نمی‌پذیرد. آنچه را خط لاگ نام می‌برد در مقادیر Helm خود درست کنید، سپس `helm upgrade` را اجرا کنید. هیچ پادی منتظر ClickHouse یا Valkey نمی‌ماند: وقتی یکی از آن‌ها پاسخ نمی‌دهد، لاگ پاد و **OneUptime Health** این را می‌گویند. پس از یک ارتقا، پادهای تازه منتظر مهاجرت‌های نسخهٔ تازه هم می‌مانند: [Job مهاجرت ناموفق شد](#job-مهاجرت-ناموفق-شد) را ببینید.
 - **CrashLoopBackOff:** لاگ اجرای پیش از آخرین راه‌اندازی دوباره می‌گوید چرا متوقف شد، و `diagnose.sh` کانتینر را نام می‌برد، همراه با اینکه آخرین اجرای آن چگونه تمام شد و نخستین خط خطای لاگ آن اجرا. `OOMKilled` در `kubectl describe pod` یعنی به حافظهٔ بیشتری نیاز دارد: `resources.limits.memory` را در بخش آن در مقادیر Helm خود بالا ببرید، سپس `helm upgrade` را اجرا کنید.
 - **ImagePullBackOff:** خوشه نمی‌تواند ایمیج را بگیرد. بررسی کنید که گره‌های آن به رجیستری برسند.
 

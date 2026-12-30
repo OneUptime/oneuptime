@@ -1,0 +1,1261 @@
+//! Live [`IntegrationBackend`] delivering real workflow integration steps (Email,
+//! Slack, Microsoft Teams, Discord, Telegram, and Mattermost) via `ou-notifications` and
+//! `ou-http-kit` with SSRF protection and IP pinning.
+
+mod approval_messages;
+
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use http::{HeaderMap, HeaderValue, Method};
+use ou_config::EnvSource;
+use ou_crypto::read_stored_value;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::{
+    outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
+    TlsOptions,
+};
+use ou_markdown::{fit_text_to_length, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE};
+use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::email::MailTransport;
+use ou_notifications::email_service::MailService;
+use ou_notifications::messaging_push::{TelegramClient, TelegramMessage};
+use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
+use ou_notifications::teams::{MicrosoftTeamsClient, NoGraphToken};
+use ou_notifications::tries::{NotDone, Tries, WayOut};
+use ou_notifications::webhook_target::{RefusedTarget, MATTERMOST_SERVER_ADDRESS};
+use ou_notifications::workspace_refusal::describe_teams_error;
+use ou_notifications::workspace_user_groups::teams::TeamsConnection;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use ou_runtime::job_places::WaitsOutside;
+use ou_sandbox::DnsLookup;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use url::Url;
+use uuid::Uuid;
+
+use crate::approval::{NOTIFY, UPDATE};
+pub use crate::approval_cards::build_teams_workflow_adaptive_card;
+use crate::approval_cards::resolve_teams_service_url;
+
+use crate::chat_webhook::{refused, sent_in_time, NoAnswer, WebhookPost};
+use crate::components::{
+    default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
+};
+use crate::domain_steps::{
+    run_ai_generate_text, run_on_call_page_step, run_runbook_step, AiTextBackend,
+    OnCallPageBackend, RunbookStartBackend,
+};
+use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
+use crate::irc::{run_irc_send_message, IrcTlsConnector, KitIrcTlsConnector};
+use crate::mattermost::{run_mattermost_send_message, MattermostSender};
+use crate::message_settings::{ChatTarget, Rules, StepMessage, TeamsMessage};
+use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
+use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
+use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
+use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::send_email::EmailSender;
+use crate::slack_channel::{ConnectedSlack, SlackMessage};
+use crate::step_log::StepLog;
+use crate::types::WorkflowError;
+use crate::webhook_target::WebhookTarget;
+use crate::zabbix::run_zabbix_update_problem;
+
+/// Maximum Mattermost webhook message length (Mattermost API hard limit).
+pub const MATTERMOST_MAX_MESSAGE_CHARS: usize = 16_383;
+/// How long Slack, Microsoft Teams or Discord may take to answer a webhook.
+const CHAT_WEBHOOK_TIME: Duration = Duration::from_secs(15);
+/// How much of that answer is read.
+const CHAT_WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Saved project workspace OAuth record loaded from `"WorkspaceProjectAuthToken"`.
+#[derive(Clone)]
+pub struct WorkspaceAuthRecord {
+    /// Bot / OAuth bearer token.
+    pub auth_token: String,
+    /// When the cached Graph access token expires, when known.
+    pub auth_token_expires_at: Option<DateTime<Utc>>,
+    /// The workspace's own id of the connection: a Slack team or Enterprise organization, a
+    /// Microsoft Entra tenant.
+    pub workspace_project_id: Option<String>,
+    /// Optional workspace metadata JSON (`teamId`, `serviceUrl`, `availableTeams`, etc.).
+    pub misc_data: Option<Value>,
+}
+
+/// Printed without its tokens: the bot's, and the Microsoft Teams app's in `misc_data`.
+impl fmt::Debug for WorkspaceAuthRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceAuthRecord")
+            .field("auth_token", &WORKFLOW_LOG_REDACTED_VALUE)
+            .field("workspace_project_id", &self.workspace_project_id)
+            .field("misc_data", &WORKFLOW_LOG_REDACTED_VALUE)
+            .finish()
+    }
+}
+
+/// Server-side loader for a project's saved `WorkspaceProjectAuthToken` (Slack / Microsoft Teams),
+/// ensuring connected workspace credentials are loaded from the database rather than caller args
+/// (Wave 2 handoff `#13926`).
+#[async_trait]
+pub trait WorkspaceAuthLoader: Send + Sync {
+    /// Returns the saved OAuth bot token for `(project_id, workspace_type)` if connected.
+    async fn load_auth_token(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError>;
+
+    /// Returns the saved OAuth bot token and `miscData` for `(project_id, workspace_type)`.
+    async fn load_auth_record(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        Ok(self
+            .load_auth_token(project_id, workspace_type)
+            .await?
+            .map(|auth_token| WorkspaceAuthRecord {
+                auth_token,
+                auth_token_expires_at: None,
+                workspace_project_id: None,
+                misc_data: None,
+            }))
+    }
+}
+
+/// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`
+/// and decrypting `authToken` via `ou_crypto::read_stored_value` (`#14449` F2, `#21371`).
+#[derive(Clone)]
+pub struct PgWorkspaceAuthLoader {
+    pool: PgPool,
+    encryption_secret: Option<String>,
+    previous_encryption_secret: Option<String>,
+}
+
+impl fmt::Debug for PgWorkspaceAuthLoader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgWorkspaceAuthLoader")
+            .field("has_encryption_secret", &self.encryption_secret.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgWorkspaceAuthLoader {
+    /// Creates a new PostgreSQL workspace auth loader, reading `ENCRYPTION_SECRET`
+    /// (falling back to [`ou_config::DEFAULT_ENCRYPTION_SECRET`] when unset) and
+    /// `ENCRYPTION_SECRET_PREVIOUS` from the process environment.
+    pub fn new(pool: PgPool) -> Self {
+        // Through `EnvSource`, so a key read from `ENCRYPTION_SECRET_FILE` is
+        // the key, as it is everywhere else.
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        Self::from_env(pool, &env)
+    }
+
+    /// Creates a new PostgreSQL workspace auth loader using secrets from `env`.
+    pub fn from_env(pool: PgPool, env: &EnvSource) -> Self {
+        Self {
+            pool,
+            encryption_secret: Some(env.encryption_secret_or_default()),
+            previous_encryption_secret: env.previous_encryption_secret(),
+        }
+    }
+
+    /// Configures explicit encryption secrets used to decrypt `WorkspaceProjectAuthToken.authToken`.
+    #[must_use]
+    pub fn with_secrets(
+        mut self,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let sec = encryption_secret.into();
+        self.encryption_secret = (!sec.is_empty()).then_some(sec);
+        self.previous_encryption_secret = previous_encryption_secret.filter(|s| !s.is_empty());
+        self
+    }
+
+    fn decrypt_token(&self, raw: Option<String>) -> Option<String> {
+        decrypt_workspace_auth_token(
+            raw,
+            self.encryption_secret.as_deref(),
+            self.previous_encryption_secret.as_deref(),
+        )
+    }
+}
+
+/// Decrypts a stored `WorkspaceProjectAuthToken.authToken` value. Legacy plaintext values pass
+/// through trimmed, while ciphertext that cannot be decrypted with the configured current or
+/// previous secret returns `None` rather than leaking raw ciphertext as an outbound bearer token.
+fn decrypt_workspace_auth_token(
+    raw: Option<String>,
+    encryption_secret: Option<&str>,
+    previous_encryption_secret: Option<&str>,
+) -> Option<String> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let current = encryption_secret.unwrap_or_default();
+    let plain = read_stored_value(trimmed, current, previous_encryption_secret)?;
+    let cleaned = plain.trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+#[async_trait]
+impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
+    async fn load_auth_token(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT \"authToken\" FROM \"WorkspaceProjectAuthToken\" \
+             WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
+             ORDER BY \"createdAt\" DESC LIMIT 1",
+        )
+        .bind(project_uuid)
+        .bind(workspace_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
+        Ok(self.decrypt_token(row.and_then(|(tok,)| tok)))
+    }
+    async fn load_auth_record(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let row: Option<(
+            Option<String>,
+            Option<Value>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        )> = sqlx::query_as(
+            "SELECT \"authToken\", \"miscData\", \"workspaceProjectId\", \"authTokenExpiresAt\" \
+             FROM \"WorkspaceProjectAuthToken\" \
+             WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
+             ORDER BY \"createdAt\" DESC LIMIT 1",
+        )
+        .bind(project_uuid)
+        .bind(workspace_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
+        Ok(row.and_then(
+            |(tok, misc_data, workspace_project_id, auth_token_expires_at)| {
+                // Microsoft Teams authenticates bot posts using the Bot Framework client-credentials
+                // token rather than the cached Graph `authToken` column, so a connected Teams row
+                // whose Graph `authToken` is NULL or empty is still connected.
+                let auth_token = if workspace_type == "MicrosoftTeams" {
+                    self.decrypt_token(tok).unwrap_or_default()
+                } else {
+                    self.decrypt_token(tok)?
+                };
+                let workspace_project_id = workspace_project_id
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let misc_data = match (misc_data, workspace_project_id.clone()) {
+                    (Some(Value::Object(mut obj)), Some(tid)) => {
+                        let has_tenant = obj
+                            .get("tenantId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_tenant {
+                            obj.insert("tenantId".to_owned(), Value::String(tid));
+                        }
+                        Some(Value::Object(obj))
+                    }
+                    (None, Some(tid)) => Some(json!({ "tenantId": tid })),
+                    (misc, _) => misc,
+                };
+                Some(WorkspaceAuthRecord {
+                    auth_token,
+                    auth_token_expires_at,
+                    workspace_project_id,
+                    misc_data,
+                })
+            },
+        ))
+    }
+}
+
+/// Production [`IntegrationBackend`] executing real outbound Email, Slack,
+/// Microsoft Teams, Discord, Telegram, Mattermost, IRC, Zabbix, OpenStack, On-Call Paging,
+/// Runbooks, AI Generation, Production Health Verification, Record Files/Attachments,
+/// and External-Tool Incident/Alert Sync workflow steps with SSRF checks.
+#[derive(Clone)]
+pub struct LiveIntegrationBackend {
+    /// Optional default mail transport used when a `send-email` step omits `smtp-host`.
+    mail_transport: Option<Arc<dyn MailTransport>>,
+    /// Optional server [`MailService`] used by `request-approval-notify` (`email:` targets)
+    /// so approval emails use the project/server mail settings and enforce `Project.isBlocked`.
+    mail_service: Option<Arc<MailService>>,
+    /// Optional Dashboard base URL (`https://oneuptime.com`) used to link approval cards back
+    /// to the Approval Inbox.
+    dashboard_base_url: Option<String>,
+    /// Optional Slack API client for connected-workspace channel messages.
+    slack_client: Option<Arc<SlackClient>>,
+    /// Optional Microsoft Teams Bot Framework client for connected-workspace channel messages.
+    teams_client: Option<Arc<MicrosoftTeamsClient>>,
+    /// The Microsoft Teams app this server is configured with.
+    teams_app: TeamsAppCredentials,
+    /// Optional PostgreSQL pool (used to read `InstanceTokenSigningKey` when `ENCRYPTION_SECRET` is unset/placeholder).
+    pg_pool: Option<PgPool>,
+    /// Optional explicit `ENCRYPTION_SECRET` used when deriving approval card signing keys.
+    encryption_secret: Option<String>,
+    /// Optional explicit signing key override for `ua1` unified approval action tokens.
+    token_signing_key: Option<String>,
+    /// Optional server-side loader for `WorkspaceProjectAuthToken` credentials (`#13926`).
+    workspace_auth: Option<Arc<dyn WorkspaceAuthLoader>>,
+    /// Optional Telegram Bot API client for `telegram-send-message-to-chat`.
+    telegram_client: Option<Arc<TelegramClient>>,
+    /// Optional live backend for `page-users`, `page-team`, `page-on-call`, `page-on-call-policy`.
+    on_call_page_backend: Option<Arc<dyn OnCallPageBackend>>,
+    /// Optional live backend for `runbook-run`.
+    runbook_backend: Option<Arc<dyn RunbookStartBackend>>,
+    /// Optional live backend for `ai-generate-text`.
+    ai_backend: Option<Arc<dyn AiTextBackend>>,
+    /// Optional live backend for `openstack-propose-fix` (`#14835`, `#14886`).
+    openstack_fix_proposer: Option<Arc<dyn OpenStackFixProposer>>,
+    /// Optional live telemetry reader for `verify-production-health`.
+    production_health_reader: Option<Arc<dyn ProductionHealthReader>>,
+    /// Optional TLS connector for `irc-send-message-to-channel` when `disable-tls` is `false`.
+    irc_tls_connector: Option<Arc<dyn IrcTlsConnector>>,
+    /// SSRF policy enforced on outbound webhooks.
+    ssrf_policy: SsrfPolicy,
+    /// Optional separate egress SSRF policy for SMTP, IRC, and Zabbix (e.g., permitting
+    /// RFC1918 private relays on self-hosted installs while still blocking loopback,
+    /// link-local, and cloud metadata addresses).
+    smtp_ssrf_policy: Option<SsrfPolicy>,
+    /// DNS resolver used for SSRF validation and IP pinning.
+    dns_lookup: Arc<dyn DnsLookup>,
+    /// When `true` (default), enforces official provider webhook URL prefixes for Slack, Teams,
+    /// and Discord (`hooks.slack.com`, `*.webhook.office.com`, `discord.com/api/webhooks`).
+    enforce_provider_hosts: bool,
+    /// The least that is waited before a chat is asked a second time, where a test has not the
+    /// time that the table of [`WayOut::tries`] gives it.
+    chat_first_wait: Option<Duration>,
+    /// What OneUptime says it is to a chat tool's webhook.
+    user_agent: String,
+}
+
+impl fmt::Debug for LiveIntegrationBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveIntegrationBackend")
+            .field("has_mail_transport", &self.mail_transport.is_some())
+            .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_dashboard_base_url", &self.dashboard_base_url.is_some())
+            .field("has_slack_client", &self.slack_client.is_some())
+            .field("has_teams_client", &self.teams_client.is_some())
+            .field("has_workspace_auth", &self.workspace_auth.is_some())
+            .field("has_telegram_client", &self.telegram_client.is_some())
+            .field(
+                "has_on_call_page_backend",
+                &self.on_call_page_backend.is_some(),
+            )
+            .field("has_runbook_backend", &self.runbook_backend.is_some())
+            .field("has_ai_backend", &self.ai_backend.is_some())
+            .field(
+                "has_openstack_fix_proposer",
+                &self.openstack_fix_proposer.is_some(),
+            )
+            .field(
+                "has_production_health_reader",
+                &self.production_health_reader.is_some(),
+            )
+            .field("has_irc_tls_connector", &self.irc_tls_connector.is_some())
+            .field("has_smtp_ssrf_policy", &self.smtp_ssrf_policy.is_some())
+            .field("enforce_provider_hosts", &self.enforce_provider_hosts)
+            .finish()
+    }
+}
+
+impl Default for LiveIntegrationBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveIntegrationBackend {
+    /// Creates a new `LiveIntegrationBackend` with default strict SSRF and provider-host policies.
+    pub fn new() -> Self {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let teams_client = MicrosoftTeamsClient::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
+        let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match KitIrcTlsConnector::new() {
+            Ok(connector) => Some(Arc::new(connector)),
+            Err(err) => {
+                tracing::error!("Failed to initialize default IRC TLS connector: {err}");
+                None
+            }
+        };
+        Self {
+            mail_transport: None,
+            mail_service: None,
+            dashboard_base_url: None,
+            slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
+            teams_client: Some(Arc::new(teams_client)),
+            teams_app: TeamsAppCredentials::from_settings(|name| env.get_non_empty(name)),
+            pg_pool: None,
+            encryption_secret: env.encryption_secret(),
+            token_signing_key: None,
+            workspace_auth: None,
+            telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
+            on_call_page_backend: None,
+            runbook_backend: None,
+            ai_backend: None,
+            openstack_fix_proposer: None,
+            production_health_reader: None,
+            irc_tls_connector,
+            chat_first_wait: None,
+            ssrf_policy: webhook_ssrf_policy_from_process_env(),
+            smtp_ssrf_policy: None,
+            dns_lookup: default_dns_lookup(),
+            enforce_provider_hosts: true,
+            user_agent: outbound_user_agent(&env.app_version()),
+        }
+    }
+
+    /// Configures the server [`MailService`] used for workflow approval email notifications
+    /// (`request-approval-notify`, `#16602`).
+    #[must_use]
+    pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
+        self.mail_service = Some(mail_service);
+        self
+    }
+
+    /// Configures the Dashboard base URL included in workflow approval notification cards.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_base_url: impl Into<String>) -> Self {
+        let trimmed = dashboard_base_url
+            .into()
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        self.dashboard_base_url = (!trimmed.is_empty()).then_some(trimmed);
+        self
+    }
+
+    /// Configures PostgreSQL workspace auth with explicit encryption secrets (`#14449` F2).
+    pub fn with_pg_workspace_auth_with_secrets(
+        mut self,
+        pool: PgPool,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let enc = encryption_secret.into();
+        self.pg_pool = Some(pool.clone());
+        self.encryption_secret = (!enc.trim().is_empty()).then(|| enc.clone());
+        self.workspace_auth = Some(Arc::new(
+            PgWorkspaceAuthLoader::new(pool).with_secrets(enc, previous_encryption_secret),
+        ));
+        self
+    }
+
+    /// The Microsoft Teams app whose bot posts.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_teams_app(mut self, app: TeamsAppCredentials) -> Self {
+        self.teams_app = app;
+        self
+    }
+
+    /// Configures an explicit signing key for `ua1` interactive approval card action tokens.
+    #[must_use]
+    pub fn with_token_signing_key(mut self, signing_key: impl Into<String>) -> Self {
+        let key = signing_key.into();
+        self.token_signing_key = (!key.trim().is_empty()).then_some(key);
+        self
+    }
+
+    /// Configures a Microsoft Teams Bot Framework client.
+    pub fn with_teams_client(mut self, client: Arc<MicrosoftTeamsClient>) -> Self {
+        self.teams_client = Some(client);
+        self
+    }
+
+    /// Configures a live [`OnCallPageBackend`] for `page-users`, `page-team`, `page-on-call`,
+    /// and `page-on-call-policy`.
+    pub fn with_on_call_page_backend(mut self, backend: Arc<dyn OnCallPageBackend>) -> Self {
+        self.on_call_page_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`RunbookStartBackend`] for `runbook-run`.
+    pub fn with_runbook_backend(mut self, backend: Arc<dyn RunbookStartBackend>) -> Self {
+        self.runbook_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`AiTextBackend`] for `ai-generate-text`.
+    pub fn with_ai_backend(mut self, backend: Arc<dyn AiTextBackend>) -> Self {
+        self.ai_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`ProductionHealthReader`] for `verify-production-health`.
+    pub fn with_production_health_reader(
+        mut self,
+        reader: Arc<dyn ProductionHealthReader>,
+    ) -> Self {
+        self.production_health_reader = Some(reader);
+        self
+    }
+
+    /// Configures a TLS connector for `irc-send-message-to-channel`.
+    pub fn with_irc_tls_connector(mut self, connector: Arc<dyn IrcTlsConnector>) -> Self {
+        self.irc_tls_connector = Some(connector);
+        self
+    }
+
+    /// Sets a separate SSRF egress policy for SMTP, IRC, and Zabbix (e.g., permitting private
+    /// RFC1918 relays on self-hosted installs while still refusing loopback, link-local, and
+    /// cloud metadata addresses).
+    pub fn with_smtp_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.smtp_ssrf_policy = Some(policy);
+        self
+    }
+
+    fn egress_ssrf_policy(&self) -> &SsrfPolicy {
+        self.smtp_ssrf_policy.as_ref().unwrap_or(&self.ssrf_policy)
+    }
+
+    /// What the step sends, once its settings are read; `None` for a step that sends no message.
+    fn read_message(
+        &self,
+        component_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Option<StepMessage>, WorkflowError> {
+        let rules = Rules {
+            only_own_webhooks: self.enforce_provider_hosts,
+            needs_mail_server: self.mail_transport.is_none(),
+        };
+        StepMessage::read(component_id, args, &rules)
+    }
+
+    fn email_sender(&self) -> EmailSender<'_> {
+        EmailSender {
+            policy: self.egress_ssrf_policy(),
+            dns_lookup: self.dns_lookup.as_ref(),
+            default_transport: self.mail_transport.as_deref(),
+        }
+    }
+
+    /// Configures a default mail transport for `send-email` steps that do not provide custom SMTP.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_mail_transport(mut self, transport: Arc<dyn MailTransport>) -> Self {
+        self.mail_transport = Some(transport);
+        self
+    }
+
+    /// Configures a Slack API client.
+    pub fn with_slack_client(mut self, client: Arc<SlackClient>) -> Self {
+        self.slack_client = Some(client);
+        self
+    }
+
+    /// Configures a server-side [`WorkspaceAuthLoader`] for loading saved Slack/Teams
+    /// `WorkspaceProjectAuthToken` credentials (`#13926`).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_workspace_auth_loader(mut self, loader: Arc<dyn WorkspaceAuthLoader>) -> Self {
+        self.workspace_auth = Some(loader);
+        self
+    }
+
+    /// Convenience helper wiring [`PgWorkspaceAuthLoader`] from a PostgreSQL pool.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_pg_workspace_auth(mut self, pool: PgPool) -> Self {
+        self.pg_pool = Some(pool.clone());
+        self.workspace_auth = Some(Arc::new(PgWorkspaceAuthLoader::new(pool)));
+        self
+    }
+
+    /// Configures a Telegram Bot API client.
+    pub fn with_telegram_client(mut self, client: Arc<TelegramClient>) -> Self {
+        self.telegram_client = Some(client);
+        self
+    }
+
+    /// Configures a live [`OpenStackFixProposer`] for `openstack-propose-fix` steps
+    /// (`#14835`, `#14886`).
+    pub fn with_openstack_fix_proposer(mut self, proposer: Arc<dyn OpenStackFixProposer>) -> Self {
+        self.openstack_fix_proposer = Some(proposer);
+        self
+    }
+
+    /// Sets the SSRF policy enforced on outbound webhook and SMTP connections.
+    pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.ssrf_policy = policy;
+        self
+    }
+
+    /// Overrides the DNS lookup implementation (useful in tests with local HTTP servers).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_dns_lookup(mut self, dns_lookup: Arc<dyn DnsLookup>) -> Self {
+        self.dns_lookup = dns_lookup;
+        self
+    }
+
+    /// Enables or disables strict provider hostname prefix validation for Slack/Teams/Discord
+    /// webhooks (defaults to `true`; disable only in local integration tests).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_enforce_provider_hosts(mut self, enforce: bool) -> Self {
+        self.enforce_provider_hosts = enforce;
+        self
+    }
+
+    /// Overrides the least that is waited before a chat is asked a second time.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_chat_first_wait(mut self, wait: Duration) -> Self {
+        self.chat_first_wait = Some(wait);
+        self
+    }
+
+    /// How a chat that is asked by `way` is asked again while it cannot answer.
+    fn chat_tries(&self, way: WayOut) -> Tries {
+        let tries = way.tries();
+        Tries {
+            first_wait: self.chat_first_wait.unwrap_or(tries.first_wait),
+            ..tries
+        }
+    }
+
+    /// `raw_url`, and the addresses a request to it may go to. A refusal calls it `label` and
+    /// never quotes it: a webhook's URL is a credential.
+    async fn checked_url(
+        &self,
+        label: &str,
+        raw_url: &str,
+    ) -> Result<(Url, Vec<IpAddr>), RefusedTarget> {
+        let url = Url::parse(raw_url)
+            .map_err(|_| RefusedTarget::as_written(format!("{label} is not a URL.")))?;
+        let target = WebhookTarget {
+            label,
+            policy: &self.ssrf_policy,
+            dns_lookup: self.dns_lookup.as_ref(),
+        };
+        let addresses = target.addresses_of(&url).await?;
+        Ok((url, addresses))
+    }
+
+    /// Posts `payload` to `system`'s incoming webhook, or says why it was not taken, in words
+    /// that hold nothing of the webhook's URL. With `time_left`, which is what the run has, a
+    /// message that `system` cannot take for the moment is sent again; without, it is sent once.
+    async fn post_to_chat_webhook(
+        &self,
+        system: &str,
+        raw_url: &str,
+        payload: &Value,
+        time_left: Option<Duration>,
+    ) -> Result<Value, WorkflowError> {
+        let (url, addresses) = self
+            .checked_url(&format!("{system} Webhook URL"), raw_url)
+            .await
+            .map_err(|refused| WorkflowError::BadData(refused.words))?;
+        let post = WebhookPost {
+            url: &url,
+            addresses,
+            policy: &self.ssrf_policy,
+            user_agent: &self.user_agent,
+            payload,
+            time: CHAT_WEBHOOK_TIME,
+            max_response_bytes: CHAT_WEBHOOK_MAX_RESPONSE_BYTES,
+            is_direct: false,
+        };
+        let answer = match time_left {
+            Some(time_left) => {
+                let tries = self.chat_tries(WayOut::ChatPost);
+                post.send_in_tries(tries, time_left).await
+            }
+            None => post.send().await,
+        };
+        let answer = answer.map_err(|none| {
+            WorkflowError::ServiceUnavailable(none.words(system, CHAT_WEBHOOK_TIME))
+        })?;
+        let status = answer.status.as_u16();
+        if !answer.status.is_success() {
+            return Err(WorkflowError::ServiceUnavailable(refused(
+                system,
+                status,
+                &answer.body,
+                &url,
+            )));
+        }
+        Ok(json!({ "delivered": true, "statusCode": status }))
+    }
+
+    /// Sends what a step says. `time_left` is as [`Self::post_to_chat_webhook`] takes it.
+    async fn send_message(
+        &self,
+        project_id: &str,
+        message: &StepMessage,
+        time_left: Option<Duration>,
+        logs: &mut StepLog,
+    ) -> Result<Value, WorkflowError> {
+        match message {
+            StepMessage::Email(email) => self.email_sender().send(email, logs).await,
+            StepMessage::Slack { text, target } => {
+                self.send_to_slack(project_id, text, target, time_left)
+                    .await
+            }
+            StepMessage::Teams(message) => self.send_to_teams(project_id, message, time_left).await,
+            StepMessage::Discord { text, webhook_url } => {
+                let text =
+                    fit_text_to_length(text, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE);
+                let message = json!({ "content": text });
+                self.post_to_chat_webhook("Discord", webhook_url, &message, time_left)
+                    .await
+            }
+            StepMessage::Telegram { bot_token, message } => {
+                let sending = self.send_to_telegram(bot_token, message);
+                sent_in_time("Telegram", time_left, sending).await
+            }
+        }
+    }
+
+    async fn send_to_slack(
+        &self,
+        project_id: &str,
+        text: &str,
+        target: &ChatTarget,
+        time_left: Option<Duration>,
+    ) -> Result<Value, WorkflowError> {
+        match target {
+            ChatTarget::Connected(channel) => {
+                let message = SlackMessage::Markdown(text);
+                let posting = self.post_in_connected_slack(
+                    project_id,
+                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
+                    channel,
+                    &message,
+                );
+                let posted = sent_in_time("Slack", time_left, posting).await?;
+                Ok(json!({
+                    "delivered": true,
+                    "ts": posted.ts,
+                    "channel": posted.channel,
+                }))
+            }
+            ChatTarget::Webhook(url) => {
+                let message = json!({ "blocks": incoming_webhook_sections(text) });
+                self.post_to_chat_webhook("Slack", url, &message, time_left)
+                    .await
+            }
+        }
+    }
+
+    /// The Slack the project is connected to, or `not_connected` as an error.
+    async fn connected_slack(
+        &self,
+        project_id: &str,
+        not_connected: &str,
+    ) -> Result<(&SlackClient, WorkspaceAuthRecord), WorkflowError> {
+        let auth = match &self.workspace_auth {
+            Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
+            None => None,
+        };
+        let auth = auth.ok_or_else(|| WorkflowError::BadData(not_connected.to_owned()))?;
+        let slack = self.slack_client.as_deref().ok_or_else(|| {
+            WorkflowError::ServiceUnavailable("Slack client is not configured".to_owned())
+        })?;
+        Ok((slack, auth))
+    }
+
+    /// Posts in a channel of the Slack the project is connected to, with the connection's own
+    /// token.
+    async fn post_in_connected_slack(
+        &self,
+        project_id: &str,
+        not_connected: &str,
+        channel: &str,
+        message: &SlackMessage<'_>,
+    ) -> Result<SlackPostResult, WorkflowError> {
+        let (slack, auth) = self.connected_slack(project_id, not_connected).await?;
+        let connected = ConnectedSlack {
+            slack,
+            pool: self.pg_pool.as_ref(),
+            project_id,
+            auth: &auth,
+        };
+        connected
+            .post(channel, message)
+            .await
+            .map_err(WorkflowError::ServiceUnavailable)
+    }
+
+    async fn resolve_connected_teams_target(
+        &self,
+        project_id: &str,
+        channel_target: &str,
+        explicit_team_id: Option<String>,
+    ) -> Result<(&Arc<MicrosoftTeamsClient>, String, Option<String>, String), WorkflowError> {
+        let auth_record = match &self.workspace_auth {
+            Some(loader) => {
+                loader
+                    .load_auth_record(project_id, "MicrosoftTeams")
+                    .await?
+            }
+            None => None,
+        };
+        let Some(auth) = auth_record else {
+            return Err(WorkflowError::BadData(
+                "Microsoft Teams is not connected for this project. Connect Microsoft Teams in Project Settings, or provide a Teams Incoming Webhook URL."
+                    .to_owned(),
+            ));
+        };
+        let misc = auth.misc_data.as_ref().and_then(Value::as_object);
+        let resolved_team_id = explicit_team_id
+            .or_else(|| {
+                misc.and_then(|m| m.get("teamId"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                let avail = misc
+                    .and_then(|m| m.get("availableTeams"))
+                    .and_then(Value::as_object)?;
+                if avail.len() == 1 {
+                    avail.keys().next().cloned()
+                } else {
+                    None
+                }
+            });
+        let Some(teams_client) = &self.teams_client else {
+            return Err(WorkflowError::ServiceUnavailable(
+                "Microsoft Teams client is not configured".to_owned(),
+            ));
+        };
+        let trimmed = channel_target.trim();
+        let conversation_id = if trimmed.starts_with("19:") || trimmed.contains("@thread.") {
+            trimmed.to_owned()
+        } else {
+            let Some(team_id) = resolved_team_id.as_deref() else {
+                return Err(WorkflowError::BadData(
+                    "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
+                        .to_owned(),
+                ));
+            };
+            let tenant_id = auth
+                .workspace_project_id
+                .clone()
+                .or_else(|| {
+                    misc.and_then(|m| m.get("tenantId"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
+            let connection = TeamsConnection {
+                project_id: project_id.to_owned(),
+                tenant_id,
+                auth_token: auth.auth_token.clone(),
+                auth_token_expires_at: auth.auth_token_expires_at,
+                misc_data: auth.misc_data.clone().unwrap_or(Value::Null),
+            };
+            let pg_service = match (&self.pg_pool, &self.encryption_secret) {
+                (Some(pool), Some(secret)) => Some(PgService::new(
+                    Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                    PgServiceConfig {
+                        encryption_secret: secret.clone(),
+                        ..PgServiceConfig::without_key()
+                    },
+                )),
+                _ => None,
+            };
+            let graph_token = teams_client
+                .graph_token_for_connection(&self.teams_app, pg_service.as_ref(), &connection)
+                .await
+                .map_err(|err| match err {
+                    NoGraphToken::NotConnected => WorkflowError::BadData(err.to_string()),
+                    NoGraphToken::NotSignedIn(_) => {
+                        WorkflowError::ServiceUnavailable(err.to_string())
+                    }
+                })?;
+            let channel_name = trimmed.trim_start_matches('#');
+            teams_client
+                .find_team_channel_by_name(&graph_token, team_id, channel_name)
+                .await
+                .map_err(|err| WorkflowError::ServiceUnavailable(describe_teams_error(&err)))?
+                .ok_or_else(|| {
+                    WorkflowError::BadData(format!(
+                        "Could not find connected Microsoft Teams channel \"{trimmed}\" in team \"{team_id}\"."
+                    ))
+                })?
+        };
+        let service_url = resolve_teams_service_url(misc, resolved_team_id.as_deref());
+        let bot_token = teams_client
+            .get_bot_access_token(&self.teams_app)
+            .await
+            .map_err(|err| {
+                WorkflowError::ServiceUnavailable(format!(
+                    "Microsoft Teams Bot Framework token acquisition failed: {err}"
+                ))
+            })?;
+        Ok((teams_client, conversation_id, service_url, bot_token))
+    }
+
+    async fn send_to_teams(
+        &self,
+        project_id: &str,
+        message: &TeamsMessage,
+        time_left: Option<Duration>,
+    ) -> Result<Value, WorkflowError> {
+        match &message.target {
+            ChatTarget::Connected(channel) => {
+                let posting = self.post_in_connected_teams(project_id, channel, message);
+                sent_in_time("Microsoft Teams", time_left, posting).await
+            }
+            ChatTarget::Webhook(url) => {
+                let card =
+                    build_teams_workflow_adaptive_card(message.title.as_deref(), &message.text);
+                self.post_to_chat_webhook("Microsoft Teams", url, &card, time_left)
+                    .await
+            }
+        }
+    }
+
+    /// Posts in a channel of the Microsoft Teams the project is connected to.
+    async fn post_in_connected_teams(
+        &self,
+        project_id: &str,
+        channel: &str,
+        message: &TeamsMessage,
+    ) -> Result<Value, WorkflowError> {
+        let (teams_client, conversation_id, service_url, bot_token) = self
+            .resolve_connected_teams_target(project_id, channel, message.team_id.clone())
+            .await?;
+        let posted = teams_client
+            .send_proactive_card(
+                service_url.as_deref(),
+                &conversation_id,
+                &bot_token,
+                message.title.as_deref().unwrap_or_default(),
+                &message.text,
+                &[],
+            )
+            .await
+            .map_err(|e| {
+                WorkflowError::ServiceUnavailable(format!("Microsoft Teams API failed: {e}"))
+            })?;
+        Ok(json!({
+            "delivered": true,
+            "activityId": posted.activity_id,
+            "channel": conversation_id,
+        }))
+    }
+
+    async fn send_to_telegram(
+        &self,
+        bot_token: &str,
+        message: &TelegramMessage,
+    ) -> Result<Value, WorkflowError> {
+        let Some(client) = &self.telegram_client else {
+            return Err(WorkflowError::ServiceUnavailable(
+                "Telegram client is not configured".to_owned(),
+            ));
+        };
+        let msg_id = client
+            .send(bot_token, message)
+            .await
+            .map_err(|e| WorkflowError::ServiceUnavailable(format!("Telegram send failed: {e}")))?;
+        Ok(json!({ "delivered": true, "messageId": msg_id }))
+    }
+
+    /// Calls the API of a project's connected Mattermost server as its bot, once. What it says of
+    /// a call that got no answer names neither the address nor the bot's token.
+    async fn call_mattermost_server(
+        &self,
+        method: Method,
+        raw_url: &str,
+        access_token: &str,
+        body: Option<&Value>,
+    ) -> Result<BoundedResponse, NotDone<WorkflowError>> {
+        let checked = self.checked_url(MATTERMOST_SERVER_ADDRESS, raw_url).await;
+        let (url, addresses) = checked.map_err(|refused| {
+            NotDone::from(refused).map(|refused| WorkflowError::BadData(refused.words))
+        })?;
+        let mut bearer =
+            HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
+                let words = "Invalid Mattermost access token header.";
+                NotDone::for_good(WorkflowError::BadData(words.to_owned()))
+            })?;
+        bearer.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, bearer);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let config = RetryConfig {
+            max_attempts: 1,
+            ..RetryConfig::default()
+        };
+        let request = PinnedRequest {
+            method,
+            url: url.as_str(),
+            resolved_ips: addresses,
+            headers,
+            body: body.map(|body| Bytes::from(body.to_string())),
+            certificate_check: CertificateCheck::of_process(),
+            tls_options: TlsOptions::default(),
+        };
+        request
+            .send(&self.ssrf_policy, &config)
+            .await
+            .map_err(|error| {
+                let none = NoAnswer::of(&error, &url);
+                let words = none.words("Mattermost", config.request_timeout);
+                NotDone::after(none.failure(), WorkflowError::ServiceUnavailable(words))
+            })
+    }
+}
+
+#[async_trait]
+impl IntegrationBackend for LiveIntegrationBackend {
+    async fn execute_integration(
+        &self,
+        component_id: &str,
+        project_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        if let Some(message) = self.read_message(component_id, args)? {
+            let logs = &mut StepLog::default();
+            return self.send_message(project_id, &message, None, logs).await;
+        }
+        match component_id {
+            NOTIFY => self.send_approval_message(project_id, args).await,
+            UPDATE => self.redraw_approval_messages(project_id, args).await,
+            "page-users"
+            | "page-team"
+            | "page-on-call"
+            | "page-on-call-policy"
+            | "runbook-run"
+            | "ai-generate-text"
+            | "incident-from-another-tool"
+            | "alert-from-another-tool"
+            | "zabbix-update-problem"
+            | "openstack-propose-fix"
+            | "verify-production-health"
+            | "get-files-from-markdown"
+            | "get-attachments-from-record"
+            | "irc-send-message-to-channel"
+            | "mattermost-send-message-to-channel" => Err(WorkflowError::BadData(format!(
+                "Component '{component_id}' requires full workflow step execution context (execute_step)."
+            ))),
+            _ => Err(WorkflowError::ServiceUnavailable(format!(
+                "Integration component '{component_id}' is not supported by LiveIntegrationBackend"
+            ))),
+        }
+    }
+
+    async fn execute_step(
+        &self,
+        component_id: &str,
+        args: &Map<String, Value>,
+        ctx: &mut ComponentRunContext<'_>,
+    ) -> Result<ComponentRunOutcome, WorkflowError> {
+        match component_id {
+            "page-users" | "page-team" | "page-on-call" | "page-on-call-policy" => {
+                run_on_call_page_step(
+                    component_id,
+                    args,
+                    self.on_call_page_backend.as_deref(),
+                    ctx,
+                )
+                .await
+            }
+            "runbook-run" => run_runbook_step(args, self.runbook_backend.as_deref(), ctx).await,
+            "ai-generate-text" => run_ai_generate_text(args, self.ai_backend.as_deref(), ctx).await,
+            "incident-from-another-tool" => {
+                run_from_another_tool(FromAnotherToolKind::Incident, args, ctx).await
+            }
+            "alert-from-another-tool" => {
+                run_from_another_tool(FromAnotherToolKind::Alert, args, ctx).await
+            }
+            "zabbix-update-problem" => {
+                run_zabbix_update_problem(
+                    args,
+                    self.egress_ssrf_policy(),
+                    self.dns_lookup.as_ref(),
+                    ctx.logs,
+                )
+                .await
+            }
+            "openstack-propose-fix" => {
+                run_openstack_propose_fix(args, self.openstack_fix_proposer.as_deref(), ctx).await
+            }
+            "verify-production-health" => {
+                run_verify_production_health(args, self.production_health_reader.as_deref(), ctx)
+                    .await
+            }
+            "get-files-from-markdown" => run_get_files_from_markdown(args, ctx).await,
+            "get-attachments-from-record" => run_get_attachments_from_record(args, ctx).await,
+            "mattermost-send-message-to-channel" => {
+                let sender = MattermostSender {
+                    policy: &self.ssrf_policy,
+                    dns_lookup: self.dns_lookup.as_ref(),
+                    user_agent: &self.user_agent,
+                    tries: self.chat_tries(WayOut::OwnChatPost),
+                };
+                run_mattermost_send_message(args, &sender, ctx).await
+            }
+            "irc-send-message-to-channel" => {
+                run_irc_send_message(
+                    args,
+                    self.egress_ssrf_policy(),
+                    self.irc_tls_connector.as_deref(),
+                    ctx,
+                )
+                .outside()
+                .await
+            }
+            _ => {
+                // A setting that is missing, or can never work, is a mistake in the workflow and
+                // stops the run; what becomes of a message takes the Error output.
+                let answer = match self.read_message(component_id, args)? {
+                    Some(message) => {
+                        let time_left = Some(Duration::from_millis(ctx.remaining_workflow_ms));
+                        self.send_message(ctx.project_id, &message, time_left, ctx.logs)
+                            .await
+                    }
+                    None => {
+                        self.execute_integration(component_id, ctx.project_id, args)
+                            .await
+                    }
+                };
+                match answer {
+                    Ok(answer) => Ok(ComponentRunOutcome::ok("success", answer)),
+                    Err(err) => {
+                        let error = err.to_string();
+                        ctx.logs.push(format!("{component_id} failed: {error}"));
+                        Ok(ComponentRunOutcome::ok("error", json!({ "error": error })))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn optional_str(args: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(val) = args.get(*key) {
+            let text = match val {
+                Value::String(s) => s.trim().to_owned(),
+                Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn required_str(
+    args: &Map<String, Value>,
+    keys: &[&str],
+) -> Result<String, WorkflowError> {
+    optional_str(args, keys).ok_or_else(|| {
+        let primary = keys.first().copied().unwrap_or("value");
+        WorkflowError::BadData(format!("{primary} is required"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_config::DEFAULT_ENCRYPTION_SECRET;
+    use ou_crypto::encrypt_with_salt;
+
+    #[test]
+    fn live_integration_backend_wires_default_irc_tls_connector() {
+        let backend = LiveIntegrationBackend::new();
+        assert!(
+            backend.irc_tls_connector.is_some(),
+            "LiveIntegrationBackend::new() must provide a default KitIrcTlsConnector"
+        );
+    }
+
+    #[test]
+    fn decrypt_workspace_auth_token_never_returns_undecryptable_ciphertext() {
+        let current = "current-workspace-secret-123";
+        let previous = "previous-workspace-secret-456";
+        let wrong = "unrelated-workspace-secret-789";
+
+        let with_current = encrypt_with_salt("xoxb-current-token", current, b"ws-auth1");
+        let with_previous = encrypt_with_salt("xoxb-previous-token", previous, b"ws-auth2");
+        let with_default =
+            encrypt_with_salt("xoxb-default-token", DEFAULT_ENCRYPTION_SECRET, b"ws-auth3");
+        // Deterministic salt: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
+        // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
+        let with_wrong = encrypt_with_salt("xoxb-unreachable-token", wrong, b"ws-auth4");
+
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_current), Some(current), None),
+            Some("xoxb-current-token".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_previous), Some(current), Some(previous)),
+            Some("xoxb-previous-token".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_default), Some(DEFAULT_ENCRYPTION_SECRET), None),
+            Some("xoxb-default-token".to_owned())
+        );
+        // Undecryptable ciphertext returns None instead of raw ciphertext (#21371).
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_wrong.clone()), Some(current), Some(previous)),
+            None
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_wrong), None, None),
+            None
+        );
+        // Legacy plaintext tokens remain readable regardless of secret configuration.
+        assert_eq!(
+            decrypt_workspace_auth_token(Some("  xoxb-legacy-plain  ".to_owned()), None, None),
+            Some("xoxb-legacy-plain".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some("   ".to_owned()), Some(current), None),
+            None
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(None, Some(current), None),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn removed_sms_call_and_webhook_ids_are_rejected_as_unsupported() {
+        let backend = LiveIntegrationBackend::new();
+        let empty = Map::new();
+        for component_id in [
+            "send-sms",
+            "make-call",
+            "send-call",
+            "send-webhook",
+            "outgoing-webhook",
+            "webhook-send",
+        ] {
+            let err = backend
+                .execute_integration(component_id, "proj-1", &empty)
+                .await
+                .err();
+            assert!(
+                matches!(err, Some(WorkflowError::ServiceUnavailable(ref msg)) if msg.contains("is not supported by LiveIntegrationBackend")),
+                "expected ServiceUnavailable for removed component '{component_id}', got {err:?}"
+            );
+        }
+    }
+}

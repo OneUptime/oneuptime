@@ -109,7 +109,7 @@ Koppla **Framgång** till de block som använder svaret och **Fel** till en rese
 
 ## Slack
 
-Posta ett meddelande i en Slack-kanal via en inkommande webhook.
+Posta ett meddelande i en Slack-kanal via ditt projekts Slack-koppling eller en inkommande webhook.
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Posta ett meddelande i en Slack-kanal via en inkommande webhook.
 | **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
 | **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
-**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. De här blocken postar via webhooken i sina inställningar, inte via ditt projekts Slack-koppling.
+**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. Är **Ansluten Slack-kanal** angiven postar blocket via ditt projekts Slack-koppling, annars via webhooken i sina inställningar.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Posta ett meddelande i en Microsoft Teams-kanal. Blocket heter **Skicka meddelan
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Anslutet Teams-team** | Valfritt. Ett team från din anslutna Microsoft Teams-arbetsyta, eller ett team-ID, som används tillsammans med en ansluten Teams-kanal. |
 | **Ansluten Teams-kanal** | Valfritt. En kanal från din anslutna Microsoft Teams-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Teams Incoming Webhook URL nedan. |
-| **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meddelandetext**               | Texten som ska skickas. Ett meddelande som är större än vad en inkommande webhook tar emot (ungefär 12 000 tecken, mätt som det skickas) kapas och slutar med "… (truncated — see OneUptime for the full text)".                               |
 | **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
 | **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
@@ -295,7 +295,7 @@ return {
 
 Ett senare block läser den korta titeln som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden körs i en sandlåda med `args`, `console.log` (skrivs till körningens logg), `axios` för HTTP-förfrågningar, `crypto` och `sleep`. Den har inget filsystem och ingen process, och dess förfrågningar följer samma adressregler som API-blocket. Den har 5 sekunder som standard; en självhostad installation ändrar det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Själva språket är komplett, bortsett från [det som är utelämnat med avsikt](/docs/monitor/custom-code-monitor#moduler-som-är-tillgängliga-i-skriptet).
 
 **Framgång** aktiveras med det returnerade **Värde**, och **Fel** när koden kastar ett fel eller får slut på tid, med meddelandet i **Fel**. För tyngre skript använder du i stället en [Runbook](/docs/runbooks/index).
 
@@ -725,7 +725,7 @@ En fråga är alltid begränsad till projektet som arbetsflödet körs i. Du kan
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nyckel som inte är en kolumn ignoreras i stället för att avvisas — körningens logg nämner de som släpptes, så titta där när ett fält inte landar. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
+I Create-komponenterna utelämnas en nyckel som inte är en kolumn, och körningens logg nämner den, så titta där när ett fält inte landar. En Update med en sådan nyckel avvisas, och körningens logg nämner nyckeln. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
 
 **Anpassade fält** är en kolumn, `customFields`, som rymmer varje anpassat fälts värde under fältets namn. Update-komponenterna ändrar bara de anpassade fält du nämner, och alla andra behåller sitt värde:
 

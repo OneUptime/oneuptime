@@ -1,0 +1,2301 @@
+[
+  {
+    "name": "website-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000053",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Website",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000005",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/health"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000006",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 400
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 200
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000007",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000008",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Website monitor is offline",
+                          "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000009",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 200
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 400
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Website monitor is online",
+                          "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000053",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000005",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/health"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000005",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/health"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET",
+              "useHeadRequest": true,
+              "healthyErrorStatusCodes": [],
+              "retrySlowResponses": false
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000053",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000005",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/health"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "website-expects-404",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000054",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Website",
+      "monitoringInterval": "*/5 * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000010",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/missing"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000015",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Equal To",
+                              "value": 404
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if  is online",
+                          "description": "This criteria checks if the  is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000054",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000010",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/missing"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [
+                  [
+                    400,
+                    599
+                  ]
+                ],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/5 * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000010",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/missing"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET",
+              "useHeadRequest": true,
+              "healthyErrorStatusCodes": [
+                [
+                  400,
+                  599
+                ]
+              ],
+              "retrySlowResponses": false
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000054",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000010",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/missing"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [
+                  [
+                    400,
+                    599
+                  ]
+                ],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/5 * * * *"
+    }
+  },
+  {
+    "name": "website-head-request-set",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000055",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Website",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000016",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000017",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 400
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 200
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000018",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000019",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Website monitor is offline",
+                          "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000020",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 200
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 400
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Website monitor is online",
+                          "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000055",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000016",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000016",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET",
+              "useHeadRequest": true,
+              "healthyErrorStatusCodes": [],
+              "retrySlowResponses": false
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000055",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000016",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "useHeadRequest": true,
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "api-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000056",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "API",
+      "monitoringInterval": "*/2 * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000021",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://api.example.com/v1/status"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000022",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 400
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 200
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "API monitor is offline",
+                              "description": "API monitor is not responding, or is responding with an error status code.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000023",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "API monitor is offline",
+                              "description": "API monitor is not responding, or is responding with an error status code.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000024",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if API monitor is offline",
+                          "description": "This criteria checks if the API monitor is offline or responds with an error status code"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000025",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 200
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 400
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if API monitor is online",
+                          "description": "This criteria checks if the API monitor is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "POST",
+                "requestHeaders": {
+                  "Content-Type": "application/json"
+                },
+                "requestBody": "{\"a\":1}"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000056",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "API",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000021",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://api.example.com/v1/status"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "POST",
+                "requestHeaders": {
+                  "Content-Type": "application/json"
+                },
+                "requestBody": "{\"a\":1}",
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/2 * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000021",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://api.example.com/v1/status"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "POST",
+              "requestHeaders": {
+                "Content-Type": "application/json"
+              },
+              "requestBody": "{\"a\":1}",
+              "healthyErrorStatusCodes": [],
+              "retrySlowResponses": false
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000056",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "API",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000021",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://api.example.com/v1/status"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "POST",
+                "requestHeaders": {
+                  "Content-Type": "application/json"
+                },
+                "requestBody": "{\"a\":1}",
+                "healthyErrorStatusCodes": [],
+                "retrySlowResponses": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/2 * * * *"
+    }
+  },
+  {
+    "name": "ping-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000057",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Ping",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000026",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000027",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Ping monitor is offline",
+                              "description": "Ping monitor is currently offline.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000028",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Ping monitor is offline",
+                              "description": "Ping monitor is currently offline.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000029",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Ping monitor is offline",
+                          "description": "This criteria checks if the Ping monitor is offline"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000030",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Ping monitor is online",
+                          "description": "This criteria checks if the Ping monitor is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000057",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Ping",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000026",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000026",
+              "monitorDestination": {
+                "_type": "Hostname",
+                "value": "example.com"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000057",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Ping",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000026",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "port-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000058",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Port",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000032",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000033",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000034",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Port monitor is offline",
+                          "description": "This criteria checks if the Port monitor is offline"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000035",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Port monitor is online",
+                          "description": "This criteria checks if the Port monitor is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000058",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Port",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000031",
+              "monitorDestination": {
+                "_type": "Hostname",
+                "value": "127.0.0.1"
+              },
+              "monitorDestinationPort": {
+                "_type": "Port",
+                "value": 5432
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000058",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Port",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "ssl-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000059",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "SSL Certificate",
+      "monitoringInterval": "0 * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000036",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000037",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Not A Valid Certificate",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "SSL Certificate monitor certificate is not valid",
+                              "description": "The SSL certificate of SSL Certificate monitor is not valid, or could not be checked.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000038",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "SSL Certificate monitor certificate is not valid",
+                              "description": "The SSL certificate of SSL Certificate monitor is not valid, or could not be checked.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000039",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if SSL Certificate monitor certificate is not valid",
+                          "description": "This criteria checks if the SSL Certificate monitor SSL certificate is not valid or could not be checked"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000040",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Valid Certificate",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Expires In Days",
+                              "filterType": "Less Than Or Equal To",
+                              "value": 14
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [
+                            {
+                              "title": "SSL Certificate monitor certificate expires soon",
+                              "description": "The SSL certificate of SSL Certificate monitor expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000041",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": false,
+                          "createIncidents": false,
+                          "name": "Check if SSL Certificate monitor certificate expires soon",
+                          "description": "This criteria checks if the SSL Certificate monitor SSL certificate is valid but expires in 14 days or less"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000042",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Valid Certificate",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if SSL Certificate monitor certificate is valid",
+                          "description": "This criteria checks if the SSL Certificate monitor SSL certificate is valid"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000059",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "SSL Certificate",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000036",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "0 * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000036",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000059",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "SSL Certificate",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000036",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "0 * * * *"
+    }
+  },
+  {
+    "name": "ip-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000060",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "IP",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000043",
+                "monitorDestination": {
+                  "value": "93.184.216.34",
+                  "_type": "IP"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000044",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "IP monitor is offline",
+                              "description": "IP monitor is currently offline.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000045",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "IP monitor is offline",
+                              "description": "IP monitor is currently offline.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000046",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if IP monitor is offline",
+                          "description": "This criteria checks if the IP monitor is offline"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000047",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if IP monitor is online",
+                          "description": "This criteria checks if the IP monitor is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000060",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "IP",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000043",
+                "monitorDestination": {
+                  "value": "93.184.216.34",
+                  "_type": "IP"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000043",
+              "monitorDestination": {
+                "value": "93.184.216.34",
+                "_type": "IP"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000060",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "IP",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000043",
+                "monitorDestination": {
+                  "value": "93.184.216.34",
+                  "_type": "IP"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "dns-default",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000061",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "DNS",
+      "monitoringInterval": "*/10 * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000048",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000049",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "DNS Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "DNS monitor is offline",
+                              "description": "DNS monitor DNS resolution is currently failing.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000050",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "DNS monitor is offline",
+                              "description": "DNS monitor DNS resolution is currently failing.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000051",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if DNS monitor is offline",
+                          "description": "This criteria checks if the DNS monitor DNS resolution is failing"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000052",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "DNS Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if DNS monitor is online",
+                          "description": "This criteria checks if the DNS monitor DNS resolution is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000061",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "DNS",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000048",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "checkDnssec": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/10 * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000048",
+              "monitorDestination": {
+                "_type": "Hostname",
+                "value": "example.com"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET",
+              "checkDnssec": false
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000061",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "DNS",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000048",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "example.com"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET",
+                "checkDnssec": false
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "*/10 * * * *"
+    }
+  },
+  {
+    "name": "port-wrapped-default-status",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000062",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Port",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000032",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000033",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000034",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Port monitor is offline",
+                          "description": "This criteria checks if the Port monitor is offline"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000035",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Port monitor is online",
+                          "description": "This criteria checks if the Port monitor is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": {
+            "_type": "ObjectID",
+            "value": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000062",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Port",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000031",
+              "monitorDestination": {
+                "_type": "Hostname",
+                "value": "127.0.0.1"
+              },
+              "monitorDestinationPort": {
+                "_type": "Port",
+                "value": 5432
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": []
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": {
+          "_type": "ObjectID",
+          "value": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswerFromDerived": {
+      "_id": "00000000-0000-4000-8000-000000000062",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Port",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    }
+  },
+  {
+    "name": "port-step-unreadable",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000063",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Port",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "Nope",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000031",
+                "monitorDestination": {
+                  "_type": "Hostname",
+                  "value": "127.0.0.1"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 5432
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000032",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000033",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Port monitor is offline",
+                              "description": "Port monitor is currently offline.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000034",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Check if Port monitor is offline",
+                          "description": "This criteria checks if the Port monitor is offline"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000035",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Check if Port monitor is online",
+                          "description": "This criteria checks if the Port monitor is online"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000063",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Port",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "e7c19ffe-2dfe-40d4-a559-ae567b3b8c6c",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ]
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": null,
+    "probeAnswerFromDerived": null
+  },
+  {
+    "name": "steps-malformed",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000064",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Ping",
+      "monitoringInterval": "* * * * *",
+      "monitorSteps": {
+        "foo": 1
+      }
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000064",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Ping",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "fbfe0aa6-737b-49b0-9027-46adae99d318",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": []
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ]
+        }
+      },
+      "monitoringInterval": "* * * * *"
+    },
+    "derivedProbeMonitorSteps": null,
+    "probeAnswerFromDerived": null
+  },
+  {
+    "name": "steps-null",
+    "row": {
+      "monitorId": "00000000-0000-4000-8000-000000000065",
+      "monitorProjectId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "monitorType": "Manual",
+      "monitoringInterval": null,
+      "monitorSteps": null
+    },
+    "probeAnswer": {
+      "_id": "00000000-0000-4000-8000-000000000065",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Manual",
+      "monitorSteps": null,
+      "monitoringInterval": null
+    },
+    "derivedProbeMonitorSteps": null,
+    "probeAnswerFromDerived": null
+  }
+]

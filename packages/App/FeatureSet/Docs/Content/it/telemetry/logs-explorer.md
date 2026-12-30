@@ -112,7 +112,7 @@ Le viste salvate appartengono al progetto, quindi tutti nel progetto vedono le s
 
 ## Rappresentare i log in grafici
 
-Passate l'elenco ad **Analisi** per rappresentare i log in grafici invece di leggerli. Scegliete una serie temporale, una classifica o una tabella, e cosa misura: ogni log contato, i valori univoci di un campo, oppure la somma, la media, la mediana, il P90, il P95, il P99, il minimo o il massimo di un attributo numerico, come il P95 di `duration_ms`. Raggruppate per gravità, servizio, traccia, span o qualsiasi attributo, poi per un secondo campo. Una classifica o una tabella mostra i primi 5, 10, 25 o 50 gruppi.
+Passate l'elenco ad **Analisi** per rappresentare i log in grafici invece di leggerli. Scegliete una serie temporale, una classifica o una tabella, e cosa misura: ogni log contato, i valori univoci di un campo, oppure la somma, la media, la mediana, il P90, il P95, il P99, il minimo o il massimo di un attributo numerico, come il P95 di `duration_ms`. Raggruppate per gravità, servizio, traccia, span o qualsiasi attributo. Una serie temporale o una tabella si può raggruppare anche per un secondo campo. Una classifica o una tabella mostra i primi 5, 10, 25 o 50 gruppi.
 
 Un attributo numerico viene letto solo dove il suo valore è un numero: un intero o un decimale, con o senza segno, in notazione scientifica o no, come `42`, `-7`, `3.14` o `1e3`. Un log senza l'attributo, o con qualsiasi altra cosa dentro, come `12ms` o `n/a`, viene escluso invece di essere letto come 0. Un percentile è calcolato da un massimo di 8.192 valori per punto, quindi un punto con più log ha una stima vicina invece del valore esatto.
 
@@ -137,7 +137,7 @@ Selezionate un errore principale per vedere che cosa succedeva intorno: quando �
 
 ## Trovare e correggere con l'IA i log di errore, mancanti o rumorosi
 
-Ogni ora OneUptime esamina i log dell'ultima ora di ogni servizio alla ricerca di errori che registra più e più volte, fallimenti che non registra e righe che inondano i suoi log, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni ora OneUptime esamina i log dell'ultima ora di ogni servizio alla ricerca di errori che registra più e più volte, fallimenti che non registra e righe che inondano i suoi log, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno di quelli che persistono e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 OneUptime registra tre tipi di rilevamento:
 
@@ -146,6 +146,8 @@ OneUptime registra tre tipi di rilevamento:
 | **Log di errore** | Un servizio ha registrato uno stesso messaggio in Error o Fatal 20 volte o più nell'ora, un messaggio con parole proprie e senza eccezione. Un messaggio registrato con un'eccezione, o con uno stack trace al suo interno, viene invece seguito nel [Eccezioni](/docs/telemetry/exceptions). | Corregge il motivo per cui l'errore viene registrato, o lo registra al livello che merita. |
 | **Log mancanti** | Almeno 20 span di un'operazione sono falliti nell'ora, il 5% o più di essi, mentre almeno 100 log del servizio portano un ID di traccia, e nessuna delle 20 richieste fallite più recenti dell'operazione ha scritto una riga di log. Oppure un servizio ha inviato 500 log o più e 100 span o più nell'ora, e meno dell'1% dei suoi log porta un ID di traccia. | Registra il fallimento dove avviene, o fa sì che i log del servizio portino l'ID di traccia. |
 | **Log rumoroso** | Un messaggio registrato sotto Error è il 25% o più delle righe di un servizio nell'ora, circa 10.000 righe o più. | Registra la riga meno spesso: in Debug, una volta per lotto o per niente. |
+
+Ogni ora OneUptime legge a fondo fino a tre servizi per ogni tipo di problema: tre con log di errore, tre con richieste fallite, tre i cui log non portano un ID di traccia e tre con molti log. In ciascuno guarda i due errori più frequenti e le due operazioni che falliscono di più. Se più servizi hanno un problema, le ore successive proseguono con quelli letti da più tempo, e un servizio non ancora letto viene per primo.
 
 Un rilevamento conserva un messaggio come il suo schema: le parti che cambiano da una riga all'altra, come numeri e ID, sono mascherate. La pull request viene chiesta con quello schema, mai con una riga così come è stata registrata, e a OneUptime AI viene detto di non registrare mai segreti o dati personali, né di copiare righe di log nella pull request.
 
@@ -159,7 +161,7 @@ OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta l
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni problema nei tuoi log e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza ogni problema nei tuoi log e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |
@@ -167,7 +169,7 @@ Senza regole, OneUptime AI analizza subito ogni problema nei tuoi log e apre una
 | **Indagare** | **Subito**, oppure **Solo se ancora trovato dopo un'attesa**: un problema che scompare durante l'attesa non viene analizzato. |
 | **Correzione** | **Non correggere**, **Chiedi prima di correggere** o **Correggi senza chiedere**. Chiedere prima lascia la pull request a una persona: il rilevamento offre **Correggi con l'IA**. |
 
-In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto.
+In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto. Il suo **Contesto IA** contiene [note su ciò a cui corrisponde](/docs/ai/ai-context#le-note-proprie-di-una-regola-ia), che OneUptime AI legge dopo quelle del progetto.
 
 ### Vedere cosa ha fatto
 

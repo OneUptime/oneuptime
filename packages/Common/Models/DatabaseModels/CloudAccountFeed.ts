@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,9 +16,7 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Color from "../../Types/Color";
-import ColumnLength from "../../Types/Database/ColumnLength";
 
 /*
  * What happened to a cloud account that people should be able to look up:
@@ -71,9 +68,6 @@ export enum CloudAccountFeedEventType {
 })
 @CrudApiEndpoint(new Route("/cloud-account-feed"))
 @TimeOrderedIds()
-@Entity({
-  name: "CloudAccountFeed",
-})
 @TableMetadata({
   tableName: "CloudAccountFeed",
   singularName: "Cloud Account Feed",
@@ -82,7 +76,7 @@ export enum CloudAccountFeedEventType {
   tableDescription:
     "Log of what happened to this cloud account: its Cloud AI agent connecting or being reset, and every change to what OneUptime AI may do there, with who made it.",
 })
-@Index(["cloudAccountId", "postedAt"]) // Cloud account feed page: feed sorted by postedAt
+// Cloud account feed page: feed sorted by postedAt
 export default class CloudAccountFeed extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -106,18 +100,6 @@ export default class CloudAccountFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -134,7 +116,6 @@ export default class CloudAccountFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -142,11 +123,6 @@ export default class CloudAccountFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,18 +148,6 @@ export default class CloudAccountFeed extends BaseModel {
     description: "The cloud account this entry is about",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -206,11 +170,6 @@ export default class CloudAccountFeed extends BaseModel {
     title: "Cloud Account ID",
     description: "ID of the cloud account this entry is about",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -237,17 +196,6 @@ export default class CloudAccountFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -271,11 +219,6 @@ export default class CloudAccountFeed extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -298,11 +241,6 @@ export default class CloudAccountFeed extends BaseModel {
     title: "Log (in Markdown)",
     description: "Log of the cloud resource change in Markdown",
     example: "👨🏻‍💻 Added **Jane Doe** as the owner of this cloud resource.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
   })
   public feedInfoInMarkdown?: string = undefined;
 
@@ -328,11 +266,6 @@ export default class CloudAccountFeed extends BaseModel {
     example:
       "### Additional Context\n\nThis cloud resource was discovered from incoming telemetry.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
-  })
   public moreInformationInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -357,11 +290,6 @@ export default class CloudAccountFeed extends BaseModel {
     description: "What kind of entry this is.",
     example: "CloudAccountUpdated",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public cloudAccountFeedEventType?: CloudAccountFeedEventType = undefined;
 
   @ColumnAccessControl({
@@ -384,13 +312,6 @@ export default class CloudAccountFeed extends BaseModel {
     title: "Color",
     description: "Display color for this feed item",
     example: "#3498db",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -417,17 +338,6 @@ export default class CloudAccountFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -451,11 +361,6 @@ export default class CloudAccountFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -477,11 +382,6 @@ export default class CloudAccountFeed extends BaseModel {
     description: "Date and time when the feed was posted",
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public postedAt?: Date = undefined;
 }

@@ -201,7 +201,7 @@ Omit the array or set it to `[]` to sync every supported step setting. Unsupport
 | Website, API, Ping, IP, Port, SSL Certificate, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API only | `requestHeaders`, `requestType`, `requestBody` |
 | Website and API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (the client certificate, key and passphrase together) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (a Port monitor's port and its LDAP check together) |
 | Synthetic Monitor, Custom JavaScript Code | `customCode` |
 | Synthetic Monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (the DNS server and port together), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Omit the array or set it to `[]` to sync every supported step setting. Unsupport
 | Logs, Security Events, Traces, AI / LLM, Metrics, Exceptions, Profiles | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (the monitor's whole configuration) |
 | Probe Status | `probeStatusMonitor.probeIds` |
 
-Infrastructure monitors (Kubernetes, Docker Container, Host, Podman Container, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Storage Array, IoT Device) offer their resource selector, filters (every type but Host), metric queries and query time window. Their names are listed in **Template sync settings** on a template of that type.
+Infrastructure monitors (Kubernetes, Docker Container, Host, Podman Container, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Storage Array, IoT Device) offer their resource selector, filters (every type but Host), metric queries and query time window. Their names are listed in **Template sync settings** on a template of that type.
 :::
 
 ## Troubleshooting

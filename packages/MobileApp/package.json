@@ -1,6 +1,6 @@
 {
   "name": "mobileapp",
-  "version": "18.7.6",
+  "version": "19.0.0",
   "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {
@@ -78,7 +78,24 @@
     },
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
-    }
+    },
+    "domutils": "^4.1.2",
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.12"
+    },
+    "css-select": {
+      "css-what": "^8.1.0"
+    },
+    "simple-plist": {
+      "plist": "^5.0.1"
+    },
+    "parse5": "^8.1.1",
+    "node-forge": "^1.6.0"
   },
   "private": true
 }

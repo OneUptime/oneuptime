@@ -1,6 +1,7 @@
 import VersionUtil, { ParsedVersion } from "../../Utils/VersionUtil";
 import {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+  FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
 } from "./ProbeCapability";
 import ProbeImage from "./ProbeImage";
@@ -104,6 +105,11 @@ export enum ProbeFeature {
    * text (#9737, #10736, ProbeCapability.AnyRequestBody).
    */
   AnyRequestBody = "AnyRequestBody",
+  /*
+   * The LDAP answer that a Port monitor of a directory server requires
+   * (#14359, ProbeCapability.LdapAnswer).
+   */
+  LdapAnswer = "LdapAnswer",
 }
 
 // The first release of each feature.
@@ -112,6 +118,7 @@ export const PROBE_FEATURE_FIRST_RELEASES: Readonly<
 > = {
   [ProbeFeature.OneTimeCodes]: FIRST_PROBE_VERSION_WITH_TOTP_CODES,
   [ProbeFeature.AnyRequestBody]: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+  [ProbeFeature.LdapAnswer]: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
 };
 
 // Whether a probe has a feature, as far as OneUptime can tell.

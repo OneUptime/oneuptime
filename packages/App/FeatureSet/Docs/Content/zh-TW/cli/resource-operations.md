@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-清單會向 OneUptime 請求金鑰可讀取的每筆記錄的所有欄位。`--fields` 則只請求它指定的欄位，點號後面的則是關聯記錄的欄位，例如 `currentIncidentState.name`。表格顯示六個欄位；JSON 顯示全部（請參閱 [輸出格式](/docs/cli/output-formats)）。`--all` 每次讀取 100 筆記錄，逐頁讀完，最多 100,000 筆；`count` 會告訴你總數。
+清單會向 OneUptime 請求金鑰可讀取的每筆記錄的所有欄位。`--fields` 則只請求它指定的欄位，點號後面的則是關聯記錄的欄位，例如 `currentIncidentState.name`。表格顯示六個欄位；JSON 顯示全部（請參閱 [輸出格式](/docs/cli/output-formats)）。`--all` 每次讀取 100 筆記錄，逐頁讀完，最多 100,000 筆；`count` 會告訴你總數。機密欄位（例如遙測擷取金鑰的密鑰或探測器的金鑰）會被省略，除非 `--fields` 指定了它們。
 
 標籤依名稱排列，而不是最新的在前：名稱以數字開頭的標籤排在前面，依該數字的大小排序（`2. Team` 在 `10. Owner` 之前），其餘標籤依字母順序排在後面。透過拖曳排序的記錄（例如事件狀態）依該順序列出。要依其他順序列出，請指定 `--sort`。
 
@@ -113,6 +113,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 ```
 
 表格為記錄的每個欄位顯示一列，每個值在 60 個字元處截斷；`-o json` 顯示完整的值。如果 ID 指向的不是你的金鑰可讀取的記錄，會傳回 `Not found`，命令以結束代碼 `3` 結束。
+
+與清單中一樣，機密欄位會被省略。若要讀取某個機密欄位，請指明它的名稱：`oneuptime llm-provider get <id> --fields name,apiKey`。
 
 ## 建立記錄
 

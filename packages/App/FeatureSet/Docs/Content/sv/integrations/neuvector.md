@@ -121,7 +121,7 @@ Viktiga säkerhetsbeteenden:
 | Karantän rapporterar att arbetslasten inte kan sättas i karantän | Poddar med värdnätverk (`hostNetwork: true`) och NeuVectors egna systemcontainrar har `cap_quarantine: false` i NeuVector och kan inte sättas i karantän. |
 
 :::details NeuVector skickar sina larm, men inget sparas
-Det NeuVector skickar sparas av bakgrundsworkerna: på en egenvärdad installation med `DISABLE_QUEUE_WORKERS=true` på appen och ingen separat worker-distribution tas larmen emot men sparas aldrig. **Testa anslutningen** visar det som en misslyckad kontroll **Background workers**. Sätt den till `false`, eller kör worker-distributionen (Helm: `worker.enabled: true`).
+OneUptime sparar det NeuVector skickar inom den begäran som bär det, oavsett om det körs bakgrundsworkers: inget sparas senare. När ett larm inte kan sparas svarar OneUptime `503` med `Retry-After`, och **Testa anslutningen** visar en misslyckad kontroll **Security event storage**. På en egenvärdad installation kontrollerar du att ClickHouse körs och att appen kan nå den.
 :::
 
 ## Nästa steg

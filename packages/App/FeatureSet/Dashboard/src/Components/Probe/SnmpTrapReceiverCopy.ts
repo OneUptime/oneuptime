@@ -83,6 +83,37 @@ export const SNMP_TRAPS_LISTEN_ERROR_OTHER: string = translationKey(
   "The probe cannot listen on UDP port {{port}} ({{code}}). Traps sent to it are lost until this is fixed.",
 );
 
+/*
+ * The ports of the probe's other receivers that do not open (#17349), in a
+ * card of their own above this one.
+ */
+export const CLOSED_PORTS_CARD_TITLE: string = translationKey(
+  "Ports This Probe Cannot Listen On",
+);
+
+export const CLOSED_PORTS_CARD_DESCRIPTION: string = translationKey(
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.",
+);
+
+export const CLOSED_PORT_NAMES: Record<string, string> = {
+  "syslog udp": translationKey("Syslog, UDP port {{port}}"),
+  "syslog tcp": translationKey("Syslog, TCP port {{port}}"),
+  "flows udp": translationKey("Network flows, UDP port {{port}}"),
+};
+
+export const CLOSED_PORT_REASONS: Record<string, string> = {
+  EACCES: translationKey(
+    "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.",
+  ),
+  EADDRINUSE: translationKey(
+    "Another program on the probe's host already listens on it. Stop that program, or choose another port.",
+  ),
+};
+
+export const CLOSED_PORT_REASON_OTHER: string = translationKey(
+  "The probe's system gave this reason: {{code}}.",
+);
+
 // One refused source, reason and user: a headline that ends in the reason.
 export const SNMP_TRAP_REFUSAL_HEADLINE: PluralTemplate = {
   one: "{{count}} SNMPv3 trap from {{address}} failed: {{reason}}",

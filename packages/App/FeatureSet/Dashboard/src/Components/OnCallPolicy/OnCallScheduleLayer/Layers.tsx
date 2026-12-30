@@ -12,6 +12,12 @@ import {
 } from "./LayerConfigForm";
 import { formatWindowSpan } from "./LayerSummary";
 import LayersPreview, { hasGapsOutsideActiveHours } from "./LayersPreview";
+import PersonColors, {
+  PersonColorRequest,
+  getOverridePeople,
+  getSchedulePeople,
+} from "./LayerUserColors";
+import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
 import OnCallHoursSuggestion from "./OnCallHoursSuggestion";
 import LayersSaveBar, {
   LAYERS_CONFLICT_NOT_SAVED,
@@ -28,12 +34,11 @@ import {
   getScheduleLayersState,
   hasLayerConfigChanged,
   moveLayerInOrder,
-  reprojectLayerToTimezone,
+  stageLayerInTimezone,
   restoreRemovedLayerUser,
   sortInPriorityOrder,
   sortInTurnOrder,
 } from "./LayersDraft";
-import { getShownTimezone } from "./RestrictionTimesFieldElement";
 import {
   isScheduleLayersSaveConflict,
   saveScheduleLayers,
@@ -62,7 +67,11 @@ import useUserOverrideTeamPeople, {
   UserOverrideTeamPeople,
 } from "../UserOverrides/UseUserOverrideTeamPeople";
 import { ModelAction } from "Common/UI/Utils/PermissionGate";
-import { SCHEDULE_FINAL_SCHEDULE_DESCRIPTION } from "./ScheduleOverviewCopy";
+import { canAddScheduleLayers } from "./CanAddScheduleLayers";
+import {
+  SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
+  ScheduleNoLayersCopy,
+} from "./ScheduleOverviewCopy";
 import {
   ScheduleOverrideResolution,
   useScheduleUserOverrides,
@@ -85,6 +94,8 @@ import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
 import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import {
   buildNewScheduleLayer,
   getNewLayerName,
@@ -163,6 +174,16 @@ interface LoadedLayers {
   layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
 }
 
+/*
+ * The first layer of a schedule that has none, staged by the page itself so
+ * the reader starts in it, not at an Add Layer button (#13777): its id, and
+ * the layer as it was staged.
+ */
+interface StarterLayer {
+  layerId: string;
+  asStaged: OnCallDutyPolicyScheduleLayer;
+}
+
 // How long "Changes saved" stays up once a save is done.
 export const LAYERS_SAVED_NOTICE_MS: number = 4000;
 
@@ -223,6 +244,18 @@ const Layers: FunctionComponent<ComponentProps> = (
     Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>
   >({});
 
+  /*
+   * A schedule with no layers opens with its first layer staged (#13777),
+   * for a reader who may add it. It is in the draft like a layer Add Layer
+   * made, but while it is as staged - nobody in it, its settings untouched,
+   * the only layer - it is not a change: Save leaves it out, and the page
+   * neither shows the bar nor asks before leaving. Nothing is ever written
+   * because the page was opened.
+   */
+  const [starterLayer, setStarterLayer] = React.useState<StarterLayer | null>(
+    null,
+  );
+
   const [validationErrorsByLayerId, setValidationErrorsByLayerId] =
     React.useState<Dictionary<LayerConfigValidationErrors>>({});
 
@@ -237,8 +270,8 @@ const Layers: FunctionComponent<ComponentProps> = (
 
   /*
    * The schedule's saved and draft IANA timezone. Changing the timezone stages
-   * in `scheduleTimezone` and immediately re-projects every layer's wall-clock
-   * times onto the new zone so the live preview matches what Save persists.
+   * in `scheduleTimezone`, with every layer as the server will have it in the
+   * new zone, so the live preview matches what Save persists.
    */
   const [savedScheduleTimezone, setSavedScheduleTimezone] = React.useState<
     string | undefined
@@ -247,6 +280,9 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [scheduleTimezone, setScheduleTimezone] = React.useState<
     string | undefined
   >(undefined);
+
+  // The zone the layers' times are worked out, shown and typed in.
+  const pagedTimezone: string = getPagedTimezone(scheduleTimezone);
 
   /*
    * Whether the schedule covers only its layers' active hours (#12654), set
@@ -485,6 +521,8 @@ const Layers: FunctionComponent<ComponentProps> = (
               profilePictureId: true,
             },
             order: true,
+            // When each person joined: who keeps their colour (LayerUserColors).
+            createdAt: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -514,6 +552,101 @@ const Layers: FunctionComponent<ComponentProps> = (
       };
     };
 
+  /*
+   * A new layer for the draft, starting as the server starts a schedule's
+   * first one: on call from now, a week per person, around the clock.
+   */
+  const buildDraftLayer: (data: {
+    order: number;
+    existingNames: Array<string>;
+    timezone: string | undefined;
+  }) => { layerId: string; layer: OnCallDutyPolicyScheduleLayer } = (data: {
+    order: number;
+    existingNames: Array<string>;
+    timezone: string | undefined;
+  }): { layerId: string; layer: OnCallDutyPolicyScheduleLayer } => {
+    const layerId: string = ObjectID.generate().toString();
+
+    const layer: OnCallDutyPolicyScheduleLayer = buildNewScheduleLayer({
+      onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
+      projectId: props.projectId,
+      name: getNewLayerName({
+        order: data.order,
+        existingNames: data.existingNames,
+      }),
+      order: data.order,
+      timezone: data.timezone,
+    });
+
+    layer.id = new ObjectID(layerId);
+    layer._id = layerId;
+
+    return { layerId, layer };
+  };
+
+  /*
+   * Whether the page has staged a first layer since the layers were read:
+   * once, so a staged layer the reader deleted is not staged again.
+   */
+  const hasStagedStarterRef: React.MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  /*
+   * A schedule's first layer, staged open as the only layer of the draft -
+   * not focused, so the page opens where it starts (#7812).
+   */
+  const stageStarterLayer: (timezone: string | undefined) => void = (
+    timezone: string | undefined,
+  ): void => {
+    const starter: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
+      buildDraftLayer({
+        order: 1,
+        existingNames: [],
+        timezone,
+      });
+
+    hasStagedStarterRef.current = true;
+    setStarterLayer({
+      layerId: starter.layerId,
+      asStaged: cloneScheduleLayer(starter.layer),
+    });
+    setLayerOrder([starter.layerId]);
+    setDraftAddedLayerIds(new Set<string>([starter.layerId]));
+    setDraftLayersById({ [starter.layerId]: starter.layer });
+    setDraftLayerUsers({ [starter.layerId]: [] });
+    setExpandedLayerIds(new Set<string>([starter.layerId]));
+  };
+
+  /*
+   * The draft as the saved layers are: no changes held. A schedule with no
+   * layers gets its first one staged for a reader who may add it
+   * (starterLayer).
+   */
+  const resetDraft: (saved: {
+    layers: Array<OnCallDutyPolicyScheduleLayer>;
+    layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+    timezone: string | undefined;
+  }) => void = (saved: {
+    layers: Array<OnCallDutyPolicyScheduleLayer>;
+    layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+    timezone: string | undefined;
+  }): void => {
+    setDeletedLayerIds(new Set<string>());
+    setValidationErrorsByLayerId({});
+    hasStagedStarterRef.current = false;
+
+    if (saved.layers.length > 0 || !canAddScheduleLayers()) {
+      setStarterLayer(null);
+      setLayerOrder(saved.layers.map(getLayerId));
+      setDraftAddedLayerIds(new Set<string>());
+      setDraftLayersById({});
+      setDraftLayerUsers(copyLayerUsers(saved.layerUsers));
+      return;
+    }
+
+    stageStarterLayer(saved.timezone);
+  };
+
   // The layers as read, saved and on the page alike: no changes held.
   const applyLoadedLayers: (loaded: LoadedLayers) => void = (
     loaded: LoadedLayers,
@@ -523,12 +656,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     setCoversOnlyActiveHours(loaded.coversOnlyActiveHours);
     setSavedLayers(loaded.layers);
     setSavedLayerUsers(loaded.layerUsers);
-    setLayerOrder(loaded.layers.map(getLayerId));
-    setDeletedLayerIds(new Set<string>());
-    setDraftAddedLayerIds(new Set<string>());
-    setDraftLayersById({});
-    setDraftLayerUsers(copyLayerUsers(loaded.layerUsers));
-    setValidationErrorsByLayerId({});
+    resetDraft(loaded);
   };
 
   useEffect(() => {
@@ -569,6 +697,29 @@ const Layers: FunctionComponent<ComponentProps> = (
       isCurrent = false;
     };
   }, []);
+
+  /*
+   * The reader's permissions can land after the layers, as on a reload of
+   * this page (the dashboard draws every page again when they do): the
+   * first layer is staged then, while the page is still as it was read -
+   * no layer saved, none added, none staged before.
+   */
+  const mayAddLayers: boolean = canAddScheduleLayers();
+
+  useEffect(() => {
+    if (
+      !mayAddLayers ||
+      isLoading ||
+      error ||
+      hasStagedStarterRef.current ||
+      savedLayers.length > 0 ||
+      layerOrder.length > 0
+    ) {
+      return;
+    }
+
+    stageStarterLayer(scheduleTimezone);
+  }, [mayAddLayers, isLoading]);
 
   const savedLayerById: Map<string, OnCallDutyPolicyScheduleLayer> =
     useMemo(() => {
@@ -751,9 +902,9 @@ const Layers: FunctionComponent<ComponentProps> = (
   /*
    * Existing kept layers whose configuration settings (name, description,
    * startsAt, rotation, handOffTime, restrictionTimes) differ from saved.
-   * When the schedule timezone also changed from a known timezone to another,
-   * compare against the saved layer re-projected to the new timezone so a
-   * timezone-only change does not falsely list every layer as edited.
+   * Compared against the saved layer as the server moves it to the schedule's
+   * new timezone, so a timezone-only change does not falsely list every layer
+   * as edited.
    */
   const editedConfigLayerIds: Array<string> = useMemo(() => {
     const edited: Array<string> = [];
@@ -772,14 +923,12 @@ const Layers: FunctionComponent<ComponentProps> = (
         continue;
       }
 
-      const baseline: OnCallDutyPolicyScheduleLayer =
-        isTimezoneChanged && savedScheduleTimezone && scheduleTimezone
-          ? reprojectLayerToTimezone({
-              layer: savedLayer,
-              fromTimezone: savedScheduleTimezone,
-              toTimezone: scheduleTimezone,
-            })
-          : savedLayer;
+      const baseline: OnCallDutyPolicyScheduleLayer = stageLayerInTimezone({
+        layer: savedLayer,
+        savedTimezone: savedScheduleTimezone,
+        fromTimezone: savedScheduleTimezone,
+        toTimezone: scheduleTimezone,
+      });
 
       if (hasLayerConfigChanged(baseline, draftLayer)) {
         edited.push(layerId);
@@ -792,16 +941,63 @@ const Layers: FunctionComponent<ComponentProps> = (
     draftAddedLayerIds,
     savedLayerById,
     draftLayersById,
-    isTimezoneChanged,
     savedScheduleTimezone,
     scheduleTimezone,
   ]);
 
+  /*
+   * The staged first layer while it is as the page staged it: nobody in it,
+   * its settings as staged, and the only layer. Null once the reader has
+   * made it theirs - and again if they undo every change to it.
+   */
+  const untouchedStarterLayerId: string | null = useMemo(() => {
+    if (!starterLayer) {
+      return null;
+    }
+
+    const layerId: string = starterLayer.layerId;
+    const draftLayer: OnCallDutyPolicyScheduleLayer | undefined =
+      draftLayersById[layerId];
+
+    if (
+      !draftLayer ||
+      !draftAddedLayerIds.has(layerId) ||
+      keptLayerIds.length !== 1 ||
+      keptLayerIds[0] !== layerId ||
+      (draftLayerUsers[layerId] || []).length > 0 ||
+      hasLayerConfigChanged(starterLayer.asStaged, draftLayer)
+    ) {
+      return null;
+    }
+
+    return layerId;
+  }, [
+    starterLayer,
+    draftLayersById,
+    draftAddedLayerIds,
+    keptLayerIds,
+    draftLayerUsers,
+  ]);
+
+  /*
+   * A schedule with nothing saved whose layers have nobody in them yet -
+   * where everyone starts. The Final schedule waits for people then, rather
+   * than reporting a schedule nobody is on call in.
+   */
+  const isWaitingForFirstPeople: boolean =
+    savedLayers.length === 0 &&
+    keptLayerIds.every((layerId: string): boolean => {
+      return (keptLayerUsers[layerId] || []).length === 0;
+    });
+
+  // The layers Save creates: added ones, but not the untouched starter layer.
   const addedKeptLayerIds: Array<string> = useMemo(() => {
     return keptLayerIds.filter((layerId: string): boolean => {
-      return draftAddedLayerIds.has(layerId);
+      return (
+        draftAddedLayerIds.has(layerId) && layerId !== untouchedStarterLayerId
+      );
     });
-  }, [keptLayerIds, draftAddedLayerIds]);
+  }, [keptLayerIds, draftAddedLayerIds, untouchedStarterLayerId]);
 
   /*
    * Whether the page holds ANY unsaved changes — users, layer order, deleted
@@ -940,26 +1136,18 @@ const Layers: FunctionComponent<ComponentProps> = (
   const addLayer: () => void = (): void => {
     setActionError("");
 
-    const draftLayerId: string = ObjectID.generate().toString();
-    const newOrder: number = keptLayerIds.length + 1;
-
-    const newLayer: OnCallDutyPolicyScheduleLayer = buildNewScheduleLayer({
-      onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
-      projectId: props.projectId,
-      name: getNewLayerName({
-        order: newOrder,
+    const added: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
+      buildDraftLayer({
+        order: keptLayerIds.length + 1,
         existingNames: keptLayers.map(
           (layer: OnCallDutyPolicyScheduleLayer) => {
             return layer.name?.toString() || "";
           },
         ),
-      }),
-      order: newOrder,
-      timezone: scheduleTimezone,
-    });
-
-    newLayer.id = new ObjectID(draftLayerId);
-    newLayer._id = draftLayerId;
+        timezone: scheduleTimezone,
+      });
+    const draftLayerId: string = added.layerId;
+    const newLayer: OnCallDutyPolicyScheduleLayer = added.layer;
 
     setDraftAddedLayerIds((prev: Set<string>) => {
       const next: Set<string> = new Set<string>(prev);
@@ -1004,6 +1192,11 @@ const Layers: FunctionComponent<ComponentProps> = (
       if (keptLayerIds.length <= 1 && savedLayers.length > 0) {
         setShowCannotDeleteOnlyLayerError(true);
         return;
+      }
+
+      // The staged first layer, deleted: the page asks for a layer again.
+      if (layerId === starterLayer?.layerId) {
+        setStarterLayer(null);
       }
 
       setDraftAddedLayerIds((prev: Set<string>) => {
@@ -1184,12 +1377,11 @@ const Layers: FunctionComponent<ComponentProps> = (
   // Discard: every staged edit — layers, settings, users, timezone — goes back to saved.
   const discardChanges: () => void = (): void => {
     setScheduleTimezone(savedScheduleTimezone);
-    setLayerOrder(savedLayers.map(getLayerId));
-    setDeletedLayerIds(new Set<string>());
-    setDraftAddedLayerIds(new Set<string>());
-    setDraftLayersById({});
-    setDraftLayerUsers(copyLayerUsers(savedLayerUsers));
-    setValidationErrorsByLayerId({});
+    resetDraft({
+      layers: savedLayers,
+      layerUsers: savedLayerUsers,
+      timezone: savedScheduleTimezone,
+    });
     setSaveStatus({ kind: "idle" });
     setShowDiscardConfirm(false);
   };
@@ -1211,6 +1403,12 @@ const Layers: FunctionComponent<ComponentProps> = (
 
       for (const layer of keptLayers) {
         const layerId: string = getLayerId(layer);
+
+        // Not saved, so not checked: the untouched starter layer.
+        if (layerId === untouchedStarterLayerId) {
+          continue;
+        }
+
         const layerErrors: LayerConfigValidationErrors = validateLayerConfig(
           layer,
           translator,
@@ -1272,7 +1470,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
           const toCreate: OnCallDutyPolicyScheduleLayer = withDaysShown(
             cloneScheduleLayer(draftLayer),
-            scheduleTimezone,
+            pagedTimezone,
           );
           delete toCreate._id;
           toCreate.id = null;
@@ -1365,25 +1563,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
         // 3. Edited configuration on kept saved layers.
         if (!isReplacingAllSavedLayers) {
-          const layerIdsToUpdate: Set<string> = new Set<string>(
-            editedConfigLayerIds,
-          );
-
-          /*
-           * When a schedule previously had no timezone set, the server does
-           * not auto-move existing layers when timezone is set for the first
-           * time, so persist the draft's re-projected times for every kept
-           * saved layer.
-           */
-          if (isTimezoneChanged && !savedScheduleTimezone && scheduleTimezone) {
-            for (const layerId of keptLayerIds) {
-              if (!draftAddedLayerIds.has(layerId)) {
-                layerIdsToUpdate.add(layerId);
-              }
-            }
-          }
-
-          for (const layerId of Array.from(layerIdsToUpdate)) {
+          for (const layerId of editedConfigLayerIds) {
             const draftLayer: OnCallDutyPolicyScheduleLayer | undefined =
               layerById.get(layerId);
 
@@ -1393,7 +1573,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
             const stamped: OnCallDutyPolicyScheduleLayer = withDaysShown(
               cloneScheduleLayer(draftLayer),
-              scheduleTimezone,
+              pagedTimezone,
             );
 
             await ModelAPI.updateById<OnCallDutyPolicyScheduleLayer>({
@@ -1551,7 +1731,14 @@ const Layers: FunctionComponent<ComponentProps> = (
     saveStatus.kind === "conflict" ||
     isReloading;
 
-  const addLayerButton: GetReactElementFunction = (): ReactElement => {
+  /*
+   * Filled where a layer is the one thing to add (the empty card), an
+   * outline beside the layers: it adds one more to what the page builds,
+   * and Save changes is the page's action (AddRowButtonsNotPrimaryGuard).
+   */
+  const addLayerButton: (buttonStyle: ButtonStyleType) => ReactElement = (
+    buttonStyle: ButtonStyleType,
+  ): ReactElement => {
     return (
       <Button
         title="Add Layer"
@@ -1560,7 +1747,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           addLayer();
         }}
         icon={IconProp.Add}
-        buttonStyle={ButtonStyleType.PRIMARY}
+        buttonStyle={buttonStyle}
       />
     );
   };
@@ -1647,6 +1834,32 @@ const Layers: FunctionComponent<ComponentProps> = (
     });
 
   /*
+   * Everyone's colour on this page - the layer cards, their people and the
+   * final schedule under them (LayerUserColors): the layers' people as the
+   * page has them, by when each joined the schedule, then the substitutes
+   * the overrides bring. Someone added here comes last, so adding a person
+   * or changing the turn order never repaints anyone.
+   */
+  const schedulePeople: PersonColorRequest = useMemo(() => {
+    return getSchedulePeople(
+      keptLayerIds.map(
+        (layerId: string): Array<OnCallDutyPolicyScheduleLayerUser> => {
+          return keptLayerUsers[layerId] || [];
+        },
+      ),
+    );
+  }, [keptLayerIds, keptLayerUsers]);
+
+  const overridePeople: PersonColorRequest = useMemo(() => {
+    return getOverridePeople(overrideResolution.records);
+  }, [overrideResolution.records]);
+
+  const personColors: PersonColors = useExtendedPersonColors(
+    schedulePeople,
+    overridePeople,
+  );
+
+  /*
    * The schedule's coverage over the shared window, computed with exactly the
    * same resolution (ScheduleResolution) and ScheduleShiftUtil pipeline the
    * preview at the bottom of the page uses, so the two can never disagree -
@@ -1688,7 +1901,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           handOffTime: layer.handOffTime!,
           rotation: layer.rotation!,
           restrictionTimes: layer.restrictionTimes!,
-          timezone: scheduleTimezone,
+          timezone: pagedTimezone,
           holidays: getHolidaysOfLayer(
             layer.holidayCalendarId,
             holidayCalendars.holidaysByCalendar,
@@ -1756,7 +1969,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   }, [
     keptLayers,
     keptLayerUsers,
-    scheduleTimezone,
+    pagedTimezone,
     coversOnlyActiveHours,
     overrideResolution.records,
     overrideResolution.policyContextId,
@@ -1788,6 +2001,18 @@ const Layers: FunctionComponent<ComponentProps> = (
       (coverage.status === ScheduleCoverageStatus.Covered ||
         coverage.status === ScheduleCoverageStatus.OffHours) &&
       coverage.gaps.length === 0
+    ) {
+      return null;
+    }
+
+    /*
+     * Nobody in the layers of a schedule that has none saved yet: that is
+     * where everyone starts, not something gone wrong (#13777). The people
+     * list says what to do; the warning waits for layers that are saved.
+     */
+    if (
+      coverage.status === ScheduleCoverageStatus.NoUsers &&
+      savedLayers.length === 0
     ) {
       return null;
     }
@@ -1849,52 +2074,61 @@ const Layers: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Changing the schedule's timezone stages in the shared draft and immediately
-   * re-projects every layer's wall-clock times (startsAt, handOffTime, and
-   * restriction windows) into the new timezone so the live preview stays
-   * synchronized (a 09:00 hand-off stays at 09:00 and Monday windows stay on
-   * Monday) and nothing writes until Save changes.
+   * Changing the schedule's timezone stages in the shared draft, with every
+   * layer's times (startsAt, handOffTime, and restriction windows) as the
+   * server will have them in the new timezone (stageLayerInTimezone), so the
+   * live preview stays synchronized (from one timezone to another a 09:00
+   * hand-off stays at 09:00 and Monday windows stay on Monday) and nothing
+   * writes until Save changes.
    */
   const stageScheduleTimezone: (timezone: string | undefined) => void = (
     timezone: string | undefined,
   ): void => {
-    const previous: string | undefined = scheduleTimezone;
-
-    if (timezone === previous) {
+    if (timezone === scheduleTimezone) {
       return;
     }
 
-    const fromTimezone: string = getShownTimezone(previous);
-
-    if (timezone) {
-      setDraftLayersById((prev: Dictionary<OnCallDutyPolicyScheduleLayer>) => {
-        const next: Dictionary<OnCallDutyPolicyScheduleLayer> = { ...prev };
-
-        for (const layer of savedLayers) {
-          const id: string = getLayerId(layer);
-          const currentLayer: OnCallDutyPolicyScheduleLayer = prev[id] || layer;
-          next[id] = reprojectLayerToTimezone({
-            layer: currentLayer,
-            fromTimezone: fromTimezone,
-            toTimezone: timezone,
-          });
-        }
-
-        for (const draftId of Array.from(draftAddedLayerIds)) {
-          const currentLayer: OnCallDutyPolicyScheduleLayer | undefined =
-            prev[draftId];
-          if (currentLayer) {
-            next[draftId] = reprojectLayerToTimezone({
-              layer: currentLayer,
-              fromTimezone: fromTimezone,
-              toTimezone: timezone,
-            });
-          }
-        }
-
-        return next;
+    const staged: (
+      layer: OnCallDutyPolicyScheduleLayer,
+    ) => OnCallDutyPolicyScheduleLayer = (
+      layer: OnCallDutyPolicyScheduleLayer,
+    ): OnCallDutyPolicyScheduleLayer => {
+      return stageLayerInTimezone({
+        layer: layer,
+        savedTimezone: savedScheduleTimezone,
+        fromTimezone: scheduleTimezone,
+        toTimezone: timezone,
       });
-    }
+    };
+
+    setDraftLayersById((prev: Dictionary<OnCallDutyPolicyScheduleLayer>) => {
+      const next: Dictionary<OnCallDutyPolicyScheduleLayer> = { ...prev };
+
+      for (const layer of savedLayers) {
+        const id: string = getLayerId(layer);
+        next[id] = staged(prev[id] || layer);
+      }
+
+      for (const draftId of Array.from(draftAddedLayerIds)) {
+        const currentLayer: OnCallDutyPolicyScheduleLayer | undefined =
+          prev[draftId];
+        if (currentLayer) {
+          next[draftId] = staged(currentLayer);
+        }
+      }
+
+      return next;
+    });
+
+    /*
+     * The staged first layer as staged moves with it, so the move alone
+     * does not make it the reader's.
+     */
+    setStarterLayer((current: StarterLayer | null) => {
+      return current
+        ? { layerId: current.layerId, asStaged: staged(current.asStaged) }
+        : current;
+    });
 
     setScheduleTimezone(timezone);
     noteChange();
@@ -1919,11 +2153,20 @@ const Layers: FunctionComponent<ComponentProps> = (
   );
 
   const timezoneCard: GetReactElementFunction = (): ReactElement => {
+    // One saved before the API checked timezones: its times are read in UTC.
+    const isUnknownTimezone: boolean = Boolean(
+      scheduleTimezone && !OneUptimeDate.isKnownTimezone(scheduleTimezone),
+    );
+
     return (
       <div className="mb-5">
         <Card
           title="Schedule timezone"
-          description={"Every time on the layers below is in this timezone."}
+          description={
+            isUnknownTimezone
+              ? undefined
+              : "Every time on the layers below is in this timezone."
+          }
           rightElement={
             isTimezoneChanged && marksUnsavedChanges ? (
               <Pill
@@ -1938,11 +2181,17 @@ const Layers: FunctionComponent<ComponentProps> = (
             <TimezoneSelectButton
               value={scheduleTimezone}
               icon={IconProp.Globe}
-              placeholder="Not set: the server's own time is used"
+              placeholder="Not set: UTC is used"
               modalTitle={translationKey("Set schedule timezone")}
-              modalDescription={translationKey(
-                "Changing it keeps each time as it reads in the new timezone (a 09:00 hand-off stays at 09:00) and updates the live preview before you save.",
-              )}
+              modalDescription={
+                WorkingHours.isKnownTimezone(savedScheduleTimezone)
+                  ? translationKey(
+                      "Changing it keeps each time as it reads in the new timezone (a 09:00 hand-off stays at 09:00) and updates the live preview before you save.",
+                    )
+                  : translationKey(
+                      "Each time below stays the same moment and is shown in the new timezone (a 09:00 hand-off in UTC reads 18:00 in Tokyo), and the live preview updates before you save.",
+                    )
+              }
               submitButtonText="Apply timezone"
               dataTestId="schedule-timezone-button"
               onChange={(timezone: string | undefined) => {
@@ -1952,7 +2201,16 @@ const Layers: FunctionComponent<ComponentProps> = (
                 stageScheduleTimezone(timezone);
               }}
             />
-            {scheduleTimezone ? (
+            {isUnknownTimezone ? (
+              <span
+                className="text-xs text-amber-600"
+                data-testid="schedule-timezone-unknown"
+              >
+                {translator.translateText(
+                  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.",
+                )}
+              </span>
+            ) : scheduleTimezone ? (
               <span className="text-xs text-gray-500">
                 {translator.translateText(
                   "Everything below is in this timezone.",
@@ -2087,7 +2345,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           rightElement={layersLearnMore}
         >
           <EmptyState
-            footer={<div>{addLayerButton()}</div>}
+            footer={<div>{addLayerButton(ButtonStyleType.PRIMARY)}</div>}
             id="no-layers"
             title={"Build your on-call rotation"}
             description={"Add a layer to say who is on call, and when."}
@@ -2100,7 +2358,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     );
   }
 
-  return (
+  const page: ReactElement = (
     <div>
       {timezoneCard()}
 
@@ -2124,11 +2382,11 @@ const Layers: FunctionComponent<ComponentProps> = (
           </div>
         </div>
         {/*
-          Under the description on a phone, at the right edge, as a card
-          header's actions always are; beside the title from sm up.
-        */}
+        Under the description on a phone, at the right edge, as a card
+        header's actions always are; beside the title from sm up.
+      */}
         <div className="flex-shrink-0 self-end sm:self-auto">
-          {addLayerButton()}
+          {addLayerButton(ButtonStyleType.OUTLINE)}
         </div>
       </div>
 
@@ -2191,6 +2449,7 @@ const Layers: FunctionComponent<ComponentProps> = (
                 changedLayerIds.has(layerId.toLowerCase())
               }
               marksUnsavedChanges={marksUnsavedChanges}
+              isNew={draftAddedLayerIds.has(layerId)}
               timezone={scheduleTimezone}
               holidayCalendars={holidayCalendars}
               overrides={overrideResolution.records}
@@ -2275,15 +2534,33 @@ const Layers: FunctionComponent<ComponentProps> = (
             ) : undefined
           }
         >
-          <LayersPreview
-            layers={keptLayers}
-            allLayerUsers={keptLayerUsers}
-            timezone={scheduleTimezone}
-            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
-            onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
-            overridesRefreshKey={overrideRefreshKey}
-            coversOnlyActiveHours={coversOnlyActiveHours}
-          />
+          {isWaitingForFirstPeople ? (
+            /*
+             * Nobody added yet to a schedule with nothing saved: what the
+             * Overview says of a schedule without layers, not a red "No one
+             * is on call", a 0% coverage bar and a calendar hatched as a gap
+             * before anything is entered (#13777).
+             */
+            <EmptyState
+              id="final-schedule-nobody-yet"
+              title={ScheduleNoLayersCopy.title}
+              description={
+                "Add people to a layer above to see who is on call, and when."
+              }
+              icon={IconProp.Calendar}
+              size={EmptyStateSize.Inline}
+            />
+          ) : (
+            <LayersPreview
+              layers={keptLayers}
+              allLayerUsers={keptLayerUsers}
+              timezone={scheduleTimezone}
+              holidaysByCalendar={holidayCalendars.holidaysByCalendar}
+              onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+              overridesRefreshKey={overrideRefreshKey}
+              coversOnlyActiveHours={coversOnlyActiveHours}
+            />
+          )}
         </Card>
       </div>
 
@@ -2347,6 +2624,8 @@ const Layers: FunctionComponent<ComponentProps> = (
       )}
     </div>
   );
+
+  return <PersonColorScope colors={personColors}>{page}</PersonColorScope>;
 };
 
 export default Layers;

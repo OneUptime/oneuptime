@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -8,8 +7,6 @@ import Color from "../../Types/Color";
 import ColorField from "../../Types/Database/ColorField";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { EXTERNAL_CALENDAR_DEFAULT_REFRESH_INTERVAL_IN_MINUTES } from "../../Types/ScheduledMaintenance/ExternalCalendar";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A calendar from outside the project, drawn on top of the scheduled
@@ -103,14 +99,6 @@ const deletePermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SCHEDULEDMAINTENANCEEXTERNALCALENDAR_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ScheduledMaintenanceExternalCalendar",
-})
 @TableMetadata({
   tableName: "ScheduledMaintenanceExternalCalendar",
   singularName: "Scheduled Maintenance External Calendar",
@@ -119,7 +107,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "Calendars from outside the project - public holidays, change freezes, another project's maintenance - read from their iCalendar (.ics) link and shown on the scheduled maintenance calendar. Read-only, and never part of the project's own calendar links.",
 })
-@Index(["projectId", "name"])
 export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -133,18 +120,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -159,11 +134,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -181,11 +151,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "What the calendar holds, as the maintenance calendar names it: Public holidays, Change freezes.",
     example: "Public holidays",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -210,10 +175,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "The calendar's iCalendar (.ics) link, starting with https:// or webcal://. It can be a secret link: it is encrypted at rest and never returned by the API.",
     example: "https://calendar.example.com/holidays.ics",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public calendarUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -229,11 +190,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "The host the calendar link points at, such as calendar.google.com - what the page shows in place of the secret link.",
     example: "calendar.google.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public calendarHost?: string = undefined;
 
@@ -257,12 +213,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "The colour the calendar's events are drawn in on the maintenance calendar, in hex (#0d9488 for example). Picked for you when left out.",
     example: "#0d9488",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public color?: Color = undefined;
 
   @ColumnAccessControl({
@@ -270,7 +220,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     required: true,
@@ -281,11 +230,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "When off, the calendar is not read and its events are not shown, until it is turned on again.",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   public isEnabled?: boolean = undefined;
 
@@ -304,11 +248,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "How often OneUptime reads the calendar: 15, 30, 60, 360 or 1440 minutes.",
     example: 60,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: EXTERNAL_CALENDAR_DEFAULT_REFRESH_INTERVAL_IN_MINUTES,
-  })
   public refreshIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -324,10 +263,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "When OneUptime last read the calendar without a problem. Empty until the first read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastReadAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -341,10 +276,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     computed: true,
     title: "Last Read Attempt At",
     description: "When OneUptime last tried to read the calendar.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastReadAttemptAt?: Date = undefined;
 
@@ -362,11 +293,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "Why the last read failed - NotFound, AccessDenied, ServerError, Unreachable, NotAllowed, Timeout, TooLarge, TooManyRedirects, NotACalendar or TooComplex. Empty when it worked.",
     example: "NotFound",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastReadError?: string = undefined;
 
   @ColumnAccessControl({
@@ -382,10 +308,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "The HTTP status the calendar's server answered the last failed read with, when it answered.",
     example: 503,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public lastReadHttpStatus?: number = undefined;
 
@@ -405,11 +327,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "How many of the calendar's events OneUptime keeps: those from 90 days back to a year ahead, up to 2,000.",
     example: 24,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public eventCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -427,11 +344,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
       "True when the calendar holds more events in the window than OneUptime keeps: the 2,000 nearest today are kept.",
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public hasMoreEvents?: boolean = undefined;
 
   /*
@@ -443,17 +355,12 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Next Read At",
     description: "When OneUptime next reads the calendar.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextReadAt?: Date = undefined;
 
@@ -475,11 +382,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description: "Digest of the calendar the stored events were read from",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public contentDigest?: string = undefined;
 
   @ColumnAccessControl({
@@ -495,17 +397,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -519,11 +410,6 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

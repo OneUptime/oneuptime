@@ -61,10 +61,10 @@ flowchart TB
 源的 URL 是 `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`，源的页面会显示为你的防火墙填好的 URL。加上 `?comments=1` 后，列表如下：
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 源提供动作为 **封禁** 的有效封禁。它从不提供质询，因为防火墙无法执行质询；仅提供 IPv4 或仅提供 IPv6 的源会排除另一类地址。由于 nftables 不接受同一集合中相互重叠的条目，nftables 文件会排除已被列表中其他范围包含的地址。
@@ -96,6 +96,8 @@ flowchart TB
 如果 10 分钟内没有获取，标签会显示防火墙此后再未获取该源：防火墙可能仍在封禁该地址，但 OneUptime 无法确认。因此，请让你的防火墙每 5 分钟或更频繁地获取源。获取频率较低的防火墙（例如 OPNsense）在两次获取之间仍会封禁，而 OneUptime 只在每次获取后的 10 分钟内认为封禁在那里已生效。
 
 过期或解除的封禁会从下一次获取中消失，它的标签会等待防火墙获取不含它的列表。当 OneUptime 无法读取哪些地址受保护时，源会返回带有 `Retry-After: 60` 的 `503 Service Unavailable`，而不是一个可能包含受保护地址的列表；防火墙会保留已有的列表。
+
+一个源最多提供 20,000 个地址和范围。封禁更多时，它先提供由人封禁的，再提供最新的；对于放不下的每个封禁，**生效于** 中该源的标签会说明源已满。
 
 ## 防火墙停止读取时
 

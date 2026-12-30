@@ -53,17 +53,17 @@ Empieza por arriba de la tabla: cuanto más arriba está una forma, menos hay qu
 | [Huntress](/docs/integrations/huntress) | De entrada | Avisa a la guardia de los informes de incidentes de Huntress y resuelve el incidente cuando el informe se cierra. |
 | [Google SecOps](/docs/integrations/google-secops) | Ambos | Trae las detecciones y los indicadores de Google SecOps a Eventos de seguridad, y le envía lo que OneUptime encuentra. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Ambos | Trae los incidentes de Microsoft Sentinel a Eventos de seguridad, y le envía lo que OneUptime encuentra. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | De entrada | Trae las alertas de Microsoft Defender XDR a Eventos de seguridad. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | De entrada | Trae las alertas de CrowdStrike Falcon a Eventos de seguridad. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Ambos | Trae las alertas de Microsoft Defender XDR a Eventos de seguridad, y bloquea en Defender los dominios, las direcciones y los archivos de tu lista de bloqueo. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Ambos | Trae las alertas de CrowdStrike Falcon a Eventos de seguridad, y bloquea en CrowdStrike los archivos de tu lista de bloqueo. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Ambos | Trae los eventos notables de Splunk a Eventos de seguridad, y le envía lo que OneUptime encuentra. |
 | [Elastic Security](/docs/integrations/elastic-security) | Ambos | Trae las alertas de detección de Elastic Security a Eventos de seguridad, y le envía lo que OneUptime encuentra. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | De entrada | Trae los hallazgos de AWS Security Hub a Eventos de seguridad. |
-| [Okta System Log](/docs/integrations/okta) | De entrada | Trae los inicios de sesión, los cambios de cuenta y las detecciones de amenazas de Okta a Eventos de seguridad. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | De entrada | Trae los inicios de sesión y los cambios de directorio de Microsoft Entra ID, y el registro de auditoría de Microsoft 365, a Eventos de seguridad. |
-| [Google Workspace](/docs/integrations/google-workspace) | De entrada | Trae los inicios de sesión, los cambios de administración y las detecciones de Google Workspace a Eventos de seguridad. |
-| [Cloudflare](/docs/integrations/cloudflare) | De entrada | Trae lo que el firewall de Cloudflare bloqueó, desafió y registró a Eventos de seguridad, junto a lo que llegó a tu aplicación. |
-| [CrowdSec](/docs/integrations/crowdsec) | De entrada | Trae las alertas de CrowdSec a Eventos de seguridad, y banea en CrowdSec las direcciones que bloqueas. |
-| [NeuVector](/docs/integrations/neuvector) | De entrada | Trae las alertas en tiempo de ejecución de contenedores y los informes de escaneo CVE de NeuVector a Eventos de seguridad, y pone en cuarentena los contenedores comprometidos desde playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Ambos | Trae los inicios de sesión, los cambios de cuenta y las detecciones de amenazas de Okta a Eventos de seguridad, y suspende usuarios en Okta desde playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Ambos | Trae los inicios de sesión y los cambios de directorio de Microsoft Entra ID, y el registro de auditoría de Microsoft 365, a Eventos de seguridad, y suspende usuarios en Microsoft Entra ID desde playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Ambos | Trae los inicios de sesión, los cambios de administración y las detecciones de Google Workspace a Eventos de seguridad, y suspende usuarios en Google Workspace desde playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Ambos | Trae lo que el firewall de Cloudflare bloqueó, desafió y registró a Eventos de seguridad, junto a lo que llegó a tu aplicación, y bloquea en Cloudflare las direcciones de tu lista de bloqueo. |
+| [CrowdSec](/docs/integrations/crowdsec) | Ambos | Trae las alertas de CrowdSec a Eventos de seguridad, y banea en CrowdSec las direcciones que bloqueas. |
+| [NeuVector](/docs/integrations/neuvector) | Ambos | Trae las alertas en tiempo de ejecución de contenedores y los informes de escaneo CVE de NeuVector a Eventos de seguridad, y pone en cuarentena los contenedores comprometidos desde playbooks. |
 
 ### Tickets y gestión de servicios de TI
 

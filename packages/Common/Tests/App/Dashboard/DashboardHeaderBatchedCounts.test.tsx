@@ -21,7 +21,9 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import { DASHBOARD_HEADER_COUNTS_ROUTE } from "../../../Types/Dashboard/DashboardHeaderCounts";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Project from "../../../Models/DatabaseModels/Project";
+import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
@@ -278,6 +280,37 @@ describe("DashboardHeader batched notification counts (#11751)", () => {
     expect(postMock).toHaveBeenCalledTimes(1);
     // All 5 baseline multi-tenant counts ran via fallback.
     expect(countMock).toHaveBeenCalledTimes(5);
+  });
+
+  test("the fallback count of AI insights reads what the server's does: what asks for attention, not what is only noted", async () => {
+    ProjectProducts.setAnswer(PROJECT_A, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: { [ProductKey.AIInsights]: ProductUsage.InUse },
+    });
+    postMock.mockResolvedValueOnce(
+      new HTTPErrorResponse(404, { message: "Not Found" }, {}),
+    );
+
+    render(renderHeader(makeProject(PROJECT_A)));
+    await act(async () => {});
+
+    const insightQueries: Array<unknown> = countMock.mock.calls
+      .map((call: Array<unknown>) => {
+        return call[0] as { modelType: unknown; query: unknown };
+      })
+      .filter((args: { modelType: unknown }): boolean => {
+        return args.modelType === AIInsight;
+      })
+      .map((args: { query: unknown }): unknown => {
+        return args.query;
+      });
+
+    expect(insightQueries).toEqual([
+      {
+        projectId: new ObjectID(PROJECT_A),
+        status: AIInsightStatus.ActionRequired,
+      },
+    ]);
   });
 
   test("ignores a stale batched response from an earlier project after switching projects", async () => {

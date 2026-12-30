@@ -53,7 +53,7 @@ I **Hva som skjer** velger du **Opprett et varsel**, **Erklær en hendelse** ell
 
 ### Opprett monitoren
 
-Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den første evalueringen kjøres innen ett minutt.
+Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den første evalueringen kjøres innen ett minutt. Kortet øverst på siden viser det monitoren sjekker, slik den leser det, over de siste tre timene: verdien til hvert kriterium er en linje over spørringen eller formelen det sammenligner, siden som varsler er skyggelagt, og monitorens statusendringer og hendelsene og varslene den åpner er markert på tidslinjen, så du ser hvor nær målingen er å varsle. Velg et annet tidsrom, dra over et diagram for å zoome inn, eller endre og legg til målinger rett der; en verdi på en sum eller et antall tegnes på tidsrom der punktene er ett minutt lange, slik monitoren teller dem.
 :::
 
 ## Hva den spør etter
@@ -67,7 +67,7 @@ Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den f
 | **Filtrer etter attributter** (under **Filtre og gruppering**) | Bare serier der attributtene oppfyller disse vilkårene. | Ingen filter |
 | **Grupper etter** (under **Filtre og gruppering**) | Én serie per unike verdi av disse attributtene (se [Varsler per serie](#varsler-per-serie-group-by)). | Én serie |
 
-Hver spørring og formel får en variabel (`a`, `b`, `c` og så videre) i den rekkefølgen du legger dem til.
+Hver spørring og formel får en variabel (`a`, `b`, `c` og så videre) i den rekkefølgen du legger dem til. Et kriterium nevner spørringen eller formelen det sammenligner, med denne variabelen, og lagres ikke når monitoren ikke har noen med det navnet. En monitor som ble lagret før OneUptime kontrollerte dette, kan fortsatt ha et slikt kriterium: Det vurderes i stedet etter den første spørringen, og siden til monitoren og loggen over sjekkene sier det til du velger en annen.
 
 ### Formler
 
@@ -110,7 +110,7 @@ Jo lengre vinduet er, desto bredere er hvert tidsintervall, så ett datapunkt st
 | En hvilken som helst verdi (når som helst) | Any Value | hvert datapunkt: det holder at ett av dem oppfyller betingelsen |
 
 - **Kriterier fra topp til bunn.** På en monitor uten Group By avgjør det første kriteriet som samsvarer, så legg det mest alvorlige øverst. En gruppert monitor sjekker alle kriterier for hver serie (se [Evalueringen av kriterier er annerledes](#evalueringen-av-kriterier-er-annerledes)).
-- **Ingen data er ikke null.** Når spørringen ikke returnerer noen datapunkter i tidsintervallet, gjør regelen det **Hvis det ikke finnes data** sier, under **Flere felt** i **Når det skal varsles**: **Ingenting** (standard: regelen samsvarer ikke), **Tell det som null** eller **Varsle, som om den samsvarte**.
+- **Ingen data er ikke null.** Når spørringen ikke returnerer noen datapunkter i tidsintervallet, gjør regelen det **Hvis det ikke finnes data** sier, under **Flere felt** i **Når det skal varsles**: **Ingenting** (standard: regelen samsvarer ikke), **Tell det som null** eller **Varsle, som om den samsvarte**. Gjennomsnittet og persentilene til et histogram har ingen datapunkter så lenge ingenting måles: en tjeneste uten forespørsler har ingen svartid.
 - **En serie som slutter, er ingen data.** Når Prometheus-mottakeren i en collector ikke lenger kan lese en serie, fordi scrapen feilet eller serien er borte, sender den en staleness-markør: et datapunkt uten verdi. Serien slutter der. En markør er aldri en verdi på 0: et intervall som bare inneholder markører, har ikke noe datapunkt, og en markør ved siden av faktiske verdier endrer ingen av dem. Derfor utløser en mislykket scrape aldri en regel som varsler under en terskel, og en regel som varsler om stillhet, utløses så snart tidsintervallet ikke inneholder noe annet enn markører.
 - **Hver verdi trenger hele tidsintervallet.** En serie oppfyller først en regel målt som **Hver verdi (hele vinduet)** når datapunktene dens dekker tidsintervallet, fra starten til nå, uten et hull på mer enn ett manglende datapunkt. Data som fortsetter å komme forsinket – CloudWatchs, eller data fra en collector med en klokke som går for sakte – teller så langt de rekker, og varselet eller hendelsen viser hvor forsinket de kommer. En vert, container eller deployment som nettopp har begynt å sende data, eller som har vært stille en stund, venter til den har data for et helt tidsintervall, og evalueringsloggen viser hvor langt den har kommet: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. En serie der varselet eller hendelsen allerede er åpen, bedømmes bare på datapunktene sine, så et kort hull i dataene løser det ikke. Når målingen rapporterer sjeldnere enn tidsintervallet er langt, teller ett enkelt datapunkt for hele intervallet når det er noen minutter gammelt; for å bedømme hvor lenge en verdi varer, bør tidsintervallet være minst to rapporteringsintervaller langt.
 - **OneUptimes eget nedetid er ikke stillhet.** Så lenge tidsintervallet inneholder tid da OneUptime selv ikke mottok data (det startet på nytt, ble oppgradert eller tok igjen et etterslep), venter sjekken: statusen endres ikke, og ingen hendelse eller varsel åpnes eller løses, uansett hva **Hvis det ikke finnes data** sier. Se [Når OneUptime ikke mottar data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -143,14 +143,14 @@ Hva et datapunkt sammenlignes med, avhenger av spørringen:
 
 - **Tjenestene.** En monitor som navngir tjenester, sammenlignes bare med de tjenestene. En som ikke navngir noen, sammenlignes med alle tjenester som rapporterer målingen.
 - **Et gjennomsnitt, minimum, maksimum eller persentil av en vanlig måling** sammenlignes med målingens målinger, så langt tilbake som **Grunnlinjevindu** rekker.
-- **En sum eller en telling, og enhver spørring på et histogram,** sammenlignes med spørringens egne datapunkter. De beholdes like lenge som målingene dine, så sammenligningen rekker ikke lenger tilbake enn det: 15 dager, med mindre du har endret det.
-- **En spørring som er filtrert eller gruppert etter et attributt,** sammenlignes med sine egne datapunkter, hver serie med sine, slik at en vert vurderes etter hva den verten gjør. De går så langt tilbake som målingene dine beholdes. Er det under to uker, sammenlignes et gjennomsnitt, et minimum, et maksimum eller en persentil i stedet med alle seriene i tjenestene sine, noe som bare merker en endring som er stor nok til å gå utenfor området til alle seriene, og en sum, en telling eller en spørring på et histogram fortsetter å lære. En persentil av et histogram fortsetter alltid å lære. En monitor som er delt inn i mer enn 5 000 serier, behandles som om målingene dine beholdes i under to uker.
+- **En sum eller en telling, og enhver spørring på et histogram,** sammenlignes med spørringens egne datapunkter, og det gjør også en persentil av målingen `_bucket` fra et Prometheus-histogram. Datapunktene beholdes like lenge som målingene dine, så sammenligningen rekker ikke lenger tilbake enn det: 15 dager, med mindre du har endret det.
+- **En spørring som er filtrert eller gruppert etter et attributt,** sammenlignes med sine egne datapunkter, hver serie med sine, slik at en vert vurderes etter hva den verten gjør. De går så langt tilbake som målingene dine beholdes. Er det under to uker, sammenlignes et gjennomsnitt, et minimum, et maksimum eller en persentil i stedet med alle seriene i tjenestene sine, noe som bare merker en endring som er stor nok til å gå utenfor området til alle seriene, og en sum, en telling eller en spørring på et histogram fortsetter å lære. En persentil av et histogram fortsetter alltid å lære, med mindre den er av en `_bucket`-måling fra Prometheus. En monitor som er delt inn i mer enn 5 000 serier, behandles som om målingene dine beholdes i under to uker.
 
 En sum eller en telling regnes bare som lav på et fullstendig datapunkt med enda et fullstendig datapunkt etter seg, fordi de nyeste fortsatt fylles. Et vindu på ett minutt kan derfor bare finne en som er høy.
 
 En målingsmonitor som er opprettet i Opprett monitor, starter med én regel på den første spørringen: **Gjennomsnittet** over **Siste 5 minutter**, **Over** **Verdi** du angir, og **Opprett et varsel**.
 
-En ny målingsmonitor som er opprettet via API-et eller Terraform uten kriterier, starter med to kriterier på den første spørringen, begge med aggregeringen **Minst én verdi**:
+En ny målingsmonitor som er opprettet via API-et eller Terraform, har bare kriteriene du gir den. Uten kriterier blir den aldri vurdert og blir stående i statusen den startet i. Disse to på den første spørringen er en begynnelse, begge med aggregeringen **Minst én verdi**:
 
 | Kriterium | Betingelse | Virkning |
 | --- | --- | --- |
@@ -194,6 +194,10 @@ Uten Group By er den samme monitoren én skalar: spørringen slår alle verter s
 ### Uavhengig løsning
 
 Hvert varsel per gruppe følger sin egen gruppe. Når vert A faller under terskelen igjen, løses varselet dens av seg selv, og varselet for vert B forblir åpent til vert B kommer seg. At én gruppe kommer seg, lukker aldri en annen gruppes varsel.
+
+En gruppe som ikke sender noe, har ikke kommet seg. Når etikettene nevner en vert, en klynge, en database eller en annen ressurs som OneUptime har på listene sine, og ingenting høres fra den ressursen mens andre rapporterer, forblir varselet åpent, og monitoren beholder statusen den har fått fra gruppen. Evalueringen i monitorens logger nevner ressursen og siden når den har vært taus. Varselet løses når ressursen rapporterer igjen og er i orden, når den arkiveres, eller når den har vært taus i 24 timer. En gruppe som tar slutt mens ressursen fortsatt rapporterer, som en slettet pod eller en avmontert disk, løses av seg selv. Med **Hvis ingen data** satt til **Treat As Zero** teller en taus gruppe som 0, så varselet løses, med mindre også 0 oppfyller kriteriet.
+
+En monitor som er gruppert etter vert, klynge eller en annen ressurs på listene, merker også en som slutter å sende, når kriteriet sier hva manglende data betyr. Den venter data fra høyst 10 000 ressurser, de første etter navn. Er det flere, kan en av de andre bli taus uten et varsel, og evalueringen sier det.
 
 ### Mange grupper på én gang
 
@@ -247,11 +251,11 @@ Skriv det, for eksempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5
 
 ### Fastsett regelen
 
-I **Når det skal varsles** velger du under **Målt som** hvordan hver serie måles, og deretter et **Tidsvindu**, en **Betingelse** og en **Verdi**, som for målingsspørringer. Uttrykket evalueres hvert minutt i vinduet, så **Hver verdi (hele vinduet)** over **Siste 5 minutter** krever at en serie overskrider i fem minutter, slik `for: 5m` gjør i en varslingsregel i Prometheus.
+I **Når det skal varsles** velger du under **Målt som** hvordan hver serie måles, og deretter et **Tidsvindu**, en **Betingelse** og en **Verdi**, som for målingsspørringer. Uttrykket evalueres hvert minutt i vinduet, så **Hver verdi (hele vinduet)** over **Siste 5 minutter** krever at en serie overskrider i fem minutter, slik `for: 5m` gjør i en varslingsregel i Prometheus. Et vindu på mer enn en time evalueres i stedet 30 til 60 ganger med like store mellomrom, et døgns hvert 24. minutt: det som skjer mellom to av dem, blir ikke sett.
 :::
 
-- **En sammenligning i uttrykket** beholder bare seriene den gjelder for: `rate(errors_total[5m]) > 0.1` returnerer seriene over 0.1, og ingen andre. Klikk på **Flytt til Når det skal varsles** for å gjøre den til regelens sammenligning, så diagrammet viser hver serie og regelen vurderer hver enkelt.
-- **Høyst 100 serier per kontroll.** Når uttrykket returnerer flere, vurderer en kontroll 100: først seriene med et åpent varsel eller en åpen hendelse, så de andre i rekkefølgen til etikettene deres. Resten vurderes ikke i den kontrollen, så ingenting åpnes eller løses for dem, og redigeringsprogrammet sier at uttrykket returnerer for mange. Aggreger det med `sum by (...)`, eller legg til etikettmatchere.
+- **En sammenligning i uttrykket** beholder bare seriene den gjelder for: `rate(errors_total[5m]) > 0.1` returnerer seriene over 0.1, og ingen andre. Klikk på **Flytt til Når det skal varsles** for å gjøre den til regelens sammenligning, så diagrammet viser hver serie og regelen vurderer hver enkelt. Så lenge sammenligningen står i uttrykket, krever **Hver verdi (hele vinduet)** at den stemmer hvert minutt som evalueres. Et minutt der den ikke stemmer, selv om dataene er der, starter ventetiden på nytt og løser varselet, som i Prometheus, og loggen til monitoren nevner det minuttet. Et minutt uten data gjør ingen av delene.
+- **Hver serie vurderes ved hver kontroll.** Én kontroll beholder opptil 60 000 datapunkter, for eksempel dem fra 1 000 serier over en time eller fra 12 000 over 5 minutter. Når uttrykket returnerer flere, beholder den først seriene med et åpent varsel eller en åpen hendelse, så dem som oppfyller et kriterium. Bare når disse alene er for mange, utelates noen av dem: ingenting åpnes eller løses for dem i den kontrollen, og loggen til monitoren sier hvor mange de er. Aggreger da uttrykket med `sum by (...)`, legg til etikettmatchere, eller gjør tidsvinduet kortere.
 - **Grensene for alle PromQL-spørringer gjelder**, over målingene til tjenestene monitoren nevner, eller til hele prosjektet når den ikke nevner noen.
 - **Diagrammene tegner uttrykket.** Kortet øverst på monitorens side **Oversikt** tegner hver serie uttrykket returnerer, og en hendelse eller et varsel den åpner, tegner den ene serien som åpnet den, med kriteriets verdi som en linje og siden som varsler skravert. De leser uttrykket slik du har lov til å lese det, med de samme grensene som siden [PromQL](/docs/telemetry/promql).
 - **Statusendringene lenker til seriens logger og traser.** **Vis årsak** på monitorens **Statustidslinje** og varslingen om endringen slutter med lenker til loggene og trasene for serien som satte statusen. Lenkene filtrerer etter attributtene som etikettene til serien kom fra, slik logger og spans lagrer dem: `resource_host_name` er `resource.host.name`, og `job` er navnet på tjenesten dens. En etikett som ikke kommer fra nøyaktig ett attributt, utelates: en som uttrykket laget, slik `label_replace` gjør, en som bare målinger har, som `le` og `quantile`, og en som to attributter med ulike navn laget. Hver lenke sier hva den filtrerer etter, og hva den utelater.
@@ -272,7 +276,7 @@ Spørringen har ingen **Grupper etter**, så alle verter slås sammen til ett ta
 :::
 
 :::details Et avvikskriterium utløses aldri
-Det lærer fortsatt: timen i uken det sammenligner med, har ikke to ukers historikk ennå. En spørring som er filtrert eller gruppert etter et attributt, lærer av sin egen serie, så en ny vert eller pod må lære, uansett hvor lenge målingen har rapportert. En persentil av et histogram fortsetter å lære for alltid, og det samme gjør en sum, en telling eller en spørring på et histogram som er filtrert eller gruppert etter et attributt, hvis målingene dine beholdes i under to uker: det finnes ingen historikk å sammenligne dem med.
+Det lærer fortsatt: timen i uken det sammenligner med, har ikke to ukers historikk ennå. En spørring som er filtrert eller gruppert etter et attributt, lærer av sin egen serie, så en ny vert eller pod må lære, uansett hvor lenge målingen har rapportert. En persentil av et histogram, med mindre den er av en `_bucket`-måling fra Prometheus, fortsetter å lære for alltid, og det samme gjør en sum, en telling eller en spørring på et histogram som er filtrert eller gruppert etter et attributt, hvis målingene dine beholdes i under to uker: det finnes ingen historikk å sammenligne dem med.
 :::
 
 ## Neste steg

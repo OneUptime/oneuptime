@@ -1,12 +1,16 @@
 import AppLink from "../AppLink/AppLink";
 import CopyableCommand from "../SetupGuide/CopyableCommand";
+import HostCollectionOptionSwitches, {
+  hasHostCollectionOptionSwitches,
+} from "./HostCollectionOptionSwitches";
+import HostCollectionProbeField from "./HostCollectionProbeField";
+import HostCollectionWarningsList from "./HostCollectionWarningsList";
 import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import Route from "Common/Types/API/Route";
 import { formatReaderFigure } from "Common/Types/DateLanguage";
 import HostCollectionErrorCode, {
@@ -18,6 +22,7 @@ import HostCollectionProtocol, {
 } from "Common/Types/HostCollection/HostCollectionProtocol";
 import HostConnectionTestStatus from "Common/Types/HostCollection/HostConnectionTestStatus";
 import {
+  HostCollectionOptions,
   HostCollectionSummary,
   HostPresentedIdentity,
 } from "Common/Types/HostCollection/HostProbeCollection";
@@ -77,7 +82,7 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
     protocol: HostCollectionProtocol.SSH,
     title: translationKey("Linux / BSD (SSH)"),
     subtitle: translationKey(
-      "Read-only /proc, disks, top processes, and systemd units over SSH (port 22). No sudo.",
+      "Read-only CPU, memory, disks, network, processes, and systemd units over SSH (port 22). No sudo.",
     ),
     icon: IconProp.Terminal,
     setupTitle: translationKey(
@@ -86,7 +91,7 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
     setupCommand:
       "sudo useradd -r -m -s /bin/sh oneuptime && sudo install -d -m 700 -o oneuptime -g oneuptime /home/oneuptime/.ssh && echo '<YOUR_PUBLIC_KEY>' | sudo tee /home/oneuptime/.ssh/authorized_keys >/dev/null && sudo chmod 600 /home/oneuptime/.ssh/authorized_keys && sudo chown oneuptime:oneuptime /home/oneuptime/.ssh/authorized_keys",
     setupNote: translationKey(
-      "OneUptime reads /proc, df, and systemctl list-units only — no sudo or root privileges required.",
+      "Runs only commands that read, without sudo or root. On FreeBSD and OpenBSD, create the user with adduser instead.",
     ),
   },
   {
@@ -100,9 +105,9 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
       "Enable WinRM HTTPS and grant read-only WMI access (PowerShell)",
     ),
     setupCommand:
-      'winrm quickconfig -transport:https -quiet; Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"; Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"',
+      'winrm quickconfig -transport:https -quiet; Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"; Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"',
     setupNote: translationKey(
-      "Uses read-only WS-Man WQL queries (never runs PowerShell or cmd.exe). Grant Read + Remote Enable on WMI root\\cimv2.",
+      "Reads WMI only and never runs PowerShell or cmd.exe. Allow the account Enable Account and Remote Enable on the WMI namespace root\\cimv2. Windows services take an account that is an administrator of the server.",
     ),
   },
   {
@@ -158,7 +163,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   props: AddAgentlessHostFormProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const probeInputId: string = useId();
   const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
@@ -178,18 +182,28 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   const [probeId, setProbeId] = useState<string>("");
   const [credentialProfileId, setCredentialProfileId] = useState<string>("");
   const [intervalMinutes, setIntervalMinutes] = useState<number>(1);
-  const [collectProcesses, setCollectProcesses] = useState<boolean>(false);
-  const [collectServices, setCollectServices] = useState<boolean>(true);
+  const [collectionOptions, setCollectionOptions] =
+    useState<HostCollectionOptions>({
+      collectProcesses: false,
+      collectServices: true,
+    });
   const [trustedFingerprint, setTrustedFingerprint] = useState<string>("");
 
-  const [probes, setProbes] = useState<Array<Probe>>([]);
   const [profiles, setProfiles] = useState<Array<HostCredentialProfile>>([]);
-  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(true);
+  const [isLoadingProfiles, setIsLoadingProfiles] = useState<boolean>(true);
 
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<HostConnectionTest | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>("");
+  /*
+   * The host that is called what this machine calls itself: the same
+   * machine, or another one of the same name. Only the person knows which.
+   */
+  const [namesake, setNamesake] = useState<{
+    host: Host;
+    canUseAddress: boolean;
+  } | null>(null);
 
   const pollTimerRef: React.MutableRefObject<ReturnType<
     typeof setTimeout
@@ -209,61 +223,37 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
 
     let isActive: boolean = true;
-    setIsLoadingOptions(true);
+    setIsLoadingProfiles(true);
 
-    Promise.all([
-      ModelAPI.getList<Probe>({
-        modelType: Probe,
-        query: { projectId },
-        limit: 100,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-        },
-        sort: {},
-      }),
-      ModelAPI.getList<HostCredentialProfile>({
-        modelType: HostCredentialProfile,
-        query: { projectId },
-        limit: 200,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          protocol: true,
-          authMethod: true,
-          username: true,
-        },
-        sort: {},
-      }),
-    ])
-      .then(
-        ([probeRes, profileRes]: [
-          ListResult<Probe>,
-          ListResult<HostCredentialProfile>,
-        ]) => {
-          if (!isActive) {
-            return;
-          }
+    ModelAPI.getList<HostCredentialProfile>({
+      modelType: HostCredentialProfile,
+      query: { projectId },
+      limit: 200,
+      skip: 0,
+      select: {
+        _id: true,
+        name: true,
+        protocol: true,
+        authMethod: true,
+        username: true,
+      },
+      sort: {},
+    })
+      .then((profileList: ListResult<HostCredentialProfile>) => {
+        if (!isActive) {
+          return;
+        }
 
-          setProbes(probeRes.data);
-          setProfiles(profileRes.data);
-
-          if (probeRes.data.length > 0 && !probeId) {
-            setProbeId(probeRes.data[0]!._id?.toString() || "");
-          }
-
-          setIsLoadingOptions(false);
-        },
-      )
+        setProfiles(profileList.data);
+        setIsLoadingProfiles(false);
+      })
       .catch((err: unknown) => {
         if (!isActive) {
           return;
         }
 
         setFormError(API.getFriendlyMessage(err));
-        setIsLoadingOptions(false);
+        setIsLoadingProfiles(false);
       });
 
     return () => {
@@ -324,6 +314,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     overrideFingerprint?: string | undefined,
   ): Promise<void> => {
     setFormError("");
+    setNamesake(null);
     const trimmedAddress: string = address.trim();
 
     if (!trimmedAddress) {
@@ -439,14 +430,24 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
   };
 
-  const handleSaveHost: () => Promise<void> = async (): Promise<void> => {
+  const handleSaveHost: (options?: {
+    isFiledUnderAddress: boolean;
+  }) => Promise<void> = async (options?: {
+    isFiledUnderAddress: boolean;
+  }): Promise<void> => {
     setFormError("");
+    setNamesake(null);
     const trimmedAddress: string = address.trim();
-    const displayName: string = (
-      name.trim() ||
-      testResult?.summary?.hostname ||
+    // What a collector on the machine would call it too.
+    const machineName: string = options?.isFiledUnderAddress
+      ? ""
+      : (testResult?.summary?.hostname || "").trim();
+    const typedName: string = name.trim();
+    const hostIdentifier: string = (
+      machineName ||
+      (options?.isFiledUnderAddress ? "" : typedName) ||
       trimmedAddress
-    ).trim();
+    ).toLowerCase();
 
     if (!trimmedAddress) {
       setFormError("Host address is required.");
@@ -470,14 +471,28 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     setIsSaving(true);
 
     try {
+      const namesakes: ListResult<Host> = await ModelAPI.getList<Host>({
+        modelType: Host,
+        query: { projectId: projectId, hostIdentifier: hostIdentifier },
+        select: { _id: true, name: true },
+        limit: 1,
+        skip: 0,
+        sort: {},
+      });
+
+      if (namesakes.data[0]) {
+        setNamesake({
+          host: namesakes.data[0],
+          canUseAddress: hostIdentifier !== trimmedAddress.toLowerCase(),
+        });
+        setIsSaving(false);
+        return;
+      }
+
       const host: Host = new Host();
       host.projectId = projectId;
-      host.name = displayName;
-      host.hostIdentifier = (
-        testResult?.summary?.hostname ||
-        name.trim() ||
-        trimmedAddress
-      ).toLowerCase();
+      host.name = typedName || machineName || trimmedAddress;
+      host.hostIdentifier = hostIdentifier;
       host.collectionMethod = HostCollectionMethod.Probe;
       host.collectionProtocol = protocol;
       host.collectionAddress = trimmedAddress;
@@ -486,10 +501,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
       host.collectionProbeId = new ObjectID(probeId);
       host.hostCredentialProfileId = new ObjectID(credentialProfileId);
       host.collectionIntervalInMinutes = intervalMinutes;
-      host.collectionOptions = {
-        collectProcesses,
-        collectServices,
-      };
+      host.collectionOptions = collectionOptions;
 
       if (trustedFingerprint.trim()) {
         host.trustedIdentityFingerprint = trustedFingerprint.trim();
@@ -510,13 +522,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
   };
 
-  const probeOptions: Array<DropdownOption> = useMemo(() => {
-    return probes.map((p: Probe): DropdownOption => {
-      const id: string = p._id?.toString() || "";
-      return getNamedDropdownOption(id, p.name || id);
-    });
-  }, [probes]);
-
   const profileOptions: Array<DropdownOption> = useMemo(() => {
     return matchingProfiles.map(
       (profile: HostCredentialProfile): DropdownOption => {
@@ -529,9 +534,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     );
   }, [matchingProfiles]);
 
-  const noProbesText: string = translator.translateTemplate(
-    "No project probes found",
-  );
   const noProfilesText: string = translator.translateTemplate(
     "No {{protocol}} credential profiles yet",
     { protocol },
@@ -641,6 +643,9 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             value={address}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setAddress(e.target.value);
+              // What the last test read is another machine's.
+              setTestResult(null);
+              setNamesake(null);
             }}
             placeholder={translator.translateText(
               "10.0.1.25 or web-01.internal",
@@ -664,44 +669,15 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           />
         </div>
 
-        <div>
-          <label
-            htmlFor={probeInputId}
-            className="block text-sm font-medium text-gray-700"
-          >
-            {translator.translateText("Probe")}
-          </label>
-          <div className="mt-1">
-            <Dropdown
-              inputId={probeInputId}
-              dataTestId="agentless-probe-dropdown"
-              options={probeOptions}
-              value={findDropdownOption(probeOptions, probeId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
-              isClearable={false}
-              placeholder={
-                probes.length === 0
-                  ? noProbesText
-                  : translator.translateText("Select a probe")
-              }
-              isPlaceholderTranslated={true}
-              noOptionsMessage={(): string => {
-                return noProbesText;
-              }}
-              onChange={(
-                next: DropdownValue | Array<DropdownValue> | null,
-              ): void => {
-                setProbeId(readPickedDropdownValue(next) || "");
-              }}
-            />
-          </div>
-          <p className="mt-1 text-xs text-gray-500">
-            {translator.translateText(
-              "Must be able to reach this host over your network.",
-            )}
-          </p>
-        </div>
+        <HostCollectionProbeField
+          probeId={probeId}
+          onPick={setProbeId}
+          onError={setFormError}
+          description={translationKey(
+            "Must be able to reach this host over your network.",
+          )}
+          dataTestId="agentless-probe-dropdown"
+        />
 
         <div>
           <div className="flex items-center justify-between">
@@ -726,8 +702,8 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
               dataTestId="agentless-profile-dropdown"
               options={profileOptions}
               value={findDropdownOption(profileOptions, credentialProfileId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
+              isLoading={isLoadingProfiles}
+              disabled={isLoadingProfiles}
               isClearable={false}
               placeholder={
                 matchingProfiles.length === 0
@@ -801,6 +777,11 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
               }}
               className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
             />
+            <p className="mt-1 text-xs text-gray-500">
+              {translator.translateText(
+                "From 1 to 60 minutes. The less often it is read, the later you hear that it stopped: once two readings in a row are missing.",
+              )}
+            </p>
           </div>
 
           {(protocol === HostCollectionProtocol.WinRM ||
@@ -820,24 +801,12 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             </div>
           )}
 
-          {(protocol === HostCollectionProtocol.SSH ||
-            protocol === HostCollectionProtocol.WinRM) && (
-            <div className="space-y-3 sm:col-span-2">
-              <Toggle
-                title="Collect service states"
-                description={
-                  protocol === HostCollectionProtocol.SSH
-                    ? "Read systemd service unit states (active, failed, inactive)."
-                    : "Read Windows service states and startup modes."
-                }
-                value={collectServices}
-                onChange={setCollectServices}
-              />
-              <Toggle
-                title="Collect top processes"
-                description="Read top CPU/memory processes on each poll."
-                value={collectProcesses}
-                onChange={setCollectProcesses}
+          {hasHostCollectionOptionSwitches(protocol) && (
+            <div className="sm:col-span-2">
+              <HostCollectionOptionSwitches
+                protocol={protocol}
+                options={collectionOptions}
+                onChange={setCollectionOptions}
               />
             </div>
           )}
@@ -1002,6 +971,66 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             )}
           </div>
         )}
+
+      {testResult?.status === HostConnectionTestStatus.Succeeded && (
+        <HostCollectionWarningsList
+          title="Not everything could be read:"
+          summary={summary}
+          options={collectionOptions}
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4"
+        />
+      )}
+
+      {namesake?.host.id && (
+        <div
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4"
+          data-testid="agentless-namesake"
+        >
+          <p className="text-sm text-gray-900">
+            <TranslatedSentence
+              template="OneUptime has the host {{host}} already. If it is this machine, switch it to a probe on its Settings page instead of adding it again."
+              slots={{
+                host: (
+                  <AppLink
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.HOST_VIEW_SETTINGS] as Route,
+                      { modelId: namesake.host.id },
+                    )}
+                    className="font-medium text-indigo-600 hover:underline"
+                  >
+                    {namesake.host.name || ""}
+                  </AppLink>
+                ),
+              }}
+            />
+          </p>
+          {namesake.canUseAddress && (
+            <>
+              <p className="mt-2 text-sm text-gray-700">
+                {translator.translateText(
+                  "If another machine has the same name, add this one under its address.",
+                )}
+              </p>
+              <div className="mt-3">
+                <Button
+                  title={translator.translateTemplate("Add as {{address}}", {
+                    address: address.trim(),
+                  })}
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  buttonSize={ButtonSize.Small}
+                  isLoading={isSaving}
+                  onClick={() => {
+                    handleSaveHost({ isFiledUnderAddress: true }).catch(
+                      () => {},
+                    );
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-200 pt-4">

@@ -27,7 +27,6 @@ const RENAMED_FROM = {
   VALKEY_DB: "REDIS_DB",
   VALKEY_USERNAME: "REDIS_USERNAME",
   VALKEY_PASSWORD: "REDIS_PASSWORD",
-  VALKEY_IP_FAMILY: "REDIS_IP_FAMILY",
   VALKEY_TLS_CA: "REDIS_TLS_CA",
   VALKEY_TLS_CERT: "REDIS_TLS_CERT",
   VALKEY_TLS_KEY: "REDIS_TLS_KEY",
@@ -36,18 +35,36 @@ const RENAMED_FROM = {
 
 /*
  * Settings the template had and no longer has, because nothing reads them
- * any more. The merge names each one a config.env still holds, so the
- * operator can delete its line, and never deletes it; npm start and npm
- * run doctor do not warn about them, since the line does no harm
+ * any more: { name, lastShippedIn, why }, from the list of settings
+ * OneUptime no longer reads (Scripts/Settings/Config/NoLongerRead.ts, in
+ * SettingRegistry.json's notRead, #14400). The merge names each one a
+ * config.env still holds, so the operator can delete its line, and never
+ * deletes it; npm start and npm run doctor name one set to a value too
  * (ConfigSettings.js).
  */
-const REMOVED_SETTINGS = [
-  {
-    name: "FLUENT_LOGS_CONCURRENCY",
-    lastShippedIn: "18.4.0",
-    why: "Nothing in OneUptime read it.",
-  },
-];
+const REMOVED_SETTINGS = (() => {
+  let registry = null;
+
+  try {
+    registry = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "SettingRegistry.json"), "utf8"),
+    );
+  } catch (error) {
+    registry = null;
+  }
+
+  return (registry && Array.isArray(registry.notRead) ? registry.notRead : [])
+    .filter((setting) => {
+      return !setting.listed && setting.lastShippedIn;
+    })
+    .map((setting) => {
+      return {
+        name: setting.name,
+        lastShippedIn: setting.lastShippedIn,
+        why: setting.why,
+      };
+    });
+})();
 
 // The settings among `names` a release removed, in REMOVED_SETTINGS' order.
 const removedSettingsIn = (names) => {

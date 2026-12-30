@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | ウェブサイト、API、Ping、IP、ポート、SSL 証明書、NTP | チェックする URL、ホスト名、または IP アドレス。`monitor_destination_type` が必要です。 |
 | `monitor_destination_type` | string | 同上 | `URL`、`Hostname`、`IP` のいずれかで、モニタータイプが受け付けるものに合わせます。ウェブサイト、API、SSL 証明書のモニターには URL、Ping、IP、ポート、NTP のモニターにはホスト名か IP アドレスです。 |
 | `port` | number | ポート、NTP | チェックする TCP ポート (`443` など)。NTP では、タイムサーバーが応答する UDP ポートで、未設定なら `123` です。 |
+| `require_ldap_answer` | bool | ポート | ポートが接続を受け付けた後に、[LDAP の応答](/docs/monitor/port-monitor#ディレクトリサーバー) も必須にします。 |
 | `request_type` | string | ウェブサイト、API | HTTP メソッド: `GET`、`POST`、`PUT`、`DELETE`、`HEAD`、`PATCH`。未設定ならサーバーは `GET` を使います。 |
 | `request_headers` | map(string) | ウェブサイト、API | 送信するヘッダー: `{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | テキストで書いたリクエストボディ。 |

@@ -144,6 +144,7 @@ func unmanagedFullWire(t *testing.T) map[string]interface{} {
 		"requestHeaders":              map[string]interface{}{"Authorization": "Bearer token"},
 		"requestBody":                 "{}",
 		"requestBodyFormat":           "text",
+		"requireLdapAnswer":           true,
 		"doNotFollowRedirects":        true,
 		"allowSelfSignedCertificates": true,
 		"tlsClientCertificate":        "certificate",

@@ -1,7 +1,14 @@
 import type { Config } from "tailwindcss";
+import fs from "fs";
 import path from "path";
-import { BlogRootPath } from "./Utils/Config";
-import { ArchitectureTier, ArchitectureTiers } from "./Utils/SelfHosted";
+
+const BlogRootPath: string = process.env["BLOG_ROOT_PATH"] || "/usr/src/blog";
+const ArchitectureTierAccents: Array<string> = [
+  "blue",
+  "emerald",
+  "violet",
+  "amber",
+];
 
 /*
  * Tailwind for the marketing site, compiled when the image is built
@@ -26,25 +33,42 @@ import { ArchitectureTier, ArchitectureTiers } from "./Utils/SelfHosted";
 
 const HOME_ROOT: string = __dirname;
 const COMMON_ROOT: string = path.join(HOME_ROOT, "..", "Common");
+/*
+ * The marketing site's Minijinja templates live in rust/crates/ou-home/templates.
+ * In a repository checkout HOME_ROOT is packages/Home (two levels below the root);
+ * in packages/Home/Dockerfile.tpl's build stage HOME_ROOT is /usr/src/app and the
+ * templates are copied to /usr/src/rust/crates/ou-home/templates (one level up).
+ */
+const HOME_TEMPLATES_ROOT: string = (() => {
+  const repoTemplates: string = path.join(
+    HOME_ROOT,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-home",
+    "templates",
+  );
+
+  if (fs.existsSync(repoTemplates)) {
+    return repoTemplates;
+  }
+
+  return path.join(HOME_ROOT, "..", "rust", "crates", "ou-home", "templates");
+})();
 
 // Everything in this package that writes class names.
 export const HomeContentFiles: Array<string> = [
-  // Every page, partial and inline <script>.
-  path.join(HOME_ROOT, "Views", "**", "*.ejs"),
+  // Every page, partial and inline <script> served by oneuptime-home.
+  path.join(HOME_TEMPLATES_ROOT, "**", "*.html.j2"),
   // Client scripts that add and remove classes after the page has loaded.
   path.join(HOME_ROOT, "Static", "js", "**", "*.js"),
-  // Data and helpers the templates read class names from.
-  path.join(HOME_ROOT, "Utils", "**", "*.ts"),
-  path.join(HOME_ROOT, "API", "**", "*.ts"),
-  path.join(HOME_ROOT, "Routes.ts"),
 ];
 
 // Files outside this package whose markup ends up on its pages.
 export const CommonContentFiles: Array<string> = [
-  // The blog's Markdown renderer (getBlogRenderer, getBlogValidationRenderer).
-  path.join(COMMON_ROOT, "Server", "Types", "Markdown.ts"),
   // Included by head-basic.ejs on every page.
-  path.join(COMMON_ROOT, "Server", "Views", "Partials", "AnalyticsConsent.ejs"),
+  path.join(COMMON_ROOT, "Views", "Partials", "AnalyticsConsent.ejs"),
 ];
 
 /*
@@ -110,19 +134,22 @@ export const ReviewGlowColors: Array<string> = [
 export const DynamicClasses: Array<string> = [
   /*
    * Views/self-hosted.ejs: bg-<%= tier.accent %>-50, text-<%= tier.accent %>-600,
-   * ring-<%= tier.accent %>-100, for every accent in Utils/SelfHosted.ts.
+   * ring-<%= tier.accent %>-100, for every self-hosted tier accent.
    */
-  ...ArchitectureTiers.flatMap((tier: ArchitectureTier): Array<string> => {
-    return [
-      `bg-${tier.accent}-50`,
-      `text-${tier.accent}-600`,
-      `ring-${tier.accent}-100`,
-    ];
+  ...ArchitectureTierAccents.flatMap((accent: string): Array<string> => {
+    return [`bg-${accent}-50`, `text-${accent}-600`, `ring-${accent}-100`];
   }),
   // Views/Partials/review.ejs: hover:ring-<%= color %>-200.
   ...ReviewGlowColors.map((color: string): string => {
     return `hover:ring-${color}-200`;
   }),
+  /*
+   * Classes written by OpenTelemetry guides in rust/crates/ou-home/data/home-catalog.json.gz
+   * that no EJS view spells out directly.
+   */
+  "text-[0.85em]",
+  "box-decoration-clone",
+  "decoration-indigo-200",
 ];
 
 /*
@@ -193,6 +220,9 @@ export const BlogMarkdownClasses: Array<string> = [
   "text-gray-400",
   "rounded-xl",
   "shadow-sm",
+  "w-full",
+  "max-h-[32rem]",
+  "bg-black",
   "mt-2",
   "text-gray-500",
   "text-indigo-600",

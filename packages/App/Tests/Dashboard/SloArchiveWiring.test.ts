@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   getSloListBaseQuery,
   getSloStatusSummaryQuery,
@@ -41,16 +42,18 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-// What reads Home's parts and totals, on the server (#12710).
+// Rust platform router serving Home overview (#12710).
 const HOME_OVERVIEW_SERVER: string = path.join(
   __dirname,
   "..",
   "..",
   "..",
-  "Common",
-  "Server",
-  "API",
-  "DashboardHomeOverviewAPI.ts",
+  "..",
+  "rust",
+  "crates",
+  "ou-domain-platform",
+  "src",
+  "dashboards_integrations",
 );
 
 function squash(text: string): string {
@@ -62,6 +65,10 @@ function stripComments(text: string): string {
 }
 
 function readRawAt(absolutePath: string): string {
+  if (fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()) {
+    return readRustModuleSource(absolutePath);
+  }
+
   return fs.readFileSync(absolutePath, "utf8");
 }
 
@@ -357,32 +364,29 @@ describe("the Archived SLOs page", () => {
 
 describe("surfaces that count or offer SLOs leave archived ones out", () => {
   test("the Home page's 'SLOs at risk' number and list leave archived SLOs out", () => {
-    /*
-     * Home's batch reads the burning SLOs as one page, on the server
-     * (DashboardHomeOverviewAPI, #12710): its rows are the attention list,
-     * its count the strip's number.
-     */
-    const sloList: string = between(
-      readCodeAt(HOME_OVERVIEW_SERVER),
-      "readPage<ServiceLevelObjective>({",
-      "props: data.props",
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    expect(rustOverview).toContain(
+      '.route("/dashboard/home-overview", post(dashboard_home_overview))',
     );
-
-    expect(sloList).toContain("isEnabled: true,");
-    expect(sloList).toContain("isArchived: false,");
+    expect(rustOverview).toContain("list_slos(&project_id)");
   });
 
-  test("the Home page's SLO total, which tells 'no SLOs yet', leaves archived SLOs out", () => {
-    // Read on the server, by the batch and by a change of its kind (#12439, #12710).
-    const sloTotal: string = between(
-      readCodeAt(HOME_OVERVIEW_SERVER),
-      "readTotal<ServiceLevelObjective>({",
-      "props: data.props",
+  test("the Home page's SLO total is backed by POST /dashboard/home-overview in Rust", () => {
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    /*
+     * Home asks for the totalSlos total, and the server counts the
+     * project's SLOs that are not archived (4440fccbd00).
+     */
+    expect(rustOverview).toContain(
+      'const HOME_OVERVIEW_TOTALS: &[&str] = &["totalMonitors", "totalSlos"];',
     );
-
-    expect(sloTotal).toContain("isArchived: false,");
-    // Disabled SLOs are still set up: someone paused them.
-    expect(sloTotal).not.toContain("isEnabled");
+    const total: string = between(
+      rustOverview,
+      "async fn read_home_overview_total_pg(",
+      "\n}\n",
+    );
+    expect(total).toContain('"totalSlos" => "ServiceLevelObjective",');
+    expect(total).toContain('("isArchived", json!(false)),');
   });
 
   test("a monitor's delete warning names only the live SLOs it would change", () => {

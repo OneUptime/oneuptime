@@ -593,7 +593,7 @@ Qué significa eso para los números:
 
 ### Precios
 
-Los precios son tuyos y son opcionales. Sin ellos la página muestra el uso. En **Precios**, define una moneda y un precio por hora de una vCPU, un GB de memoria, un GB de volumen, una IP flotante, un GB de imagen y un GB de snapshot. **Avanzado** tiene un precio por hora de instancia por flavor, que pasa a ser entonces todo el precio de ese flavor, un precio por tipo de volumen y un interruptor para dejar fuera las instancias apagadas. Un mes son unas 730 horas.
+Los precios son tuyos y son opcionales. Sin ellos la página muestra el uso. En **Precios**, define una moneda y un precio por hora de una vCPU, un GB de memoria, un GB de volumen, una IP flotante, un GB de imagen y un GB de snapshot. **Más campos** tiene un precio por hora de instancia por flavor, que pasa a ser entonces todo el precio de ese flavor, un precio por tipo de volumen y un interruptor para dejar fuera las instancias apagadas. Un mes son unas 730 horas.
 
 Un precio de cero significa que no hay precio, no una nube gratuita. Lo que no tiene precio se dice que no lo tiene, y un proyecto que usó algo sin precio se cuenta en la página, de modo que un total de lo que tiene precio nunca se hace pasar por el total. Los precios de hoy se aplican a todos los periodos mostrados, también al del mes pasado, así que cambiar un precio no se lee como un movimiento en el uso de un proyecto. Un precio cambiado ahora se muestra en 15 minutos.
 
@@ -611,7 +611,7 @@ Si la nube ejecuta [CloudKitty](https://github.com/openstack/cloudkitty), lo que
 
 ### Presupuestos
 
-Un presupuesto dice a cuánto puede ascender un proyecto, o una nube entera, en un mes, en la moneda de tus precios. Igual que con [los presupuestos de una nube conectada](/docs/telemetry/cloud-costs), genera una alerta la primera vez en un mes que la estimación supera cada porción (80 % y 100 % salvo que digas otra cosa), y otra cuando mantener lo que se mantiene ahora lo superaría antes de que acabe el mes. Un mes nuevo empieza desde cero, y las alertas del mes pasado se resuelven. Un presupuesto solo alerta: no detiene nada. Sin precios ni CloudKitty no hay nada que comparar, así que se queda callado y su fila dice que no se ha comprobado.
+Un presupuesto dice a cuánto puede ascender un proyecto, o una nube entera, en un mes, en la moneda de tus precios. Igual que con [los presupuestos de una nube conectada](/docs/telemetry/cloud-costs), genera una alerta la primera vez en un mes que la estimación supera cada porción (80 % y 100 % salvo que digas otra cosa), y otra cuando mantener lo que se mantiene ahora lo superaría antes de que acabe el mes. Un mes nuevo empieza desde cero, y las alertas del mes pasado se resuelven. Desactivar o eliminar un presupuesto también resuelve sus alertas. Si cambias su importe dentro del mes, la lectura siguiente se rige por el nuevo: una alerta que ya no corresponde se resuelve, y superar una porción del nuevo importe vuelve a generar una alerta. Un presupuesto solo alerta: no detiene nada. Sin precios ni CloudKitty no hay nada que comparar, así que se queda callado y su fila dice que no se ha comprobado.
 
 ### Qué se podría recuperar
 
@@ -1536,7 +1536,11 @@ Guarda tu clave de [OSProfiler](#trazar-solicitudes-a-través-del-plano-de-contr
 
 #### Desactivarla
 
-Desactiva la comprobación y no empieza ninguna ejecución más. Hasta que no quede nada con su nombre, la sonda sigue ejecutando solo el janitor, y por eso se conserva la credencial tanto tiempo. Después OneUptime olvida la credencial y la clave, y puedes borrar el proyecto. Borrar la nube en OneUptime las olvida de inmediato y no limpia nada, así que desactiva primero la comprobación y espera a que la página deje de decir que está limpiando. Si la credencial desaparece antes, busca lo que queda por su nombre:
+Desactiva la comprobación y no empieza ninguna ejecución más. Hasta que no quede nada con su nombre, la sonda sigue ejecutando solo el janitor, y por eso se conserva la credencial tanto tiempo. Después OneUptime olvida la credencial y la clave, y puedes borrar el proyecto.
+
+Las comprobaciones de API siguen activas, con la credencial con la que una sonda recopila la nube. Una nube que recopila el agente no tiene ninguna en una sonda, y las comprobaciones que van a una dirección propia o pasan por una sonda propia no pueden usarla, así que estas conservan la credencial de la comprobación del ciclo de vida, y la página lo dice. Cuando deje de decir que está limpiando, elige **Editar** en **Comprobaciones de API** e introduce otra credencial para ellas. Borra el proyecto después de eso, o **Token Issue Failing** se abre en cada región.
+
+Borrar la nube en OneUptime olvida la credencial y la clave de inmediato y no limpia nada, así que desactiva primero la comprobación y espera a que la página deje de decir que está limpiando. Si la credencial desaparece antes, busca lo que queda por su nombre:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1741,7 +1745,7 @@ Las imágenes están fijadas en `docker-compose.yml`, así que lo que replicas e
 
 | Imagen | De dónde viene | Para qué |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | El collector. Siempre, y los perfiles de [registros](#registros-de-servicios) y [trazas](#trazar-solicitudes-a-través-del-plano-de-control) ejecutan el mismo |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | El collector. Siempre, y los perfiles de [registros](#registros-de-servicios) y [trazas](#trazar-solicitudes-a-través-del-plano-de-control) ejecutan el mismo |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | El exporter incluido, y el que lee las cuotas de proyecto. No hace falta si [ejecutas tu propio exporter](#instala-e-inicia-el-agente) |
 | `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | El [agente de IA](#agente-de-ia). No hace falta si quitas su servicio de `docker-compose.yml`. La etiqueta coincide con tu versión de OneUptime, así que copia la etiqueta de la nueva versión cuando actualices |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Solo la [ruta de la base de datos](/docs/telemetry/openstack-very-large-clouds#la-vía-de-la-base-de-datos) |
@@ -1749,7 +1753,7 @@ Las imágenes están fijadas en `docker-compose.yml`, así que lo que replicas e
 Las dos que nombran un digest se copian por digest, así que un espejo que conserva el digest contiene los mismos bytes. En una máquina que llega a internet y a tu registro, `crane copy` lo conserva (`skopeo copy --all --preserve-digests` también). O guárdalas en un archivo con `docker save`, llévalo al otro lado y cárgalo con `docker load` en la máquina del agente.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```

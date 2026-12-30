@@ -1,4 +1,5 @@
 import LayersPreview from "./LayersPreview";
+import PersonColors from "./LayerUserColors";
 import useHolidayCalendars, {
   HolidayCalendars,
 } from "../HolidayCalendar/UseHolidayCalendars";
@@ -51,6 +52,11 @@ export interface ComponentProps {
    * suggestion to cover only the layers' active hours.
    */
   onShowOnCallHoursSwitch?: (() => void) | undefined;
+  /*
+   * Told everyone's colours on the Final Schedule, so the page can show the
+   * schedule's people elsewhere in the same colours (LayerUserColors).
+   */
+  onPersonColorsChange?: ((colors: PersonColors) => void) | undefined;
 }
 
 const Layers: FunctionComponent<ComponentProps> = (
@@ -159,6 +165,8 @@ const Layers: FunctionComponent<ComponentProps> = (
             onCallDutyPolicyScheduleId: true,
             projectId: true,
             order: true,
+            // When each person joined: who keeps their colour (LayerUserColors).
+            createdAt: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -254,6 +262,7 @@ const Layers: FunctionComponent<ComponentProps> = (
               scheduleId: props.onCallDutyPolicyScheduleId,
               onShowSwitch: props.onShowOnCallHoursSwitch,
             }}
+            onPersonColorsChange={props.onPersonColorsChange}
           />
         </Card>
       )}

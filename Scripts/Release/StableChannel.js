@@ -55,7 +55,7 @@ const STABLE_IMAGES = ["app", "probe", "runner", "nginx"];
  * GHCR has the release's, and skips them, saying so, when it has not. The
  * SIP Voice Gateway is published from 18.5.0 on.
  */
-const STABLE_IMAGES_IF_PUBLISHED = ["sip-voice-gateway"];
+const STABLE_IMAGES_IF_PUBLISHED = ["sip-voice-gateway", "browser-runner"];
 
 // What marks a release as the stable channel's in its notes: the update check reads it.
 const STABLE_LABEL_MARKER = "<!-- oneuptime:stable-channel -->";

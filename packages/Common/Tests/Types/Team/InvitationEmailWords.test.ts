@@ -3,7 +3,7 @@ import {
   FIRST_STRONG_ISOLATE,
   POP_DIRECTIONAL_ISOLATE,
   getServerTranslator,
-} from "../../../Server/Utils/ServerTranslation";
+} from "../../Helpers/ServerTranslationTestHelper";
 import {
   getInvitationLanguage,
   getInvitationProjectLogLanguage,

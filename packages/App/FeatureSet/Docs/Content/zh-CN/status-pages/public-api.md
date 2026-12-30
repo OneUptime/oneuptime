@@ -23,15 +23,26 @@ flowchart TB
     A -->|"是"| E404
     IP -->|"是"| P{"页面是公开的？"}
     IP -->|"否"| E403["403：IP 地址<br/>被阻止"]
-    P -->|"否"| S{"已登录，或已用<br/>密码解锁？"}
+    P -->|"否"| S{"已登录、密码，<br/>或 API 密钥？"}
     P -->|"是"| OK["200 和 JSON"]
     S -->|"是"| OK
     S -->|"否"| E401["401：未认证"]
 ```
 
-私有页面只响应已登录该页面或已用密码解锁它的浏览器：API 读取的是与页面相同的会话。脚本请使用公开页面。参见[限制谁能看到这个页面](/docs/status-pages/index#限制谁能看到这个页面)。
+私有页面会响应已登录该页面或已用密码解锁它的浏览器，或是在 `ApiKey` 请求头中携带项目 API 密钥的服务端请求。参见[限制谁能看到这个页面](/docs/status-pages/index#限制谁能看到这个页面)。
 
 格式正确但不属于任何状态页的 ID，会走与私有页面相同的路径，得到 `401`。如果公开页面返回 `401`，请检查 ID。
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## 开始之前
 
@@ -65,12 +76,12 @@ flowchart TB
 这些端点遵循页面自身的设置，即 **状态页显示的内容** 卡片中的设置（参见[选择页面上显示什么](/docs/status-pages/index#选择页面上显示什么)）：
 
 - 关闭的列表会拒绝对应的端点，例如返回 `Incidents are not enabled on this status page.`
-- 每个列表回溯的天数由它的 **显示最近 … 天** 设置决定（默认 14）。事件列表还包括所有尚未解决的事件，计划维护列表还包括所有即将开始或正在进行的事件。
-- 按 ID 请求时，事件、片段、维护事件或公告无论多旧都会返回，因此指向旧条目的链接仍然有效。页面根本不显示的条目（例如不在页面上的监视器的事件）会返回空列表，片段则返回 `404`。
+- 每个列表回溯的天数由它的 **显示最近 … 天** 设置决定（默认 14）。事件列表还包括所有尚未解决的事件，片段列表还包括所有尚未解决的片段，计划维护列表还包括所有即将开始或正在进行的事件。
+- 按 ID 请求时，事件、片段、维护事件或公告无论多旧都会返回，因此指向旧条目的链接仍然有效。页面根本不显示的条目（例如不在页面上的监视器的事件）会返回空列表，私密的或在状态页上隐藏的片段也一样。如果片段的事件都不在页面上，则返回 `404`。
 
 **页面返回哪些事件。** 事件端点返回页面上监视器的事件，去掉限定到其他状态页的事件；如果页面只显示限定到它自己的事件，还会去掉所有没有限定到此页面的事件（参见[每个受众一个状态页](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些页面，永远不会出现在响应中。
 
-**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
+**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段，并且 **在片段上显示相关事件** 打开时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
 
 ## 读取概览
 
@@ -407,10 +418,12 @@ for incident in incidents:
 
 | 状态 | 何时出现 |
 | ------ | ---- |
-| `400` | 请求了页面不显示的内容（例如已关闭的列表），或者可用率的范围超过 90 天，或结束时间早于开始时间。 |
-| `401` | 页面是私有的，而请求既没有已登录的会话，也没有该页面的密码。格式正确但不属于任何状态页的 ID 也会得到 `401`。 |
+| `400` | 请求了页面不显示的内容（例如已关闭的列表），可用率的范围超过 90 天或结束时间早于开始时间，或者 `ApiKey` 请求头无效、已过期或已禁用。 |
+| `401` | 页面是私有的，而请求没有已登录的会话、该页面的密码或 `ApiKey` 请求头。格式正确但不属于任何状态页的 ID 也会得到 `401`。 |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | 页面的 IP 允许列表中没有调用方的地址。 |
-| `404` | ID 格式不正确、没有匹配的已验证自定义域名，或者页面已归档。页面不显示的片段也会得到 `404`。 |
+| `404` | ID 格式不正确、没有匹配的已验证自定义域名、页面已归档，或 `ApiKey` 请求头属于其他项目。事件都不在页面上的片段也会得到 `404`。 |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## 读取状态页的其他方式
 

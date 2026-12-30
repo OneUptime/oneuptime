@@ -254,3 +254,237 @@ describe("getSchemaFlags", () => {
     }
   });
 });
+
+describe("required attributes never emit a Terraform Default", () => {
+  test("suppresses Default and unused default imports when an OpenAPI required property also carries default", async () => {
+    const tempDir: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "tfgen-req-default-"),
+    );
+    try {
+      const spec: any = {
+        openapi: "3.0.3",
+        info: { title: "OneUptime API", version: "1.0.0" },
+        paths: {
+          "/api/drop-filter": {
+            post: {
+              operationId: "createDropFilter",
+              tags: ["DropFilter"],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        data: {
+                          $ref: "#/components/schemas/DropFilterCreateSchema",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/DropFilter" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/api/drop-filter/{id}/get-item": {
+            post: {
+              operationId: "getDropFilter",
+              tags: ["DropFilter"],
+              parameters: [
+                {
+                  name: "id",
+                  in: "path",
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/DropFilter" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/api/drop-filter/{id}": {
+            put: {
+              operationId: "updateDropFilter",
+              tags: ["DropFilter"],
+              parameters: [
+                {
+                  name: "id",
+                  in: "path",
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        data: {
+                          $ref: "#/components/schemas/DropFilterUpdateSchema",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/DropFilter" },
+                    },
+                  },
+                },
+              },
+            },
+            delete: {
+              operationId: "deleteDropFilter",
+              tags: ["DropFilter"],
+              parameters: [
+                {
+                  name: "id",
+                  in: "path",
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+        components: {
+          schemas: {
+            DropFilter: {
+              type: "object",
+              properties: {
+                _id: { type: "string", readOnly: true },
+                action: { type: "string", default: "drop" },
+                isActive: { type: "boolean", default: true },
+                days: { type: "number", default: 7 },
+                childDeviceLabels: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { _id: { type: "string" } },
+                  },
+                },
+                isEnabled: { type: "boolean", default: false },
+              },
+            },
+            DropFilterCreateSchema: {
+              type: "object",
+              required: ["action", "isActive", "days", "childDeviceLabels"],
+              properties: {
+                action: { type: "string", default: "drop" },
+                isActive: { type: "boolean", default: true },
+                days: { type: "number", default: 7 },
+                childDeviceLabels: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { _id: { type: "string" } },
+                  },
+                },
+                isEnabled: { type: "boolean", default: false },
+              },
+            },
+            DropFilterUpdateSchema: {
+              type: "object",
+              properties: {
+                action: { type: "string", default: "drop" },
+                isActive: { type: "boolean", default: true },
+                days: { type: "number", default: 7 },
+                childDeviceLabels: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { _id: { type: "string" } },
+                  },
+                },
+                isEnabled: { type: "boolean", default: false },
+              },
+            },
+          },
+        },
+      };
+
+      const generator: ResourceGenerator = new ResourceGenerator(
+        {
+          outputDir: tempDir,
+          providerName: "oneuptime",
+          providerVersion: "11.0.0",
+          goModuleName: "github.com/oneuptime/terraform-provider-oneuptime",
+        },
+        spec,
+      );
+      await generator.generateResources();
+
+      const dropFilterGo: string = fs.readFileSync(
+        path.join(tempDir, providerGoFilePath("resource_drop_filter.go")),
+        "utf-8",
+      );
+
+      for (const reqAttr of [
+        "action",
+        "is_active",
+        "days",
+        "child_device_labels",
+      ]) {
+        const block: string = section(
+          dropFilterGo,
+          `"${reqAttr}": schema.`,
+          "\n            },\n",
+        );
+        expect({
+          reqAttr,
+          hasRequired: block.includes("Required: true"),
+        }).toEqual({ reqAttr, hasRequired: true });
+        expect({ reqAttr, hasDefault: block.includes("Default:") }).toEqual({
+          reqAttr,
+          hasDefault: false,
+        });
+      }
+
+      // Optional+Computed attribute with default still emits Default and booldefault import.
+      const enabledBlock: string = section(
+        dropFilterGo,
+        '"is_enabled": schema.',
+        "\n            },\n",
+      );
+      expect(enabledBlock).toContain("Optional: true");
+      expect(enabledBlock).toContain("Computed: true");
+      expect(enabledBlock).toContain("Default: booldefault.StaticBool(false)");
+      expect(dropFilterGo).toContain(
+        '"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"',
+      );
+
+      // Unused default packages for required-only types must not be imported.
+      expect(dropFilterGo).not.toContain("resource/schema/stringdefault");
+      expect(dropFilterGo).not.toContain("resource/schema/numberdefault");
+      expect(dropFilterGo).not.toContain("resource/schema/setdefault");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});

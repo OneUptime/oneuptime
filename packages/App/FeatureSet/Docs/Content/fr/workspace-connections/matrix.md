@@ -31,7 +31,7 @@ Deux connexions assurent le fonctionnement :
 
 - **Un rôle qui peut connecter le projet :** **Propriétaire du projet**, **Administrateur du projet** ou **Membre du projet**. La déconnexion requiert **Propriétaire du projet** ou **Administrateur du projet**.
 - **Un serveur Matrix** (Synapse, Dendrite, Conduit, ou une instance gérée Element, Tchap ou BwMessenger) sur lequel vous pouvez créer un compte bot dédié et obtenir son jeton d'accès.
-- **Salons d'incident non chiffrés** (recommandé pour les salons d'incident pilotés par bot) ou un proxy de chiffrement local tel que Pantalaimon si la politique de votre serveur Matrix impose le chiffrement de bout en bout sur tous les salons.
+- **Salons d'incident non chiffrés** (recommandé pour les salons d'incident pilotés par bot) ou un proxy de chiffrement local tel que Pantalaimon si la politique de votre serveur Matrix impose le chiffrement de bout en bout (E2EE) sur tous les salons.
 
 OneUptime communique directement avec votre serveur Matrix sans relais cloud externe ni service tiers.
 
@@ -74,7 +74,7 @@ Ouvrez **Paramètres utilisateur** > **Espace de travail** > **Matrix**, cliquez
 
 ### Ouvrir le lien depuis vos messages directs Matrix
 
-OneUptime crée ou réutilise un salon de messages directs avec vous et y envoie un lien de vérification. Ouvrez ce lien dans le même navigateur sous 15 minutes.
+OneUptime vous invite dans un salon de messages directs et y envoie un lien de vérification, chaque lien dans un nouveau salon. Ouvrez ce lien dans le même navigateur sous 15 minutes.
 :::
 
 Chaque lien de vérification est à usage unique, lié à la session navigateur qui l'a demandé et expire après 15 minutes. Personne ne peut lier le compte Matrix d'une autre personne sans contrôler à la fois la session OneUptime et le compte Matrix.
@@ -85,6 +85,7 @@ Les règles de notification Matrix s'appliquent aux sept produits sous **Espace 
 
 - **Salons existants**: indiquez les noms de salons, alias (`#ops:matrix.internal.gov`) ou identifiants canoniques (`!roomid:matrix.internal.gov`) séparés par des virgules.
 - **Salons d'incident automatiques**: OneUptime crée un salon Matrix par incident, alerte, épisode ou événement de maintenance selon la visibilité par défaut des salons du projet (par défaut, privé sur invitation uniquement), invite les intervenants qui ont lié leur compte Matrix et ajoute un bouton **Ouvrir dans Matrix** ainsi qu'une carte des membres **Salon Matrix** sur la page de l'enregistrement.
+- **Sujets de salon**: un salon que OneUptime crée pour un incident, une alerte, un épisode ou un événement de maintenance indique dans son sujet où en est l'enregistrement, et change avec lui, comme le fait le sujet d'un canal Slack : voir [Sujets de canal](/docs/workspace-connections/slack#sujets-de-canal). Pour laisser le sujet aux personnes, désactivez **Tenir à jour le sujet du canal** sous **Plus de champs** à l'étape **Destination** de la règle.
 - **Messages formatés**: OneUptime publie chaque mise à jour à la fois en texte brut (`body`) et en HTML assaini `org.matrix.custom.html` (`formatted_body`), tout en neutralisant `@room` dans les titres ou descriptions d'incident cités afin qu'un texte non fiable ne notifie jamais tout un salon.
 
 ## Commandes bot et Appservice

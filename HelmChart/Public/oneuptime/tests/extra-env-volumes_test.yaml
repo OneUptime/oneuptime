@@ -20,8 +20,10 @@
 #
 # The app, worker, telemetry-writer and nginx pods also mount their PostgreSQL
 # password as a file of their own (oneuptime-postgres-password,
-# tests/postgres-password-file_test.yaml), so with nothing set they render that
-# one volume and mount, and every count below includes it.
+# tests/postgres-password-file_test.yaml), and the pods that take telemetry
+# (app, worker, telemetry-writer) mount their write-ahead log on an emptyDir
+# volume by default (telemetry-wal, tests/telemetry-wal_test.yaml), so every
+# count below includes those.
 suite: extra env, volumes and volume mounts
 release:
   name: oneuptime
@@ -30,7 +32,7 @@ tests:
   # ---------------------------------------------------------------------------
   # Unset is a no-op: no key, not an empty one.
   # ---------------------------------------------------------------------------
-  - it: leaves app with only its PostgreSQL password file and the chart's findings when nothing is set
+  - it: leaves app with only its PostgreSQL password file, chart findings and telemetry WAL when nothing is set
     templates:
       - templates/app.yaml
     documentSelector:
@@ -39,7 +41,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -57,11 +59,17 @@ tests:
             configMap:
               name: oneuptime-chart-findings
               optional: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
 
-  - it: leaves worker with only its PostgreSQL password file when nothing is set
+  - it: leaves worker with only its PostgreSQL password file and telemetry WAL when nothing is set
     templates:
       - templates/worker.yaml
     documentSelector:
@@ -73,7 +81,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 1
+          count: 2
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -83,9 +91,15 @@ tests:
               items:
                 - key: postgres-password
                   path: password
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 1
+          count: 2
 
   - it: leaves global-runner untouched when nothing is set
     templates:
@@ -114,7 +128,7 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].volumeMounts
 
-  - it: leaves telemetry-writer with only its PostgreSQL password file when nothing is set
+  - it: leaves telemetry-writer with only its PostgreSQL password file and telemetry WAL when nothing is set
     templates:
       - templates/telemetry-writer.yaml
     documentSelector:
@@ -126,7 +140,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 1
+          count: 2
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -136,9 +150,15 @@ tests:
               items:
                 - key: postgres-password
                   path: password
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+            emptyDir:
+              sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 1
+          count: 2
 
   - it: leaves test-server untouched when nothing is set
     templates:
@@ -182,9 +202,9 @@ tests:
 
   # The four workloads that already carry volumes keep exactly the ones they
   # shipped with — a count, so an accidental extra entry fails too.
-  # Two of the probe's own: the synthetic-runtime scratch space at /tmp, and
-  # the memory-backed /dev/shm that Chromium needs to be bigger than a
-  # container's 64Mi default.
+  # Three of the probe's own: the synthetic-runtime scratch space at /tmp,
+  # the memory-backed /dev/shm, and the shared memory-backed directory holding
+  # the browser-runner sidecar's per-start auth key.
   - it: leaves the probe's own volumes alone when nothing is set
     templates:
       - templates/probe.yaml
@@ -194,10 +214,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -211,6 +231,13 @@ tests:
             emptyDir:
               medium: Memory
               sizeLimit: 512Mi
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+            emptyDir:
+              medium: Memory
+              sizeLimit: "1Mi"
 
   # Eight: the status page micro-cache's disk (#12394) and the disk of the
   # cache of the frontends' files (#12395) among them.
@@ -447,7 +474,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 3
+          count: 4
       - contains:
           path: spec.template.spec.volumes
           content:

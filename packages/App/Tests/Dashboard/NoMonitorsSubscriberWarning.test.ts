@@ -2,6 +2,7 @@ import IncidentStatusPageScopeCopy from "../../FeatureSet/Dashboard/src/Componen
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * "Can we please remove this warning banner as well?"
@@ -518,23 +519,42 @@ describe("picking status pages without a monitor is still caught, under the pick
   });
 
   test("the server names every picked page when the incident is on no monitor", () => {
-    const source: string = fs
+    // The route useSubscriberAudience posts the picked pages to.
+    const incidentsApi: string = readRustModuleSource(
+      path.join(
+        PACKAGES,
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-incidents",
+        "src",
+        "incidents_api",
+      ),
+    );
+
+    expect(incidentsApi).toContain('"/incident/subscriber-audience",');
+    expect(incidentsApi).toContain("build_subscriber_audience(");
+
+    const subscriberAudience: string = fs
       .readFileSync(
         path.join(
           PACKAGES,
-          "Common",
-          "Server",
-          "Utils",
-          "StatusPage",
-          "IncidentSubscriberAudienceBuilder.ts",
+          "..",
+          "rust",
+          "crates",
+          "ou-domain-incidents",
+          "src",
+          "subscriber_audience.rs",
         ),
         "utf8",
       )
       .replace(/\s+/g, " ");
 
-    expect(source).toContain(
-      "const selectedNotListingMonitorIds: Array<string> = data.inputs.scopedStatusPageIds.filter((id: string): boolean => { return !reachedIds.includes(id); });",
+    expect(subscriberAudience).toContain(
+      "let selected_not_listing_monitor_ids: Vec<String> = inputs .scoped_status_page_ids .iter() .filter(|id| !reached_ids.contains(*id)) .cloned() .collect();",
     );
-    expect(source).not.toContain("data.inputs.hasMonitors ?");
+    expect(subscriberAudience).not.toContain(
+      "if inputs.has_monitors { inputs.scoped_status_page_ids",
+    );
   });
 });

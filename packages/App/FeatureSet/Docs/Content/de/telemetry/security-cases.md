@@ -56,6 +56,8 @@ Jedes dieser Rechte lässt sich auch einzeln vergeben, vom Erstellen eines Falls
 
 Jede Quelle eröffnet standardmäßig Fälle, außer dem Entitätsrisiko in Projekten, die vor ihm angelegt wurden: Dort schalten Sie zuerst **Risikofälle** ein ([Entitätsrisiko](/docs/telemetry/security-entity-risk)). Eine Verbindung eröffnet Fälle für **Hoch und höher**, sofern Sie keine andere Stufe wählen; die Warnungen darunter werden weiterhin als Ereignisse importiert. **Ihre Protokolle** macht es mit den Bedrohungen in Ihren Logs genauso.
 
+Treffen mehr Bedrohungen auf einmal ein, als sofort Fälle eröffnen können, eröffnen die schwerwiegendsten ihre zuerst, und die anderen warten. OneUptime arbeitet sie Minute für Minute ab, und **Verbindungen** zeigt unter der **Integrität** eines Produkts oder bei **Ihre Protokolle**, wie viele noch warten und seit wann. Höchstens 10.000 warten für eine Verbindung oder für **Ihre Protokolle**: Die am wenigsten schwerwiegenden darüber hinaus eröffnen keinen Fall und bleiben nur als Ereignisse erhalten. Von den Warnungen, die ein Produkt schon hatte, als Sie es verbunden haben, eröffnen nur die 200 schwerwiegendsten Fälle. Bei einer aktivierten Verbindung eröffnet **Diesen Zeitraum importieren** Fälle für die Warnungen, die noch keine Abfrage gelesen hat; ältere bleiben nur als Ereignisse erhalten.
+
 ### Wie Erkennungen gruppiert werden
 
 Eine Erkennung betrifft eine Entität: den Wert, nach dem ihre Regel gruppiert, etwa die IP-Adresse bei einer Brute-Force-Regel, oder den Indikator, den ein Threat-Intelligence-Treffer nennt. Eine Erkennung ohne Entität steht für sich allein.
@@ -287,10 +289,10 @@ OneUptime informiert Personen über sieben Dinge an einem Fall. Niemand muss daf
 | Neuer Sicherheitsfall | Alle, die die Fälle des Projekts sehen können, wenn ein Fall eröffnet wird oder in der Priorität steigt, ab der Priorität, die sie gewählt haben | Per E-Mail und Push, für Fälle mit Priorität Hoch und Kritisch |
 | Mir zugewiesener Sicherheitsfall | Die Person, der der Fall zugewiesen ist, und die Mitglieder des Teams, dem er zugewiesen ist | Per E-Mail und Push |
 | Playbook-Schritt wartet auf meine Genehmigung | Die Personen am Fall, die den Schritt genehmigen dürfen: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Darf keiner von ihnen genehmigen, alle im Projekt, die es dürfen | Per E-Mail und Push |
-| Reaktionsziel eines Sicherheitsfalls | Die Personen am Fall: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
+| Reaktionsziel eines Sicherheitsfalls | Die Personen am Fall: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall oder kann ihn niemand von ihnen sehen, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
 | Mir zugewiesene Aufgabe eines Sicherheitsfalls | Die Person, der eine Aufgabe des Falls gegeben wird, außer sie hat sie sich selbst genommen | Per E-Mail und Push |
-| Schritt eines Sicherheitsfalls hält nicht mehr | Die Personen am Fall, wenn ein Schritt, den OneUptime erledigt gesehen hat, nicht mehr hält: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
-| OneUptime AI hat einen Sicherheitsfall an Menschen übergeben | Die Personen am Fall, wenn OneUptime AI die Bearbeitung beendet und sagt, warum: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
+| Schritt eines Sicherheitsfalls hält nicht mehr | Die Personen am Fall, wenn ein Schritt, den OneUptime erledigt gesehen hat, nicht mehr hält: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall oder kann ihn niemand von ihnen sehen, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
+| OneUptime AI hat einen Sicherheitsfall an Menschen übergeben | Die Personen am Fall, wenn OneUptime AI die Bearbeitung beendet und sagt, warum: die Person, der er zugewiesen ist, und die Mitglieder seines Teams. Ist niemand am Fall oder kann ihn niemand von ihnen sehen, die Personen, die über neue Fälle seiner Priorität informiert werden | Per E-Mail und Push |
 
 - Nur Personen, die den Fall sehen können, werden darüber informiert: Projektinhaber, Projektadministrator und die Rollen Sicherheits-Administrator, Sicherheits-Mitglied und Sicherheits-Betrachter. Eine Rolle, die auf bestimmte Labels beschränkt ist, wird nur über die Fälle mit diesen Labels informiert.
 - Niemand wird über das informiert, was er selbst getan hat: Wer einen Fall per Hand eröffnet, ihn zuweist oder eine Ausführung startet, wird darüber nicht benachrichtigt.
@@ -355,6 +357,8 @@ Jedes aktivierte Playbook lässt sich auch per Hand ausführen, mit **Playbook a
 - **Nur für diese Erkennungsregeln**: nur, wenn sie aus einer dieser Regeln stammt.
 
 Ein deaktiviertes Playbook läuft weder von selbst noch per Hand.
+
+OneUptime bewahrt zusammen mit dem Fall auf, was er zu starten hat. Antwortet die Datenbank gerade nicht oder startet der Server genau dann neu, versucht OneUptime es etwa 40 Minuten lang erneut, und jedes Playbook startet trotzdem nur einmal. Ein Playbook, das nicht gestartet werden konnte, steht in der **Zeitachse** des Falls: Starten Sie es mit **Playbook ausführen**.
 
 ### Schritte
 
@@ -428,6 +432,8 @@ Ein Schritt kann auf bis zu fünf Ergebnisse warten: Wählen Sie jedes in **Dies
 ### Einen Webhook senden
 
 **Webhook senden** sendet den Fall als JSON per POST an seine **Webhook-URL**, signiert, damit der Empfänger prüfen kann, dass er von OneUptime kommt. Ein Empfänger mit einem Zertifikat, das er selbst signiert hat oder das Ihre eigene CA signiert hat, wird abgelehnt, bis der Schritt ihm vertraut: Es wird nichts gesendet, und der Schritt schlägt fehl und sagt, was zu ändern ist. Fügen Sie unter **Weitere Felder** das Zertifikat, das es signiert hat, in **CA-Zertifikat** ein: das der CA oder das eigene des Empfängers, wenn es selbstsigniert ist. Der Schritt prüft das Zertifikat des Empfängers dann dagegen, samt Hostnamen und Gültigkeitszeitraum, sodass ein Server, der sich nur als der Empfänger ausgibt, weiterhin abgelehnt wird. Schalten Sie **Selbstsignierte Zertifikate zulassen** nur ein, wenn Sie keines einfügen können: Der Schritt prüft dann überhaupt kein Zertifikat, und jeder auf dem Netzwerkpfad könnte den Fall lesen und die Antwort ändern. Beides ist standardmäßig aus, und beides gilt nur für die Anfrage dieses Schritts, nie für einen anderen Schritt, eine andere Anfrage von OneUptime oder die Verbindung zu einem ausgehenden Proxy. Ein Empfänger mit einem solchen Zertifikat steht meist in Ihrem eigenen Netzwerk, das ein Playbook nur erreicht, wenn ein Administrator einer selbst gehosteten Installation private Netzwerkadressen für Webhooks erlaubt: siehe [Webhooks und Workflows](/docs/self-hosted/private-network-access#webhooks-und-workflows).
+
+Jede Anfrage trägt `X-OneUptime-Signature`: `sha256=`, gefolgt vom HMAC-SHA256 des rohen Body, in Hex, berechnet mit dem eigenen Geheimnis des Schritts. Sie sehen dieses Geheimnis einmal: wenn Sie einen neuen Schritt speichern oder wenn Sie **Signaturgeheimnis** im Menü des Schritts zum ersten Mal öffnen. Geben Sie es dem Empfänger, und lassen Sie ihn den Header prüfen, bevor er einer Anfrage vertraut: [Webhooks](/docs/notifications/notification-methods#webhooks) zeigt die Prüfung als Code. Danach sagt **Signaturgeheimnis**, worauf das Geheimnis endet, und **Geheimnis rotieren** erstellt ein neues, mit dem ab dann jede Anfrage signiert wird. Nur wer das Playbook bearbeiten kann, kann es öffnen oder rotieren.
 
 ### Reagieren mit OneUptime
 
@@ -574,7 +580,7 @@ Der Schritt sagt daneben, warum. Meist sendet Ihre App OneUptime keine Traces od
 :::
 
 :::details Ein Playbook ist nicht gelaufen
-Prüfen Sie, dass es aktiviert ist, dass sein **Auslöser** passt (Case Opened läuft einmal, wenn ein Fall eröffnet wird) und dass der Fall seine Einstellungen **Für Fälle mindestens**, **Nur für Erkennungen aus** und **Nur für diese Erkennungsregeln** erfüllt. Ein per Hand eröffneter Fall hat keine Erkennung, also läuft ein Playbook, das auf eine Quelle oder auf Regeln beschränkt ist, nicht darauf.
+Sehen Sie zuerst in der **Zeitachse** des Falls nach: Ein Playbook, das OneUptime nicht starten konnte, ist dort genannt, und Sie starten es mit **Playbook ausführen**. Prüfen Sie, dass es aktiviert ist, dass sein **Auslöser** passt (Case Opened läuft einmal, wenn ein Fall eröffnet wird) und dass der Fall seine Einstellungen **Für Fälle mindestens**, **Nur für Erkennungen aus** und **Nur für diese Erkennungsregeln** erfüllt. Ein per Hand eröffneter Fall hat keine Erkennung, also läuft ein Playbook, das auf eine Quelle oder auf Regeln beschränkt ist, nicht darauf.
 :::
 
 :::details Ein Eindämmungsschritt ist fehlgeschlagen

@@ -30,6 +30,7 @@ import {
   getRoleReachSentence,
   getRoleRemoveFromApiKeySentence,
   getRoleRemoveFromTeamSentence,
+  getWorkflowRunAsOwnedScopeWarning,
   isRoleGivenToAnyone,
   NO_PERMISSION_APPLIES_TO_KEY,
   NO_PERMISSIONS_YET,
@@ -42,6 +43,8 @@ import {
   ROLE_GIVEN_TO_NOTHING,
   TEAM_COUNT_TEMPLATE,
   TemplatedSentence,
+  WORKFLOW_GETS_NOTHING,
+  WORKFLOW_GETS_PART_TEMPLATE,
   WORKFLOWS_RUN_AS_ROLE_TEMPLATE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/CustomRole/CustomRoleCopy";
 import { PERMISSION_SCOPE_TITLES } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/PermissionScopeChoice";
@@ -902,6 +905,8 @@ describe("what an API key gets of a role, and why not the rest", () => {
       API_KEYS_GET_EVERYTHING,
       API_KEYS_GET_NOTHING,
       API_KEYS_GET_PART_TEMPLATE.other,
+      WORKFLOW_GETS_NOTHING,
+      WORKFLOW_GETS_PART_TEMPLATE.other,
       ADD_ROLE_TO_API_KEY_DESCRIPTION,
       ADD_ROLE_TO_API_KEY_DESCRIPTION_OWNED,
       ADD_ROLE_TO_TEAM_DESCRIPTION,
@@ -920,6 +925,38 @@ describe("what an API key gets of a role, and why not the rest", () => {
 
     expect(english[`${API_KEYS_GET_PART_TEMPLATE.other}_one`]).toBe(
       API_KEYS_GET_PART_TEMPLATE.one,
+    );
+    expect(english[`${WORKFLOW_GETS_PART_TEMPLATE.other}_one`]).toBe(
+      WORKFLOW_GETS_PART_TEMPLATE.one,
+    );
+  });
+
+  test("workflow Run As Owned-scope warning: silent for plain roles, clear when some or all are Owned (#14380)", () => {
+    for (const coverage of [
+      null,
+      undefined,
+      { permissionCount: 0, ownedCount: 0 },
+      { permissionCount: 4, ownedCount: 0 },
+    ]) {
+      expect(getWorkflowRunAsOwnedScopeWarning(ENGLISH, coverage)).toBeNull();
+    }
+
+    expect(
+      getWorkflowRunAsOwnedScopeWarning(ENGLISH, {
+        permissionCount: 3,
+        ownedCount: 1,
+      }),
+    ).toBe(
+      "This workflow gets 2 of this role's 3 permissions: those scoped to “Only resources they own” don't apply to a workflow because a workflow owns nothing.",
+    );
+
+    expect(
+      getWorkflowRunAsOwnedScopeWarning(ENGLISH, {
+        permissionCount: 85,
+        ownedCount: 85,
+      }),
+    ).toBe(
+      "None of this role's permissions apply to a workflow: each is scoped to “Only resources they own”, and a workflow owns nothing. Run as Project Owner, or as a role with permissions scoped to all resources.",
     );
   });
 });

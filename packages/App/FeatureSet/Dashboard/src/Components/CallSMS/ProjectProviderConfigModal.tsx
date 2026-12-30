@@ -5,6 +5,9 @@ import React, {
   useState,
 } from "react";
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import CallAndSmsProviderTypes, {
@@ -23,9 +26,12 @@ import Dropdown, {
 import Modal from "Common/UI/Components/Modal/Modal";
 import CallAndSmsProviderConfigEditor from "Common/UI/Components/CallAndSMS/CallAndSmsProviderConfigEditor";
 import {
+  getChangedProviderSecrets,
+  getDeliveryReportSecretFieldKey,
   extractInitialProviderFormValues,
   splitProviderFormValues,
 } from "Common/UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
+import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -70,6 +76,10 @@ const ProjectProviderConfigModal: FunctionComponent<
   const translator: Translator = useTranslator();
   const isEditing: boolean = Boolean(props.existingConfig?.id);
 
+  const savedConfig: JSONObject | undefined = isEditing
+    ? (props.existingConfig?.providerConfig as JSONObject | undefined) || {}
+    : undefined;
+
   const initialProvider: CallAndSmsProviderType = props.existingConfig
     ?.providerType
     ? CallAndSmsProviderTypes.toProviderType(props.existingConfig.providerType)
@@ -100,6 +110,57 @@ const ProjectProviderConfigModal: FunctionComponent<
   );
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  const [savedDeliveryReportSecret, setSavedDeliveryReportSecret] =
+    useState<string>("");
+
+  useEffect(() => {
+    const configId: string | undefined = props.existingConfig?.id?.toString();
+
+    if (
+      !isEditing ||
+      !configId ||
+      !getDeliveryReportSecretFieldKey(providerType)
+    ) {
+      setSavedDeliveryReportSecret("");
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    const loadCallbackSecret: () => Promise<void> = async (): Promise<void> => {
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.post<JSONObject>({
+            url: URL.fromString(NOTIFICATION_URL.toString()).addRoute(
+              "/call-sms-config/delivery-callback-url",
+            ),
+            data: {
+              callSMSConfigId: configId,
+            },
+            headers: ModelAPI.getCommonHeaders(),
+          });
+
+        if (isCancelled || response instanceof HTTPErrorResponse) {
+          return;
+        }
+
+        const secret: unknown = response.data?.["secret"];
+        setSavedDeliveryReportSecret(
+          typeof secret === "string" ? secret.trim() : "",
+        );
+      } catch {
+        if (!isCancelled) {
+          setSavedDeliveryReportSecret("");
+        }
+      }
+    };
+
+    void loadCallbackSecret();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isEditing, props.existingConfig?.id, providerType]);
 
   useEffect(() => {
     const cap: CallAndSmsProviderCapabilities =
@@ -197,8 +258,15 @@ const ProjectProviderConfigModal: FunctionComponent<
           providerConfig: split.providerConfig,
         };
 
-        if (Object.keys(split.providerSecrets).length > 0) {
-          updateData["providerSecrets"] = JSON.stringify(split.providerSecrets);
+        const secrets: JSONObject = getChangedProviderSecrets({
+          providerType,
+          savedConfig,
+          values: formValues,
+          kind: editorChannel,
+        });
+
+        if (Object.keys(secrets).length > 0) {
+          updateData["providerSecrets"] = JSON.stringify(secrets);
         }
 
         await ModelAPI.updateById<ProjectCallSMSConfig>({
@@ -288,6 +356,8 @@ const ProjectProviderConfigModal: FunctionComponent<
           excludeTwilio={true}
           disableProviderSelection={isEditing}
           isEditing={isEditing}
+          savedConfig={savedConfig}
+          savedDeliveryReportSecret={savedDeliveryReportSecret}
           channel={editorChannel}
           providerType={providerType}
           values={formValues}

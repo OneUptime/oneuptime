@@ -92,7 +92,7 @@ Open de pagina **Instellingen** van de vCenter. De kaart **Gegevensverzameling**
 
 | Instelling | Standaard | Opmerkingen |
 |---|---|---|
-| Verzamelen elke | 2 minuten | Van 1 tot 60 minuten. Verzamel een grote vCenter minder vaak om hem te ontzien. |
+| Verzamelen elke | 2 minuten | Van 1 tot 60 minuten. Verzamel een grote vCenter minder vaak om hem te ontzien. Een vCenter dat minder vaak dan elke 5 minuten wordt verzameld, krijgt pas de status **Verbinding verbroken** als er twee verzamelingen achter elkaar ontbreken, niet na 15 minuten, en zijn monitor [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) wacht even lang. |
 | Gelijktijdige verzamelingen | 4 per sonde | Een verzameling die trager is dan haar interval wordt overgeslagen, nooit opgestapeld. |
 | Grootste verzameling | Ongeveer 48 MiB | Grotere vCenters hebben de VMware-agent nodig. |
 | Verbindingstest | 90 seconden om te starten | Een test die geen sonde op tijd oppakt, of die langer dan 2 minuten duurt, wordt als mislukt beantwoord. |

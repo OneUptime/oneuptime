@@ -12,10 +12,10 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * WHO OWNS AN EXCEPTION, AND THE ORDER THE LIST SHOWS THEM IN.
  *
  * An exception is assigned to one person or one team (assignToUserId /
- * assignToTeamId; the server clears the other on every write,
- * ExceptionIssueState.applyAssignmentChange). The exception's header picks
- * it, a row's menu assigns it to the reader, Bulk Actions assigns a
- * selection, and the list's Assigned to me shows the reader's own.
+ * assignToTeamId; the server clears the other when a write names one). The
+ * exception's header picks it, a row's menu assigns it to the reader, Bulk
+ * Actions assigns a selection, and the list's Assigned to me shows the
+ * reader's own.
  *
  * Pure, so the list, the header and the tests read one definition.
  */

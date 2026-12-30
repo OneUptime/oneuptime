@@ -251,11 +251,9 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.isBlockPermission = isBlock;
 
             const allowedScopes: Array<PermissionScope> =
-              PermissionScopeNarrowing.getScopes(extraPermission).filter(
-                (scope: PermissionScope): boolean => {
-                  return !isBlock || scope !== PermissionScope.Owned;
-                },
-              );
+              PermissionScopeNarrowing.getScopes(extraPermission, {
+                isBlockPermission: isBlock,
+              });
             const chosenScope: PermissionScope =
               createdItem.scope && allowedScopes.includes(createdItem.scope)
                 ? createdItem.scope
@@ -429,7 +427,9 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                */
               ...getPermissionScopeFields<TeamPermission>({
                 isScopeShown: (values: FormValues<TeamPermission>): boolean => {
-                  return isScopeShownForPermission(values["permission"]);
+                  return isScopeShownForPermission(values["permission"], {
+                    isBlock: isBlock,
+                  });
                 },
                 getScopes: (
                   values: FormValues<TeamPermission>,
@@ -498,6 +498,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             // In the Scope choice's words, with the labels that narrow it.
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
+                isBlock={isBlock}
                 scope={item["scope"]}
                 labels={(item["labels"] || []) as Array<Label>}
               />

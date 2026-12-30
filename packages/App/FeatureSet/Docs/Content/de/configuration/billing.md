@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Der Tarif | Ein Preis pro Benutzer und Monat, monatlich oder jährlich abgerechnet. Jede Person im Projekt ist ein Platz. |
 | Telemetrie | $0.10 pro aufgenommenem GB, mit 15 Tagen Aufbewahrung. Längere Aufbewahrung kostet mehr, und Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet: siehe [Was Aufbewahrung kostet](/docs/telemetry/data-retention#was-aufbewahrung-kostet). |
-| Session Replays | $2 pro GB, mit 15 Tagen Aufbewahrung. |
+| Session Replays | $2 pro GB, mit 15 Tagen Aufbewahrung. Nur ab dem Growth-Tarif: In einem niedrigeren Tarif wird nichts aufgezeichnet und nichts berechnet. |
 | Aktive Monitore | $1 pro Monitor und Monat. Jeder Monitor außer einem manuellen ist aktiv, auch wenn er ausgeschaltet ist. |
 | SMS, Anrufe, WhatsApp und Telegram | Aus dem Guthaben des Projekts bezahlt, sobald jede Nachricht gesendet wird. |
 | OneUptime AI | Aus dem KI-Guthaben des Projekts bezahlt, außer sie läuft auf Ihrem eigenen LLM-Anbieter. |
@@ -65,6 +65,8 @@ Klicken Sie auf **Änderungen speichern**. Ein kostenpflichtiger Tarif wird ab d
 
 API-Schlüssel funktionieren erst ab dem Growth-Tarif, und unterhalb des Scale-Tarifs entfernen SCIM-Verbindungen nur noch Personen. Ein Tarif, der sie stoppt, sagt vor der Wahl, wie viele es betrifft, und die Seite **Abrechnung** zeigt **In diesem Tarif nicht enthalten**, solange sie gestoppt sind. Nichts wird gelöscht: In einem Tarif, der sie enthält, funktionieren sie wieder.
 
+Aufbewahrungs-Überschreibungen, die noch gesetzt sind, gelten unterhalb des Scale-Tarifs weiter, und Telemetrie wird für die Tage abgerechnet, die sie festlegen. Sie können sie in jedem Tarif [entfernen](/docs/telemetry/data-retention#wenn-plan-oder-lizenz-keine-überschreibungen-mehr-umfassen).
+
 > [!NOTE]
 > Haben Sie OneUptime über einen Wiederverkäufer oder einen Cloud-Marketplace gekauft (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace oder Vercel Marketplace)? Die Seite **Abrechnung** sagt es. Ein Wiederverkäufer ändert Ihren Tarif für Sie, und ein Marketplace rechnet Tarif und Nutzung des Projekts über Ihre Cloud-Rechnung ab.
 
@@ -92,7 +94,7 @@ Die Karte **Geschäftsdaten / Rechnungsadresse** enthält, was Ihre Rechnungen �
 | Schritt | Felder |
 | --- | --- |
 | **Rechnungsadresse** | **Geschäftsdaten / Rechnungsadresse**: der rechtliche Name Ihres Unternehmens, seine Adresse und Steuer- oder USt-IdNr. **Land**: Ihr Rechnungsland. |
-| **Rechnungen** | **E-Mail für Finanzen / Buchhaltung**: wohin Rechnungen, Belege und Abrechnungshinweise gehen, mehrere Adressen durch Kommas getrennt. **Rechnungen per E-Mail senden**: jede Rechnung bei Ausstellung dorthin senden. |
+| **Rechnungen** | **E-Mail für Finanzen / Buchhaltung**: wohin Rechnungen, Belege und Abrechnungshinweise gehen, mehrere Adressen durch Kommas getrennt. **Rechnungen per E-Mail senden**: jede Rechnung bei Ausstellung dorthin senden, die einer Aufladung, sobald sie bezahlt ist. |
 
 ## Rechnungen
 
@@ -113,7 +115,7 @@ Wenn Ihre Bank eine Zahlung noch verarbeitet, sagt OneUptime das: Manche Banken 
 | **Tag** | Der Tag, an dem sie gesendet wurde. |
 | **Dienst** | Der Dienst, oder der Host, Cluster oder die andere Ressource, die sie gesendet hat. |
 | **Aufgenommene Daten (in GB)** | Wie viel ankam. |
-| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird. |
+| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird: der Durchschnitt, wenn ein Teil davon länger aufbewahrt wird als der Rest. Jeder Datensatz wird für die Tage abgerechnet, die er aufbewahrt wird. |
 | **Gesamtkosten** | Was sie gekostet hat, in US-Dollar. |
 
 Die Nutzung eines Tages erscheint, sobald der Tag vorbei ist, bis etwa 08:00 UTC am nächsten Tag. Filtern Sie nach **Produkt**, **Tag** oder **Dienst**, um zu finden, was gewachsen ist.
@@ -171,6 +173,8 @@ In OneUptime Cloud brauchen diese Verwaltungseinstellungen einen Tarif. Eine Sei
 | Aufbewahrungs-Überschreibungen | Scale |
 | Audit-Protokolle | Enterprise |
 
+Auch die [Sitzungswiedergabe](/docs/telemetry/session-replay) und die [Produktanalyse](/docs/rum/product-analytics) brauchen den Growth-Tarif.
+
 ## Den Tarif kündigen
 
 Um nicht mehr für Plätze zu bezahlen, wechseln Sie mit dem Projekt zum kostenlosen Tarif. Klicken Sie auf der Karte **Tarif kündigen** auf **Zum kostenlosen Tarif wechseln**: OneUptime sagt, was im kostenlosen Tarif nicht mehr funktioniert, und wechselt, wenn Sie erneut auf **Zum kostenlosen Tarif wechseln** klicken. Dafür brauchen Sie wie bei jedem Tarifwechsel einen Projektinhaber oder **Manage Billing** und eine Zahlungsmethode.
@@ -179,7 +183,7 @@ Um nicht mehr für Plätze zu bezahlen, wechseln Sie mit dem Projekt zum kostenl
 - **Die Nutzung wird weiter abgerechnet.** Pay-as-you-go läuft im kostenlosen Tarif weiter: die Telemetrie, die Ihre Dienste senden, und jeder Monitor, der kein manueller Monitor ist. Senden Sie keine Telemetrie mehr und löschen Sie die Monitore, die Sie nicht mehr brauchen, um auch diese Kosten zu beenden.
 - **Fragen zu Ihrer Rechnung?** Klicken Sie auf derselben Karte auf **Support kontaktieren**, um an support@oneuptime.com zu schreiben.
 
-Das Löschen des Projekts beendet jede Abrechnung und entfernt alles darin endgültig: siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
+Das Löschen des Projekts beendet jede Abrechnung und entfernt alles darin endgültig, die Telemetrie innerhalb eines Tages: siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
 
 ## Fehlerbehebung
 
@@ -189,6 +193,13 @@ Ein Projekt im Free-Tarif braucht eine Zahlungsmethode, bevor es aktive Monitore
 
 :::details Ein rotes Banner sagt, dass Rechnungen unbezahlt sind
 Ein Projekt mit unbezahlten Rechnungen wird inaktiv und gelöscht, wenn sie unbezahlt bleiben. Öffnen Sie **Rechnungen** und klicken Sie bei jeder noch offenen Rechnung auf **Rechnung bezahlen**.
+:::
+
+:::details Ein rotes Banner sagt, dass der Kauf auf einem Marketplace beendet ist
+Der Kauf im AWS Marketplace, Microsoft Marketplace oder Google Cloud Marketplace, der das Projekt bezahlt hat, wurde gekündigt. Das Projekt ist inaktiv: Nichts darin wird überwacht, und alles darin bleibt erhalten. Ein Projektinhaber oder jemand mit **Manage Billing** kann auf zwei Wegen damit weitermachen. Es funktioniert sofort wieder, und was es vorher genutzt hat, wird nicht noch einmal abgerechnet.
+
+- **Mit Karte bezahlen.** Fügen Sie auf der Seite **Abrechnung** eine Zahlungsmethode hinzu, klicken Sie auf der Karte **Aktueller Tarif** auf **Mit Karte bezahlen**, wählen Sie einen Tarif und klicken Sie auf **Änderungen speichern**. Von da an wird der Tarif über die Karte abgerechnet.
+- **OneUptime erneut kaufen**, und zwar auf einem dieser Marketplaces, und beim Einrichten des Kaufs dieses Projekt auswählen.
 :::
 
 :::details Tarif ändern öffnet Zahlungsmethode hinzufügen

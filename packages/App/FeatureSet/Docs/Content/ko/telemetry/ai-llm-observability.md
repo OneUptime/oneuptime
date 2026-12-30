@@ -347,7 +347,7 @@ OneUptime은 OpenTelemetry GenAI 규칙과 함께 OpenLLMetry, OpenInference, Ve
 | 종료 이유 | `gen_ai.response.finish_reasons`, `gen_ai.response.finish_reason`, `llm.response.finish_reason`, `ai.response.finishReason` |
 | 오류 | `error.type` |
 
-이 값 중 하나를 가지고 있거나, `gen_ai.`, `llm.`, `traceloop.`로 시작하는 속성을 가진 스팬은 AI 호출로 셉니다. 합계가 보고되지 않으면 총 토큰은 입력과 출력의 합입니다. `gen_ai.usage.total_tokens`와 `gen_ai.usage.cost` 키는 규칙에 포함되지 않으며, 규칙은 둘 다 정의하지 않습니다. 일반적인 계측이 보내기 때문에 OneUptime이 읽습니다.
+이 키 중 하나로 공급자, 모델, 작업, 에이전트, 도구를 밝히거나, `gen_ai.`, `llm.`, `openinference.`, `traceloop.`로 시작하는 속성을 가진 스팬은 AI 호출로 셉니다. `session.id`나 `error.type`만으로는 세지 않습니다. 일반 스팬에도 있기 때문입니다. 합계가 보고되지 않으면 총 토큰은 입력과 출력의 합입니다. `gen_ai.usage.total_tokens`와 `gen_ai.usage.cost` 키는 규칙에 포함되지 않으며, 규칙은 둘 다 정의하지 않습니다. 일반적인 계측이 보내기 때문에 OneUptime이 읽습니다.
 
 공급자는 어떤 표기로 들어오든 규약의 이름으로 저장됩니다. `az.ai.openai`와 `azure_openai`는 `azure.ai.openai`로, `az.ai.inference`는 `azure.ai.inference`로, `OpenAI`는 `openai`로 저장됩니다. OpenAI SDK가 `openai`라고 부르지만 Azure OpenAI 또는 Microsoft Foundry 엔드포인트로 보낸 호출은 그 `server.address`나 OpenLLMetry의 `gen_ai.openai.api_base`로 판단해 `azure.ai.openai`로 저장됩니다. **호출**에는 공급자가 이름으로 표시되고, Azure 배포의 호출에는 요청한 배포와 그 아래에 호출을 처리하고 가격을 정한 모델이 표시됩니다.
 
@@ -366,6 +366,8 @@ OneUptime은 OpenTelemetry GenAI 규칙과 함께 OpenLLMetry, OpenInference, Ve
 - `gen_ai.prompt`, `gen_ai.completion`, `ai.prompt.messages`, `ai.response.text`, `input.value`, `output.value` 안의 메시지 배열.
 
 호출의 스팬에 프롬프트나 응답이 없으면, 호출의 트레이스 ID와 스팬 ID를 가진 로그 레코드에서 읽습니다. 로그 신호로 보낸 같은 이벤트이며, 이름은 레코드의 `event.name` 속성이나 이벤트 이름 필드에 있습니다. 트레이스 ID만 있고 스팬 ID가 없는 레코드는 트레이스의 유일한 모델 호출이나, 그 레코드를 보낸 동안의 호출에 배정되며, 하나의 호출로 정해지지 않으면 제외됩니다. 스팬의 기록이 우선하므로, 두 방식으로 모두 기록된 호출도 각 메시지를 한 번만 보여 줍니다.
+
+`gen_ai.output.messages` 에서 끝난 이유를 말하지 않는 모델의 메시지는 하나의 응답을 이루는 조각이며, 하나의 응답으로 표시됩니다. Gemini CLI가 10,000자 이후를 자르는 것처럼 클라이언트가 프롬프트나 응답을 자른 경우, 대화에는 잘린 곳 앞의 메시지가 표시되고 나머지가 없다고 알려 줍니다.
 
 ## 문제 해결
 

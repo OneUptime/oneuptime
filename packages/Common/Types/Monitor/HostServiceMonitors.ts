@@ -102,6 +102,8 @@ export interface HostServiceMonitorSubject {
   // The host's id, and its host.name.
   hostId: string;
   hostIdentifier: string;
+  // How Windows starts it (auto_start), when the page knows: a monitor may read only some.
+  startupMode?: string | undefined;
 }
 
 /*

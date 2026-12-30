@@ -7,8 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -20,7 +18,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import PostmortemVersionKind from "../../Types/Incident/PostmortemVersionKind";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * AN EARLIER VERSION OF AN INCIDENT'S POSTMORTEM (#12076).
@@ -93,9 +90,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/incident-postmortem-version"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentPostmortemVersion",
-})
 @TableMetadata({
   tableName: "IncidentPostmortemVersion",
   singularName: "Postmortem Version",
@@ -110,7 +104,6 @@ const serverWrittenColumnAccess: {
   },
 })
 // An incident's versions, newest first.
-@Index(["incidentId", "createdAt"])
 export default class IncidentPostmortemVersion extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -120,22 +113,9 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Project",
     description: "Relation to the project this version belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -143,11 +123,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Project ID",
     description: "ID of the project this version belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,18 +134,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Incident",
     description: "The incident whose postmortem this is a version of.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -181,11 +144,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Incident ID",
     description: "ID of the incident whose postmortem this is a version of.",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -199,10 +157,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
       "What the postmortem said, in Markdown: read by OneUptime from the postmortem as the version is kept, edits not written back yet included.",
     example: "## Summary\n\nThe primary Postgres node ran out of disk space.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public markdown?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -213,11 +167,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     description:
       "A name someone gave the version as they saved it. Empty for a version OneUptime kept.",
     example: "Sent to the customer",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -233,12 +182,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     defaultValue: PostmortemVersionKind.Saved,
     example: PostmortemVersionKind.EditingSession,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: PostmortemVersionKind.Saved,
-  })
   public kind?: PostmortemVersionKind = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -248,10 +191,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Editor User IDs",
     description:
       "IDs of the people who had been writing the postmortem when the version was kept.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public editorUserIds?: Array<string> = undefined;
 
@@ -264,17 +203,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     description:
       "The person who saved the version, or who last edited the postmortem before OneUptime kept it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -283,11 +211,6 @@ export default class IncidentPostmortemVersion extends BaseModel {
     title: "Created By User ID",
     description:
       "ID of the person who saved the version, or who last edited the postmortem before OneUptime kept it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

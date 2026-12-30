@@ -15,8 +15,8 @@
  * The output is FeatureSet/<site>/build/tailwind/tailwind.<hash>.css, found
  * by Utils/TailwindStylesheet.ts when the App starts.
  */
-import { DocsTailwindSite, DocsTailwindSites } from "../Utils/DocsTailwind";
-import { getTailwindStylesheetFileName } from "../Utils/TailwindStylesheet";
+import { DocsTailwindSite, DocsTailwindSites } from "./DocsTailwind";
+import { getTailwindStylesheetFileName } from "./TailwindStylesheet";
 import autoprefixer from "autoprefixer";
 import fs from "fs";
 import path from "path";

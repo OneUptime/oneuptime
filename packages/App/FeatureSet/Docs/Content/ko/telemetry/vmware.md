@@ -117,7 +117,7 @@ Collector, 구성, 유닛을 내려받아 `/opt/oneuptime-vmware-agent`에 설�
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -244,7 +244,7 @@ OneUptime은 각 VM과 리소스 풀을 판단하는 데 쓰는 스왑 속도인
 
 ### VM 전원 상태
 
-리시버는 VM의 전원 상태 메트릭을 보내지 않습니다. `vcenter.vm.cpu.*`는 **전원이 켜진 VM에 대해서만** 보내므로, OneUptime은 각 수집에서 들어온 것으로 상태를 추론합니다. CPU 메트릭을 보고한 VM은 **Powered on**, 메모리와 디스크 사용량만 보고한 VM은 **전원 꺼짐**입니다(또는 일시 중단됨. vSphere는 여기서 둘을 구분하지 않습니다). VM 템플릿에는 전원 상태가 없습니다. 이 추론은 **한 번의 수집 전체를 한꺼번에** 읽기 때문에, 함께 제공되는 `batch` 프로세서는 `send_batch_size`가 크고 의도적으로 `send_batch_max_size`가 없습니다. 한 번의 수집이 두 번의 내보내기로 나뉘면 인벤토리 개수가 0이 되고 VM이 "꺼짐"이 됩니다. batch 설정은 제공된 그대로 두세요.
+리시버는 VM의 전원 상태 메트릭을 보내지 않습니다. `vcenter.vm.cpu.*`는 **전원이 켜진 VM에 대해서만** 보내므로, OneUptime은 각 수집에서 들어온 것으로 상태를 추론합니다. CPU 메트릭을 보고한 VM은 **Powered on**, 메모리와 디스크 사용량만 보고한 VM은 **전원 꺼짐**입니다(또는 일시 중단됨. vSphere는 여기서 둘을 구분하지 않습니다). VM 템플릿에는 전원 상태가 없습니다. 이 추론은 **한 번의 수집 전체를 한꺼번에** 읽기 때문에, 익스포터에 함께 제공되는 `sending_queue.batch`는 `min_size`가 크고 의도적으로 `max_size: 0`(상한 없음)입니다. 한 번의 수집이 두 번의 내보내기로 나뉘면 인벤토리 개수가 0이 되고 VM이 "꺼짐"이 됩니다. batch 설정은 제공된 그대로 두세요.
 
 ## OneUptime의 vCenter
 
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.166.0   # the collector release the agent pins
+VERSION=0.167.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter가 연결 끊김으로 표시됨
-OneUptime이 15분 동안 vCenter에서 아무것도 받지 못하면 vCenter는 연결 끊김 상태가 됩니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 계산하지 않습니다. Collector가 실행 중인지, 로그에 내보내기 오류가 없는지, 수집이 `VCENTER_COLLECTION_INTERVAL` 안에 끝나는지 확인하세요(아래의 대규모 인벤토리 항목 참고). 다음 데이터가 들어오면 vCenter는 다시 연결됨 상태가 됩니다.
+OneUptime이 15분 동안 vCenter에서 아무것도 받지 못하면 vCenter는 연결 끊김 상태가 됩니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 계산하지 않습니다. Collector가 실행 중인지, 로그에 내보내기 오류가 없는지, 수집이 `VCENTER_COLLECTION_INTERVAL` 안에 끝나는지 확인하세요(아래의 대규모 인벤토리 항목 참고). 다음 데이터가 들어오면 vCenter는 다시 연결됨 상태가 됩니다. [프로브](/docs/telemetry/vmware-agentless)가 5분보다 긴 간격으로 수집하는 vCenter는 수집이 두 번 연속 빠졌을 때만 연결 끊김 상태가 됩니다.
 :::
 
 :::details x509 또는 TLS 오류
@@ -547,7 +547,7 @@ Read-Only 역할이 **Propagate to children** 없이 vCenter 객체에 부여되
 :::
 
 :::details 모든 VM이 전원 꺼짐으로 표시됨
-VM의 전원 상태는 메모리 및 디스크 데이터 포인트와 같은 수집에서 들어오는 `vcenter.vm.cpu.*` 데이터 포인트로 추론합니다([VM 전원 상태](#vm-전원-상태) 참고). `batch` 프로세서를 바꾸고 `send_batch_max_size`를 추가했다면, 큰 인벤토리가 여러 번의 내보내기로 나뉘어 CPU 데이터 포인트가 나머지와 다른 요청에 들어갑니다. 함께 제공된 batch 설정으로 되돌리세요.
+VM의 전원 상태는 메모리 및 디스크 데이터 포인트와 같은 수집에서 들어오는 `vcenter.vm.cpu.*` 데이터 포인트로 추론합니다([VM 전원 상태](#vm-전원-상태) 참고). `sending_queue.batch`를 바꾸고 0이 아닌 `max_size`를 설정했다면, 큰 인벤토리가 여러 번의 내보내기로 나뉘어 CPU 데이터 포인트가 나머지와 다른 요청에 들어갑니다. 함께 제공된 batch 설정으로 되돌리세요.
 :::
 
 :::details 호스트가 응답 없음 또는 사용량 보고 없음으로 표시됨

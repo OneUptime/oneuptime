@@ -223,18 +223,20 @@ return {
 
 | 이름 | 설명 |
 | --- | --- |
-| `axios` | Promise 기반 HTTP 클라이언트입니다. `axios(...)` 를 호출하거나 `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `create` 를 호출합니다. 요청과 응답 크기는 제한되며(각각 10 MB), 리디렉션은 따르지 않고, 프로브의 프록시는 사용하지 않습니다. |
-| `crypto` | `createHash` 와 `createHmac`(`update()` 를 한 번 호출한 뒤 `digest()`), `randomBytes`, `randomInt`, `randomUUID`. Node.js의 `crypto` 모듈이 아니므로 암호화나 서명 기능은 없습니다. |
+| `axios` | Promise 기반 HTTP 클라이언트입니다. `axios(...)` 를 호출하거나 `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `create` 를 호출합니다. 한 번의 실행에서 모든 요청은 합쳐서 10 MB까지, 모든 응답도 합쳐서 10 MB까지이며, 리디렉션은 따르지 않고, 프로브의 프록시는 사용하지 않습니다. |
+| `crypto` | `createHash` 와 `createHmac`(각 조각마다 `update()` 를 호출한 뒤 `digest()`), `randomBytes`, `randomInt`, `randomUUID`. Node.js의 `crypto` 모듈이 아니므로 암호화나 서명 기능은 없습니다. |
 | `http`, `https` | `axios` 에 넘길 `Agent` 클래스만 있습니다. 예: `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. `request` 나 `get` 은 없습니다. |
 | `console.log` | 디버깅용 데이터를 기록합니다. `console.log` 만 있고 `console.error` 등은 없습니다. |
 | `oneuptime.captureMetric` | 사용자 정의 메트릭을 기록합니다. [사용자 정의 메트릭](#사용자-정의-메트릭)을 참고하세요. |
 | `oneuptime.getTotpCode` | 일회용 코드 시크릿의 현재 코드를 만듭니다: `await oneuptime.getTotpCode("NAME")`. [모니터 시크릿 사용](#모니터-시크릿-사용)을 참고하세요. |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | 스크립트 안에서 기다립니다. 지연이 스크립트의 타임아웃을 넘는 일은 없습니다. |
 
+언어 자체는 완전합니다. 현재 JavaScript에 있는 모든 것을 쓸 수 있고, `Intl`은 모든 언어와 시간대를 지원합니다. `Temporal`, `WebAssembly`, `Atomics`와 모듈(`import`)은 의도적으로 뺐습니다. `Intl.Segmenter`는 중국어, 일본어, 태국어, 라오어, 크메르어, 버마어 텍스트를 자체 사전으로 단어로 나누므로, 드문 단어는 브라우저와 다른 위치에서 나뉠 수 있습니다.
+
 ## 고려 사항
 
 - **타임아웃.** 60초보다 오래 실행되는 스크립트는 중지되고, 검사는 "Script execution timed out" 으로 실패합니다. 자체 호스팅 프로브에서는 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 로 제한을 바꿀 수 있습니다.
-- **메모리.** 실행마다 메모리 제한이 128 MB인 별도의 샌드박스를 받습니다.
+- **메모리.** 실행마다 메모리 제한이 128 MB인 별도의 샌드박스를 받습니다. 2 MB보다 많이 필요한 실행은 나머지를 프로브가 모든 스크립트를 위해 둔 512 MB에서 가져옵니다. 다른 실행이 그 메모리를 쓰고 있으면 끝날 때까지 기다리며, 이 대기 시간은 타임아웃에 포함되지 않습니다.
 - **리디렉션.** `axios` 는 리디렉션을 따르지 않으므로, 리디렉션되는 URL로는 요청이 실패합니다. 최종 URL을 사용하세요.
 
 ## 문제 해결

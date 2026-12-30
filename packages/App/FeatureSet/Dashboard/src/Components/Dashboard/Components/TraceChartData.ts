@@ -6,6 +6,7 @@ import QueryOperator from "Common/Types/BaseDatabase/QueryOperator";
 import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
+import { getAppliedDictionaryFilterValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getSpanStatusPresentation } from "../../../Utils/SpanStatusPresentation";
 import {
@@ -262,22 +263,14 @@ export function computeBucketSizeInMinutes(
 
 /*
  * Normalize the saved attribute filters into a record the trace analytics
- * endpoint expects. Accepts structured records (scalars and QueryOperator
- * instances such as Search, Wildcard, NotEqual, GreaterThan, Includes) as
- * well as the legacy "key=value; key2=value2" string.
+ * endpoint expects. Accepts structured records (scalars, QueryOperator
+ * instances such as Search, Wildcard, NotEqual, GreaterThan, Includes, and
+ * lists of them) as well as the legacy "key=value; key2=value2" string.
  */
 export function parseAttributeFilters(
   raw: string | Record<string, unknown> | undefined,
-): Record<
-  string,
-  string | QueryOperator<string | number | Record<string, unknown>> | JSONObject
-> {
-  const filters: Record<
-    string,
-    | string
-    | QueryOperator<string | number | Record<string, unknown>>
-    | JSONObject
-  > = {};
+): Record<string, unknown> {
+  const filters: Record<string, unknown> = {};
   if (!raw) {
     return filters;
   }
@@ -306,6 +299,18 @@ export function parseAttributeFilters(
 
     if (rawValue instanceof QueryOperator) {
       filters[key] = rawValue;
+      continue;
+    }
+
+    /*
+     * Every filter on one attribute (a range, a two-sided pattern), which the
+     * endpoint ANDs. A row that is still being filled in is none of them.
+     */
+    if (Array.isArray(rawValue)) {
+      const applied: unknown = getAppliedDictionaryFilterValue(rawValue);
+      if (applied !== undefined) {
+        filters[key] = applied;
+      }
       continue;
     }
 
@@ -340,12 +345,12 @@ export function parseAttributeFilters(
 
 /*
  * The attribute predicate map the trace analytics endpoint expects:
- * scalars (`attributes[key] = v`), lists (`IN (...)`), and QueryOperator JSON
- * (`{_type, value}`) — all handled natively by TraceAggregationService.
+ * scalars (`attributes[key] = v`), lists (`IN (...)`), QueryOperator JSON
+ * (`{_type, value}`) and lists of it, which are AND-ed.
  */
 export type TraceAttributeFilters = Record<
   string,
-  string | Array<string> | JSONObject
+  string | Array<string> | JSONObject | Array<JSONObject>
 >;
 
 /*
@@ -380,6 +385,14 @@ export function resolveTraceAttributeFilters(data: {
     }
     if (value instanceof QueryOperator) {
       filters[key] = value.toJSON();
+      continue;
+    }
+    if (Array.isArray(value)) {
+      filters[key] = value.map((entry: unknown): JSONObject => {
+        return entry instanceof QueryOperator
+          ? entry.toJSON()
+          : (entry as JSONObject);
+      });
       continue;
     }
     if (

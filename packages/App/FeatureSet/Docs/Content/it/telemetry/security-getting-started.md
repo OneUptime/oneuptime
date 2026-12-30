@@ -22,7 +22,7 @@ Apri **Prodotti → Eventi di sicurezza**. In **Panoramica**, fai clic su **Atti
 
 ### Inviare un attacco di prova
 
-Fai clic su **Invia un attacco di prova**. Una dozzina di accessi falliti da un indirizzo di documentazione attraversa l'elaborazione reale: vengono memorizzati, la regola di forza bruta li rileva e si apre un caso. Nessuno viene allertato e nessun SIEM li riceve.
+Fai clic su **Invia un attacco di prova**. Una dozzina di accessi falliti da un indirizzo di documentazione attraversa l'elaborazione reale: vengono memorizzati, la regola di forza bruta li rileva e si apre un caso. Nessuno viene allertato e nessun SIEM li riceve. Questi eventi appartengono solo alla prova: le altre regole, i feed di threat intelligence e i monitor non li contano, e **Esegui su eventi passati** li lascia fuori.
 
 ### Aprire il caso
 

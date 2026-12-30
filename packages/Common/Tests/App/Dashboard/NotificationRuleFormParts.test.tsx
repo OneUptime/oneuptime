@@ -423,6 +423,7 @@ describe("the Destination half", () => {
     expect(summary()).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged, the Incident Commander and other incident roles as they are assigned and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the incident is resolved.",
       "Posts updates in #ops and #incidents.",
     ]);
@@ -459,7 +460,7 @@ describe("who joins the channel a rule creates", () => {
     expect(heading).toBeVisible();
     expect(
       screen.getByText(
-        "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.",
+        "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.",
       ),
     ).toBeVisible();
 
@@ -700,6 +701,109 @@ describe("who joins the channel a rule creates", () => {
       "Everyone in Ops can open the channel.",
     ]);
   });
+});
+
+/*
+ * The sentence under Who joins the channel was one for every workspace: a
+ * Mattermost or Matrix rule told its reader about "a connected Slack
+ * account" (#13801). Each workspace now says what it does itself:
+ * - Slack and Mattermost find somebody by the account they connected, or
+ *   else by their email address, and name whoever they find neither way in
+ *   the channel.
+ * - Matrix invites, and only the accounts people connected: it names
+ *   nobody it leaves out.
+ * - Microsoft Teams adds nobody: a team's channels are open to the team.
+ */
+describe("each workspace's rule speaks of that workspace", () => {
+  const WORKSPACE_NAMES: Record<WorkspaceType, string> = {
+    [WorkspaceType.Slack]: "Slack",
+    [WorkspaceType.MicrosoftTeams]: "Microsoft Teams",
+    [WorkspaceType.Mattermost]: "Mattermost",
+    [WorkspaceType.Matrix]: "Matrix",
+  };
+
+  const WORKSPACES: Array<WorkspaceType> = Object.values(
+    WorkspaceType,
+  ) as Array<WorkspaceType>;
+
+  const WHO_JOINS_SENTENCES: Array<[WorkspaceType, string]> = [
+    [
+      WorkspaceType.Slack,
+      "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.",
+    ],
+    [
+      WorkspaceType.Mattermost,
+      "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.",
+    ],
+    [
+      WorkspaceType.Matrix,
+      "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.",
+    ],
+    [
+      WorkspaceType.MicrosoftTeams,
+      "Everyone in the team can open the channel: Microsoft Teams shows a team's channels to all of its members.",
+    ],
+  ];
+
+  // A rule that creates a channel and posts to one too: every field shows.
+  const BOTH_WAYS_RULE: IncidentNotificationRule = {
+    ...SAVED_RULE,
+    teamToCreateChannelIn: OPS_TEAM.id,
+    shouldPostToExistingChannel: true,
+    existingTeam: OPS_TEAM.id,
+    existingChannelNames: "ops",
+    shouldInviteOwnersToNewChannel: true,
+    archiveChannelAutomatically: true,
+  } as IncidentNotificationRule;
+
+  test("every workspace has its sentence here", () => {
+    expect(
+      WHO_JOINS_SENTENCES.map((row: [WorkspaceType, string]): WorkspaceType => {
+        return row[0];
+      }).sort(),
+    ).toEqual([...WORKSPACES].sort());
+  });
+
+  test.each(WHO_JOINS_SENTENCES)(
+    "%s: the sentence under Who joins the channel is its own",
+    async (workspaceType: WorkspaceType, sentence: string) => {
+      await renderPart({
+        part: NotificationRuleFormPart.Destination,
+        workspaceType: workspaceType,
+        value: BOTH_WAYS_RULE,
+      });
+
+      const heading: HTMLElement = await screen.findByRole("heading", {
+        name: "Who joins the channel",
+      });
+
+      expect(heading.nextElementSibling?.textContent).toBe(sentence);
+    },
+  );
+
+  // Nothing else on the step borrows another workspace's words either.
+  test.each(WORKSPACES)(
+    "%s: the Destination step names no other workspace",
+    async (workspaceType: WorkspaceType) => {
+      await renderPart({
+        part: NotificationRuleFormPart.Destination,
+        workspaceType: workspaceType,
+        value: BOTH_WAYS_RULE,
+      });
+
+      await screen.findByRole("heading", { name: "Who joins the channel" });
+
+      const step: string = document.body.textContent || "";
+
+      expect(
+        WORKSPACES.filter((other: WorkspaceType): boolean => {
+          return (
+            other !== workspaceType && step.includes(WORKSPACE_NAMES[other])
+          );
+        }),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe("the Destination step, as a reader meets it", () => {

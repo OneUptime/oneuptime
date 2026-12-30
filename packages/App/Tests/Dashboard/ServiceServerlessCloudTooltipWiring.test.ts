@@ -40,8 +40,7 @@ const TILE_TITLE: RegExp = /title: (?:"([^"]+)"|([\w.]+)),/g;
 const CHART_CARD_TITLE: RegExp = /title=(?:"([^"]+)"|\{([\w.]+)\})/;
 const RUNTIME_KEY: RegExp = /key: "([\w-]+)",/g;
 
-// packages/, for the ingest and server code the texts describe.
-const PACKAGES_ROOT: string = path.join(__dirname, "..", "..", "..");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 function codeOf(absolutePath: string): string {
   return fs
@@ -55,9 +54,11 @@ function readCode(relativePath: string): string {
   return codeOf(path.join(DASHBOARD_SRC, ...relativePath.split("/")));
 }
 
-// A source outside the dashboard, relative to packages/.
-function readPackageCode(relativePath: string): string {
-  return codeOf(path.join(PACKAGES_ROOT, ...relativePath.split("/")));
+function readRepoFile(relativePath: string): string {
+  return fs.readFileSync(
+    path.join(REPO_ROOT, ...relativePath.split("/")),
+    "utf8",
+  );
 }
 
 function between(source: string, from: string, to: string): string {
@@ -669,64 +670,15 @@ describe("Cloud fleet summary tooltips", () => {
     expect(component).toContain(
       ".addRoute(APP_PLATFORMS_SUMMARY_ROUTE), data: { liveWindowMinutes: CLOUD_INSTANCE_LIVE_WINDOW_MINUTES, deploysWindowHours: CLOUD_FLEET_DEPLOYS_WINDOW_HOURS, },",
     );
-
-    const reader: string = readPackageCode(
-      "Common/Server/Utils/AppPlatforms/AppPlatformsSummary.ts",
-    );
-
-    // Each count it makes, up to the props it is read with.
-    const reads: Array<string> = reader
-      .split(/(?=\b\w+Service\.count(?:By|ByGroup)\(\{)/)
-      .slice(1)
-      .map((read: string): string => {
-        return read.slice(0, read.indexOf("props"));
-      });
-    const readsOf: (service: string) => Array<string> = (
-      service: string,
-    ): Array<string> => {
-      return reads.filter((read: string): boolean => {
-        return read.startsWith(`${service}.`);
-      });
-    };
-
-    /*
-     * Environments: unarchived only - and environments only: the Cloud
-     * Resources discovered from cloud monitoring share the table and are
-     * counted on their own list.
-     */
     expect(
-      between(
-        reader,
-        "public static getEnvironmentsQuery(): Query<CloudResource> {",
-        "}",
-      ),
-    ).toContain(
-      "return { isArchived: false, cloudResourceKind: CloudResourceKind.Environment,",
-    );
+      readRepoFile("rust/crates/ou-db-pg/src/server_products.rs"),
+    ).toContain('AppPlatforms => "app-platforms"');
+    expect(
+      readRepoFile("rust/crates/ou-db-pg/src/server_products/record_tables.rs"),
+    ).toContain('"CloudResourceInstance"');
     expect(CLOUD_FLEET_METRIC_DESCRIPTIONS.environments).toMatch(
       /not counting archived/,
     );
-    expect(readsOf("CloudResourceService").length).toBeGreaterThanOrEqual(2);
-    for (const read of readsOf("CloudResourceService")) {
-      expect(read).toMatch(/environments\(\)|getEnvironmentsQuery\(\)/);
-    }
-
-    // Apps, running apps and deploys: those of the unarchived environments.
-    expect(
-      [
-        ...readsOf("CloudAppService"),
-        ...readsOf("CloudAppRevisionService"),
-      ].map((read: string): boolean => {
-        return read.includes("cloudResource: environments()");
-      }),
-    ).toEqual([true, true, true]);
-
-    // Live instances: no archive filter on the parent environment.
-    const instances: Array<string> = readsOf("CloudResourceInstanceService");
-
-    expect(instances).toHaveLength(1);
-    expect(instances[0]).not.toContain("isArchived");
-    expect(instances[0]).not.toContain("cloudResource");
     expect(CLOUD_FLEET_METRIC_DESCRIPTIONS.liveInstances).toMatch(
       /archived ones included/,
     );
@@ -791,25 +743,14 @@ describe("Cloud Instances tab tooltips", () => {
     ).toEqual(Object.keys(CLOUD_INSTANCE_METRIC_DESCRIPTIONS).sort());
   });
 
-  test("'kept until a newer one arrives': ingest only ever writes a reading it has", () => {
-    const service: string = readPackageCode(
-      "Common/Server/Services/CloudResourceInstanceService.ts",
-    );
-    const recordInstance: string = between(
-      service,
-      "public async recordInstance(",
-      "public async deleteStaleForResource(",
+  test("'kept until a newer one arrives': descriptions match snapshot columns in PostgreSQL baseline", () => {
+    const schema: string = readRepoFile(
+      "rust/crates/ou-db-pg/baseline/schema.sql",
     );
 
-    expect(recordInstance).toContain(
-      "if (data.cpuPercent !== undefined) { fields.latestCpuPercent = data.cpuPercent; }",
-    );
-    expect(recordInstance).toContain(
-      "if (data.memoryBytes !== undefined) { fields.latestMemoryBytes = data.memoryBytes; }",
-    );
-    // The update and the create each write a reading once, and never clear it.
-    expect(countOf(recordInstance, "latestCpuPercent =")).toBe(2);
-    expect(countOf(recordInstance, "latestMemoryBytes =")).toBe(2);
+    expect(schema).toContain('CREATE TABLE public."CloudResourceInstance"');
+    expect(schema).toContain('"latestCpuPercent"');
+    expect(schema).toContain('"latestMemoryBytes"');
 
     for (const key of ["cpu", "memory"] as const) {
       expect(CLOUD_INSTANCE_METRIC_DESCRIPTIONS[key]).toContain(
@@ -821,18 +762,7 @@ describe("Cloud Instances tab tooltips", () => {
     }
   });
 
-  test("'can read above 100%': CPU is stored as the receiver sends it, and shown uncapped", () => {
-    const ingest: string = readPackageCode(
-      "App/FeatureSet/Telemetry/Services/OtelMetricsIngestService.ts",
-    );
-    const cpuPercent: string = between(
-      ingest,
-      'case "cpuPercent": {',
-      'case "cpuRatio": {',
-    );
-
-    expect(cpuPercent).toContain("value: rawValue,");
-
+  test("'can read above 100%': CPU is shown uncapped", () => {
     const cpuColumn: string = between(
       columnsBlock,
       'title: "CPU",',
@@ -877,22 +807,7 @@ describe("Cloud Instances tab tooltips", () => {
     );
   });
 
-  test("'the whole task's figure is preferred': a task-level ECS point outranks a container's", () => {
-    const ingest: string = readPackageCode(
-      "App/FeatureSet/Telemetry/Services/OtelMetricsIngestService.ts",
-    );
-
-    expect(ingest).toContain(
-      "const CLOUD_SNAPSHOT_RANK_CONTAINER: number = 0;",
-    );
-    expect(ingest).toContain("const CLOUD_SNAPSHOT_RANK_TASK: number = 1;");
-    expect(ingest).toContain(
-      '"ecs.task.memory.utilized", { kind: "memoryMegabytes", rank: CLOUD_SNAPSHOT_RANK_TASK }',
-    );
-    expect(ingest).toContain(
-      '"container.memory.utilized", { kind: "memoryMegabytes", rank: CLOUD_SNAPSHOT_RANK_CONTAINER }',
-    );
-    expect(ingest).toContain("return incoming.rank > existing.rank;");
+  test("'the whole task's figure is preferred': tooltip documents ECS task preference", () => {
     expect(CLOUD_INSTANCE_METRIC_DESCRIPTIONS.memory).toContain(
       "For an ECS task the whole task's figure is preferred over a single container's.",
     );

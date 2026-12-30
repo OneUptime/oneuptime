@@ -164,7 +164,7 @@ Falcon की अलर्ट क्वेरी 10,000 नतीजों (`lim
 :::details Last Error `CrowdStrike Falcon alerts` से शुरू होता है
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: टोकन स्वीकार हुआ, पर API क्लाइंट के पास **Alerts → Read** स्कोप नहीं है। **API clients and keys** में क्लाइंट के लिए इसे चालू करें, और सहेजें। यह अगले टोकन पर लागू होता है, इसलिए एक मिनट बाद फिर से टेस्ट करें।
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API ने टोकन अस्वीकार किया, जिसका लगभग हमेशा मतलब है कि **Falcon क्लाउड** वह क्लाउड नहीं है जिसने क्लाइंट जारी किया।
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` या `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon इस API क्लाइंट की दर सीमित कर रहा है। OneUptime का HTTP क्लाइंट त्रुटि पर कोई रिस्पॉन्स हेडर नहीं रखता, इसलिए संदेश आमतौर पर उसे बताने के बजाय `the X-RateLimit-RetryAfter header was not available` के साथ खत्म होता है। शेड्यूल किए गए पोल अपने आप फिर से कोशिश करते हैं। अगर यह बार-बार हो, तो OneUptime को दूसरे टूल के साथ साझा क्लाइंट के बजाय उसका अपना API क्लाइंट दें।
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` या `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon इस API क्लाइंट की दर सीमित कर रहा है। संदेश `X-RateLimit-RetryAfter: ...` के साथ खत्म होता है, यानी 1970 से गिने सेकंड में वह समय जिसके बाद Falcon फिर से अनुरोध लेता है, या बताता है कि हेडर उपलब्ध नहीं था। शेड्यूल किए गए पोल अपने आप फिर से कोशिश करते हैं। अगर यह बार-बार हो, तो OneUptime को दूसरे टूल के साथ साझा क्लाइंट के बजाय उसका अपना API क्लाइंट दें।
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon ने क्वेरी अस्वीकार की। कनेक्शन `created_timestamp` पर एक तय FQL फ़िल्टर भेजता है, इसलिए रिपोर्ट कॉपी करें और उसे OneUptime सपोर्ट को भेजें।
 - `CrowdStrike Falcon alerts query returned ...` या `CrowdStrike Falcon alerts fetch returned ...`: Falcon ने `200` लौटाया, ऐसी बॉडी के साथ जो JSON नहीं है, या ऐसे आकार में नहीं है जिसे कनेक्शन जानता है। इसे खाली विंडो मानने के बजाय रिपोर्ट किया जाता है, ताकि कर्सर कभी उन अलर्ट से आगे न बढ़े जिन्हें किसी ने नहीं पढ़ा।
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: अलर्ट सूचीबद्ध हुए, पर उन्हें फ़ेच करना विफल रहा, उन्हीं कारणों से जो क्वेरी के हैं। यहां `403` का मतलब है कि दो कॉल के बीच स्कोप हटा दिया गया।
@@ -175,7 +175,7 @@ Falcon की अलर्ट क्वेरी 10,000 नतीजों (`lim
 :::
 
 :::details Last Error किसी अज्ञात क्लाउड का नाम लेता है
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` का मतलब है कि सहेजा गया क्लाउड ऐसा नहीं है जिसे कनेक्शन जानता हो। कनेक्शन संपादित करें, और सूची से एक क्लाउड चुनें।
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` का मतलब है कि सहेजा गया क्लाउड ऐसा नहीं है जिसे कनेक्शन जानता हो। कनेक्शन संपादित करें, और सूची से एक क्लाउड चुनें।
 :::
 
 :::details कोई रन Partial है

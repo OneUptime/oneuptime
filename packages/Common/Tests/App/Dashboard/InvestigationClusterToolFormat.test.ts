@@ -204,9 +204,10 @@ describe("describeClusterEvidenceTool", () => {
   test("sends the reader to the cluster's AI Logs page for every kubectl command", () => {
     const note: string | null = getClusterEvidenceNote(RUN_KUBECTL_TOOL_NAME);
     expect(note).toContain(
-      "the cluster's AI Logs page (AI → Logs) lists every kubectl command OneUptime AI ran there.",
+      "the cluster's AI Logs page (AI → Activity) lists every kubectl command OneUptime AI ran there.",
     );
     expect(note).not.toContain("AI Insights");
+    expect(note).not.toContain("AI → Logs");
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import {
   getApiKeysStoppedMessage,
   getScimStoppedMessage,
@@ -278,7 +278,13 @@ describe("the links between the guides", () => {
 describe("the pricing page", () => {
   it("answers what happens to API keys and SCIM on a lower plan", () => {
     const pricing: string = fs
-      .readFileSync(path.join(REPO_ROOT, "Home/Views/pricing.ejs"), "utf8")
+      .readFileSync(
+        path.join(
+          REPO_ROOT,
+          "../rust/crates/ou-home/templates/pricing.html.j2",
+        ),
+        "utf8",
+      )
       .replace(/\s+/g, " ");
 
     expect(pricing).toContain(

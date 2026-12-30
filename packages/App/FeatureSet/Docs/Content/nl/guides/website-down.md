@@ -46,7 +46,7 @@ Wat u onder **Wie moet er op de hoogte worden gesteld?** ziet, hangt af van het 
 
 - Is er nog geen bereikbaarheidsbeleid of bereikbaarheidsregel, dan staat u al bij **Wie wordt opgeroepen**. Klik op **Teamleden toevoegen** om mensen toe te voegen die al in het project zitten, en klik daarna op **Opslaan en doorgaan**. Zo wordt het **Standaard bereikbaarheidsbeleid** aangemaakt, dat al deze mensen oproept bij elk nieuw incident en elke nieuwe waarschuwing in het project. Ieder wordt opgeroepen zoals zijn of haar **Hoe ik bereikbaar ben** zegt: de link opent die van jou in een nieuw tabblad.
 - Is er al een bereikbaarheidsbeleid of -regel, dan bepalen de eigen regels van het project wie er wordt opgeroepen: klik op **Doorgaan**.
-- Bent u lid, dan mag u geen oproepen instellen, en ziet u dat u als eigenaar van de monitor per e-mail bericht krijgt: klik op **Doorgaan**.
+- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
 
 ### Uzelf een test sturen
 

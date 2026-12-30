@@ -102,6 +102,16 @@ assert_eq '"/actions_job"' "$(config_value cgroup-parent)" "keeps the runner's c
 assert_eq 1 "$(reloads)" "reloads the daemon once"
 assert_eq 0 "$(restarts)" "never restarts it (that would stop service containers)"
 assert_contains "$output" "now pulls Docker Hub images through https://mirror.gcr.io" "says the mirror is in use"
+assert_eq null "$(config_value insecure-registries)" "tells the daemon of no registry without TLS"
+
+# --- A registry of the runner's own has no TLS, and is pushed to as well. ---
+setup_runner
+echo '{"registry-mirrors": ["https://mirror.gcr.io"], "insecure-registries": ["registry.example.com"]}' >"${WORK}/etc/docker/daemon.json"
+status=0
+output="$(DOCKER_HUB_MIRROR=http://localhost:5000 run_script)" || status=$?
+assert_eq 0 "$status" "exits 0 for a mirror of the runner's own"
+assert_eq '["http://localhost:5000", "https://mirror.gcr.io"]' "$(config_value registry-mirrors)" "asks it first"
+assert_eq '["localhost:5000", "registry.example.com"]' "$(config_value insecure-registries)" "and may push to it without TLS"
 
 # --- No config file yet: one is written with just the mirror. ---
 setup_runner

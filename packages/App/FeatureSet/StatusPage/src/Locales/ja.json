@@ -608,6 +608,7 @@
     "filterClosed": "クローズ ({{count}})",
     "noRequests": "まだリクエストはありません。",
     "noMatchingRequests": "このフィルターに一致するリクエストはありません。",
+    "onlyNewest": "ここに表示され、件数に含まれるのは新しいリクエストだけです。それより古いリクエストは、そのメールにあるリンクから開けます。",
     "noFormsTitle": "利用可能なフォームがありません",
     "noFormsDescription": "このステータスページには現在有効なフォームが関連付けられていません。",
     "lastActivity": "最終アクティビティ: {{when}}",

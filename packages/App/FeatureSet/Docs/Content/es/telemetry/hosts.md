@@ -33,7 +33,7 @@ Cada host ejecuta una configuración, elegida en este orden:
 | La primera de las **Configuraciones del recolector** que se le aplica | Una configuración se aplica cuando es para el sistema del host y, si nombra etiquetas, el host tiene alguna de ellas. |
 | La predeterminada de OneUptime para su sistema | No se aplica ninguna configuración. |
 
-La predeterminada de OneUptime lee CPU, memoria, discos, sistemas de archivos, red y procesos en cualquier sistema; el journal y las unidades de systemd en Linux, donde el host los tiene; los registros de eventos System, Application y Security, los de Sysmon, Microsoft Defender y PowerShell donde el host los tiene, y los servicios de Windows en Windows; y los logs de instalación y de Wi-Fi de `/var/log` en macOS. Deja fuera los sistemas de archivos que están llenos por diseño, como los paquetes snap y el `/dev` de macOS, para que nunca mantengan disparada la plantilla High Filesystem Usage. Sigue las versiones de OneUptime, así que un host con la predeterminada recibe las mejoras que OneUptime le haga.
+La predeterminada de OneUptime lee CPU, memoria, discos, sistemas de archivos, red y procesos en cualquier sistema; el journal y las unidades de systemd en Linux, donde el host los tiene; los registros de eventos System, Application y Security, los de Sysmon, Microsoft Defender y PowerShell donde el host los tiene, y los servicios de Windows en Windows; y los logs de instalación y de Wi-Fi de `/var/log` en macOS. En un controlador de dominio lee también los registros de eventos y los números del directorio. Deja fuera los sistemas de archivos que están llenos por diseño, como los paquetes snap y el `/dev` de macOS, para que nunca mantengan disparada la plantilla High Filesystem Usage. Sigue las versiones de OneUptime, así que un host con la predeterminada recibe las mejoras que OneUptime le haga.
 
 ## Antes de empezar
 
@@ -100,7 +100,7 @@ Debajo, el **Estado** de cada host dice en una palabra cómo está, con el motiv
 | **En buen estado** | Informa, y nada en él necesita revisión. |
 | **Degradado** | Algo necesita revisión: un sistema de archivos o sus inodos llenos en más del 85 %, la memoria usada en más del 90 %, el swap usado en más del 80 %, una carga media de 15 minutos por encima del doble de sus núcleos, una unidad de systemd fallida o una configuración del recolector que no arrancó. |
 | **Con problemas** | Algo es crítico: un sistema de archivos o sus inodos llenos en más del 95 %, o la memoria usada en más del 95 %. |
-| **Sin informar** | No ha llegado nada de él en 15 minutos. Sus últimas lecturas ya no son ciertas, así que su fila no muestra números y dice cuándo informó por última vez. |
+| **Sin informar** | No ha llegado nada de él en 15 minutos, o faltan dos lecturas seguidas si una sonda lo lee con menos frecuencia que cada 5 minutos. Sus últimas lecturas ya no son ciertas, así que su fila no muestra números y dice cuándo informó por última vez. |
 | **Iniciando** | Su recolector se registró en los últimos diez minutos y sus primeras métricas están en camino. Un host que no ha enviado nada después de eso muestra **Aún no hay datos**. |
 | **Informando** | Informa, pero no envía ninguna de las lecturas que juzgan estas reglas, como un host cuyo recolector se configuró sin `hostmetrics`. |
 
@@ -149,7 +149,9 @@ Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la r
 
 Un host ejecuta la primera configuración de la lista que se le aplica: arrastra las filas en **Configuraciones del recolector** para cambiar el orden. Pon primero las configuraciones más específicas, como una para los servidores web con `env:production`, y las generales, como una para todos los hosts Linux, después. Cada fila indica cuántos hosts ejecutan la configuración y en cuántos falló. La tarjeta **Configuraciones predeterminadas de OneUptime** bajo la lista muestra lo que ejecuta un host cuando no se le aplica ninguna configuración, y cuántos hosts lo ejecutan. Para cambiarlo en un sistema, selecciona **Ver configuración** en su predeterminada y luego **Crear una configuración a partir de esta**.
 
-La predeterminada de OneUptime para Windows lee del registro de eventos Security solo los eventos que lee [Eventos de seguridad](/docs/telemetry/security-events): inicios de sesión, procesos iniciados, cambios en cuentas, grupos, servicios, tareas programadas y la directiva de auditoría, y el registro borrado. Los inicios de sesión de red y de servicio, los cierres de sesión y los tickets de Kerberos, la mayor parte del registro de un controlador de dominio o de un servidor de archivos, se quedan en el host. Para enviar el registro completo, crea una configuración a partir de la predeterminada de Windows y, en su receptor `windows_event_log/security`, pon `channel: Security` en lugar de la `query`: el receptor acepta uno u otro, no ambos.
+La predeterminada de OneUptime para Windows lee del registro de eventos Security solo los eventos que lee [Eventos de seguridad](/docs/telemetry/security-events): inicios y cierres de sesión, procesos iniciados, cambios en cuentas, grupos, servicios, tareas programadas y la directiva de auditoría, y el registro borrado. De un controlador de dominio lee además los cambios en las directivas de grupo, las relaciones de confianza y la directiva de contraseñas, las copias de los hashes de contraseñas del dominio y los tickets de Kerberos en RC4, que se pueden descifrar. Los inicios de sesión de red y de servicio y todos los demás tickets de Kerberos, la mayor parte del registro de un controlador de dominio o de un servidor de archivos, se quedan en el host. Para enviar el registro completo, crea una configuración a partir de la predeterminada de Windows y, en su receptor `windows_event_log/security`, pon `channel: Security` en lugar de la `query` y de los `operators`: el receptor acepta un canal o una consulta, no ambos.
+
+De un controlador de dominio, la predeterminada de OneUptime para Windows envía también los errores y las advertencias de los registros de eventos Directory Service, DFS Replication y DNS Server, cada uno con su registro y su identificador de evento en los atributos `winlog.channel` y `winlog.event_id`, y cinco números del directorio: sesiones LDAP, enlaces y búsquedas por segundo, cuánto tardó el último enlace correcto y las operaciones de replicación en espera. Los demás hosts Windows envían los que tengan de los tres registros, como el de un servidor DNS. Un host que no tiene ninguno no envía nada más, y el log de su recolector nombra al arrancar los que faltan. Tu propia configuración del recolector se queda como está: para añadirlos, copia los cuatro receptores desde **Ver configuración** en la predeterminada de Windows y nómbralos en los pipelines de la configuración. La guía [Active Directory](/docs/telemetry/active-directory) los convierte en un panel, alertas y reglas de seguridad.
 
 ### Versiones y restauración
 
@@ -215,9 +217,10 @@ Vuelve a ejecutar el comando para cambiar cualquiera de estas opciones, o para p
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Dónde está OneUptime. |
 | `--key KEY` | `-Key KEY` | Una clave de ingesta de telemetría de tu proyecto. |
+| `--host-name NAME` | `-HostName NAME` | Qué host de OneUptime es la máquina, según el **Nombre de host (host.name)** de ese host, se llame como se llame la máquina a sí misma. El comando de la página **Recolector** de un host ya la incluye. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etiqueta el host. Repítela para más etiquetas; en Windows, enuméralas separadas por comas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Da al recolector una variable de entorno, para configuraciones que leen `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.166.0 por defecto. |
+| `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.167.0 por defecto. |
 | `--download-url URL` | `-DownloadUrl URL` | Descarga las versiones desde un espejo con la misma estructura de carpetas que la de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Envía las descargas y todo el tráfico del recolector a través de un proxy HTTP. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | La memoria máxima que puede usar el recolector, en MiB: 1024 por defecto, al menos 512, o 0 para no poner límite. En Linux, el recolector se reinicia si usa más. |
@@ -270,7 +273,7 @@ OneUptime no tiene noticias del supervisor del host desde hace más de 15 minuto
 :::
 
 :::details La CPU, la memoria o el disco de un host muestran un guion
-OneUptime prefiere no mostrar ningún número antes que uno viejo: el host no ha informado en 15 minutos, o su recolector no envía `hostmetrics`. Un recolector que configuró usted mismo necesita el receiver `hostmetrics` con sus scrapers `cpu`, `memory` y `filesystem`, como en [Recolector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector).
+OneUptime prefiere no mostrar ningún número antes que uno viejo: el host está **Sin informar**, o su recolector no envía `hostmetrics`. Un recolector que configuró usted mismo necesita el receiver `hostmetrics` con sus scrapers `cpu`, `memory` y `filesystem`, como en [Recolector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector).
 :::
 
 ## Próximos pasos

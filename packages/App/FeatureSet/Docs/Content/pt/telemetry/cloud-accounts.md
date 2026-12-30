@@ -37,7 +37,7 @@ flowchart TB
 
 ## Antes de começar
 
-- **Um Proprietário do projeto ou um Administrador do projeto.** Só eles podem conectar, testar e editar contas de nuvem.
+- **Um Proprietário do projeto, um Administrador do projeto ou um Administrador da nuvem.** Só eles podem conectar, testar e editar contas de nuvem.
 - **O terminal da sua nuvem** (AWS CloudShell, Azure Cloud Shell ou Google Cloud Shell), com login de alguém que possa criar uma função ou um usuário do IAM, um registro de aplicativo ou uma conta de serviço.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-O OneUptime lê cada assinatura que o aplicativo pode ler, até 50, a menos que você liste algumas em **Assinaturas**. O segredo do aplicativo para de funcionar na data em que expira: a partir de 30 dias antes, cada leitura avisa sobre isso. Execute o comando de novo e cole o que ele exibe para dar a ele um novo.
+O OneUptime lê cada assinatura que o aplicativo pode ler, até 50, a menos que você liste algumas em **Assinaturas**. O segredo do aplicativo para de funcionar na data em que expira: a partir de 30 dias antes, cada leitura avisa sobre isso. Execute o comando de novo e cole o que ele exibe para dar a ele um novo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a nuvem dele faz com que ela seja pedida novamente.
 
 Em cada assinatura, o OneUptime lista os recursos de cada tipo cujas métricas lê, com suas tags, regiões e grupos de recursos, e também as sub-redes de cada rede virtual e cada grupo de segurança de rede, com suas regras. Também registra como eles se conectam: a sub-rede e a rede virtual em que cada máquina virtual, interface de rede e conjunto de dimensionamento é executado e os grupos de segurança de rede que o protegem, em suas interfaces e em sua sub-rede, para onde cada balanceador de carga e cada gateway de aplicativo envia o tráfego, e a rede e os conjuntos de dimensionamento de nós de cada cluster do AKS. **Monitoring Reader** lê tudo isso, então não há mais nada a conceder.
 
@@ -322,7 +322,7 @@ Um caso só lê uma alteração de volta por meio de uma conexão que alcança a
 | Leitura a cada | 10 minutos | 5 minutos | 5 minutos |
 | Um recurso excluído | Arquivado assim que uma listagem completa não o tem mais | Arquivado assim que uma listagem completa não o tem mais | Arquivado assim que uma listagem completa não o tem mais |
 
-Cada leitura continua de onde a anterior parou, então cada ponto de dados e cada alteração são gravados uma única vez. Com **Logs de auditoria da nuvem** ativado em Eventos de segurança, as mesmas leituras também guardam os logs de auditoria das contas como [eventos de segurança](/docs/telemetry/security-events#ler-os-logs-de-auditoria-das-suas-contas-de-nuvem). A primeira leitura de uma conexão nova começa em até um minuto e volta uma hora para as métricas e 2 horas para as alterações; depois de uma pausa, uma leitura volta no máximo 6 horas. Um recurso que só informa métricas, e que nenhuma listagem tem, é arquivado após 7 dias sem métricas. Os custos são lidos duas vezes por dia, e as formas de gastar menos e os compromissos uma vez por dia.
+Cada leitura continua de onde a anterior parou, então cada ponto de dados e cada alteração são gravados uma única vez. Com **Logs de auditoria da nuvem** ativado em Eventos de segurança, as mesmas leituras também guardam os logs de auditoria das contas como [eventos de segurança](/docs/telemetry/security-events#ler-os-logs-de-auditoria-das-suas-contas-de-nuvem). A primeira leitura de uma conexão nova começa em até um minuto e volta uma hora para as métricas e 2 horas para as alterações; depois de uma pausa, uma leitura volta no máximo 6 horas para a maioria das métricas e 24 horas para as alterações. Um recurso que só informa métricas, e que nenhuma listagem tem, é arquivado após 7 dias sem métricas. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Os custos são lidos duas vezes por dia, e as formas de gastar menos e os compromissos uma vez por dia.
 
 As chamadas que o OneUptime faz são cobradas da sua conta de nuvem, aos preços da sua nuvem. Listar recursos, ler alterações e eventos de integridade, ler as formas de gastar menos e ler os custos do Azure não custa nada; ler métricas, sim, e também ler os custos da AWS e do Google Cloud. O teste estima o custo do que encontra, e ler com menos frequência custa menos: altere **Frequência de leitura de métricas** em **Mais campos**.
 

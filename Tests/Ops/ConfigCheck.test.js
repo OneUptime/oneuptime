@@ -23,9 +23,14 @@ const {
   kubernetesFindings,
   run,
 } = require("../../Scripts/Install/Config");
-const { readSettings } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  readSettings,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
-const { knownSettingNames } = require("../../Scripts/Install/ConfigSettings");
+const {
+  composeFilesIn,
+  knownSettingNames,
+} = require("../../Scripts/Install/ConfigSettings");
 const { USERS, othersConfig } = require("./Utils/ConfigFileSystems");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -147,6 +152,39 @@ describe("npm run config -- check on Docker Compose", () => {
       ["invalid-environment-config", "DISABLE_INSTANCE_CHECK_IN"],
       ["setting-value-respelled", "LOG_LEVEL"],
     ]);
+  });
+
+  test("composeFilesIn reads the checkout's compose files plus any COMPOSE_FILE names, and PORT is not a known setting", () => {
+    const checkout = fs.mkdtempSync(path.join(folder, "checkout-"));
+
+    for (const name of [
+      "docker-compose.yml",
+      "docker-compose.override.yml",
+      "custom-stack.yml",
+    ]) {
+      fs.writeFileSync(path.join(checkout, name), "services: {}\n");
+    }
+
+    const namesOf = (settings) => {
+      return composeFilesIn(checkout, settings).map((file) => {
+        return path.basename(file);
+      });
+    };
+
+    expect(namesOf(new Map())).toEqual([
+      "docker-compose.override.yml",
+      "docker-compose.yml",
+    ]);
+    expect(
+      namesOf(
+        new Map([["COMPOSE_FILE", "docker-compose.yml:custom-stack.yml"]]),
+      ),
+    ).toEqual([
+      "docker-compose.override.yml",
+      "docker-compose.yml",
+      "custom-stack.yml",
+    ]);
+    expect(knownSettingNames(REPO_ROOT, new Map()).has("PORT")).toBe(false);
   });
 
   /*
@@ -450,7 +488,10 @@ describe("npm run config -- check --kubernetes", () => {
                     {
                       name: "ONEUPTIME_SECRET",
                       valueFrom: {
-                        secretKeyRef: { name: "oneuptime", key: "oneuptime-secret" },
+                        secretKeyRef: {
+                          name: "oneuptime",
+                          key: "oneuptime-secret",
+                        },
                       },
                     },
                   ],
@@ -584,7 +625,11 @@ describe("npm run config -- check --kubernetes", () => {
     expect(
       run(["check", "--kubernetes"], {
         runCommand: () => {
-          return { status: 1, stdout: "", stderr: "The connection was refused\n" };
+          return {
+            status: 1,
+            stdout: "",
+            stderr: "The connection was refused\n",
+          };
         },
         log: log,
       }),

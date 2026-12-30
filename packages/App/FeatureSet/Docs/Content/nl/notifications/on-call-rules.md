@@ -25,7 +25,7 @@ flowchart TB
     ack["Je bevestigt"] -.->|"stopt de rest"| third
 ```
 
-De meeste berichten kunnen de oproep bevestigen: e-mails, sms'jes en berichten via WhatsApp, Telegram, Slack, Microsoft Teams en Mattermost bevatten een bevestigingslink, en een telefoongesprek vraagt je op 1 te drukken. Kun je een oproep niet aannemen, dan kun je hem via dezelfde berichten escaleren, en een telefoongesprek vraagt je op 2 te drukken: het beleid roept meteen het volgende niveau op, en je wordt er niet meer over opgeroepen. Zie [Een oproep escaleren](/docs/on-call/escalation-rules#een-oproep-escaleren). Elke oproep die je krijgt, staat onder **Gebruikersinstellingen → Bereikbaarheidslogboeken**, waar **Tijdlijn bekijken** elk verzonden bericht toont en wat ervan is geworden, zoals het meldingslogboek het zegt: **Afgeleverd** voor een sms die de provider heeft afgeleverd, **Gelezen** voor een WhatsApp-bericht dat je hebt geopend, en **Bezig met bellen** zolang een gesprek nog overgaat.
+De meeste berichten kunnen de oproep bevestigen: e-mails, sms'jes en berichten via WhatsApp, Telegram, Slack, Microsoft Teams en Mattermost bevatten een bevestigingslink, en een telefoongesprek vraagt je op 1 te drukken. Kun je een oproep niet aannemen, dan kun je hem via dezelfde berichten escaleren, en een telefoongesprek vraagt je op 2 te drukken: het beleid roept meteen het volgende niveau op, en je wordt er niet meer over opgeroepen. Zie [Een oproep escaleren](/docs/on-call/escalation-rules#een-oproep-escaleren). Elke oproep die je krijgt, staat onder **Gebruikersinstellingen → Oproepen en gesprekken → Bereikbaarheidslogboeken**, waar **Tijdlijn bekijken** elk verzonden bericht toont en wat ervan is geworden, zoals het meldingslogboek het zegt: **Afgeleverd** voor een sms die de provider heeft afgeleverd, **Gelezen** voor een WhatsApp-bericht dat je hebt geopend, en **Bezig met bellen** zolang een gesprek nog overgaat.
 
 ### Wat een telefoongesprek zegt
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Druk je op een toets die het gesprek niet aanbood, zoals 3, # of *, dan zegt het gesprek "That key does nothing." en vraagt het opnieuw om een toets. Het vraagt hooguit twee keer opnieuw, even vaak als het de toetsen zegt wanneer je niets indrukt; daarna beëindigt een verkeerde toets het gesprek en blijft de oproep onbevestigd. De toetsen 1 en 2 werken zoals ze altijd hebben gedaan.
+Druk je op een toets die het gesprek niet aanbood, zoals 3, # of *, dan zegt het gesprek "That key does nothing." en vraagt het opnieuw om een toets. Het vraagt hooguit twee keer opnieuw, even vaak als het de toetsen zegt wanneer je niets indrukt; daarna beëindigt een verkeerde toets het gesprek en blijft de oproep onbevestigd. De toetsen 1 en 2 werken zoals ze altijd hebben gedaan. Een gesprek via je eigen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) biedt ook 3 aan, waarmee je oplost waar de oproep over gaat.
 
 Het gesprek noemt je project. Een gesprek dat niet bij een project hoort, zoals een verificatiecode, noemt OneUptime of de naam waaronder je zelf gehoste installatie bekendstaat. Een titel van meer dan ongeveer 100 tekens wordt na een heel woord afgekapt, en OneUptime bewaart de volledige titel. De letters van een nummer als `INC-42` worden één voor één uitgesproken, zodat de stem ze nooit als een woord leest.
 
@@ -72,7 +72,7 @@ Klik op het moment van een stap, zoals **Meteen**, en kies een ander, tot een uu
 Klik op **Wijzigingen opslaan**, dat verschijnt zodra er iets is veranderd. Dat schrijft dezelfde regels in elke kaart van elk tabblad: de regels die u met de hand aan elke kaart zou toevoegen.
 :::
 
-**Test uw oproepen**, onderaan de pagina, stuurt u een testoproep via deze regels.
+**Test uw oproepen**, onderaan de pagina, stuurt u een testoproep via deze regels. Kies onder **Ernst** welke u test: die voor incidenten, incidentepisodes, waarschuwingen of waarschuwingsepisodes met een bepaalde ernst.
 
 Als je server nu geen e-mail, sms of telefoonoproepen kan versturen, is een stap van die soort gemarkeerd met **Wordt nu niet verstuurd**, en de pagina zegt één keer wie het kan inrichten.
 
@@ -97,7 +97,7 @@ Een ernst die uw project heeft gearchiveerd, staat na de andere, gemarkeerd met 
 
 ## De regels waarmee je begint
 
-Elke methode die je verifieert, krijgt een regel op elke kaart van elk tabblad, verstuurd zodra je wordt opgeroepen. Je aanmeld-e-mailadres heeft ze sinds de dag dat je lid werd, zodat een oproep je altijd bereikt. Verifieer een telefoonnummer voor sms, en elke oproep stuurt je ook een sms. Als je project een standaardreeks heeft, volgt een methode die je verifieert die in plaats daarvan: zie [De standaardreeks](#de-standaardreeks).
+Elke methode die je verifieert, krijgt een regel op elke kaart van elk tabblad, verstuurd zodra je wordt opgeroepen. Je aanmeld-e-mailadres heeft ze sinds de dag dat je lid werd, zodat een oproep je altijd bereikt. Verifieer een telefoonnummer voor sms, en elke oproep stuurt je ook een sms. Een ernst die je bewust hebt uitgezet, blijft uit. Als je project een standaardreeks heeft, volgt een methode die je verifieert die in plaats daarvan: zie [De standaardreeks](#de-standaardreeks).
 
 Dat is een veilig begin, en meestal te veel. Kort het in tot wat elke ernst verdient:
 
@@ -167,7 +167,7 @@ Een ernst die je project later toevoegt, krijgt binnen een paar minuten regels, 
 Een oproep die toch geen regel vindt, gaat alsnog naar je geverifieerde methoden, en je krijgt er een e-mail over; zie [Als geen regel past](/docs/notifications/index#als-geen-regel-past).
 
 :::details Een ernst bewust uitzetten
-De API kan een afmeldregel opslaan, met `isOptOut` ingesteld en zonder methode: je wordt dan helemaal niet opgeroepen voor dat soort oproep en die ernst, en er springt niets in. De rij toont **Gedempt – meldingen uitgeschakeld voor deze regel**, en hem verwijderen zet de oproepen weer aan. Een later toegevoegde ernst blijft ook stil wanneer elke regel die je op dat tabblad hebt, een afmeldregel is.
+De API kan een afmeldregel opslaan, met `isOptOut` ingesteld en zonder methode: je wordt dan helemaal niet opgeroepen voor dat soort oproep en die ernst, en er springt niets in. De rij toont **Gedempt – meldingen uitgeschakeld voor deze regel**, en hem verwijderen zet de oproepen weer aan. Zolang die bestaat, krijgt een methode die je later verifieert daar geen regel. Een later toegevoegde ernst blijft ook stil wanneer elke regel die je op dat tabblad hebt, een afmeldregel is.
 :::
 
 :::details De terugval voor een heel project uitzetten

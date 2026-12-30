@@ -40,6 +40,11 @@ import {
   FORM_SIGN_IN_STATE_ROUTE,
   FormPrivateUserApiRoutes,
 } from "../../../Types/Form/FormPrivateUserSignIn";
+import {
+  FORM_FOLLOW_UP_PARAMETER,
+  FORM_FOLLOW_UP_ROUTE,
+  formatFormFollowUpCredential,
+} from "../../../Types/Form/FormFollowUp";
 import { JSONObject } from "../../../Types/JSON";
 import { PUBLIC_FORM_LOGO_TEST_ID } from "../../../UI/Components/PublicForm/PublicFormLogo";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -113,6 +118,14 @@ const FORM: PublicForm = {
   isCaptchaRequired: false,
 };
 
+// Who sent a request through the form, as its page is told.
+const REPORTER: JSONObject = {
+  id: "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+  email: "jane@acme.com",
+  isSubmitter: true,
+  isYou: true,
+};
+
 let server: FakeAxiosServer;
 
 function sentRequests(): Array<string> {
@@ -169,6 +182,8 @@ afterEach(async () => {
   mockedAxios.mockReset();
   jest.restoreAllMocks();
   document.title = "";
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/?template=t-1");
 });
 
 describe("where the page sends its requests", () => {
@@ -258,6 +273,53 @@ describe("the form on its own domain", () => {
     expect(screen.getByTestId("form-load-failure")).toHaveTextContent(
       NOT_AVAILABLE,
     );
+  });
+
+  test("a form that takes no more submissions opens the requests it took, on its domain", async () => {
+    const credential: string = formatFormFollowUpCredential({
+      followerId: "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      token: "ab".repeat(32),
+    });
+    server = new FakeAxiosServer(mockedAxios);
+    server.on(HTTPMethod.GET, SIGN_IN_STATE_URL, [
+      {
+        status: 200,
+        data: { requireSignIn: false, isAcceptingSubmissions: false },
+      },
+    ]);
+    server.on(HTTPMethod.POST, `${FORM_URL}${FORM_FOLLOW_UP_ROUTE}`, [
+      {
+        status: 200,
+        data: {
+          submissionId: "5d3c2b1a-0f9e-4d8c-8b7a-6f5e4d3c2b1a",
+          formName: "Report a Problem",
+          title: "Checkout fails",
+          submittedAt: "2026-11-20T10:00:00.000Z",
+          answers: [],
+          messages: [],
+          people: [REPORTER],
+          you: REPORTER,
+        },
+      },
+    ]);
+    window.history.replaceState(
+      null,
+      "",
+      `/?${FORM_FOLLOW_UP_PARAMETER}=${credential}`,
+    );
+
+    await openForm({ status: 404, data: { error: NOT_AVAILABLE } });
+
+    expect(screen.getByTestId("form-request-title")).toHaveTextContent(
+      "Checkout fails",
+    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Report a Problem" }),
+    ).toBeInTheDocument();
+    expect(sentRequests()).toEqual([
+      `GET ${SIGN_IN_STATE_URL}`,
+      `POST ${FORM_URL}${FORM_FOLLOW_UP_ROUTE}`,
+    ]);
   });
 
   test("a form without a logo of its own shows none - never OneUptime's - and its name leads", async () => {

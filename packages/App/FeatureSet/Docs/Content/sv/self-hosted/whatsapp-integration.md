@@ -82,7 +82,7 @@ Teammedlemmar öppnar **Användarinställningar → Aviseringsmetoder → WhatsA
 
 ### Välj händelser och jourregler
 
-Verifieringen lägger direkt till standardjourregler. Jourpersonal väljer uppdateringar under **Användarinställningar → Aviseringsinställningar** och anpassar stegen under **Användarinställningar → Så når du mig**.
+Verifieringen lägger direkt till standardjourregler. Jourpersonal väljer vilka uppdateringar som kommer på WhatsApp under **Användarinställningar → Aviseringsinställningar** och anpassar stegen under **Användarinställningar → Så når du mig**.
 :::
 
 ## Leveransstatus-webhooks (valfritt)

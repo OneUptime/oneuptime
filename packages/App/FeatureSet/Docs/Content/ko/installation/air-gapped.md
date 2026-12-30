@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-남는 연결은 [여전히 외부로 연결하는 것](#여전히-외부로-연결하는-것)에 있는 연결입니다. 그 설정도 `config.env`에 있습니다. MCP 로그인에는 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`를, 직접 운영하는 ClamAV 데몬에는 `CLAMAV_HOST`를 씁니다.
+남는 연결은 [여전히 외부로 연결하는 것](#여전히-외부로-연결하는-것)에 있는 연결입니다. 그 설정도 `config.env`에 있습니다. MCP 로그인에는 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`를, ClamAV에는 `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` 또는 `CLAMAV_HOST`를 씁니다.
 
 ### 번들에서 업데이트하기
 

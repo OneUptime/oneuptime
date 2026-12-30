@@ -4,7 +4,7 @@ import OpenStackResource from "../../../../Models/DatabaseModels/OpenStackResour
 import {
   OpenStackControlPlaneEntry,
   foldOpenStackControlPlaneDatapoint,
-} from "../../../../Server/Utils/Telemetry/OpenStackControlPlaneScan";
+} from "./OpenStackControlPlaneScanFixture";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import {
   OPENSTACK_CLOUD_RESOURCE_ATTRIBUTE,

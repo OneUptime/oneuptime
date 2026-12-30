@@ -608,6 +608,7 @@
     "filterClosed": "Cerradas ({{count}})",
     "noRequests": "Aún no hay solicitudes.",
     "noMatchingRequests": "Ninguna solicitud coincide con este filtro.",
+    "onlyNewest": "Aquí solo se muestran y cuentan las solicitudes más recientes. Una más antigua se abre con el enlace de sus correos.",
     "noFormsTitle": "No hay formularios disponibles",
     "noFormsDescription": "Esta página de estado no tiene formularios activos vinculados en este momento.",
     "lastActivity": "Última actividad: {{when}}",

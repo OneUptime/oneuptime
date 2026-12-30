@@ -399,7 +399,7 @@ Xen Orchestra tardó más de 50 segundos, el límite del agente, en reunir las m
 :::
 
 :::details Un pool aparece como Desconectado
-OneUptime marca un pool como Desconectado cuando no se ha leído nada de él durante 15 minutos; OneUptime lo comprueba cada 5 minutos, y el tiempo en que él mismo no recibía datos no cuenta.
+OneUptime marca un pool como Desconectado cuando no se ha leído nada de él durante 15 minutos; OneUptime lo comprueba cada 5 minutos, y el tiempo en que él mismo no recibía datos no cuenta. Un pool que una [sonda lee](/docs/telemetry/xcp-ng-agentless) con menos frecuencia que cada 5 minutos pasa a Desconectado solo cuando faltan dos lecturas seguidas.
 
 1. Si todos los pools de este Xen Orchestra están desconectados, revisa el agente: `docker compose ps` y `docker logs oneuptime-xcp-ng-agent`, en la carpeta del agente.
 2. Si solo lo está uno, Xen Orchestra ha dejado de informar de él: en *Settings → Servers* de Xen Orchestra, el servidor del pool debe estar conectado. Los hosts, las VM y el almacenamiento del pool se quedan como Xen Orchestra los informó por última vez.

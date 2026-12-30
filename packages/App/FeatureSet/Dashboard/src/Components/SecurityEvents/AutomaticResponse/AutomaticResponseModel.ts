@@ -43,6 +43,7 @@ import {
   TRIAL_WOULD_HAVE_CHALLENGED,
   WOULD_HAVE_LIFTED,
   WOULD_HAVE_STOPPED,
+  WOULD_HAVE_STOPPED_ADDRESSES,
 } from "./AutomaticResponseCopy";
 import OneUptimeDate from "Common/Types/Date";
 import {
@@ -233,17 +234,26 @@ function writeSpared(
   summary: SecurityAutomaticResponseTrialSummary,
   translator: Translator,
 ): Array<string> {
-  if (summary.sparedSignedIn === 0 && summary.sparedProtected === 0) {
+  const knownNoSignedIn: boolean =
+    summary.sparedSignedIn === 0 &&
+    summary.wouldHaveLifted === 0 &&
+    summary.sparedCannotTell === 0 &&
+    summary.sparedUnvouchedProxy === 0;
+
+  if (knownNoSignedIn && summary.sparedProtected === 0) {
     return [say(translator, SPARED_NONE)];
   }
 
   const lines: Array<string> = [];
 
-  lines.push(
-    summary.sparedSignedIn > 0
-      ? translator.translatePlural(SPARED_SIGNED_IN, summary.sparedSignedIn)
-      : say(translator, SPARED_NO_SIGNED_IN),
-  );
+  if (summary.sparedSignedIn > 0) {
+    lines.push(
+      translator.translatePlural(SPARED_SIGNED_IN, summary.sparedSignedIn),
+    );
+  } else if (knownNoSignedIn) {
+    lines.push(say(translator, SPARED_NO_SIGNED_IN));
+  }
+
   lines.push(
     summary.sparedProtected > 0
       ? translator.translatePlural(SPARED_PROTECTED, summary.sparedProtected)
@@ -313,6 +323,15 @@ export function writeTrialSummary(data: {
     lines.push(
       translator.translatePlural(WOULD_HAVE_STOPPED, summary.wouldHaveStopped),
     );
+
+    if (summary.wouldHaveStoppedAddresses > 0) {
+      lines.push(
+        translator.translatePlural(
+          WOULD_HAVE_STOPPED_ADDRESSES,
+          summary.wouldHaveStoppedAddresses,
+        ),
+      );
+    }
   }
 
   return lines;

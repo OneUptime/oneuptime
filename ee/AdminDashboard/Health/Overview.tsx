@@ -197,7 +197,8 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
             ? `${bytesToReadable(redis["usedMemoryInBytes"])} / ${bytesToReadable(redisMax)}`
             : bytesToReadable(redis["usedMemoryInBytes"]),
         });
-    } else {
+    } else if (redis["configured"] !== false) {
+      // On a server that runs without Valkey there is none to reach.
       unreachable.push(InstallationHealthComponent.Valkey);
     }
 

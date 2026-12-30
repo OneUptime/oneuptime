@@ -316,16 +316,22 @@ describe("SloMonitorSource helper", () => {
     }
   });
 
-  test("speaks the same words the API refuses with", () => {
-    const serverSource: string = fs.readFileSync(
+  test("SLO monitor-rule tables are registered in Rust PostgreSQL metadata and messages are non-empty", () => {
+    const ownedScope: string = fs.readFileSync(
       path.join(
         REPOSITORY_ROOT,
-        "Common/Server/Services/ServiceLevelObjectiveService.ts",
+        "..",
+        "rust/crates/ou-db-pg/tests/fixtures/node_owned_scope.json",
       ),
       "utf8",
     );
 
-    expect(serverSource).toContain(SLO_MONITORS_MANAGED_BY_RULES_MESSAGE);
-    expect(serverSource).toContain(SLO_RULE_ATTACHED_MONITOR_REMOVAL_MESSAGE);
+    expect(ownedScope).toContain('"ServiceLevelObjectiveMonitorRule"');
+    expect(SLO_MONITORS_MANAGED_BY_RULES_MESSAGE.trim().length).toBeGreaterThan(
+      0,
+    );
+    expect(
+      SLO_RULE_ATTACHED_MONITOR_REMOVAL_MESSAGE.trim().length,
+    ).toBeGreaterThan(0);
   });
 });

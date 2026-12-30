@@ -476,6 +476,7 @@ func monitorStepsStepAttrTypes() map[string]attr.Type {
 		"monitor_destination":            types.StringType,
 		"monitor_destination_type":       types.StringType,
 		"port":                           types.Int64Type,
+		"require_ldap_answer":            types.BoolType,
 		"request_type":                   types.StringType,
 		"request_headers":                types.MapType{ElemType: types.StringType},
 		"request_body":                   types.StringType,
@@ -1061,6 +1062,10 @@ func monitorStepsStepSchema() schema.NestedAttributeObject {
 			MarkdownDescription: "TCP port to probe (Port monitors).",
 			Optional:            true,
 			Validators:          []validator.Int64{int64validator.Between(1, 65535)},
+		},
+		"require_ldap_answer": schema.BoolAttribute{
+			MarkdownDescription: "Require an LDAP answer once the port accepts the connection (Port monitors of directory servers such as Active Directory and OpenLDAP): without one the check fails, although the port is open. Asked over TLS on ports 636 and 3269, without TLS on every other port, and without signing in.",
+			Optional:            true,
 		},
 		"request_type": schema.StringAttribute{
 			MarkdownDescription: "HTTP method for API monitors (`GET`, `POST`, `PUT`, `DELETE`, `HEAD`, `PATCH`). The server defaults to `GET` when omitted.",
@@ -1717,6 +1722,9 @@ func monitorStepsStepToAPI(attrs map[string]attr.Value, attrPath string, diags *
 			"value": v,
 		}
 	}
+	if v, ok := monitorStepsAttrBool(attrs, "require_ldap_answer"); ok {
+		value["requireLdapAnswer"] = v
+	}
 	if v, ok := monitorStepsAttrString(attrs, "request_type"); ok {
 		value["requestType"] = v
 	}
@@ -2350,6 +2358,9 @@ func monitorStepsStepFromAPI(v interface{}, diags *diag.Diagnostics) (types.Obje
 	}
 	if n, ok := monitorStepsAPIInt64(m["monitorDestinationPort"]); ok {
 		attrs["port"] = types.Int64Value(n)
+	}
+	if b, ok := monitorStepsAPIBool(m["requireLdapAnswer"]); ok {
+		attrs["require_ldap_answer"] = types.BoolValue(b)
 	}
 	if s, ok := monitorStepsAPIString(m["requestType"]); ok {
 		attrs["request_type"] = types.StringValue(s)

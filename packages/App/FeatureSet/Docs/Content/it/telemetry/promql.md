@@ -73,7 +73,7 @@ OneUptime memorizza le metriche alla maniera di OpenTelemetry. PromQL le legge c
 | Un attributo di risorsa `service.name` | L'etichetta `resource_service_name`, e `job` |
 | Un attributo di risorsa `service.instance.id` | L'etichetta `resource_service_instance_id`, e `instance` |
 
-- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.requests", "http.route"="/checkout"}`.
 - **L'unità fa parte del nome**, come la scrivono Prometheus 3 e l'OpenTelemetry Collector: `s` aggiunge `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` e `%` `_percent`; un gauge in `1` termina con `_ratio` e un contatore con `_total`, e un'unità tra parentesi graffe, come `{request}`, non aggiunge nulla. Anche il nome senza la sua unità trova la metrica, e **Aggiungi il nome di una metrica** elenca ogni metrica con l'unità.
 - **I contatori delta vengono sommati** a partire dall'inizio dell'intervallo di tempo della query, così `rate()` e `increase()` li leggono come qualsiasi altro contatore.
 - **Gli istogrammi esponenziali** hanno `_count` e `_sum`, ma nessun bucket.
@@ -145,6 +145,8 @@ Ogni query ha dei limiti, così che una dashboard con molti pannelli non possa s
 | Punti in una serie di una query di intervallo | 11.000 |
 | Campioni che una query può leggere e tenere in memoria | 5.000.000 |
 | Punti di metrica che un selettore può leggere | 1.000.000 |
+| Metriche, etichette o valori che un elenco può contenere | 10.000 |
+| Punti di metrica da cui è ricavato un elenco di etichette o valori, a partire dai più recenti | 10.000.000 o 2 GB |
 | Tempo che può richiedere una lettura | 30 secondi |
 | Tempo che può richiedere la valutazione | 30 secondi |
 | Quanto indietro guarda un selettore per trovare l'ultimo campione di una serie | 5 minuti |

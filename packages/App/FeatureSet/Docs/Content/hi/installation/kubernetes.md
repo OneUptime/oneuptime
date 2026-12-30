@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime आपके स्नैपशॉट तब तक नहीं देख सकता जब तक वे उसे न बताएँ। अपने बैकअप टूल से हर बैकअप पूरा होने पर यह कमांड चलवाएँ, और विफल बैकअप के लिए `succeeded` की जगह `failed` लिखें:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 कमांड OneUptime के app पॉड में चलती है, जिसके पास क्लस्टर कुंजी है, और OneUptime को बताती है कि अभी-अभी एक बैकअप पूरा हुआ। इसे वहाँ चलाएँ जहाँ से `kubectl` आपके क्लस्टर तक पहुँचता है।
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 अगर आपके बैकअप यह कमांड नहीं चला सकते, तो इसके बजाय बैकअप वाले आइटम पर **इस सर्वर का बैकअप होता है** पर क्लिक करें, और OneUptime आपकी बात मान लेता है।
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** किसी नोड के पास उतना CPU या मेमोरी नहीं है जितना पॉड माँगता है, या उसका वॉल्यूम क्लेम बाउंड नहीं है। `kubectl describe pod` बताता है कि कौन-सा।
-- **Running, लेकिन तैयार नहीं:** शुरू होते समय, app, वर्कर, टेलीमेट्री राइटर और इंजेस्ट का हर पॉड तब तक प्रतीक्षा करता है जब तक PostgreSQL, Valkey और ClickHouse जवाब न दें, ताकि Kubernetes उसे रीस्टार्ट न करे। उसका लॉग बताता है कि वह किसकी और क्यों प्रतीक्षा कर रहा है, जैसे ऐसा पासवर्ड जिसे डेटाबेस अस्वीकार करता है। पंक्ति जो बताती है, उसे अपनी Helm वैल्यू में ठीक करें, फिर `helm upgrade` चलाएँ। अपग्रेड के बाद, नए पॉड रिलीज़ के माइग्रेशन की भी प्रतीक्षा करते हैं: [migrate Job विफल हुआ](#migrate-job-विफल-हुआ) देखें।
+- **Running, लेकिन तैयार नहीं:** शुरू होते समय, app, वर्कर, टेलीमेट्री राइटर और इंजेस्ट का हर पॉड तब तक प्रतीक्षा करता है जब तक PostgreSQL जवाब न दे, ताकि Kubernetes उसे रीस्टार्ट न करे। उसका लॉग बताता है कि वह क्यों प्रतीक्षा कर रहा है, जैसे ऐसा पासवर्ड जिसे डेटाबेस अस्वीकार करता है। पंक्ति जो बताती है, उसे अपनी Helm वैल्यू में ठीक करें, फिर `helm upgrade` चलाएँ। कोई पॉड ClickHouse या Valkey की प्रतीक्षा नहीं करता: जब उनमें से कोई जवाब नहीं देता, तो पॉड का लॉग और **OneUptime Health** यह बताते हैं। अपग्रेड के बाद, नए पॉड रिलीज़ के माइग्रेशन की भी प्रतीक्षा करते हैं: [migrate Job विफल हुआ](#migrate-job-विफल-हुआ) देखें।
 - **CrashLoopBackOff:** पिछले रीस्टार्ट से पहले के रन का लॉग बताता है कि वह क्यों रुका, और `diagnose.sh` कंटेनर का नाम, उसका पिछला रन कैसे ख़त्म हुआ और उस रन के लॉग की पहली त्रुटि वाली पंक्ति बताता है। `kubectl describe pod` में `OOMKilled` का मतलब है कि उसे ज़्यादा मेमोरी चाहिए: अपनी Helm वैल्यू में उसके सेक्शन में `resources.limits.memory` बढ़ाएँ, फिर `helm upgrade` चलाएँ।
 - **ImagePullBackOff:** क्लस्टर इमेज पुल नहीं कर सकता। जाँचें कि उसके नोड रजिस्ट्री तक पहुँचते हैं।
 

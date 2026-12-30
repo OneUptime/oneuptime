@@ -29,9 +29,9 @@ flowchart TB
 | --- | --- |
 | Un compte Twilio, avec son Account SID et son Auth Token | Les numéros et les appels de la politique passent par lui, et Twilio les lui facture. |
 | L'offre **Growth**, sur OneUptime Cloud | Un projet en a besoin pour sa propre configuration Twilio. |
-| Un serveur OneUptime que Twilio peut joindre, si vous l'hébergez vous-même | Twilio envoie chaque appel à `https://<your host>/notification/incoming-call/voice`, et l'issue de chaque sonnerie à `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Un serveur OneUptime que Twilio peut joindre, si vous l'hébergez vous-même | Twilio envoie chaque appel à `https://<your host>/notification/incoming-call/voice`, l'issue de chaque sonnerie à `https://<your host>/notification/incoming-call/dial-status/...`, et la fin d'un appel à `https://<your host>/notification/incoming-call/ended`. |
 | Les **SMS** activés dans le projet | Le numéro de chaque personne est vérifié par un code envoyé par SMS. |
-| Un numéro vérifié pour chaque personne | Une règle ne fait sonner que les personnes qui ont ajouté et vérifié un numéro pour les appels entrants dans le projet. |
+| Un numéro vérifié pour chaque personne | Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans le projet ou, à défaut, sur celui qu'elle a vérifié pour les appels d'astreinte. Elle ignore quiconque n'a ni l'un ni l'autre. |
 
 ## Configurer une politique
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Met l'appelant<br/>en relation
 ```
 
-Une règle est ignorée, sans rien faire sonner, quand personne ne peut être appelé pour elle à ce moment : son planning n'a personne d'astreinte, la personne n'a pas de numéro vérifié pour les appels entrants dans ce projet, ou elle n'est plus membre du projet. Quand aucune règle n'a quelqu'un à faire sonner, l'appelant entend le **Message lorsque personne n'est disponible**. Avec **Répondre aux appels** désactivé, une politique répond à chaque appel par « Sorry, this service is currently disabled. » et raccroche.
+Une règle est ignorée, sans rien faire sonner, quand personne ne peut être appelé pour elle à ce moment : son planning n'a personne d'astreinte, la personne n'a pas de numéro vérifié dans ce projet, ni pour les appels entrants ni pour les appels d'astreinte, ou elle n'est plus membre du projet. Quand aucune règle n'a quelqu'un à faire sonner, l'appelant entend le **Message lorsque personne n'est disponible**. Avec **Répondre aux appels** désactivé, une politique répond à chaque appel par « Sorry, this service is currently disabled. » et raccroche.
 
 OneUptime vérifie la signature de Twilio sur chaque requête avec l'Auth Token de la configuration Twilio, et refuse une requête qu'il ne peut pas vérifier.
 
@@ -142,7 +142,7 @@ Un numéro dont les appels vont déjà ailleurs l'indique par « Currently has a
 3. Cliquez sur **Réserver** à côté d'un numéro, et confirmez avec **Réserver**. Twilio facture le numéro sur votre compte Twilio.
 :::
 
-OneUptime définit le webhook vocal du numéro sur `https://<your host>/notification/incoming-call/voice`, construit à partir de `HOST` et `HTTP_PROTOCOL` sur une installation auto-hébergée. Pour passer une politique sur un autre compte Twilio, libérez d'abord ses numéros : le compte ne peut changer que tant que la politique n'en a aucun.
+OneUptime définit le webhook vocal du numéro sur `https://<your host>/notification/incoming-call/voice` et son webhook de changement d'état d'appel sur `https://<your host>/notification/incoming-call/ended`, tous deux construits à partir de `HOST` et `HTTP_PROTOCOL` sur une installation auto-hébergée. Pour passer une politique sur un autre compte Twilio, libérez d'abord ses numéros : le compte ne peut changer que tant que la politique n'en a aucun.
 
 Pour libérer un numéro, cliquez sur **Libérer le numéro** à côté de lui et confirmez avec **Libérer le numéro**.
 
@@ -151,12 +151,12 @@ Pour libérer un numéro, cliquez sur **Libérer le numéro** à côté de lui e
 
 ## Numéros des personnes d'astreinte
 
-Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans ce projet, et ignore quiconque n'en a pas. Chaque personne ajoute le sien :
+Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans ce projet. Une personne qui n'en a pas est appelée sur le numéro qu'elle a vérifié pour les appels d'astreinte, sous **Numéros de téléphone pour les notifications par appel**. Une personne qui n'a ni l'un ni l'autre est ignorée. Chaque personne ajoute le sien :
 
 :::steps
 1. Ouvrez **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**. **Alertes d'astreinte et appels** est une section du menu latéral qui commence repliée.
-2. Dans la carte **Numéros de téléphone pour le routage des appels entrants**, cliquez sur **Ajouter : Numéro de téléphone pour le routage des appels entrants** et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
-3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre.
+2. La carte **Numéro de téléphone pour les appels entrants** indique lequel de vos téléphones sonne. Cliquez sur **Ajouter un numéro de téléphone**, ou sur **Utiliser un autre numéro** si c'est votre numéro pour les appels d'astreinte qui sonne actuellement, et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
+3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre. Un numéro que vous avez déjà vérifié pour les appels d'astreinte n'a pas besoin de code.
 :::
 
 Chaque personne peut avoir un numéro vérifié par projet. Pour le changer, supprimez d'abord l'ancien numéro. Ces numéros sont distincts des numéros de téléphone sous **Méthodes de notification**, qu'utilisent les alertes d'astreinte. Voir [Méthodes de notification](/docs/notifications/notification-methods).
@@ -197,8 +197,8 @@ Chaque appel figure sur la page **Journaux d'appels** de la politique, sous **Ba
 | **Initié**, **Escaladé** | L'appel est en cours : il est arrivé et un téléphone sonne, ou il est passé à une règle suivante. |
 | **Achevé** | Quelqu'un a décroché, et l'appelant a été mis en relation. |
 | **Pas de réponse** | Toutes les règles d'escalade ont été essayées et personne n'a décroché. L'appelant a entendu votre **Message en cas de non-réponse**. |
-| **L'appelant a raccroché** | L'appelant a raccroché pendant que le téléphone d'une personne sonnait. |
-| **Échec** | Personne n'a pu sonner : aucune règle d'escalade n'avait une personne d'astreinte avec un numéro vérifié pour les appels entrants (l'appelant a entendu votre **Message lorsque personne n'est disponible**), ou **Répondre aux appels** est désactivé. |
+| **L'appelant a raccroché** | L'appelant a raccroché avant que quelqu'un ne réponde. |
+| **Échec** | Personne n'a pu sonner : aucune règle d'escalade n'avait une personne d'astreinte avec un numéro vérifié pour les appels entrants ou les appels d'astreinte (l'appelant a entendu votre **Message lorsque personne n'est disponible**), ou **Répondre aux appels** est désactivé. |
 
 ## Appels manqués
 
@@ -269,7 +269,11 @@ Les messages d'une politique sont ses `greetingMessage`, `noAnswerMessage` et `n
 :::
 
 :::details L'appel est pris, mais personne ne sonne
-Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**, dans ce projet. Les règles ne font sonner que des membres du projet.
+Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants** ou, pour les appels d'astreinte, sous **Paramètres utilisateur** > **Méthodes de notification**, dans ce projet. Les règles ne font sonner que des membres du projet.
+:::
+
+:::details Un appelant a raccroché, et le journal d'appels ne le dit qu'un jour plus tard
+Le numéro a été ajouté avant que OneUptime ne demande à Twilio de signaler la fin d'un appel. Dans la console Twilio, ouvrez le numéro et réglez **Call status changes** sur `https://<your host>/notification/incoming-call/ended`, en HTTP POST. Sans cela, un appel dont l'appelant raccroche pendant la lecture d'un message reste **Initié** ou **Escaladé** pendant 26 heures. OneUptime le termine ensuite dans le journal d'appels et prévient les propriétaires de la politique.
 :::
 
 :::details Les appels aboutissent sur une messagerie vocale

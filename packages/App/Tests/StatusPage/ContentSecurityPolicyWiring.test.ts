@@ -1,52 +1,74 @@
 /**
- * Both status-page HTML renderers must apply the fallback-only CSP before
- * doing the status-page lookup. Applying it afterwards would leave the
- * generic fallback document unprotected whenever that lookup throws.
+ * The status-page HTML renderer must apply the fallback-only CSP to every
+ * status-page index document it renders, including the generic fallback
+ * document when the status-page lookup returns no data.
  *
- * Importing either renderer starts a server, so this follows the established
+ * Importing the renderer starts a server, so this follows the established
  * source-wiring convention used by SearchEngineIndexingWiring.test.ts.
  */
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 
-const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
-function readCode(...relativeParts: Array<string>): string {
+function readSquashedRust(...relativeParts: Array<string>): string {
   return fs
-    .readFileSync(path.join(FEATURE_SET, ...relativeParts), "utf8")
+    .readFileSync(path.join(REPO_ROOT, ...relativeParts), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
 }
 
-const INDEX_RENDERERS: Array<[string, string]> = [
-  ["standalone status-page container", readCode("StatusPage", "Serve.ts")],
-  ["combined App container", readCode("Frontend", "Index.ts")],
-];
-
-describe.each(INDEX_RENDERERS)(
-  "status-page CSP wiring in the %s",
-  (_name: string, code: string) => {
-    it("imports the shared policy utility", () => {
-      expect(code).toContain(
-        'import applyStatusPageContentSecurityPolicy from "Common/Server/Utils/StatusPageContentSecurityPolicy"',
-      );
-    });
-
-    it("applies the policy while preparing the index document", () => {
-      expect(code).toContain("applyStatusPageContentSecurityPolicy(req, res)");
-    });
-
-    it("applies the policy before the status-page lookup can fail", () => {
-      const policyCall: number = code.indexOf(
-        "applyStatusPageContentSecurityPolicy(req, res)",
-      );
-      const dataLookup: number = code.indexOf("await getStatusPageData(req)");
-
-      expect(policyCall).toBeGreaterThan(-1);
-      expect(dataLookup).toBeGreaterThan(-1);
-      expect(policyCall).toBeLessThan(dataLookup);
-    });
-  },
+const policiesCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-security",
+  "src",
+  "http_guards",
+  "policies.rs",
 );
+const publicPagesCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-app",
+  "src",
+  "frontend",
+  "public_pages.rs",
+);
+
+describe("status-page CSP wiring in the Rust frontend host", () => {
+  it("defines the shared fallback CSP policy and document path helper", () => {
+    expect(policiesCode).toContain(
+      "pub const STATUS_PAGE_FALLBACK_CSP: &str =",
+    );
+    expect(policiesCode).toContain(
+      "pub fn is_fallback_document_path(path: &str) -> bool",
+    );
+  });
+
+  it("applies the fallback CSP while preparing the status-page index document", () => {
+    expect(policiesCode).toContain(
+      "if Self::is_fallback_document_path(path) {",
+    );
+    expect(policiesCode).toContain(
+      "HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP)",
+    );
+    expect(publicPagesCode).toContain(
+      "StatusPageContentSecurityPolicy::apply(path, headers);",
+    );
+  });
+
+  it("applies the policy to fallback documents too, not only when the lookup succeeds", () => {
+    const fallbackBranch: number = publicPagesCode.indexOf(
+      "None => ( StatusCode::OK, StatusPageHead::fallback(rss_feed_path, preview.is_none()), )",
+    );
+    const policyCall: number = publicPagesCode.indexOf(
+      "StatusPageContentSecurityPolicy::apply(path, headers);",
+    );
+
+    expect(fallbackBranch).toBeGreaterThan(-1);
+    expect(policyCall).toBeGreaterThan(-1);
+    expect(fallbackBranch).toBeLessThan(policyCall);
+  });
+});

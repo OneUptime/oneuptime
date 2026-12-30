@@ -71,18 +71,24 @@ function readText(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
-// The roles packages/App/Utils/AppRole.ts gives feature sets of their own.
+// The specialized App roles rust/crates/ou-config/src/lib.rs defines in AppRole::as_str
+// (excluding "all" and standalone Rust binary roles "api", "home", "probe").
+const NON_SCALE_TIER_ROLES = new Set(["all", "api", "home", "probe"]);
 function appRoles() {
-  const source = readText("packages/App/Utils/AppRole.ts");
-  const start = source.indexOf("export const APP_ROLE_FEATURE_SETS");
+  const source = readText("rust/crates/ou-config/src/lib.rs");
+  const start = source.indexOf("pub fn as_str(self) -> &'static str");
   expect(start).toBeGreaterThanOrEqual(0);
   const body = source.slice(
-    source.indexOf("= {", start) + 3,
-    source.indexOf("};", start),
+    source.indexOf("match self {", start),
+    source.indexOf("\n    }", start),
   );
-  return Array.from(body.matchAll(/^\s*"?([a-z-]+)"?\s*:/gm)).map((match) => {
-    return match[1];
-  });
+  return Array.from(body.matchAll(/Self::\w+\s*=>\s*"([a-z-]+)"/g))
+    .map((match) => {
+      return match[1];
+    })
+    .filter((role) => {
+      return !NON_SCALE_TIER_ROLES.has(role);
+    });
 }
 
 // `docker compose config` of the scale stack with these profiles on.

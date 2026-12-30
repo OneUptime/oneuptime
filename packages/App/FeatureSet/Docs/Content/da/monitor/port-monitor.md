@@ -27,6 +27,8 @@ sequenceDiagram
 
 Sonden åbner kun TCP-forbindelser: en tjeneste, der kun lytter på UDP, som en SNMP-agent, kan ikke tjekkes med en port-monitor.
 
+En katalogserver, der hænger, tager stadig imod forbindelser. For Active Directory, OpenLDAP og andre kataloger kan monitoren også [kræve et LDAP-svar](#katalogservere).
+
 Når et tjek fejler, sporer sonden også ruten til værten og slår dens navn op og vedhæfter det, den fandt, til resultatet som **Netværkssti på fejltidspunktet**, så du kan se, hvor ruten brød sammen. En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet resultat, så den kan ikke markere din tjeneste som offline.
 
 ## Før du starter
@@ -68,6 +70,7 @@ Behold eller ret **Sonder** og **Overvågningsinterval** (det starter på **Hver
 | --- | --- | --- |
 | **Værtsnavn eller IP-adresse** | Ingen | Værten, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Angiv kun værten, uden `http://`. |
 | **Port** | Ingen | Den TCP-port, der forbindes til, fra `1` til `65535`. |
+| **Kræv et LDAP-svar** | Fra | Om [kataloget bag porten](#katalogservere) skal svare. Vises for portene `389`, `636`, `3268` og `3269`. |
 | **Anmodningstimeout (sekunder)** (under **Flere felter**) | `60` | Hvor længe ét forsøg må tage, DNS-opslaget og TCP-forbindelsen tilsammen. Maksimum er 60 sekunder. |
 | **Genforsøg ved fejl** (under **Flere felter**) | Sondens standard, som regel `3` | Hvor mange gange et mislykket forsøg gentages. Maksimum er 3. |
 
@@ -80,14 +83,30 @@ Almindelige porte:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP over TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Mange hostingudbydere blokerer udgående SMTP. På en sonde, der ikke kan sende ping, og det er sådan en sonde opdager, at den kører hos sådan en udbyder, tæller et tjek af port `25`, der får timeout, som online. For pålideligt at tjekke port `25` på en mailserver kører du monitoren på en [brugerdefineret sonde](/docs/probe/custom-probe), der må forbinde til den.
+> Mange hostingudbydere blokerer udgående SMTP, og bag sådan en blokering ser enhver mailserver ud til at være nede. Når et tjek af port `25` på en offentlig adresse får timeout på en sonde, der ikke kan sende ping, prøver sonden derfor mailserverne hos Google, Microsoft og Apple. Tjekket tæller kun som online, hvis heller ingen af dem svarer, og sonden ikke har nået nogen offentlig mailserver, siden den startede. For pålideligt at tjekke port `25` på en mailserver kører du monitoren på en [brugerdefineret sonde](/docs/probe/custom-probe), der må forbinde til den.
+
+## Katalogservere
+
+En katalogserver, der hænger, tager stadig imod forbindelser, så dens port ser online ud, mens ingen kan logge ind. Med **Kræv et LDAP-svar** slået til er porten først online, når kataloget bag den har svaret. Afkrydsningsfeltet vises under porten for `389` og `636` og for `3268` og `3269`, som er portene for et Active Directorys globale katalog.
+
+Når porten har accepteret forbindelsen, spørger sonden efter katalogets rodpost, hvilket ikke kræver login. En afvisning tæller også som et svar, for eksempel fra et katalog, der intet viser før et login. Tjekket fejler, når:
+
+- Der ikke kommer noget svar inden for **Anmodningstimeout (sekunder)**, som dækker DNS-opslaget, forbindelsen og svaret tilsammen. Så er **Timeout for anmodning** også sand.
+- Serveren lukker forbindelsen uden et svar eller sender noget, der ikke er LDAP.
+- Kataloget svarer, at det har for travlt eller ikke er tilgængeligt.
+
+På portene `636` og `3269` spørger sonden over TLS 1.2 eller nyere og på alle andre porte uden TLS. Den kontrollerer ikke certifikatet: det gør en [SSL-certifikatmonitor](/docs/monitor/ssl-certificate-monitor). [Forbindelsestiderne](#forbindelsestider) omfatter ikke svaret.
+
+En brugerdefineret sonde, der er for gammel til at spørge, lader tjekket fejle og siger det: [opdater den](/docs/probe/custom-probe#opdater-en-sonde).
 
 ## Forbindelsestider
 
@@ -108,7 +127,7 @@ Kriterier afgør, hvornår porten tæller som online, forringet eller offline, o
 
 | Filter | Betingelser | Hvad det tjekker |
 | --- | --- | --- |
-| **Er online** | **Sand**, **Falsk** | Om porten accepterede en forbindelse. |
+| **Er online** | **Sand**, **Falsk** | Om porten accepterede en forbindelse, og kataloget bag den svarede, hvis monitoren [kræver det](#katalogservere). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Hele forbindelsestiden, inklusive DNS-opslaget for et værtsnavn. |
 | **DNS-opslagstid for port (i ms)** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | DNS-opslaget før det første TCP-forsøg. Det har ingen værdi, når målet er en IP-adresse. |
 | **TCP-forbindelsestid for port (i ms)** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Fra det første TCP-forsøg, til forbindelsen accepteres, inklusive skift mellem IPv6 og IPv4. |

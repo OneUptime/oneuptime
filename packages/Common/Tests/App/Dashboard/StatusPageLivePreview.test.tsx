@@ -151,6 +151,33 @@ describe("StatusPageLivePreviewSanitizer", () => {
     expect(clean).toContain("Click");
   });
 
+  test("blocks regex-bypass markup such as slash-delimited handlers, nested scripts, svg/math, and entity-encoded javascript URLs", () => {
+    const raw: string = [
+      '<header class="brand">',
+      '<img/src="x"/onerror="window.__x=1">',
+      '<img src="x"onerror="window.__x=2">',
+      "<scr<script>ipt>window.__x=3</scr</script>ipt>",
+      '<svg onload="window.__x=4"><a href="javascript:void(0)">svg</a></svg>',
+      '<a href="&#106;avascript:void(0)">Entity</a>',
+      '<a href="java&#x09;script:void(0)">Tab</a>',
+      '<a href="https://status.example.com">Docs</a>',
+      '<form action="https://evil.example"><input name="x" /></form>',
+      "</header>",
+    ].join("");
+
+    const clean: string = sanitizePreviewHtml(raw);
+
+    expect(clean).not.toMatch(/onerror/i);
+    expect(clean).not.toMatch(/onload/i);
+    expect(clean).not.toMatch(/<script/i);
+    expect(clean).not.toMatch(/<svg/i);
+    expect(clean).not.toMatch(/<form/i);
+    expect(clean).not.toMatch(/<input/i);
+    expect(clean).not.toMatch(/javascript:/i);
+    expect(clean).toContain('href="https://status.example.com"');
+    expect(clean).toContain("Docs");
+  });
+
   test("scopes custom CSS under the preview class and translates html.dark and data-status-page-theme selectors without leaking @import", () => {
     const raw: string = `
       @import url("https://evil.example/x.css");

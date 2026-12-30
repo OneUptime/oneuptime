@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import LogRecordingRuleDefinition from "../../Types/Log/LogRecordingRuleDefinition";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/log-recording-rule"))
-@Entity({
-  name: "LogRecordingRule",
-})
 @TableMetadata({
   tableName: "LogRecordingRule",
   singularName: "Log Recording Rule",
@@ -93,18 +87,6 @@ export default class LogRecordingRule extends BaseModel {
     title: "Project",
     description: "Relation to the project this recording rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -125,18 +107,12 @@ export default class LogRecordingRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this recording rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -169,11 +145,6 @@ export default class LogRecordingRule extends BaseModel {
     title: "Name",
     description: "Friendly name for this rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -204,11 +175,6 @@ export default class LogRecordingRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "What this recording rule computes and why.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -247,11 +213,6 @@ export default class LogRecordingRule extends BaseModel {
     description:
       "Name of the new metric this rule writes (e.g. sdwan.gateway.latency.ms). Leave it out and it is made from the rule's name - SD-WAN gateway latency becomes sd_wan_gateway_latency, with _2, _3 and so on added when another recording rule of the project already writes it. Keep it unique per project.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public outputMetricName?: string = undefined;
 
   @ColumnAccessControl({
@@ -283,10 +244,6 @@ export default class LogRecordingRule extends BaseModel {
     description:
       "Which logs count (filter: telemetryServiceIds, severityTexts, body, attributeFilters), how they are aggregated (aggregationType: Count, or Sum / Avg / Min / Max / P50 / P75 / P90 / P95 / P99 of the numeric valueAttribute), the optional groupByAttributes (up to 5 attribute keys) and the output metric's unit.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public definition?: LogRecordingRuleDefinition = undefined;
 
   @ColumnAccessControl({
@@ -311,7 +268,6 @@ export default class LogRecordingRule extends BaseModel {
       Permission.EditProjectLogRecordingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -321,11 +277,6 @@ export default class LogRecordingRule extends BaseModel {
       "Whether this rule is evaluated by the log recording rule cron, every minute.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -359,10 +310,6 @@ export default class LogRecordingRule extends BaseModel {
     description:
       "The end of the last minute this rule has written into its metric. Null means it has not run yet.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public computedUntil?: Date = undefined;
 
   @ColumnAccessControl({
@@ -386,17 +333,6 @@ export default class LogRecordingRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -417,11 +353,6 @@ export default class LogRecordingRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

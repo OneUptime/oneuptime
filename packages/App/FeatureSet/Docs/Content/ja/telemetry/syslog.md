@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime は、各ログエントリに次の属性を自動的に追加しま�
 | `syslog.structured.raw` | 送られたままの RFC 5424 の構造化データ | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | 構造化データの各パラメーターを平坦化したもの | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | 追跡用の元のメッセージ | 行全体 |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 これらの属性は **製品 → ログ** のエクスプローラーで検索できます。たとえば `@syslog.severity.name:error` や `@syslog.hostname:web-01` です。[検索構文](/docs/telemetry/search-syntax) を参照してください。
 
@@ -214,6 +215,8 @@ OneUptime は、各ログエントリに次の属性を自動的に追加しま�
 | メッセージにプライオリティがない | — | `Unspecified` |
 
 タイムスタンプのないメッセージは、OneUptime が受け取った時刻で保存されます。
+
+An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
 
 ### サービス
 

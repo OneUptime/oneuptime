@@ -33,7 +33,7 @@ Lequel utiliser :
 | [Ping](/docs/monitor/ping-monitor) | Un nom d'hôte ou une adresse IP | Vous connaissez l'hôte par son nom ; le nom est résolu à chaque vérification, donc le moniteur suit les changements DNS. |
 
 > [!NOTE]
-> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings vérifie à la place le port TCP `80` de l'adresse, pour que le moniteur dise quand même si elle est joignable. La perte de paquets et la gigue ne sont alors pas mesurées.
+> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings se connecte à la place au port TCP `80` de l'adresse. Une adresse qui accepte ou refuse la connexion est en ligne, et celle qui cesse d'y répondre est hors ligne. La perte de paquets et la gigue ne sont alors pas mesurées.
 
 Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre adresse hors ligne.
 
@@ -90,7 +90,7 @@ Les critères décident quand l'adresse compte comme en ligne, dégradée ou hor
 | **Temps de réponse (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps aller-retour moyen des réponses. |
 | **Perte de paquets (en %)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La part des cinq requêtes d'écho restées sans réponse. |
 | **Gigue (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | L'écart type des temps aller-retour sur les paquets envoyés lors d'une vérification. |
-| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. |
+| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si le ping a expiré à chaque tentative. Cela inclut un hôte signalé comme injoignable, mais pas un ping que la sonde n'a pas pu envoyer. |
 
 Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** doivent correspondre ou si **Au moins un** suffit. Les **Actions** d'un critère décident de ce qu'il fait : changer l'état du moniteur, créer une alerte, déclarer un incident, ou plusieurs de ces actions.
 
@@ -102,6 +102,8 @@ Un nouveau moniteur IP commence avec deux critères :
 - **En ligne** — l'adresse répond. Le moniteur est marqué **Opérationnel**.
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. Quand aucun ne correspond, le moniteur affiche son état par défaut : **Opérationnel**, sauf si vous en choisissez un autre sous **Plus de champs**, sous les critères.
+
+Une adresse qui ne répond à aucune des requêtes d'écho a une perte de paquets de 100 %, donc un critère sur **Perte de paquets (en %)** lui correspond aussi. Placez-le sous le critère sur **En ligne**, pour que l'adresse soit marquée hors ligne et pas seulement dégradée. S'il est au-dessus, OneUptime vérifie quand même d'abord le critère sur **En ligne** quand aucune réponse ne revient.
 
 ### Évaluer sur une période
 
@@ -144,12 +146,18 @@ Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'el
 L'adresse, ou un pare-feu devant elle, ne répond pas aux requêtes d'écho ICMP de la sonde. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur cette adresse avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
 :::
 
+:::details Aucune sonde ne peut vérifier ce moniteur
+Aucune de ses sondes ne peut envoyer de pings, et l'adresse ne répond pas non plus sur le port TCP `80` : rien ne dit donc si elle est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer).
+:::
+
 :::details Une adresse IPv6 échoue toujours
 La sonde qui a exécuté la vérification n'a pas de connectivité IPv6 ; l'échec le dit. Exécutez le moniteur sur une sonde avec IPv6 : voir [Sondes personnalisées](/docs/probe/custom-probe).
 :::
 
 :::details La perte de paquets et la gigue sont vides
-La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+Si seule la gigue est vide, l'adresse n'a répondu à aucune des requêtes d'écho : la perte de paquets est de 100 %, et sans réponse il n'y a pas de gigue.
+
+Si les deux sont vides, la sonde n'a envoyé aucun ping. Une sonde qui ne peut pas envoyer de pings vérifie à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 :::
 
 ## Étapes suivantes

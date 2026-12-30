@@ -65,8 +65,8 @@ describe("the marketing site's image", () => {
     expect(mermaid).toBeGreaterThan(-1);
     expect(lines[mermaid + 1].startsWith(WRITE)).toBe(true);
     expect(writtenFolders(lines[mermaid + 1])).toEqual([
-      "/usr/src/Common/Server/Static/Brand",
-      "/usr/src/Common/Server/Static/Vendor",
+      "/usr/src/Common/Static/Brand",
+      "/usr/src/Common/Static/Vendor",
       "/usr/src/Common/build/mermaid-browser",
     ]);
   });
@@ -87,7 +87,7 @@ describe("the marketing site's image", () => {
     expect(workdir).toBeGreaterThan(-1);
   });
 
-  test("ships what it wrote: the image copies /usr/src out of the build stage, and the prune after the compression removes none of it", () => {
+  test("ships what it wrote: the Rust image copies every precompressed directory out of the build stage, and nothing removes them", () => {
     const lastWrite = lines.reduce((last, line, index) => {
       return line.startsWith(WRITE) ? index : last;
     }, -1);
@@ -103,28 +103,34 @@ describe("the marketing site's image", () => {
       });
 
     expect(build).toBeDefined();
-    expect(image).toContain("COPY --from=build /usr/src /usr/src");
+    expect(image).toEqual(
+      expect.arrayContaining([
+        "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
+        "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Vendor /usr/src/Common/Static/Vendor",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Brand /usr/src/Common/Static/Brand",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
+      ]),
+    );
     expect(lastWrite).toBeGreaterThan(-1);
-    expect(removals).toEqual([
-      "rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
-    ]);
+    expect(removals).toEqual([]);
   });
 
   test("names the folders Home serves its files from", () => {
     expect(fs.existsSync(path.join(REPO_ROOT, "packages/Home/Static"))).toBe(
       true,
     );
-    expect(read("packages/Home/Utils/TailwindStylesheet.ts")).toMatch(
-      /TailwindStylesheetDirectory: string = path\.join\([\s\S]*?"build",\s*"tailwind",?\s*\)/,
+    expect(read("rust/bins/oneuptime-home/src/main.rs")).toContain(
+      "HomeServerConfig::from_env(",
+    );
+    expect(read("rust/crates/ou-home/src/server.rs")).toContain(
+      '"build/tailwind"',
     );
   });
 
-  test("sends what the image compressed", () => {
-    expect(read("packages/Home/Routes.ts")).toMatch(
-      /PrecompressedFiles\.getStaticFilesHandler\(\{\s*root: StaticPath,/,
-    );
-    expect(read("packages/Home/Utils/TailwindStylesheet.ts")).toContain(
-      "PrecompressedFiles.sendFile(",
+  test("sends what the image compressed (Rust production server)", () => {
+    expect(read("rust/crates/ou-home/src/assets.rs")).toContain(
+      "serve_precompressed_file(",
     );
   });
 });

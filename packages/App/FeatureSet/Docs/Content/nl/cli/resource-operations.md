@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-Een lijst vraagt OneUptime om elk veld van elk record dat de sleutel mag lezen. `--fields` vraagt in plaats daarvan om de velden die het noemt, en, na een punt, om een veld van een gekoppeld record, zoals in `currentIncidentState.name`. Een tabel toont zes velden; JSON toont ze allemaal (zie [Uitvoerformaten](/docs/cli/output-formats)). `--all` leest elke pagina, 100 records tegelijk, tot 100.000; `count` zegt hoeveel het er zijn.
+Een lijst vraagt OneUptime om elk veld van elk record dat de sleutel mag lezen. `--fields` vraagt in plaats daarvan om de velden die het noemt, en, na een punt, om een veld van een gekoppeld record, zoals in `currentIncidentState.name`. Een tabel toont zes velden; JSON toont ze allemaal (zie [Uitvoerformaten](/docs/cli/output-formats)). `--all` leest elke pagina, 100 records tegelijk, tot 100.000; `count` zegt hoeveel het er zijn. Geheime velden, zoals het geheim van een telemetrie-ingestiesleutel of de sleutel van een sonde, worden weggelaten tenzij `--fields` ze noemt.
 
 Labels worden op naam getoond in plaats van de nieuwste eerst: labels waarvan de naam met een getal begint komen eerst, in de volgorde van dat getal (`2. Team` vóór `10. Owner`), daarna de andere alfabetisch. Records die je door slepen ordent, zoals incidentstatussen, worden in die volgorde getoond. Wil je ze in een andere volgorde, geef dan `--sort` op.
 
@@ -113,6 +113,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 ```
 
 Een tabel toont één rij voor elk veld van het record, elke waarde afgekapt op 60 tekens; `-o json` toont de waarden volledig. Een ID die geen record noemt dat je sleutel mag lezen, krijgt als antwoord `Not found`, en de opdracht eindigt met code `3`.
+
+Geheime velden worden weggelaten, net als in een lijst. Noem een veld om het te lezen: `oneuptime llm-provider get <id> --fields name,apiKey`.
 
 ## Een record maken
 

@@ -127,20 +127,20 @@ describe("the action's name", () => {
 describe("the one line that the person is not paged again", () => {
   test("names what the page is about, as the maintainer's dialog does", () => {
     expect(getOnCallPageNotPagedAgainSentence("incident")).toBe(
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     );
     expect(getOnCallPageNotPagedAgainSentence("alert")).toBe(
-      "You will not be paged again for this alert.",
+      "This policy will not page you again for this alert.",
     );
   });
 
   test("takes a record type's name as a server page writes it", () => {
     // "Alert Episode" on the pages a message's links open.
     expect(getOnCallPageNotPagedAgainSentence("Alert Episode")).toBe(
-      "You will not be paged again for this alert episode.",
+      "This policy will not page you again for this alert episode.",
     );
     expect(getOnCallPageNotPagedAgainSentence("  Incident Episode ")).toBe(
-      "You will not be paged again for this incident episode.",
+      "This policy will not page you again for this incident episode.",
     );
   });
 
@@ -149,17 +149,17 @@ describe("the one line that the person is not paged again", () => {
       expect(
         getOnCallPageNotPagedAgainSentence(getOnCallPageRecordNoun(recordType)),
       ).toBe(
-        `You will not be paged again for this ${getOnCallPageRecordNoun(recordType)}.`,
+        `This policy will not page you again for this ${getOnCallPageRecordNoun(recordType)}.`,
       );
     }
   });
 
   test("without a record, it is 'for it'", () => {
     expect(getOnCallPageNotPagedAgainSentence()).toBe(
-      "You will not be paged again for it.",
+      "This policy will not page you again for it.",
     );
     expect(getOnCallPageNotPagedAgainSentence("   ")).toBe(
-      "You will not be paged again for it.",
+      "This policy will not page you again for it.",
     );
   });
 });
@@ -911,13 +911,15 @@ describe("why it could not be escalated", () => {
     ).toBe("It is already acknowledged, so there is nothing to escalate.");
   });
 
-  test("escalated already, over, not paged, a link that cannot", () => {
+  test("escalated already, over, not paged, an observer's, a link that cannot", () => {
     expect(
       getOnCallPassOnRefusalSentence({
         passedOn: false,
         refusal: OnCallPassOnRefusal.AlreadyPassedOn,
       }),
-    ).toBe("You escalated it already, so you will not be paged again for it.");
+    ).toBe(
+      "You escalated it already, so this policy will not page you again for it.",
+    );
     expect(
       getOnCallPassOnRefusalSentence({
         passedOn: false,
@@ -930,6 +932,12 @@ describe("why it could not be escalated", () => {
         refusal: OnCallPassOnRefusal.NotPaged,
       }),
     ).toBe("You are not being paged about this right now.");
+    expect(
+      getOnCallPassOnRefusalSentence({
+        passedOn: false,
+        refusal: OnCallPassOnRefusal.ObserverPage,
+      }),
+    ).toBe("You're paged as an observer, so there is nothing to escalate.");
     expect(
       getOnCallPassOnRefusalSentence({
         passedOn: false,

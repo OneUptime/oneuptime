@@ -68,7 +68,7 @@ const BUSY_ATTENTION: Array<{ key: string; severity: string }> = [
   { key: HOST_IDS["mac01"]!, severity: "warning" },
 ];
 
-// The alerts OneUptime recommends for every host (getAllHostAlertTemplates).
+// The alerts OneUptime recommends for a Linux host (getHostAlertTemplatesFor).
 const HOST_ALERT_IDS: Array<string> = [
   "Host:host-stopped-reporting",
   "Host:host-restarted",

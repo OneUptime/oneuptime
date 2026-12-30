@@ -646,7 +646,7 @@ describe("Traces Analytics split by Status keeps each status's color", () => {
       expect(legendEntries()[0]?.label).toBe("Error / GET /checkout");
     });
 
-    // The top list hides "then by" and ranks by the first dimension only.
+    // The top list hides "then by", and asks for the first dimension only.
     choose("Chart", "toplist");
 
     await waitFor(() => {
@@ -656,7 +656,7 @@ describe("Traces Analytics split by Status keeps each status's color", () => {
         statusTopListRow("Ok", OK_COLOR),
       ]);
     });
-    expect(lastRequest().groupBy).toEqual(["statusCode", "name"]);
+    expect(lastRequest().groupBy).toEqual(["statusCode"]);
     expect(screen.queryByText("then by")).not.toBeInTheDocument();
   });
 

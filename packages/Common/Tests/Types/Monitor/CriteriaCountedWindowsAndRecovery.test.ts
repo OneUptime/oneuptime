@@ -14,7 +14,7 @@ import CriteriaFilterValues from "../../../Types/Monitor/CriteriaFilterValues";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
-import MonitorStepsValuesUtil from "../../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsValuesUtil from "../../Helpers/MonitorStepsValuesUtil";
 import ObjectID from "../../../Types/ObjectID";
 import { describe, expect, test } from "@jest/globals";
 

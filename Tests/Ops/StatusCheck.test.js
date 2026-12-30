@@ -1152,10 +1152,10 @@ describe("how npm runs it", () => {
     expect(ROOT_PACKAGE.scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
     );
-    // The doctor's quiet run follows it, and only it (#6826); the doctor's full run when it fails (#12806).
+    // The containers of services turned off are removed after it, then the doctor's quiet run ends it (#6826); the doctor's full run when it fails (#12806).
     expect(
       ROOT_PACKAGE.scripts.start.endsWith(
-        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/StopTurnedOffServices.js --after-start && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
   });
@@ -1326,16 +1326,17 @@ describe("what it says once OneUptime is up", () => {
     },
   );
 
-  test("the line it says to find is the one the app writes", () => {
+  test("the Rust setup migration still explains how to create the first admin account", () => {
     const logged = fs.readFileSync(
-      path.join(
-        __dirname,
-        "../../packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
-      ),
+      path.join(__dirname, "../../rust/crates/ou-setup/src/first_admin.rs"),
       "utf8",
     );
 
-    expect(logged).toContain("`Create the admin account at ${");
+    // The line the status check tells people to grep the app's log for.
+    expect(logged).toContain(
+      '"Create the admin account at {} - this OneUptime server has no accounts yet',
+    );
+    expect(logged).toContain("ONEUPTIME_FIRST_ADMIN_EMAIL");
   });
 
   test("an https install is opened over https", () => {

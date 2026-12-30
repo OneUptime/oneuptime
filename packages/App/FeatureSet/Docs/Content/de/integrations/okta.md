@@ -1,6 +1,6 @@
 # Okta-Systemprotokoll
 
-Importieren Sie das [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in die Sicherheitsereignisse von OneUptime: Anmeldungen, MFA-Abfragen, Konto- und Gruppenänderungen und die eigenen Bedrohungserkennungen von Okta. Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie mit einem API-Token, das Sie erstellen, und ändert nichts in Okta.
+Importieren Sie das [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in die Sicherheitsereignisse von OneUptime: Anmeldungen, MFA-Abfragen, Konto- und Gruppenänderungen und die eigenen Bedrohungserkennungen von Okta. Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie mit einem API-Token, das Sie erstellen, und ändert nichts in Okta, es sei denn, Sie lassen Ihre [Playbooks](/docs/telemetry/security-cases#eindämmung) dort Benutzer sperren und abmelden.
 
 :::cards
 - [Die Verbindung einrichten](#die-verbindung-einrichten): Ein API-Token und das Formular der Verbindung.
@@ -24,7 +24,7 @@ Jede Minute fragt OneUptime jede aktivierte Verbindung ab, deren Abfrageinterval
 ## Bevor Sie beginnen
 
 - In OneUptime die Rolle Projektinhaber, Projektadministrator oder Sicherheits-Administrator. Sicherheits-Mitglied und Sicherheits-Betrachter sehen Verbindungen und ihren Laufverlauf, können sie aber nicht ändern.
-- Ein Okta-Administrator, der das System Log sehen darf, um das Token zu erstellen. Ein Token kann, was sein Administrator kann, verwenden Sie also einen Read-only Administrator: Er liest das System Log und ändert nichts. Ein Read-only Administrator sieht auch Benutzer, Gruppen, Apps und Einstellungen, bewahren Sie das Token also so sicher wie ein Passwort auf.
+- Ein Okta-Administrator, der das System Log sehen darf, um das Token zu erstellen. Ein Token kann, was sein Administrator kann, verwenden Sie also einen Read-only Administrator: Er liest das System Log und ändert nichts. Ein Read-only Administrator sieht auch Benutzer, Gruppen, Apps und Einstellungen, bewahren Sie das Token also so sicher wie ein Passwort auf. Damit Playbooks Benutzer sperren, entsperren und abmelden können (siehe [Eindämmung](/docs/telemetry/security-cases#eindämmung)), verwenden Sie einen Administrator, der diese Benutzer verwaltet.
 - Am besten ein Dienstkonto für diesen Administrator. Okta deaktiviert ein Token, wenn sein Administrator deaktiviert wird und wenn es 30 Tage lang ungenutzt bleibt. Das Abfragen nutzt es alle paar Minuten, es bleibt also in Gebrauch, solange die Verbindung aktiviert ist.
 - Wenn Ihre Organisation API-Aufrufe nur aus einer Netzwerkzone annimmt, eine Zone mit den Adressen, von denen OneUptime aufruft: in OneUptime Cloud seine ausgehenden Adressen, und bei einer selbst gehosteten Installation die öffentliche Adresse Ihrer App- und Worker-Hosts.
 

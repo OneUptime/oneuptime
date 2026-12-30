@@ -132,7 +132,7 @@ The card rates each value with Google's published Core Web Vitals limits:
 | FCP | below 1800 ms | 1800 to 3000 ms | 3000 ms or more |
 | TTFB | below 800 ms | 800 to 1800 ms | 1800 ms or more |
 
-The card shows the **mean** over the selected range, not the 75th percentile that Google's field tools report. That is on purpose: OneUptime reads a histogram's percentiles from its buckets, so a percentile is only as precise as the buckets are, while the mean comes from the histogram's exact sum and count. With OpenTelemetry's default buckets (`0, 5, 10, 25, 50, …`) every CLS value lands in the first bucket, and a 75th percentile would read 2.5 for a page that barely moves.
+The card shows the **mean** over the selected range, not the 75th percentile that Google's field tools report. That is on purpose: OneUptime reads a histogram's percentiles from its buckets, so a percentile is only as precise as the buckets are, while the mean comes from the histogram's exact sum and count. With OpenTelemetry's default buckets (`0, 5, 10, 25, 50, …`) every CLS value lands in the first bucket, and a 75th percentile would read 2.5 for a page that barely moves. Each value counts once, when it was measured, however long its tab stays open.
 
 > [!TIP]
 > Read the card as a trend. For the 75th percentile, record with the bucket edges above, then chart the metric on the **Metrics** page with the **P75** aggregation. A Metrics monitor offers the same choice.
@@ -292,7 +292,7 @@ Recording the concrete URL instead of the route pattern creates one time series 
 
 ## Alert on a vital
 
-The application's **Recommendations** page offers a ready-made monitor for each vital. Each one reads the five-minute average of its metric and fires when it reaches Google's poor limit:
+The application's **Recommendations** page offers a ready-made monitor for each vital. Each one reads the average of what was measured in the last five minutes and fires when it reaches Google's poor limit:
 
 | Recommendation | Metric | Fires at | Severity |
 | --- | --- | --- | --- |

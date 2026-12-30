@@ -95,7 +95,7 @@ A level none of whose pages was delivered is passed at once too. When the carrie
 - a call that rang but was not answered: it reached the phone;
 - a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
 
-A page sent again after a failure is not failed until its last try fails. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
+A message that does not go out because its provider does not answer counts as failed too: the policy moves on, and OneUptime goes on trying to send it until the page is answered, for a day at most. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
 
 To repeat a policy, click **Edit** on the **Repeat Policy** card, choose **Start again from Level 1** and set **How many more times?**.
 
@@ -180,7 +180,7 @@ A page that is not sent says why in the person's **On-Call Logs** (User Settings
 
 Project Owners are emailed about it once, until the balance is topped up or the channel is on again.
 
-A page that could not reach OneUptime's notification service says `Could not reach the Notification service to send this (ECONNREFUSED).`, with the network error's code in the brackets. A page whose send never finished, for example because a server restarted while sending it, says `Sending did not finish within 15 minutes, so this notification may not have been sent.` If the send finishes after all, its result replaces that message.
+A page whose send never finished, for example because a server restarted while sending it, says `Sending did not finish within 15 minutes, so this notification may not have been sent.` If the send finishes after all, its result replaces that message.
 
 On OneUptime Cloud each SMS, call, WhatsApp and Telegram message is paid from the project's balance on **Project Settings > Notifications > Notification Channels**: its exact cost comes off the balance when the provider takes it, however many messages go out at once.
 
@@ -272,7 +272,7 @@ Each rule's card has **Edit rule**, and a **⋯** menu with the other actions:
 
 Escalation rules are the `/api/on-call-duty-policy-escalation-rule` resource; the people, teams and schedules a rule pages are the `/api/on-call-duty-policy-escalation-rule-user`, `-team` and `-schedule` resources.
 
-- A rule created without a `name` is named after its level, as in the dashboard: **Level 3** for a rule that becomes the third level of its policy. Terraform's escalation rule resource still takes a name.
+- A rule created without a `name` is named after its level, as in the dashboard: **Level 3** for a rule that becomes the third level of its policy.
 - `escalateAfterInMinutes` has no default outside the dashboard. A rule created without it does not wait: the next level is paged as soon as this one has run. Set it explicitly — 30 is what the dashboard suggests.
 - A rule created with `onCallSchedules`, `teams` or `users` (lists of ids) in its `miscDataProps` gets those responders, which is how the dashboard's **Notify** picker sends them. A rule created without them pages nobody until you add responders through the resources above.
 - A rule created with `nextInRotationSchedules` (a list of schedule ids) in its `miscDataProps` pages the next person in each of those schedules' rotations. On the `-schedule` resource, a row with `pageNextInRotation` set to `true` does the same; it is set when the row is created.

@@ -74,7 +74,7 @@ Open **User Settings** > **Workspace** > **Matrix**, click **Connect your Matrix
 
 ### Open the link from your Matrix direct messages
 
-OneUptime creates or reuses a direct-message room with you and sends a verification link. Open that link in the same browser within 15 minutes.
+OneUptime invites you to a direct-message room and sends a verification link there, each link in a new room. Open that link in the same browser within 15 minutes.
 :::
 
 Each verification link is single-use, bound to the browser session that requested it, and expires after 15 minutes. Nobody can link another person's Matrix account without controlling both the OneUptime session and the Matrix account.
@@ -85,6 +85,7 @@ Matrix notification rules work across all seven products under **Workspace** > *
 
 - **Existing rooms**: enter room names, room aliases (`#ops:matrix.internal.gov`), or canonical room IDs (`!roomid:matrix.internal.gov`) separated by commas.
 - **Auto-created incident rooms**: OneUptime creates a Matrix room per incident, alert, episode, or maintenance event using the project's default room visibility (private invite-only by default), invites responders who have linked their Matrix accounts, and adds an **Open in Matrix** button plus a **Matrix Room** members card on the record's page.
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **More fields** in the rule's **Destination** step.
 - **Formatted messages**: OneUptime posts every update with both plain-text `body` and sanitized `org.matrix.custom.html` `formatted_body`, neutralizing `@room` in quoted incident titles or descriptions so untrusted text never notifies an entire room.
 
 ## Bot commands and Appservice

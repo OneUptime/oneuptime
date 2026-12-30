@@ -210,7 +210,9 @@ O Claude Code não exporta prompts, respostas, argumentos nem saídas de ferrame
 | `OTEL_LOG_TOOL_CONTENT` | desativado | A entrada e a saída das ferramentas, só em spans de trace |
 | `OTEL_LOG_RAW_API_BODIES` | desativado | Os corpos completos das requisições e respostas da API (`file:<dir>` os grava em disco em vez disso) |
 
-Recomendamos deixá-los desativados: as métricas e os eventos ocultados já respondem quem gastou o quê, com qual modelo e com qual taxa de aceitação. Capturar conteúdo leva prompts, código-fonte e saídas de ferramentas para um armazenamento de telemetria com controles de acesso diferentes dos seus repositórios. Se você o ativar para uma investigação, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` por padrão) limita quanto viaja por registro, e as **Regras de mascaramento** e os **Filtros de descarte** dos traces, em **Traços → Configurações**, mascaram ou descartam o conteúdo antes que ele seja armazenado.
+Recomendamos deixá-los desativados: as métricas e os eventos ocultados já respondem quem gastou o quê, com qual modelo e com qual taxa de aceitação. Capturar conteúdo leva prompts, código-fonte e saídas de ferramentas para um armazenamento de telemetria com controles de acesso diferentes dos seus repositórios. Se você o ativar para uma investigação, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` por padrão) limita quanto viaja por registro.
+
+Para mascarar ou descartar o conteúdo antes que ele seja armazenado, use as regras do lugar aonde ele chega. Eventos são logs: aplicam-se a eles as **Regras de mascaramento** e os **Filtros de descarte** dos logs, em **Registros → Configurações**. Os spans têm os seus em **Traços → Configurações**: `OTEL_LOG_TOOL_CONTENT` coloca o texto só em spans e, assim que você envia traces, os prompts e os detalhes das ferramentas ficam tanto nos spans quanto nos eventos. Uma regra de um lado não afeta o outro: veja [Mascarar dados sensíveis](/docs/telemetry/drop-filters-and-scrub-rules#mascarar-dados-sensíveis).
 
 ## As métricas chegam como deltas
 

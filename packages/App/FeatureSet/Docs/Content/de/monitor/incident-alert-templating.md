@@ -175,6 +175,8 @@ Diese beschreiben die Serie, für die ein gruppierter Monitor den Vorfall geöff
 | `seriesResourceBlock` | Jedes Label der Serie, als Markdown-Liste. Am besten in einer Beschreibung. |
 | `seriesDebugCommands` | Nur lesende Befehle für genau diese Ressource, etwa `kubectl` oder `docker`, als Markdown-Liste. |
 
+Die Labels und die Befehle sind für Ihr Team bestimmt. Was Ihre Vorlage nicht einsetzt, hängt OneUptime unter **Affected resource** und **Start here** an das Ende der Beschreibung an. Eine Statusseite, ihr RSS-Feed und die Nachrichten an ihre Abonnenten zeigen die Beschreibung ohne diese beiden Blöcke. Der Titel erscheint, wie er ist, mit dem Namen der Serie darin.
+
 ## Variablen nach Monitortyp
 
 ### Website- und API-Monitore

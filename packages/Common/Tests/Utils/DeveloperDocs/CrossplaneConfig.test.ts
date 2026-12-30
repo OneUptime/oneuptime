@@ -70,7 +70,6 @@ import {
   getEmptyFixtureLiveData,
   getFixtureLiveData,
 } from "./DeveloperDocsLiveFixture";
-import { getCrossplaneProviderVersion } from "../../../../App/FeatureSet/Docs/Utils/Placeholders";
 
 /*
  * The manifests the Developer > Crossplane pages write (#6615). What matters
@@ -160,19 +159,19 @@ function monitorManifest(
 
 describe("the package and the ProviderConfig", () => {
   test("the package is the release's, by its tag, as the docs name it", () => {
-    for (const version of [
-      "17.1.0",
-      "v17.1.0",
-      " 17.1.0\n",
-      "1.0.0",
-      "",
-      null,
-      "17.1",
-    ]) {
+    for (const [version, expected] of [
+      ["17.1.0", "v17.1.0"],
+      ["v17.1.0", "v17.1.0"],
+      [" 17.1.0\n", "v17.1.0"],
+      ["1.0.0", "v<version>"],
+      ["", "v<version>"],
+      [null, "v<version>"],
+      ["17.1", "v<version>"],
+    ] as Array<[string | null, string]>) {
       expect({
         version,
         tag: getCrossplanePackageTag(version),
-      }).toEqual({ version, tag: getCrossplaneProviderVersion(version) });
+      }).toEqual({ version, tag: expected });
     }
 
     expect(getCrossplanePackageTag("17.1.0")).toBe("v17.1.0");
@@ -596,6 +595,7 @@ describe("a record's manifest", () => {
       afterCreate: 0,
       sharedWritten: 0,
       sharedLeftOut: 0,
+      onceTrue: 0,
     };
 
     for (const modelType of Models as Array<DatabaseBaseModelType>) {
@@ -676,6 +676,11 @@ describe("a record's manifest", () => {
           } else if (manifest.leftOutShared.includes(field)) {
             seen["sharedLeftOut"]!++;
           }
+        } else if (kind === ServerOwned.OnceTrue) {
+          seen["onceTrue"]!++;
+          if (field in fields || field in initProvider) {
+            problems.push(`${where}: once-true field copied into manifest`);
+          }
         } else {
           problems.push(`${where}: serverOwned is ${String(kind)}`);
         }
@@ -703,6 +708,7 @@ describe("a record's manifest", () => {
     // An episode's title, a host's identifier: shared, and needed.
     expect(seen["sharedWritten"]).toBeGreaterThanOrEqual(6);
     expect(seen["sharedLeftOut"]).toBeGreaterThan(20);
+    expect(seen["onceTrue"]).toBeGreaterThan(0);
   });
 
   test("an episode's settings OneUptime changes too are left to it, but for the title it needs", () => {

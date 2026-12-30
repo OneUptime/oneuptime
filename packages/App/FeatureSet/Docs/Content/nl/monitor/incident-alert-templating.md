@@ -175,6 +175,8 @@ Deze variabelen beschrijven de reeks waarvoor een gegroepeerde monitor het incid
 | `seriesResourceBlock` | Elk label van de reeks, als een Markdown-lijst. Het best in een beschrijving. |
 | `seriesDebugCommands` | Alleen-lezen-commando's voor precies deze resource, zoals `kubectl` of `docker`, als een Markdown-lijst. |
 
+De labels en de commando's zijn voor je team. Wat je template niet plaatst, voegt OneUptime toe aan het eind van de beschrijving, onder **Affected resource** en **Start here**. Een statuspagina, de RSS-feed ervan en de berichten aan de abonnees tonen de beschrijving zonder deze twee blokken. De titel wordt getoond zoals hij is, met de naam van de reeks erin.
+
 ## Variabelen per monitortype
 
 ### Website- en API-monitoren

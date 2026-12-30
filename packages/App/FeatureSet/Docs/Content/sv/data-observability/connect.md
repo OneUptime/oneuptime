@@ -161,6 +161,20 @@ Var femte minut ger Web API varje tabells definition, dess rader och dess nyaste
 Kontroller körs som SQL med enbart läsbehörighet mot miljöns TDS-endpoint, på port 1433 eller 5558, inloggade som samma app. Den är påslagen om inte en administratör har stängt av den. Där åtkomstkontroll på användarnivå är påslagen för den behöver appens roll behörigheten **Allow user to access TDS endpoint**. Dess SQL har inga reguljära uttryck, inget `WITH` och inget stickprov, så en kontroll där läser varje rad.
 :::
 
+## TLS till PostgreSQL, Redshift och MySQL
+
+Anslutningssträngen säger om OneUptime använder TLS och vad som kontrolleras. Överallt där en PostgreSQL- eller Redshift-sträng begär TLS kontrollerar OneUptime certifikatet och den värd det anger, så `sslmode=require` är lika strängt som `sslmode=verify-full`, till skillnad från i `psql`.
+
+| PostgreSQL och Redshift | MySQL och MariaDB | Vad det gör |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` eller `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Ansluter över TLS, och bara till en databas vars certifikat är betrott och anger värden i anslutningssträngen. |
+| | `ssl-mode=VERIFY_CA` med `ssl-ca` | Ansluter över TLS, och bara till en databas vars certifikat är signerat av utfärdaren i `ssl-ca`, vilken värd det än anger. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Ansluter över TLS och godtar vilket certifikat som helst. Någon mellan OneUptime och databasen skulle kunna läsa lösenordet och datan, så använd det bara i ett nätverk du litar på. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Ansluter utan TLS. |
+| Inget av dessa | Inget av dessa | Använder TLS där databasen erbjuder det, med vilket certifikat som helst, och ansluter annars utan TLS. |
+
+Ett certifikat är betrott när en offentlig certifikatutfärdare har signerat det. För ett som din egen utfärdare har signerat ansluter du via en sond och anger filen med utfärdarens certifikat, med dess sökväg på sonden: lägg till `sslrootcert=/path/to/ca.pem` i en PostgreSQL- eller Redshift-sträng, eller `ssl-ca=/path/to/ca.pem` i en MySQL-sträng. Om du driver OneUptime själv kan du i stället [lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) för alla anslutningar på en gång.
+
 ## Vad som läses, och hur ofta
 
 | Vad | När |
@@ -177,7 +191,7 @@ Varje databas har en sida **Inställningar**: välj **Inställningar** på dess 
 
 - **Redigera detaljer** byter namn på den. Datasäkerhet visar samma namn.
 - **Ändra anslutning** ger den en ny inloggning, en annan sond eller en Database Agent. En sparad anslutningssträng visas aldrig igen: lämna fältet tomt för att behålla den. Om du flyttar en databas till en Database Agent raderas dess sparade anslutningssträng, om inte Datasäkerhet tar stickprov av databasens innehåll med den.
-- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen.
+- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen. Tills den har lästs igen visar dess tabeller **Bevakas inte** i stället för hur färska de är: ingen av dem kallas sen, och en dataprodukt bedöms efter sina andra tabeller.
 - **Ta bort från Dataobserverbarhet** slutar läsa den och glömmer dess tabeller, deras kontroller och deras historik. Datasäkerhet behåller databasen, dess anslutning och det som skanningarna hittade, och den erbjuds igen under **Databaser du kan ansluta**.
 - **Ta bort databas** raderar den från OneUptime, tillsammans med det som Dataobserverbarhet och Datasäkerhet har sparat om den. Bekräftelsen listar först vad som försvinner.
 

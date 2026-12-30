@@ -19,7 +19,7 @@ import { getJestSpyOn } from "../../Spy";
 
 /*
  * WHERE MASTER ADMINS ARE TOLD WHEN EMAIL OR THE GLOBAL PROBES STOP (#6879),
- * on Settings > Emails.
+ * on OneUptime Health > Outage Notifications (#18913).
  *
  * The card says what is told, when and through what, and shows where it
  * goes: the number texted (or none) and whether pushes go to the master
@@ -64,6 +64,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
  * BILLING_ENABLED=true, OneUptime Cloud, where push stays off until its
  * operator turns it on.
  */
+let mockIsBillingEnabled: boolean = false;
+
 jest.mock("../../../UI/Config", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
     "../../../UI/Config",
@@ -73,7 +75,7 @@ jest.mock("../../../UI/Config", () => {
 
   Object.defineProperty(mockedConfig, "BILLING_ENABLED", {
     get: (): boolean => {
-      return false;
+      return mockIsBillingEnabled;
     },
   });
 
@@ -84,20 +86,21 @@ import ServerAlertsCard, {
   SERVER_ALERTS_CARD_TEST_ID,
   SERVER_ALERTS_COPY,
   SERVER_ALERTS_DIGEST_TEST_ID,
+  SERVER_ALERTS_HEARTBEAT_TEST_ID,
   SERVER_ALERTS_NOBODY_TEST_ID,
   SERVER_ALERTS_REACH_TEST_ID,
   SERVER_ALERTS_TEST_RESULTS_TEST_ID,
   SERVER_ALERTS_TOLD_TEST_ID,
   isServerAlertPushOn,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard";
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard";
+import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import Phone from "../../../Types/Phone";
-import ServerAlertReachUtil, {
-  ServerAlertReach,
-} from "../../../Types/ServerSending/ServerAlertReach";
+import { ServerAlertReach } from "../../../Types/ServerSending/ServerAlertReach";
 import {
   SERVER_ALERTS_ROUTE,
   SERVER_ALERTS_TEST_ROUTE,
@@ -109,14 +112,10 @@ import {
   ServerAlertCondition,
   ServerAlertSubject,
 } from "../../../Types/ServerSending/ServerAlerts";
-import {
-  ServerChannelStatus,
-  ServerSendingChannel,
-  ServerSendingState,
-} from "../../../Types/ServerSending/ServerSendingStatus";
 import API from "../../../UI/Utils/API/API";
 import { writeReaderMoment } from "../../../UI/Utils/ReaderMoments";
 import UserUtil from "../../../UI/Utils/User";
+import serverAlertReach from "../../Helpers/ServerAlertReach";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -153,36 +152,6 @@ let told: Array<ServerAlertToldRow> | null = null;
 let testResults: Array<ServerAlertTestResult> = [];
 let fetched: Array<{ method: string; url: string }> = [];
 
-function reachOf(data: {
-  devices: number;
-  smsNumber?: string;
-}): ServerAlertReach {
-  return ServerAlertReachUtil.getReach({
-    settings: {
-      smsNumber: data.smsNumber || null,
-      isPushOn: true,
-      adminNotificationEmail: null,
-      isMasterAdminsFallbackOn: true,
-    },
-    answer: {
-      channels: [
-        ServerSendingChannel.Email,
-        ServerSendingChannel.SMS,
-        ServerSendingChannel.Push,
-      ].map((channel: ServerSendingChannel): ServerChannelStatus => {
-        return {
-          channel: channel,
-          state: ServerSendingState.Working,
-        } as ServerChannelStatus;
-      }),
-      globalProbes: null,
-    },
-    masterAdmins: 1,
-    masterAdminsWithDevices: data.devices > 0 ? 1 : 0,
-    devices: data.devices,
-  });
-}
-
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
     await act(async () => {
@@ -214,6 +183,7 @@ async function renderIn(locale: string = "en"): Promise<void> {
 }
 
 beforeEach(() => {
+  mockIsBillingEnabled = false;
   stored = {};
   mockGetItem.mockReset();
   mockGetItem.mockImplementation(async (): Promise<unknown> => {
@@ -360,7 +330,7 @@ describe("the card", () => {
  */
 describe("whom it reaches", () => {
   test("how many devices push reaches, in the count's own form", async () => {
-    reach = reachOf({ devices: 2 });
+    reach = serverAlertReach({ devices: 2 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -374,7 +344,7 @@ describe("whom it reaches", () => {
     ).toBe(true);
 
     cleanup();
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -383,7 +353,7 @@ describe("whom it reaches", () => {
   });
 
   test("a new server: push reaches no device, and nobody would be told that email stopped", async () => {
-    reach = reachOf({ devices: 0 });
+    reach = serverAlertReach({ devices: 0 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -395,7 +365,7 @@ describe("whom it reaches", () => {
   });
 
   test("a number to text reaches someone: no warning", async () => {
-    reach = reachOf({ devices: 0, smsNumber: "+15550100" });
+    reach = serverAlertReach({ hasNumber: true });
     await renderIn();
 
     expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
@@ -410,6 +380,61 @@ describe("whom it reaches", () => {
 });
 
 /*
+ * #13075: when OneUptime itself stops, or its PostgreSQL does, no outage
+ * notification goes out. Whoever sets them up reads so before the list of
+ * what they do tell, and is one click from what does tell of that.
+ */
+describe("the outage it cannot tell of", () => {
+  const SENTENCE: string =
+    "A OneUptime that stops cannot say so itself. Send a heartbeat to another OneUptime, or to OneUptime Cloud, to hear when it stops.";
+
+  test("says so before what it tells, and opens Monitor This OneUptime", async () => {
+    await renderIn();
+
+    const line: HTMLElement = screen.getByTestId(
+      SERVER_ALERTS_HEARTBEAT_TEST_ID,
+    );
+
+    expect(line).toHaveTextContent(SENTENCE);
+    expect(
+      within(line).getByRole("link", { name: "Monitor This OneUptime" }),
+    ).toHaveAttribute(
+      "href",
+      String(RouteMap[PageMap.SETTINGS_SELF_MONITORING]),
+    );
+    expect(
+      line.compareDocumentPosition(
+        screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("in the reader's language", async () => {
+    await renderIn("de");
+
+    const german: Locale = readLocale("de");
+    const line: HTMLElement = screen.getByTestId(
+      SERVER_ALERTS_HEARTBEAT_TEST_ID,
+    );
+
+    expect(line).toHaveTextContent(german[SENTENCE] as string);
+    expect(
+      within(line).getByRole("link", {
+        name: german["Monitor This OneUptime"] as string,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("not on OneUptime Cloud, which its own team watches", async () => {
+    mockIsBillingEnabled = true;
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID)).toBeInTheDocument();
+    expect(screen.queryByTestId(SERVER_ALERTS_HEARTBEAT_TEST_ID)).toBeNull();
+  });
+});
+
+/*
  * #12788: every subject, what it tells, when it last told it, and where a
  * message about it goes now - a list, read top to bottom.
  */
@@ -418,7 +443,7 @@ describe("what master admins are told", () => {
   const OVER_AT: string = "2026-12-03T18:30:00.000Z";
 
   test("each subject, when it last told and of what, and where it goes", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     told = [
       {
         subject: ServerAlertSubject.Email,
@@ -481,7 +506,7 @@ describe("what master admins are told", () => {
   });
 
   test("what was told, unread, still names every subject, without when", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
@@ -500,7 +525,7 @@ describe("what master admins are told", () => {
    * without one fails here.
    */
   test("every subject the job can send has a sentence of its own on the card", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
@@ -548,7 +573,7 @@ describe("Send Test", () => {
   }
 
   test("says what each way did and what its provider said, in a dialog with one button", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     testResults = [
       { channel: ServerAlertChannel.Push, took: true, said: null },
       {

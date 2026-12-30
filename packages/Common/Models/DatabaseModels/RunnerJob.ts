@@ -8,8 +8,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -23,33 +21,14 @@ import { JSONObject } from "../../Types/JSON";
 import RunnerJobStatus from "../../Types/Runbook/RunnerJobStatus";
 import RunnerJobOrigin from "../../Types/Runbook/RunnerJobOrigin";
 import RunbookStepType from "../../Types/Runbook/RunbookStepType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/runner-job"))
-@Entity({
-  name: "RunnerJob",
-})
 /*
  * Partial pending-job indexes for agent/runner polling (`claimNextJob` and
  * `claimNextGlobalJob`, #11747). Only Pending live rows are indexed so
  * completed jobs add zero index bloat while claims run as index scans.
  */
-@Index(["targetAgentId", "createdAt"], {
-  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
-})
-@Index(["targetKubernetesAiAgentId", "createdAt"], {
-  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
-})
-@Index(["targetResourceAiAgentId", "createdAt"], {
-  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
-})
-@Index(["projectId", "createdAt"], {
-  where: `"status" = 'Pending' AND "deletedAt" IS NULL`,
-})
-@Index(["createdAt"], {
-  where: `"runsOnGlobalRunner" = true AND "targetAgentId" IS NULL AND "status" = 'Pending' AND "deletedAt" IS NULL`,
-})
 @TableMetadata({
   tableName: "RunnerJob",
   singularName: "Runner Job",
@@ -95,18 +74,6 @@ export default class RunnerJob extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -123,18 +90,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -160,18 +121,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The parent runbook execution this job belongs to. Absent for AiRemediation-origin jobs.",
   })
-  @ManyToOne(
-    () => {
-      return RunbookExecution;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "runbookExecutionId" })
   public runbookExecution?: RunbookExecution = undefined;
 
   @ColumnAccessControl({
@@ -188,7 +137,6 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -196,11 +144,6 @@ export default class RunnerJob extends BaseModel {
     title: "Runbook Execution ID",
     description:
       "ID of the parent runbook execution. Null for AiRemediation-origin jobs, which link to an AI run instead.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runbookExecutionId?: ObjectID = undefined;
 
@@ -223,7 +166,6 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(RunnerJobOrigin),
@@ -233,12 +175,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "Whether this job came from a runbook execution or from an AI remediation run.",
     defaultValue: RunnerJobOrigin.Runbook,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: RunnerJobOrigin.Runbook,
   })
   public origin?: RunnerJobOrigin = undefined;
 
@@ -256,18 +192,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "AI Run ID",
     description:
       "The AI remediation run that composed this job. Set on AiRemediation-origin jobs only.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -285,18 +215,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Auto Remediation Suggestion ID",
     description:
       "The auto-remediation suggestion this command belongs to. Set on AiRemediation-origin jobs only.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public autoRemediationSuggestionId?: ObjectID = undefined;
 
@@ -322,18 +246,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The cluster a Kubectl job ran against. Set on Kubectl jobs only, so a cluster's AI page can list every command OneUptime AI ran on it.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -350,18 +262,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Kubernetes Cluster ID",
     description: "ID of the cluster a Kubectl job ran against.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -385,7 +291,6 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(AiResourceType),
@@ -394,11 +299,6 @@ export default class RunnerJob extends BaseModel {
     title: "Resource Type",
     description:
       "The kind of resource a ResourceCommand job ran against (DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer or Host). Set on ResourceCommand jobs only.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public resourceType?: AiResourceType = undefined;
 
@@ -416,7 +316,6 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -424,11 +323,6 @@ export default class RunnerJob extends BaseModel {
     title: "Resource ID",
     description:
       "ID of the resource a ResourceCommand job ran against, in the table its resource type names.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resourceId?: ObjectID = undefined;
 
@@ -451,11 +345,6 @@ export default class RunnerJob extends BaseModel {
     required: true,
     title: "Step ID",
     description: "ID of the step within the runbook that produced this job.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public stepId?: string = undefined;
 
@@ -481,11 +370,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The kind of script the agent must execute (Bash or JavaScript).",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-  })
   public stepType?: RunbookStepType = undefined;
 
   @ColumnAccessControl({
@@ -510,18 +394,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The agent the step is configured to run on. Only this agent may claim the job.",
   })
-  @ManyToOne(
-    () => {
-      return Runner;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "targetAgentId" })
   public targetAgent?: Runner = undefined;
 
   @ColumnAccessControl({
@@ -538,17 +410,11 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Target Agent ID",
     description: "ID of the agent that should claim and execute this job.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public targetAgentId?: ObjectID = undefined;
 
@@ -574,7 +440,6 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     required: true,
@@ -583,12 +448,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "Whether any of OneUptime's global Runners may claim this job, instead of the one Runner it targets.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public runsOnGlobalRunner?: boolean = undefined;
 
@@ -623,18 +482,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The Kubernetes AI agent this AI kubectl job runs on, when the cluster is reached through its agent rather than a Runner. Only this agent may claim the job.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesAiAgent;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "targetKubernetesAiAgentId" })
   public targetKubernetesAiAgent?: KubernetesAiAgent = undefined;
 
   @ColumnAccessControl({
@@ -651,18 +498,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Target Kubernetes AI Agent ID",
     description:
       "ID of the Kubernetes AI agent that should claim and execute this job.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public targetKubernetesAiAgentId?: ObjectID = undefined;
 
@@ -699,18 +540,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The resource AI agent this AI resource command runs on (the agent installed next to the resource). Only this agent may claim the job.",
   })
-  @ManyToOne(
-    () => {
-      return ResourceAiAgent;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "targetResourceAiAgentId" })
   public targetResourceAiAgent?: ResourceAiAgent = undefined;
 
   @ColumnAccessControl({
@@ -727,18 +556,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Target Resource AI Agent ID",
     description:
       "ID of the resource AI agent that should claim and execute this job.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public targetResourceAiAgentId?: ObjectID = undefined;
 
@@ -762,11 +585,6 @@ export default class RunnerJob extends BaseModel {
     title: "Assigned Agent ID",
     description: "ID of the agent that claimed this job (same as the target).",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public assignedAgentId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -783,18 +601,12 @@ export default class RunnerJob extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(RunnerJobStatus),
     required: true,
     title: "Status",
     description: "Lifecycle status of this job.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public status?: RunnerJobStatus = undefined;
 
@@ -833,10 +645,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "The script the Runner must execute. Empty for step types that carry structured instructions in the payload instead.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-  })
   public script?: string = undefined;
 
   /*
@@ -866,10 +674,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "Structured instructions for non-script step types. Contains no secrets.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public payload?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -892,10 +696,6 @@ export default class RunnerJob extends BaseModel {
     title: "Execution Timeout (ms)",
     description: "How long the agent may run the script before killing it.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-  })
   public timeoutInMs?: number = undefined;
 
   @ColumnAccessControl({
@@ -916,10 +716,6 @@ export default class RunnerJob extends BaseModel {
     required: false,
     title: "Output",
     description: "Combined stdout/stderr from the agent, capped server-side.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public output?: string = undefined;
 
@@ -943,10 +739,6 @@ export default class RunnerJob extends BaseModel {
     title: "Exit Code",
     description: "Process exit code reported by the agent. Null on timeout.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public exitCode?: number = undefined;
 
   @ColumnAccessControl({
@@ -968,10 +760,6 @@ export default class RunnerJob extends BaseModel {
     required: false,
     title: "Error Message",
     description: "Short error explanation when the job did not succeed.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 
@@ -996,10 +784,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "If no agent claims this job by this time, the Worker fails it with TimedOut.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public claimDeadlineAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1021,10 +805,6 @@ export default class RunnerJob extends BaseModel {
     required: false,
     title: "Claimed At",
     description: "When an agent claimed this job.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public claimedAt?: Date = undefined;
 
@@ -1049,10 +829,6 @@ export default class RunnerJob extends BaseModel {
     description:
       "If the agent does not heartbeat for this job by this time, the Worker reclaims it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public leaseExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1075,10 +851,6 @@ export default class RunnerJob extends BaseModel {
     title: "Started At",
     description: "When the agent began executing the script.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1100,10 +872,6 @@ export default class RunnerJob extends BaseModel {
     required: false,
     title: "Completed At",
     description: "When the job reached a terminal status.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public completedAt?: Date = undefined;
 }

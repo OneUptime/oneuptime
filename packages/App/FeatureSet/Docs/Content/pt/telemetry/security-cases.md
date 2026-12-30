@@ -56,6 +56,8 @@ Cada uma dessas ações também pode ser concedida separadamente, de criar um ca
 
 Todas as origens abrem casos por padrão, exceto o risco de entidades em projetos criados antes de ele existir: neles, ative primeiro **Casos de risco** ([Risco de entidades](/docs/telemetry/security-entity-risk)). Uma conexão abre casos para **Alta e acima**, a menos que você escolha outro nível; os alertas abaixo dele continuam sendo importados como eventos. **Seus logs** faz o mesmo com as ameaças dos seus logs.
 
+Quando chegam de uma vez mais ameaças do que é possível abrir em casos na hora, as mais graves abrem os seus primeiro e as outras aguardam. O OneUptime passa por elas minuto a minuto, e **Conexões** mostra quantas ainda aguardam e desde quando, sob a **Integridade** de um produto ou em **Seus logs**. No máximo 10.000 aguardam por uma conexão ou por **Seus logs**: além disso, as menos graves não abrem nenhum caso e ficam apenas como eventos. Dos alertas que um produto já tinha quando você o conectou, só os 200 mais graves abrem casos. Em uma conexão ativada, **Importar este intervalo de tempo** abre casos para os alertas que nenhuma consulta leu ainda; os mais antigos ficam apenas como eventos.
+
 ### Como as detecções são agrupadas
 
 Uma detecção é sobre uma entidade: o valor pelo qual a regra dela agrupa, como o endereço IP de uma regra de força bruta, ou o indicador que uma correspondência de inteligência de ameaças cita. Uma detecção sem entidade fica sozinha.
@@ -287,10 +289,10 @@ O OneUptime avisa as pessoas sobre sete coisas em um caso. Ninguém precisa conf
 | Novo caso de segurança | Todos que podem ver os casos do projeto, quando um caso abre ou sobe, na prioridade que escolheram ou acima dela | E-mail e push, para casos High e Crítico |
 | Caso de segurança atribuído a mim | A pessoa a quem o caso está atribuído e os membros da equipe a que ele está atribuído | E-mail e push |
 | Etapa de playbook aguardando minha aprovação | As pessoas do caso que podem aprovar a etapa: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando nenhuma delas pode aprovar, todos no projeto que podem | E-mail e push |
-| Meta de resposta de caso de segurança | As pessoas que cuidam do caso: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| Meta de resposta de caso de segurança | As pessoas que cuidam do caso: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
 | Tarefa de caso de segurança atribuída a mim | A pessoa que recebe uma tarefa do caso, a menos que a tenha pegado ela mesma | E-mail e push |
-| Etapa de caso de segurança deixou de se sustentar | As pessoas que cuidam do caso, quando uma etapa que o OneUptime viu concluída deixa de se sustentar: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
-| O OneUptime AI entregou um caso de segurança às pessoas | As pessoas que cuidam do caso, quando o OneUptime AI para de trabalhar nele e diz por quê: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| Etapa de caso de segurança deixou de se sustentar | As pessoas que cuidam do caso, quando uma etapa que o OneUptime viu concluída deixa de se sustentar: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
+| O OneUptime AI entregou um caso de segurança às pessoas | As pessoas que cuidam do caso, quando o OneUptime AI para de trabalhar nele e diz por quê: a pessoa a quem ele está atribuído e os membros da equipe dele. Quando ninguém cuida dele, ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre casos novos na prioridade dele | E-mail e push |
 
 - Só são avisadas sobre um caso as pessoas que podem vê-lo: Proprietários do projeto, Administradores do projeto e os papéis Administrador de segurança, Membro de segurança e Visualizador de segurança. Um papel limitado a alguns rótulos só é avisado sobre os casos com esses rótulos.
 - Ninguém é avisado sobre o que fez: a pessoa que abre um caso manualmente, o atribui ou inicia uma execução não é notificada disso.
@@ -355,6 +357,8 @@ Qualquer playbook habilitado também pode ser executado manualmente, com **Execu
 - **Somente para estas regras de detecção**: só quando ela veio de uma destas regras.
 
 Um playbook desabilitado não roda nem sozinho nem manualmente.
+
+O OneUptime guarda junto com o caso o que ele tem para iniciar. Se o banco de dados não responder ou o servidor reiniciar justo nesse momento, ele tenta de novo por cerca de 40 minutos, e cada playbook ainda assim começa uma só vez. Um playbook que não pôde ser iniciado aparece na **Linha do tempo** do caso: inicie-o com **Executar playbook**.
 
 ### Etapas
 
@@ -428,6 +432,8 @@ Uma etapa pode esperar até cinco resultados: escolha cada um em **Executar esta
 ### Enviar um webhook
 
 **Enviar um webhook** envia o caso como JSON para a **URL do webhook** da etapa, assinado para que o destinatário possa verificar que ele veio do OneUptime. Um destinatário cujo certificado ele mesmo assinou, ou que sua própria CA assinou, é recusado até que a etapa confie nele: nada é enviado, e a etapa falha dizendo o que mudar. Em **Mais campos**, cole o certificado que o assinou em **Certificado da CA**: o da CA, ou o do próprio destinatário quando ele é autoassinado. A etapa então verifica o certificado do destinatário com ele, nome do host e datas de validade incluídos, então um servidor que só finge ser o destinatário continua sendo recusado. Ative **Permitir certificados autoassinados** só quando não puder colar um: a etapa então não verifica certificado nenhum, e qualquer pessoa no caminho da rede poderia ler o caso e alterar a resposta. Os dois vêm desativados por padrão, e cada um vale apenas para a requisição desta etapa, nunca para outra etapa, outra requisição do OneUptime ou a conexão com um proxy de saída. Um destinatário com um certificado assim costuma estar na sua própria rede, que um playbook só alcança quando um administrador self-hosted permite endereços de rede privada para webhooks: veja [Webhooks e workflows](/docs/self-hosted/private-network-access#webhooks-e-workflows).
+
+Toda requisição traz `X-OneUptime-Signature`: `sha256=` seguido do HMAC-SHA256 do corpo bruto, em hexadecimal, calculado com o segredo da própria etapa. Você vê esse segredo uma única vez: ao salvar uma nova etapa, ou na primeira vez que abre **Segredo de assinatura** no menu da etapa. Dê-o ao destinatário e faça com que ele confira o cabeçalho antes de confiar em uma requisição: [Webhooks](/docs/notifications/notification-methods#webhooks) mostra a verificação em código. Depois disso, **Segredo de assinatura** diz como o segredo termina, e **Rotacionar segredo** cria um novo, que assina todas as requisições a partir de então. Só quem pode editar o playbook pode abri-lo ou rotacioná-lo.
 
 ### Respondendo com o OneUptime
 
@@ -574,7 +580,7 @@ A etapa diz por quê, ao lado dela. Na maioria das vezes, o seu app não envia a
 :::
 
 :::details Um playbook não rodou
-Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
+Veja primeiro a **Linha do tempo** do caso: um playbook que o OneUptime não conseguiu iniciar aparece ali, e você o inicia com **Executar playbook**. Confira se ele está habilitado, se a configuração **Gatilho** dele é a certa (Case Opened roda uma vez, quando um caso abre) e se o caso atende às configurações **Para casos de pelo menos**, **Somente para detecções de** e **Somente para estas regras de detecção** dele. Um caso aberto manualmente não tem detecção, então um playbook limitado a uma origem ou a regras não roda nele.
 :::
 
 :::details Uma etapa de contenção falhou

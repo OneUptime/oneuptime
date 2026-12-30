@@ -679,7 +679,6 @@ describe("the shared collector config", () => {
           "resourcedetection",
           "resourcedetection/cloud",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp/oneuptime"],
       },
@@ -755,20 +754,24 @@ describe("the shared collector config", () => {
       num_consumers: 4,
       sizer: "bytes",
       queue_size: HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024,
+      batch: {
+        sizer: "items",
+        flush_timeout: "5s",
+        min_size: 1024,
+        max_size: 0,
+      },
     });
     expect(exporter["sending_queue"]).toEqual(defaultExporter["sending_queue"]);
     expect(exporter["retry_on_failure"]).toEqual(
       defaultExporter["retry_on_failure"],
     );
     expect(exporter["retry_on_failure"]["max_elapsed_time"]).toBe("120s");
-    // No send_batch_max_size: OneUptime reads each request whole (HostReadingsScan).
-    expect(config["processors"]["batch"]).toEqual(
-      defaults["processors"]["batch"],
-    );
-    expect(config["processors"]["batch"]).toEqual({
-      timeout: "5s",
-      send_batch_size: 1024,
-    });
+    /*
+     * No deprecated batch processor: batching lives on the exporter with max_size: 0
+     * so OneUptime reads each request whole (HostReadingsScan).
+     */
+    expect(config["processors"]["batch"]).toBeUndefined();
+    expect(defaults["processors"]["batch"]).toBeUndefined();
 
     for (const [name, pipeline] of Object.entries(
       config["service"]["pipelines"] as YamlMap,
@@ -788,14 +791,13 @@ describe("the shared collector config", () => {
      */
     const doc: string = squash(readRepoFile(HOST_DOCS_PAGE));
     expect(doc).toContain(
-      "its processors are `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
+      "its processors are `memory_limiter`, `resourcedetection`, `resourcedetection/cloud` and `resource`, and its exporter is `otlphttp/oneuptime`",
     );
     // The block it tells them to merge keeps every processor the config has.
     expect(doc).toContain(
-      "processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
+      "processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource]",
     );
     expect(Object.keys(config["processors"]).sort()).toEqual([
-      "batch",
       "memory_limiter",
       "resource",
       "resourcedetection",
@@ -985,7 +987,6 @@ describe("the systemd receiver", () => {
           "resourcedetection",
           "resourcedetection/cloud",
           "resource",
-          "batch",
         ],
       });
     },
@@ -1367,10 +1368,8 @@ describe("the guide's claims match ingest", () => {
   const reported: string =
     topicTitled(guideFor("linux-deb").advanced, "What gets reported")
       ?.markdown || "";
-  const ingest: string = squash(
-    readRepoFile(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
-    ),
+  const entityNames: string = squash(
+    readRepoFile("rust/crates/ou-telemetry/src/entity_registry/names.rs"),
   );
 
   test("a host on OpenStack is told how to be linked to its instance, nova first so its host.id wins", () => {
@@ -1384,14 +1383,25 @@ describe("the guide's claims match ingest", () => {
     expect(reported).toContain(
       "- an `os.type` resource attribute, on metrics, logs or traces",
     );
-    expect(ingest).toContain(
-      'const hostName: string | null = this.getStringAttribute( data.attributes, "host.name", ); if (!hostName) { return null; }',
+    expect(entityNames).toContain('EntityType::Host => &["host.name"],');
+    /*
+     * The metrics ingest registers hosts in ou-telemetry's host_readings.rs:
+     * a resource without host.name is skipped, and one with it needs an
+     * os.type or a system.* or process.* metric. Every signal's resource
+     * resolution keeps the same rule (ou-telemetry's discovery::host_name,
+     * #14650): host.id or host.arch alone registers no host.
+     */
+    const hostReadings: string = squash(
+      readRepoFile("rust/crates/ou-telemetry/src/host_readings.rs"),
     );
-    expect(ingest).toContain(
-      "if (!osType && !data.hasInfraSignal) { return null; }",
+    expect(hostReadings).toContain(
+      'let Some(host_name) = non_empty_trimmed(attrs, "host.name") else { continue; };',
     );
-    expect(ingest).toContain(
-      'if (name.startsWith("system.") || name.startsWith("process.")) { result.hasInfraSignal = true; }',
+    expect(hostReadings).toContain(
+      "if entry.os_type.is_none() && !entry.has_infra_signal { continue; }",
+    );
+    expect(hostReadings).toContain(
+      'if lower.starts_with("system.") || lower.starts_with("process.") { out.has_infra_signal = true; }',
     );
   });
 
@@ -1402,9 +1412,6 @@ describe("the guide's claims match ingest", () => {
   test("a Kubernetes identity, a container runtime, a container or an app's SDK never registers a host", () => {
     expect(reported).toContain("is filed under its Kubernetes cluster instead");
     expect(reported).toContain("never registers a host");
-    expect(ingest).toContain(
-      "if (this.getNotAHostReason(data.attributes)) { return null; }",
-    );
     const rule: string = squash(
       readRepoFile("packages/Common/Utils/Telemetry/HostResource.ts"),
     );
@@ -1425,21 +1432,13 @@ describe("the guide's claims match ingest", () => {
     expect(ExceptionCode.NotAuthenticatedException).toBe(401);
     expect(ExceptionCode.NotAuthorizedException).toBe(422);
 
-    const middleware: string = squash(
-      readRepoFile("packages/Common/Server/Middleware/TelemetryIngest.ts"),
+    const auth: string = squash(
+      readRepoFile("rust/crates/ou-telemetry/src/auth.rs"),
     );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "Missing ingestion token.',
-    );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "Invalid ingestion token.',
-    );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "This telemetry ingestion key expired.", )',
-    );
-    expect(middleware).toContain(
-      'new NotAuthorizedException( "This telemetry ingestion key has been disabled.", )',
-    );
+    expect(auth).toContain('"Missing ingestion token.');
+    expect(auth).toContain('"Invalid ingestion token.');
+    expect(auth).toContain('"This telemetry ingestion key expired."');
+    expect(auth).toContain('"This telemetry ingestion key has been disabled."');
 
     const trouble: string =
       topicTitled(
@@ -1453,7 +1452,7 @@ describe("the guide's claims match ingest", () => {
 
   test("the OTLP endpoint the config exports to is one ingest serves", () => {
     const routes: string = readRepoFile(
-      "packages/App/FeatureSet/Telemetry/API/OTelIngest.ts",
+      "rust/crates/ou-telemetry/src/otlp_http.rs",
     );
     // otlphttp appends /v1/metrics to the endpoint it is given.
     expect(routes).toContain('"/otlp/v1/metrics"');
@@ -1529,7 +1528,7 @@ describe("upgrading the collector", () => {
     ).map((processor: string): string => {
       return `\`${processor}:\``;
     });
-    expect(processors).toHaveLength(5);
+    expect(processors).toHaveLength(4);
     expect(topic!.markdown).toContain(
       `alongside ${processors.slice(0, -1).join(", ")} and ${processors[processors.length - 1]}`,
     );

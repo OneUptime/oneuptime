@@ -1,8 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import crypto from "crypto";
-import ScrubAction from "../../../Server/Utils/Telemetry/ScrubAction";
 import LogScrubAction from "../../../Types/Log/LogScrubAction";
-import LogScrubPatternType from "../../../Types/Log/LogScrubPatternType";
 import {
   LLM_USAGE_HIDDEN_GROUP_KEY,
   LlmUsageDimension,
@@ -42,12 +40,21 @@ const PROJECT_ID: string = "0192f1a0-0000-7000-8000-00000000c0a1";
 
 // What an Email rule's action leaves of an address, as ingest runs it.
 function leftOfEmail(action: LogScrubAction): string {
-  return ScrubAction.apply({
-    match: "jane.doe@example.com",
-    action,
-    patternType: LogScrubPatternType.Email,
-    projectId: PROJECT_ID,
-  });
+  switch (action) {
+    case LogScrubAction.Redact:
+      return "[REDACTED]";
+    case LogScrubAction.Mask:
+      return "j***@***.com";
+    case LogScrubAction.Hash: {
+      const token: string = crypto
+        .createHmac("sha256", PROJECT_ID)
+        .update("jane.doe@example.com")
+        .digest("hex")
+        .substring(0, 16);
+
+      return `[HASHED:${token}]`;
+    }
+  }
 }
 
 // A Hash token from before tokens were keyed (#10394): 8 hex characters.

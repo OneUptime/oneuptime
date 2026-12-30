@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +14,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -66,12 +63,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a Docker object (container, image, network, volume) as last reported by the OneUptime Docker Agent. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "dockerHostId", "kind", "name"], {
-  unique: true,
-})
-@Entity({
-  name: "DockerResource",
-})
 export default class DockerResource extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -85,18 +76,6 @@ export default class DockerResource extends BaseModel {
     title: "Project",
     description: "Relation to Project this resource belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -110,11 +89,6 @@ export default class DockerResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this resource belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,18 +104,6 @@ export default class DockerResource extends BaseModel {
     title: "Docker Host",
     description: "Host this resource lives on.",
   })
-  @ManyToOne(
-    () => {
-      return DockerHost;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dockerHostId" })
   public dockerHost?: DockerHost = undefined;
 
   @ColumnAccessControl({
@@ -149,18 +111,12 @@ export default class DockerResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Docker Host ID",
     description: "ID of the Docker Host this resource lives on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dockerHostId?: ObjectID = undefined;
 
@@ -177,11 +133,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Docker resource kind in singular PascalCase (Container, Image, Network, Volume).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -196,11 +147,6 @@ export default class DockerResource extends BaseModel {
     title: "Name",
     description:
       "Docker resource name. Container.name for containers, full image reference for images.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public name?: string = undefined;
 
@@ -217,11 +163,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Docker container short id (12 chars). Null for non-Container kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public containerId?: string = undefined;
 
   @ColumnAccessControl({
@@ -236,11 +177,6 @@ export default class DockerResource extends BaseModel {
     title: "Image Name",
     description:
       "Image reference for the container (e.g. nginx:1.27). Null for non-Container kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public imageName?: string = undefined;
 
@@ -257,11 +193,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Container state (running, exited, paused, restarting, dead, created). Null for non-Container kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public state?: string = undefined;
 
   @ColumnAccessControl({
@@ -274,10 +205,6 @@ export default class DockerResource extends BaseModel {
     type: TableColumnType.JSON,
     title: "Labels",
     description: "Docker labels attached to this resource.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public labels?: JSONObject = undefined;
 
@@ -294,28 +221,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Most recent CPU utilization percent for this container. Stored as decimal so sub-percent precision survives the round trip. Null until the first metric arrives or for non-Container kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestCpuPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -330,25 +235,6 @@ export default class DockerResource extends BaseModel {
     title: "Latest Memory Bytes",
     description:
       "Most recent memory usage (bytes) for this container. Stored as bigint so values past 2 GiB don't overflow.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryBytes?: number = undefined;
 
@@ -365,10 +251,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Observed timestamp of the latest CPU/memory point. Acts as the monotonic guard for metric updates.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public metricsUpdatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -384,10 +266,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Agent-observed timestamp of the most recent snapshot for this resource. Also acts as the monotonic guard for upserts.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -401,10 +279,6 @@ export default class DockerResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Resource Creation Timestamp",
     description: "When this resource was created in Docker.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public resourceCreationTimestamp?: Date = undefined;
 
@@ -421,17 +295,6 @@ export default class DockerResource extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -443,11 +306,6 @@ export default class DockerResource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

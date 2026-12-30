@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Reconocido**    | 2     | Amarillo (`#ffbf53`) | Alguien ha tomado el incidente y está trabajando en él.                  |
 | **Resuelto**      | 3     | Verde (`#2ab57d`)   | El incidente ha terminado. Resolverlo es lo que lo retira de tu página de estado. |
 
-Los nombres son solo etiquetas: lo que de verdad dirige el comportamiento son tres booleanos en la fila del estado: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Se espera que solo un estado por proyecto tenga cada indicador.
+Los nombres son solo etiquetas: lo que de verdad dirige el comportamiento son tres booleanos en la fila del estado: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Un proyecto tiene un estado con cada indicador.
 
 Esa distinción importa más de lo que parece:
 
@@ -133,7 +133,7 @@ Esa distinción importa más de lo que parece:
 > [!NOTE]
 > El primer estado inicial se llama **Identificado**, aunque varias descripciones del producto todavía lo llaman estado de creación («created»). Si buscas «Created» en la lista de estados de tu proyecto, es la fila llamada **Identificado**.
 
-Puedes añadir tus propios estados en **Incidentes → Ajustes → Estado del incidente**. Un estado nuevo se añade justo por encima del estado resuelto, y reordenas las filas arrastrándolas; la columna **Cuenta como** muestra cómo cuenta un incidente en cada estado: no reconocido, reconocido o resuelto. Los tres estados marcados llevan la etiqueta **Predefinido**: conservan su orden y no se pueden eliminar, pero puedes renombrarlos, recolorearlos y moverlos, y por eso la interfaz lee los nombres de los estados de forma dinámica.
+Puedes añadir tus propios estados en **Incidentes → Ajustes → Estados y gravedades → Estado del incidente**. Un estado nuevo se añade justo por encima del estado resuelto, y reordenas las filas arrastrándolas; la columna **Cuenta como** muestra cómo cuenta un incidente en cada estado: no reconocido, reconocido o resuelto. Los tres estados marcados llevan la etiqueta **Predefinido**: conservan su orden y no se pueden eliminar, pero puedes renombrarlos, recolorearlos y moverlos, y por eso la interfaz lee los nombres de los estados de forma dinámica.
 
 El orden se aplica, no es decorativo: un incidente no puede pasar a un estado que esté antes en el orden que su estado actual. Todos los detalles están en [Estados y severidades de incidentes](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Todo proyecto nuevo recibe además tres gravedades:
 
 Las gravedades tienen `name`, `description`, `color` y `order`, y nada más. No hay indicadores, y ninguna ruta de código trata «Incidente crítico» de forma distinta a cualquier otra fila. La gravedad es la forma en que las personas priorizan, y está disponible como criterio de coincidencia cuando escribes reglas de guardia, pero elegir una gravedad no avisa, por sí sola, a nadie.
 
-Edita o añade gravedades en **Incidentes → Ajustes → Gravedad del incidente**. Las descripciones iniciales completas están en [Estados y severidades de incidentes](/docs/incidents/states-and-severities).
+Edita o añade gravedades en **Incidentes → Ajustes → Estados y gravedades → Gravedad del incidente**. Las descripciones iniciales completas están en [Estados y severidades de incidentes](/docs/incidents/states-and-severities).
 
 ## Dónde están los incidentes en el panel
 

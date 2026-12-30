@@ -108,17 +108,6 @@ Argo CD renders with, cannot read the copies the cluster keeps (#12853).
 {{- $secrets = append $secrets (dict "name" (printf "%s-valkey" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
 {{- end -}}
 
-{{- /* The queue Valkey's password (valkey.queue). */ -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if and $queueValkey.enabled (not $queueValkey.auth.existingSecret.name) -}}
-{{- $entry := dict "key" "valkey-password" "setting" "valkey.queue.auth.password" -}}
-{{- if $queueValkey.auth.password -}}
-{{- $_ := set $entry "value" (toString $queueValkey.auth.password) -}}
-{{- end -}}
-{{- $labels := dict "app" (printf "%s-valkey-queue" $release) "app.kubernetes.io/part-of" "oneuptime" "app.kubernetes.io/managed-by" "Helm" "app.kubernetes.io/component" "valkey-queue" "appname" "oneuptime" -}}
-{{- $secrets = append $secrets (dict "name" (printf "%s-valkey-queue" $release) "namespace" $namespace "type" "Opaque" "labels" $labels "fixed" dict "keys" (list $entry)) -}}
-{{- end -}}
-
 {{- /* The built-in PostgreSQL's password. */ -}}
 {{- if and (include "oneuptime.postgres.standalone" .) (not (include "oneuptime.postgresql.existingSecretName" .)) -}}
 {{- $entry := dict "key" "postgres-password" "setting" "postgresql.auth.postgresPassword" -}}

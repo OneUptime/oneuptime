@@ -14,6 +14,12 @@ import {
   translationKey,
 } from "../../../Utils/TranslateTemplate";
 import AnalyticsQueryPicker from "../../TelemetryViewer/components/AnalyticsQueryPicker";
+import {
+  AnalyticsChartType,
+  getChartFields,
+  isFieldNeeded,
+  isSecondFieldOffered,
+} from "../../TelemetryViewer/AnalyticsChart";
 import useTranslator from "../../../Utils/UseTranslator";
 import {
   BarChart,
@@ -96,7 +102,6 @@ import {
   getYAxisWidthForValuesInPx,
 } from "../../Charts/Utils/YAxisWidth";
 
-type AnalyticsChartType = "timeseries" | "toplist" | "table";
 type AnalyticsAggregation = LogAnalyticsAggregation;
 
 interface AnalyticsTimeseriesRow {
@@ -261,6 +266,8 @@ const NO_FIELD_CHOICE: { value: string; label: string } = {
   value: "",
   label: "Select field...",
 };
+
+const DEFAULT_GROUP_FIELD: string = "severityText";
 
 const NO_GROUP_CHOICE: { value: string; label: string } = {
   value: "",
@@ -659,7 +666,7 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
   const [aggregation, setAggregation] = useState<AnalyticsAggregation>("count");
   const [aggregationField, setAggregationField] = useState<string>("");
   const [groupByFields, setGroupByFields] = useState<Array<string>>([
-    "severityText",
+    DEFAULT_GROUP_FIELD,
   ]);
   const [topListLimit, setTopListLimit] = useState<number>(10);
 
@@ -855,14 +862,10 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
           requestData["timezone"] = timezone;
         }
 
-        const requestGroupBy: Array<string> =
-          groupByFields.length > 0 &&
-          groupByFields[0] &&
-          groupByFields[0].length > 0
-            ? groupByFields.filter((f: string) => {
-                return f.length > 0;
-              })
-            : [];
+        const requestGroupBy: Array<string> = getChartFields(
+          chartType,
+          groupByFields,
+        );
 
         if (requestGroupBy.length > 0) {
           (requestData as Record<string, unknown>)["groupBy"] = requestGroupBy;
@@ -1154,7 +1157,13 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
           LOGS_ANALYTICS_CAPTIONS.chart,
           chartType,
           (val: string) => {
-            setChartType(val as AnalyticsChartType);
+            const next: AnalyticsChartType = val as AnalyticsChartType;
+
+            setChartType(next);
+
+            if (isFieldNeeded(next) && !groupByFields[0]) {
+              setGroupByFields([DEFAULT_GROUP_FIELD]);
+            }
           },
           translateOptions(LOGS_ANALYTICS_CHART_OPTIONS),
         )}
@@ -1201,11 +1210,14 @@ const LogsAnalyticsView: FunctionComponent<LogsAnalyticsViewProps> = (
               });
             });
           },
-          [...translateOptions([NO_GROUP_CHOICE]), ...allDimensionOptions],
+          isFieldNeeded(chartType)
+            ? allDimensionOptions
+            : [...translateOptions([NO_GROUP_CHOICE]), ...allDimensionOptions],
         )}
 
         {groupByFields[0] &&
           groupByFields[0].length > 0 &&
+          isSecondFieldOffered(chartType) &&
           renderSelectControl(
             LOGS_ANALYTICS_CAPTIONS.thenBy,
             groupByFields[1] || "",

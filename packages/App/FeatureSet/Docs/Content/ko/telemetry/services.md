@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **이름이 곧 서비스의 정체성입니다.** 대소문자를 구분하지 않고 비교하므로 `Checkout-API`와 `checkout-api`는 같은 서비스입니다. 새로운 `service.name`은 새 서비스가 됩니다.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **컨테이너는 스스로 이름을 붙입니다.** Docker와 Podman 에이전트에서 온 텔레메트리에 `service.name`이 없으면, 서비스는 컨테이너의 이름을 따릅니다.
 - **수집 키로 서비스를 정할 수 있습니다.** **고정된 서비스 이름**이 설정된 키로 보낸 OpenTelemetry 데이터는 `service.name`이 무엇이든 그 이름의 서비스 아래에 기록됩니다. [수집 키](/docs/telemetry/ingestion-keys#브라우저-키-잠그기)를 참고하세요.
 - **브라우저와 휴대폰은 서비스가 아닙니다.** 브라우저나 모바일 앱에서 온 텔레메트리와 브라우저 키나 모바일 키로 보낸 모든 것은 대신 [RUM 애플리케이션](/docs/rum/applications)에 속합니다.
@@ -105,7 +106,7 @@ flowchart TB
 더 이상 지켜보지 않지만 기록은 남기고 싶은 서비스는 보관합니다. 보관한 서비스는 **모든 서비스**에서 숨겨지지만, 텔레메트리는 계속 수집합니다. 서비스의 **설정** 페이지에서 보관하거나, 목록에서 여러 개를 선택합니다. 다시 되돌리려면 **서비스 → 고급 → 보관됨**을 엽니다.
 
 > [!WARNING]
-> 서비스를 삭제하면 그 서비스의 소스 맵과, 그 서비스에 설정한 메트릭 파이프라인 규칙 및 LLM 비용 예산도 함께 삭제됩니다. OneUptime이 여전히 그 서비스의 텔레메트리를 받고 있으면 서비스가 다시 추가되지만, 붙였던 레이블, 소유자, 설정은 사라집니다. 목록에서 치우면서 모든 것을 남기려면 대신 보관하세요.
+> 서비스를 삭제하면 그 서비스의 소스 맵과, 그 서비스에 설정한 메트릭 파이프라인 규칙 및 LLM 비용 예산도 함께 삭제됩니다. OneUptime이 여전히 그 서비스의 텔레메트리를 받고 있으면 서비스가 다시 추가되지만, 붙였던 레이블, 소유자, 설정은 사라집니다. 그 서비스용 [스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules#민감한-데이터-스크럽)은 남아서 그 텔레메트리를 전과 같이 스크럽합니다. 목록에서 치우면서 모든 것을 남기려면 대신 보관하세요.
 
 ## 문제 해결
 

@@ -7,11 +7,20 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import React, { ReactElement } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import React, { ReactElement, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import MonitorStepForm from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorStep";
-import { getMonitorDestinationFieldCopy } from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
+import {
+  getMonitorDestinationFieldCopy,
+  REQUIRE_LDAP_ANSWER_COPY,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
 import Hostname from "../../../Types/API/Hostname";
 import URL from "../../../Types/API/URL";
 import IP from "../../../Types/IP/IP";
@@ -358,9 +367,15 @@ const DESTINATION_TYPES: Array<MonitorType> = [
   MonitorType.Port,
 ];
 
+interface EditorOptions {
+  value?: MonitorStep;
+  isAddressAskedFirst?: boolean;
+  onChange?: (step: MonitorStep) => void;
+}
+
 function editor(
   monitorType: MonitorType,
-  options: { value?: MonitorStep; isAddressAskedFirst?: boolean } = {},
+  options: EditorOptions = {},
 ): ReactElement {
   return (
     <MemoryRouter>
@@ -368,7 +383,7 @@ function editor(
         value={options.value || new MonitorStep()}
         monitorType={monitorType}
         isAddressAskedFirst={options.isAddressAskedFirst}
-        onChange={() => {}}
+        onChange={options.onChange}
         monitorStatusDropdownOptions={[]}
         incidentSeverityDropdownOptions={[]}
         alertSeverityDropdownOptions={[]}
@@ -378,6 +393,45 @@ function editor(
       />
     </MemoryRouter>
   );
+}
+
+function stepWith(data: {
+  destination: URL | IP | Hostname;
+  port?: Port;
+}): MonitorStep {
+  const step: MonitorStep = new MonitorStep();
+  step.setMonitorDestination(data.destination);
+
+  if (data.port) {
+    step.setPort(data.port);
+  }
+
+  return step;
+}
+
+/*
+ * The form as the page around it holds it: what it hands on is what it is
+ * drawn from next. Returns how the step stands.
+ */
+function drawAndEdit(
+  monitorType: MonitorType,
+  options: EditorOptions & { value: MonitorStep },
+): () => MonitorStep {
+  let current: MonitorStep = options.value;
+
+  const Page: () => ReactElement = (): ReactElement => {
+    const [step, setStep] = useState<MonitorStep>(options.value);
+
+    current = step;
+
+    return editor(monitorType, { ...options, value: step, onChange: setStep });
+  };
+
+  render(<Page />);
+
+  return (): MonitorStep => {
+    return current;
+  };
 }
 
 beforeEach(() => {
@@ -490,20 +544,6 @@ describe("the address field of a new probe check", () => {
  * no second Port box.
  */
 describe("Monitor Target, when the address was asked with the type", () => {
-  function stepWith(data: {
-    destination: URL | IP | Hostname;
-    port?: Port;
-  }): MonitorStep {
-    const step: MonitorStep = new MonitorStep();
-    step.setMonitorDestination(data.destination);
-
-    if (data.port) {
-      step.setPort(data.port);
-    }
-
-    return step;
-  }
-
   function target(): HTMLElement {
     return screen.getByTestId("monitor-target-address");
   }
@@ -625,5 +665,259 @@ describe("Monitor Target, when the address was asked with the type", () => {
     expect(
       screen.getByText("Bypass caches on every check"),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * A saved monitor's step holds the port its box shows. The box used to hand
+ * on only what was a port and to keep silent of the rest: a monitor was saved
+ * with the last port that stood there, 7000 for a typed 70000 and 5 for an
+ * emptied box.
+ */
+describe("what is typed in a port's box", () => {
+  async function portBox(monitorType: MonitorType): Promise<HTMLElement> {
+    await screen.findByText("Monitor Target");
+
+    if (monitorType === MonitorType.NTP) {
+      fireEvent.click(screen.getByRole("button", { name: "More fields" }));
+    }
+
+    return screen.getByLabelText(/^Port/);
+  }
+
+  function type(box: HTMLElement, value: string): void {
+    fireEvent.change(box, { target: { value } });
+  }
+
+  describe.each([
+    [MonitorType.Port, "Enter a port from 1 to 65535."],
+    [
+      MonitorType.NTP,
+      "Enter a port from 1 to 65535, or leave it empty for 123.",
+    ],
+  ])("%s", (monitorType: MonitorType, error: string) => {
+    test.each([
+      ["70000", undefined, true],
+      ["0", undefined, true],
+      ["-1", undefined, true],
+      ["1.5", undefined, true],
+      ["", undefined, false],
+      ["1", 1, false],
+      ["636", 636, false],
+      ["65535", 65535, false],
+    ])(
+      "%s: the step holds the port %s, and the box says that it is none: %s",
+      async (value: string, port: number | undefined, isRefused: boolean) => {
+        const step: () => MonitorStep = drawAndEdit(monitorType, {
+          value: stepWith({
+            destination: Hostname.fromString("dc01.corp.example.com"),
+            port: new Port(5432),
+          }),
+        });
+
+        const box: HTMLElement = await portBox(monitorType);
+        expect(box).toHaveValue(
+          monitorType === MonitorType.NTP ? 5432 : "5432",
+        );
+
+        type(box, value);
+
+        expect(step().data?.monitorDestinationPort?.toNumber()).toBe(port);
+
+        if (isRefused) {
+          expect(screen.getByText(error)).toBeInTheDocument();
+        } else {
+          expect(screen.queryByText(error)).not.toBeInTheDocument();
+        }
+
+        // The rest of the step stays as it was.
+        expect(step().data?.monitorDestination?.toString()).toBe(
+          "dc01.corp.example.com",
+        );
+      },
+    );
+  });
+
+  test("key by key: the last port on the way to what is none is not kept", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: stepWith({
+        destination: Hostname.fromString("dc01.corp.example.com"),
+      }),
+    });
+
+    const box: HTMLElement = await portBox(MonitorType.Port);
+    const held: Array<number | undefined> = [];
+
+    for (const value of ["7", "70", "700", "7000", "70000", "7000", ""]) {
+      type(box, value);
+      expect(box).toHaveValue(value);
+      held.push(step().data?.monitorDestinationPort?.toNumber());
+    }
+
+    // Saving a step without a port says that it is required (MonitorStep.test.ts).
+    expect(held).toEqual([7, 70, 700, 7000, undefined, 7000, undefined]);
+  });
+
+  test("letters are no part of a port", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: stepWith({
+        destination: Hostname.fromString("dc01.corp.example.com"),
+        port: new Port(389),
+      }),
+    });
+
+    const box: HTMLElement = await portBox(MonitorType.Port);
+
+    type(box, "389/tcp");
+
+    expect(step().data?.monitorDestinationPort).toBeUndefined();
+    expect(box).toHaveValue("389/tcp");
+    expect(box).toHaveAccessibleDescription(
+      "The TCP or UDP port to check, like 443. Enter a port from 1 to 65535.",
+    );
+  });
+});
+
+/*
+ * A directory server that hangs still accepts connections, so a Port monitor
+ * of a directory's port can require an LDAP answer as well (#14359).
+ */
+describe("the LDAP answer that a Port monitor can require", () => {
+  function directory(data: {
+    port?: number | undefined;
+    isRequired?: boolean | undefined;
+  }): MonitorStep {
+    const step: MonitorStep = stepWith({
+      destination: Hostname.fromString("dc01.corp.example.com"),
+    });
+
+    if (data.port !== undefined) {
+      step.setPort(new Port(data.port));
+    }
+
+    if (data.isRequired !== undefined) {
+      step.setRequireLdapAnswer(data.isRequired);
+    }
+
+    return step;
+  }
+
+  function checkbox(): HTMLElement | null {
+    return screen.queryByRole("checkbox", {
+      name: REQUIRE_LDAP_ANSWER_COPY.title,
+    });
+  }
+
+  describe.each([
+    ["in the form's own boxes", false],
+    ["with the type, on Create Monitor", true],
+  ])("the address asked %s", (_where: string, isAddressAskedFirst: boolean) => {
+    test.each([389, 636, 3268, 3269])(
+      "port %s, a directory's: offered, turned off, and explained",
+      async (port: number) => {
+        drawAndEdit(MonitorType.Port, {
+          value: directory({ port }),
+          isAddressAskedFirst,
+        });
+
+        await screen.findByText("Monitor Target");
+
+        expect(checkbox()).not.toBeChecked();
+        expect(checkbox()).toHaveAccessibleDescription(
+          REQUIRE_LDAP_ANSWER_COPY.description,
+        );
+      },
+    );
+
+    test.each([undefined, 38, 88, 443, 3389, 6360])(
+      "port %s, not a directory's: not offered",
+      async (port: number | undefined) => {
+        drawAndEdit(MonitorType.Port, {
+          value: directory({ port, isRequired: false }),
+          isAddressAskedFirst,
+        });
+
+        await screen.findByText("Monitor Target");
+
+        expect(checkbox()).not.toBeInTheDocument();
+      },
+    );
+
+    test("a directory on a port of its own: offered while it is on, to turn it off", async () => {
+      const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+        value: directory({ port: 10389, isRequired: true }),
+        isAddressAskedFirst,
+      });
+
+      await screen.findByText("Monitor Target");
+
+      expect(checkbox()).toBeChecked();
+
+      fireEvent.click(checkbox()!);
+
+      expect(step().data?.requireLdapAnswer).toBe(false);
+      expect(checkbox()).not.toBeInTheDocument();
+    });
+  });
+
+  test("a directory's port typed: offered, and the step keeps what is ticked", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: directory({}),
+    });
+
+    const box: HTMLElement = await screen.findByPlaceholderText("443");
+
+    for (const [value, isOffered] of [
+      ["3", false],
+      ["38", false],
+      ["389", true],
+    ] as Array<[string, boolean]>) {
+      fireEvent.change(box, { target: { value } });
+      expect([value, Boolean(checkbox())]).toEqual([value, isOffered]);
+    }
+
+    // Offered is not on: a port alone changes nothing of the check.
+    expect(step().data?.requireLdapAnswer).toBeUndefined();
+
+    fireEvent.click(checkbox()!);
+
+    expect(checkbox()).toBeChecked();
+    expect(step().data).toMatchObject({ requireLdapAnswer: true });
+    expect(step().data?.monitorDestinationPort?.toNumber()).toBe(389);
+
+    fireEvent.click(checkbox()!);
+
+    expect(checkbox()).not.toBeChecked();
+    expect(step().data?.requireLdapAnswer).toBe(false);
+  });
+
+  test("another port typed once it is on: it stays on, and shown", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: directory({ port: 636, isRequired: true }),
+    });
+
+    const box: HTMLElement = await screen.findByPlaceholderText("443");
+
+    for (const value of ["63", "", "10636", "1063699"]) {
+      fireEvent.change(box, { target: { value } });
+      expect([value, step().data?.requireLdapAnswer]).toEqual([value, true]);
+      expect(checkbox()).toBeChecked();
+    }
+  });
+
+  test.each([
+    MonitorType.Ping,
+    MonitorType.IP,
+    MonitorType.NTP,
+    MonitorType.SSLCertificate,
+    MonitorType.Website,
+  ])("%s: never offered", async (monitorType: MonitorType) => {
+    drawAndEdit(monitorType, {
+      value: directory({ port: 389, isRequired: true }),
+    });
+
+    await screen.findByText("Monitor Target");
+
+    expect(checkbox()).not.toBeInTheDocument();
   });
 });

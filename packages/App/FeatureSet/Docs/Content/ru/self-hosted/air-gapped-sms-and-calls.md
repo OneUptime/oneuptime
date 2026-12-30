@@ -40,9 +40,9 @@ flowchart TB
 
 ## Встроенный SMPP v3.4
 
-Подключайтесь напрямую к внутреннему корпоративному SMSC, частному ядру LTE/5G или операторскому MPLS-подключению с помощью встроенного в OneUptime клиента-трансивера SMPP v3.4 на чистом Node.js:
+Подключайтесь напрямую к внутреннему корпоративному SMSC, частному ядру LTE/5G или операторскому MPLS-подключению с помощью встроенного в OneUptime клиента-трансивера SMPP v3.4:
 
-- Поддерживает TCP (порт по умолчанию `2775`) и TLS (порт по умолчанию `2776`) с проверкой по пользовательскому внутреннему сертификату ЦС в формате PEM.
+- Поддерживает TCP и TLS с проверкой по пользовательскому внутреннему сертификату ЦС в формате PEM. Без `port` OneUptime подключается к `2775`, в том числе по TLS: укажите `port`, если ваш SMSC принимает TLS на другом, например `2776`.
 - Автоматически согласует кодировки GSM-7 и UCS-2 Unicode и разбивает длинные оповещения на составные сегменты с UDH-склейкой.
 - Поддерживает постоянные пулы подключений с проверками активности `enquire_link` и разбирает отчёты о доставке `deliver_sm` (DLR) в реальном времени для обновления `SmsLog` и лент дежурств.
 
@@ -57,12 +57,13 @@ flowchart TB
 
 ## Локальный SIP Voice Gateway
 
-Отдельный **SIP Voice Gateway** (`packages/SipVoiceGateway`) превращает любую локальную SIP-АТС (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) в полностью интерактивного голосового провайдера OneUptime без облачного TTS и обращений к CPaaS:
+Отдельный **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) превращает любую локальную SIP-АТС (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) в полностью интерактивного голосового провайдера OneUptime без облачного TTS и обращений к CPaaS:
 
 - **Сигнализация:** RFC 3261 SIP по UDP, TCP или TLS с дайджест-аутентификацией RFC 2617 MD5 и RFC 7616 SHA-256.
-- **Медиапоток:** потоковая передача RTP по RFC 3550 с кодеками 8 кГц G.711 PCMU (`PT 0`) и PCMA (`PT 8`).
-- **Интерактивный DTMF:** принимает как пакеты RFC 4733 `telephone-event`, так и внутриполосные тональные сигналы по алгоритму Гёрцеля с мгновенным прерыванием воспроизведения (`1` — подтвердить, `2` — эскалировать, `3` — устранить).
-- **Автономный синтез речи:** использует локальные нейронные голосовые модели Piper ONNX, смонтированные в `/voices`, а при их отсутствии автоматически переключается на встроенный многоязычный синтез eSpeak-NG.
+- **Медиапоток:** потоковая передача RTP по RFC 3550 с кодеками 8 кГц G.711 PCMU (`PT 0`) и PCMA (`PT 8`). Шлюз поддерживает только G.711, поэтому ваша PBX должна предлагать один из двух форматов. Вызов без них он отклоняет, а в его журнале указаны предложенные форматы.
+- **Время вызова:** телефон человека, которого вызывают, звонит 30 секунд. Если за это время никто не ответит, шлюз прекращает вызов и сообщает OneUptime, что никто не ответил.
+- **Интерактивный DTMF:** принимает как пакеты RFC 4733 `telephone-event`, так и внутриполосные тональные сигналы по алгоритму Гёрцеля с мгновенным прерыванием воспроизведения (`1` — подтвердить, `2` — эскалировать, `3` — устранить). Звонок говорит, что сделала клавиша, например что инцидент подтверждён или что вам нельзя его устранить, и завершается. Если клавиша ничего не делает, он говорит об этом и спрашивает снова, не больше двух раз. Если никто не нажимает клавишу, он говорит всё ещё раз.
+- **Автономный синтез речи:** использует локальные нейронные голосовые модели Piper ONNX, смонтированные в `/voices`, для языков, на которых они говорят, а для всех остальных языков встроенный eSpeak-NG. Если ни один из них не может прочитать язык человека, звонок говорит по-английски.
 - **Аутентификация:** все запросы `/call`, `/test`, ссылки действий и вебхуки статуса звонков подписываются с помощью HMAC-SHA256 (`X-OneUptime-Signature`).
 
 ### Разверните SIP Voice Gateway
@@ -121,6 +122,12 @@ callProvider:
 > [!TIP]
 > Если ваша SIP-АТС работает за пределами кластера Kubernetes и требует прямого двустороннего UDP RTP-трафика без NAT, установите `sipVoiceGateway.rtp.hostNetwork: true` и задайте в `sipVoiceGateway.sip.localIp` IP-адрес узла, доступный для АТС.
 
+> [!NOTE]
+> Каждый звонок занимает два порта аудиодиапазона, поэтому диапазона по умолчанию (от 10000 до 10200) хватает на 101 одновременный звонок. Если звонить большему числу людей сразу, следующий звонок ждёт свободного порта до минуты. После этого он использует любой другой свободный порт, и межсетевой экран, который пропускает только этот диапазон, может оставить звонок без звука. Чтобы расширить диапазон, задайте `sipVoiceGateway.rtp.portMin` и `sipVoiceGateway.rtp.portMax` либо `SIP_RTP_PORT_MIN` и `SIP_RTP_PORT_MAX` в `config.env`.
+
+> [!IMPORTANT]
+> К аудиопортам (от 10000 до 10200) нужен доступ только вашей АТС. Разрешите их в межсетевом экране только для её адреса, а также для адресов ваших телефонов, если АТС направляет их звук напрямую (direct media). Шлюз принимает звук и нажатия клавиш только с того адреса, который АТС называет для звонка. За трансляцией адресов (NAT) он узнаёт настоящий адрес один раз, в начале звонка. Если он отбрасывает что-то другое, это записывается в его журнал один раз за звонок. Если ваша АТС умеет шифровать звук, задайте `SIP_SRTP_MODE=required` в `config.env` или `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Установите локальные нейронные голоса Piper
 
 Образ контейнера включает как нейронный TTS-бинарник **Piper ONNX** (`piper`), так и **eSpeak-NG** без загрузок во время работы, поэтому голосовые звонки работают офлайн сразу из коробки. Чтобы перейти с eSpeak-NG на естественные многоязычные нейронные голоса (например, французский `fr_FR`, немецкий `de_DE` или английский `en_US`), разместите пары файлов `.onnx` и `.onnx.json` в `/voices`:
@@ -150,6 +157,16 @@ sipVoiceGateway:
 
 3. Убедитесь, что `GET /voices` на контейнере шлюза возвращает `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, ваши модели в `piperVoices` и пустой список `orphanedPiperVoices` без `warning`. OneUptime автоматически сопоставляет язык каждого вызова (например, `fr-FR`, `de-DE` или `en-US`) с подходящим голосовым файлом.
 
+### Языки звонка
+
+OneUptime сообщает шлюзу, что сказать, на языке того, кому он звонит, а также на английском. Шлюз никогда не читает текст на одном языке голосом другого. На этих языках OneUptime говорит каждый движок:
+
+- **Piper** говорит на языке, как только вы установили для него голос. Есть голоса для Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`).
+- **eSpeak-NG** не нуждается в файлах голосов. Он говорит на всех языках OneUptime, кроме 日本語: кандзи он не читает.
+- Для **日本語** звонок говорит по-английски. Японские голоса для Piper есть, но им нужен более новый Piper, чем в образе.
+
+Если ни один движок не может говорить, например потому что файл голоса повреждён или диск заполнен, шлюз не звонит. В журнале вызова указана причина, и политика дежурств продолжается. Пока речь снова не заработает, `GET /voices` называет причину в `warning`, а `GET /healthz` в `ttsWarning`.
+
 ### Регистрация транка SIP REGISTER
 
 По умолчанию (`SIP_REGISTER_ENABLED=false`) SIP Voice Gateway работает как статический IP-транк. Для АТС вроде **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** или **FreeSWITCH**, которым требуется активная регистрация RFC 3261 `REGISTER` (или маршрутизация входящих DID на зарегистрированную учётную запись SIP за NAT), включите регистрацию транка:
@@ -171,6 +188,14 @@ sipVoiceGateway:
 
 В Docker Compose задайте `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, а при необходимости `SIP_AUTH_USERNAME` и `SIP_PUBLIC_HOST` в `config.env`. Текущее состояние регистрации (`disabled`, `registering`, `registered`, `failed`), срок действия и признак деградации отображаются в `GET /healthz` и `POST /test`, а при завершении работы шлюз корректно снимает регистрацию с `Expires: 0`.
 
+### Когда OneUptime не отвечает шлюзу
+
+Пока OneUptime перезапускается, например при обновлении, шлюз полминуты повторяет ему запрос. Звонящий слышит, что нужно оставаться на линии, и его соединяют, как только OneUptime ответит.
+
+Если за это время ответа нет, звонящий слышит, что соединить его нельзя и что нужно попробовать позже. Шлюз сообщает о звонке, как только OneUptime снова отвечает, в течение суток, и владельцы политики узнают о пропущенном звонке. Шлюз, который до этого перезапустили сам, теряет это сообщение: тогда звонок назван только в его журнале.
+
+Шлюз, который останавливают, не принимает новых звонков и даёт текущим продолжаться до минуты. Docker Compose и Helm-чарт дают ему 90 секунд. В Kubernetes это время меняет `sipVoiceGateway.terminationGracePeriodSeconds`.
+
 ### Шифрование голосового трафика (SDES-SRTP)
 
 Наряду с SIP по TLS (`transport: tls`), SIP Voice Gateway поддерживает **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` и `AES_CM_128_HMAC_SHA1_32`) для сквозного шифрования аудио G.711 и сигналов DTMF RFC 4733 как для исходящих звонков, так и для входящих мостов B2BUA:
@@ -191,14 +216,14 @@ sipVoiceGateway:
 
 Для Docker Compose задайте `SIP_SRTP_MODE=required` (или `optional`) в `config.env`. Встроенные мастер-ключи `a=crypto` автоматически скрываются в журналах и сообщениях об ошибках.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## Аутентификация через OAuth2 и обмен токенами (HTTP-шаблон)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+Если внутренний шлюз SMS или голосовой связи не допускает постоянных долгоживущих API-ключей (например, шлюз за **Keycloak**, **Authentik** или **Wazo `wazo-auth`**), разверните раздел **Расширенный** у провайдера **HTTP-шаблон** и выберите для параметра **Аутентификация по токену** (`tokenAuthMode`) один из вариантов:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **Учетные данные клиента OAuth 2.0** (`oauth2-client-credentials`): обменивает `oauth2ClientId` и зашифрованный `oauth2ClientSecret` (при желании с `oauth2Scope`) на токен по адресу `tokenUrl` через `application/x-www-form-urlencoded` или `application/json`.
+- **Пользовательский эндпоинт входа** (`custom-login`): отправляет на `tokenUrl` собственное содержимое в виде JSON или формы (`tokenBodyTemplate`) или учётные данные HTTP Basic и извлекает токен сеанса из любого вложенного пути JSON (`tokenResponseJsonPath`, например `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+Токены кэшируются для каждой конфигурации провайдера и обновляются за 30 секунд до истечения срока. Когда одновременно приходит много оповещений, они используют один общий запрос токена, а если эндпоинт SMS или звонков отвечает HTTP `401`, сохранённый токен автоматически сбрасывается и попытка повторяется один раз. Все запросы токена учитывают `customCaPem` и `ssl.trustedCaBundle` кластера, а секреты клиента и выданные токены удаляются из журналов и сообщений об ошибках.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

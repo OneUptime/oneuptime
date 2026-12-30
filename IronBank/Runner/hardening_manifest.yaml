@@ -13,17 +13,17 @@ tags:
   - "18.3.0"
   - "latest"
 
-# The Iron Bank image the Dockerfile builds on. renovate.json moves BASE_TAG
-# to the next Node.js 26 release of it on Repo1.
+# The Iron Bank image the Dockerfile builds on: Debian 12 slim, matching the
+# glibc ABI of rust/Dockerfile.runner. renovate.json moves BASE_TAG on Repo1.
 args:
-  BASE_IMAGE: "opensource/nodejs/debian/nodejs"
-  BASE_TAG: "26.12.1-npm12-yarn4"
+  BASE_IMAGE: "opensource/debian/debian"
+  BASE_TAG: "12-slim"
 
 # Only the labels Iron Bank's schema allows, in printable ASCII. The
 # Dockerfile sets the release's other labels.
 labels:
   org.opencontainers.image.title: "OneUptime Runner"
-  org.opencontainers.image.description: "One self-hosted agent that executes runbook steps in your own infrastructure, runs kubectl for OneUptime AI on the clusters it is given access to, and, when enabled, opens AI code-fix pull requests in your repositories."
+  org.opencontainers.image.description: "One self-hosted agent that executes runbook steps in your own infrastructure, runs kubectl for OneUptime AI on the clusters it is given access to, and opens AI code-fix pull requests in your repositories."
   org.opencontainers.image.licenses: "Apache-2.0"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"

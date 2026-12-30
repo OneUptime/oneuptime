@@ -61,7 +61,7 @@ export const JOB_FAILURES_COPY: {
   description:
     "The background jobs that failed in the last hour, the most failures in the last 15 minutes first, and why each last failed.",
   notChecked:
-    "Valkey, which counts the jobs that fail, could not be read. Check that Valkey is running, then refresh.",
+    "PostgreSQL, which keeps the jobs that fail, could not be read. Check that PostgreSQL is running, then refresh.",
 };
 
 const BackgroundJobFailuresSummary: FunctionComponent = (): ReactElement => {

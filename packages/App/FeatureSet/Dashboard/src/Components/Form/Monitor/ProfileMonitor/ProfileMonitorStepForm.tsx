@@ -104,14 +104,20 @@ export const PROFILE_MONITOR_DURATION_OPTIONS: Array<{
 ];
 
 /*
- * The kind the preview names in its sentence: the one picked, the one a
- * saved monitor's raw types share, or - for every kind at once - Other,
- * whose noun is "samples".
+ * The kind the preview names in its sentence: that of the raw types the
+ * share was read from. Of a server that does not name them, the one picked,
+ * the one a saved monitor's raw types share, or - for every kind at once -
+ * Other, whose noun is "samples".
  */
 export function getProfileMonitorPreviewCategory(
   kind: string,
   profileTypes: Array<string> | undefined,
+  readTypes?: Array<string> | undefined,
 ): ProfileCategory {
+  if (readTypes && readTypes.length > 0) {
+    return getCategoryOfProfileTypes(readTypes) || ProfileCategory.Other;
+  }
+
   if (isProfileCategory(kind)) {
     return kind;
   }
@@ -192,6 +198,8 @@ interface PreviewAnswer {
     functionName: string;
     sharePercent: number;
     windowSampleCount: number;
+    // The raw types it was read from.
+    profileTypes?: Array<string> | undefined;
   } | null;
 }
 
@@ -208,6 +216,9 @@ export function readProfileMonitorPreview(answer: JSONObject): PreviewAnswer {
           functionName: String(share["functionName"] || ""),
           sharePercent: Number(share["sharePercent"]) || 0,
           windowSampleCount: Number(share["windowSampleCount"]) || 0,
+          profileTypes: Array.isArray(share["profileTypes"])
+            ? (share["profileTypes"] as Array<string>)
+            : undefined,
         }
       : null,
   };
@@ -365,6 +376,7 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
                     getProfileMonitorPreviewCategory(
                       formValues.kind,
                       props.monitorStepProfileMonitor.profileTypes,
+                      preview.functionShare.profileTypes,
                     )
                   ],
                   { inSentence: true },

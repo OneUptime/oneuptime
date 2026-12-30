@@ -51,7 +51,8 @@ const POD_NAMES = {
   "rotate-encryption-secret-job.yaml": "ENCRYPTION_SECRET rotation Job",
   "e2e-cron.yml": "e2e cron",
   "global-runner.yaml": "global Runner",
-  "probe.yaml": "probe",
+  // The probe and its browser runner, in one pod.
+  "_browser-runner.tpl": "probe",
 };
 
 function read(file) {

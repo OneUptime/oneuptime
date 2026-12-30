@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Ange dem i `config.env` och kör sedan `npm start`. Varje tjänst har ett eget reglage, och vart och ett är `true` i `config.example.env`, så en tjänst skickar ingenting förrän dess reglage är `false`.
 :::
@@ -85,7 +84,6 @@ Ange dem i `config.env` och kör sedan `npm start`. Varje tjänst har ett eget r
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` och `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, som kör runbooks och kodkorrigeringar |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, den nginx som står framför OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, som bara utvecklingsmiljöer kör |
 
 OneUptime lägger själv till `/v1/traces`, `/v1/metrics` och `/v1/logs` till slutpunkten. Det skickar ingenting utan en header: skriv var och en som `name=value`, och skilj flera åt med `;`. För en collector som inte kräver någon header, till exempel en OpenTelemetry Collector, Datadog Agent eller Prometheus, sätt headers till `none`. Vid start loggar OneUptime en varning när det inte skickar något, och säger varför.
 
@@ -106,7 +104,7 @@ OneUptime lägger själv till `/v1/traces`, `/v1/metrics` och `/v1/logs` till sl
 
 Skicka telemetrin till ett projekt på OneUptime Cloud, med `https://oneuptime.com/otlp` som slutpunkt, eller på en egen andra installation. Skapa en [intagningsnyckel](/docs/telemetry/ingestion-keys) av typen Server i det projektet och skicka den som `x-oneuptime-token=YOUR_INGESTION_KEY`. För ett projekt på den här OneUptime skapar reglaget i administratörspanelen projektet och dess nyckel åt dig: se [Skicka telemetrin till den här OneUptime](#skicka-telemetrin-till-den-här-oneuptime).
 
-Sätt mätvärdenas temporalitet till `delta`: projektets diagram summerar punkterna i varje steg, så de läser antal och percentiler för ett tidsintervall exakt bara ur deltavärden. Tjänsterna visas under **Telemetri**, var och en under sitt eget namn. Rita valfritt mätvärde i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer), eller fråga efter det med [PromQL](/docs/telemetry/promql), där namnen i [larmen nedan](#larm-att-börja-med) fungerar som de är. Skapa en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar ett PromQL-uttryck, så får du veta.
+Sätt mätvärdenas temporalitet till `delta`: projektets diagram summerar en räknares punkter i varje steg, så bara ur deltavärden räknar de det som hände i ett tidsintervall. Tjänsterna visas under **Telemetri**, var och en under sitt eget namn. Rita valfritt mätvärde i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer), eller fråga efter det med [PromQL](/docs/telemetry/promql), där namnen i [larmen nedan](#larm-att-börja-med) fungerar som de är. Skapa en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar ett PromQL-uttryck, så får du veta.
 
 ### En OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus läser OneUptimes mätvärden på ett av två sätt:
 - **Prometheus skrapar dem.** Varje OneUptime-tjänst exponerar sina mätvärden i Prometheus format på `/metrics`, på den port som `OPENTELEMETRY_PROMETHEUS_PORT` anger (`metrics.prometheus` i Helm-chartet). Chartet kan lägga till en ServiceMonitor, larmen nedan och en Grafana-instrumentpanel. Det kräver ingen OTLP-slutpunkt.
 - **OneUptime skickar dem.** Starta Prometheus 3 med `--web.enable-otlp-receiver`, sätt OneUptimes slutpunkt till `http://prometheus:9090/api/v1/otlp` och dess headers till `none`, och lämna mätvärdenas temporalitet tom. Prometheus lägger då till varje mätvärdes enhet i dess namn, `http_server_request_duration_milliseconds_bucket` för `http.server.request.duration`, och en gauge i `1` slutar på `_ratio`. Dess etikett `job` är tjänstens namn. Larmen och instrumentpanelen nedan läser de skrapade namnen: lägg till enheten i varje namn för att läsa dem på det här sättet.
 
-De skrapade namnen är mätvärdenas namn med `_` för varje `.`. En räknare slutar på `_total`, ett histogram är `_bucket`, `_sum` och `_count`, och enheten finns inte i namnet: `worker.job.count` är `worker_job_count_total`, och `http.server.request.duration` är `http_server_request_duration_bucket`. Varje mätvärdes attribut är dess etiketter, också med `_` för `.`. `target_info` innehåller tjänstens egna attribut, till exempel `service_name`. Räknare och histogram är löpande summor, vad mätvärdenas temporalitet än säger. Varje mätvärde behåller högst 5 000 serier i varje tjänst, precis som OTLP-exporten gör.
+De skrapade namnen är mätvärdenas namn med `_` för varje `.`. En räknare slutar på `_total`, ett histogram är `_bucket`, `_sum` och `_count`, och enheten finns inte i namnet: `worker.job.count` är `worker_job_count_total`, och `http.server.request.duration` är `http_server_request_duration_bucket`. Varje mätvärdes attribut är dess etiketter, också med `_` för `.`. `target_info` innehåller tjänstens egna attribut, till exempel `service_name`. Räknare och histogram är löpande summor, vad mätvärdenas temporalitet än säger. Varje mätvärde behåller högst 5 000 serier i varje tjänst, precis som OTLP-exporten gör. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 Porten är aldrig publik. Helm-chartet exponerar den genom en egen ClusterIP-Service för varje arbetsbelastning, `<release>-<workload>-metrics`, som ingen ingress, Gateway-route eller LoadBalancer exponerar. Docker Compose publicerar ingen port för den.
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 Sju larm som de flesta installationer vill ha, med de tröskelvärden som Helm-chartets PrometheusRule använder. Varje fråga läser de skrapade namnen. Chartet lägger `namespace="oneuptime", job=~"oneuptime-.+-metrics"` i varje selektor, för en release med namnet `oneuptime` i namnrymden `oneuptime`, så att de bara läser den releasens poddar. Med en egen Prometheus sätter du selektorn för dina skrapjobb för OneUptime i dess ställe, till exempel `job=~"oneuptime-.+"`.
 
 I ett OneUptime-projekt skapar du en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar uttrycket, utan selektorn och med jämförelsen flyttad till **När det ska larmas**.
+
+Ett OneUptime-projekt har ingen etikett `pod`. Där ett uttryck grupperar efter den skriver du `resource_k8s_pod_name` i stället, eller `resource_host_name` utanför Kubernetes, och varje process får ett eget larm.
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ Varje attribut har ett av ett fåtal värden, till exempel en kös namn eller en
 
 Ett mätvärde dyker upp när OneUptime registrerar det första gången: en sonds bara i sonderna, och ett jobbs när ett jobb körs.
 
+Den här versionen registrerar alla, utom dem som anmärkningen ovanför en tabell undantar.
+
 ### HTTP-begäranden
 
-Varje begäran som en OneUptime-server besvarar, och varje begäran den gör till en annan server. `http.route` är routens mönster, till exempel `/api/monitor/:id`, eller `unmatched` för en begäran som ingen route tog: aldrig själva adressen.
+Varje begäran som en OneUptime-server besvarar, och varje begäran den gör till en annan server. `http.route` är routens mönster, till exempel `/api/monitor/:id`, eller `unmatched` för en begäran som ingen route tog: aldrig själva adressen. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ Varje begäran som en OneUptime-server besvarar, och varje begäran den gör til
 
 ### Bakgrundsjobb och köer
 
-De jobb som OneUptime köar i Valkey och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet.
+De jobb som OneUptime köar i PostgreSQL och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ De jobb som OneUptime köar i Valkey och kör i bakgrunden: intagning av telemet
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hur länge varje jobb väntade i sin kö innan en arbetare startade det |
 | `worker.job.retry.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobb som startades igen efter ett misslyckat försök |
 | `worker.job.stalled.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Jobb vars arbetare slutade förnya deras lås innan de blev klara |
-| `worker.error.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Fel i själva arbetaren för en kö, till exempel en förlorad anslutning till Valkey |
-| `queue.enqueue.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobb som lades till i en kö, efter `outcome`: `enqueued`, `deduplicated`, eller `error` för ett som inte kunde läggas till, till exempel ett som avvisades medan köernas Valkey inte gick att nå |
+| `worker.error.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Fel i själva arbetaren för en kö, till exempel en förlorad anslutning till PostgreSQL |
+| `queue.enqueue.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobb som lades till i en kö, efter `outcome`: `enqueued`, `deduplicated`, eller `error` för ett som inte kunde läggas till, till exempel ett som PostgreSQL inte tog emot |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobb i varje kö just nu, efter `state`: `waiting`, `active`, `delayed`, `failed` och resten |
 
 ### Schemalagda jobb
@@ -397,9 +399,11 @@ OneUptimes egna PostgreSQL, ClickHouse och Valkey. `db.system.name` namnger data
 
 ### Valkey, cacher och lås
 
+`oneuptime.cache.rule_set.generation.count` förblir tom: en Rust-server behåller inte ett projekts regler mellan de incidenter och larm den skapar, utan läser dem varje gång, så ingen ny generation av dem börjar.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Räknare | `1` | `redis.client` | Återanslutningar till Valkey, efter `redis.client`: `primary`, `bullmq` för köerna, `bullmq-fail-fast` för jobb som läggs till utanför ett köjobb och som avvisas medan köernas Valkey inte går att nå, eller `job-data` för de data som köade jobb läser från en separat Valkey för köerna |
+| `oneuptime.redis.reconnect.count` | Räknare | `1` | `redis.client` | Återanslutningar till Valkey. `redis.client` är alltid `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` medan klienten är ansluten till Valkey, `0` medan den inte är det |
 | `oneuptime.cache.request.count` | Räknare | `1` | `cache.tier`, `outcome` | Cacheuppslag, efter `cache.tier` och `outcome`: `hit`, `miss` eller `error` |
 | `oneuptime.cache.eviction.count` | Räknare | `1` | `cache.tier`, `reason` | Poster som en cache i minnet släppte eller avvisade, efter `reason` |
@@ -408,24 +412,18 @@ OneUptimes egna PostgreSQL, ClickHouse och Valkey. `db.system.name` namnger data
 | `oneuptime.semaphore.acquire.duration` | Histogram | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Hur lång tid varje försök tog |
 | `oneuptime.semaphore.lock_lost.count` | Räknare | `1` | `semaphore.kind`, `semaphore.namespace` | Lås och tillstånd som förlorades innan de släpptes |
 
-### Node.js-processer
+### Processer
 
 Varje OneUptime-process registrerar dessa. I Prometheus-formatet har `process.runtime.nodejs.eventloop.lag` en etikett `quantile` i stället för ett eget attribut: `mean`, `p99` eller `max`.
 
+Namnen är desamma som i Node.js-versionerna, så instrumentpaneler och larm som har gjorts med dem fungerar fortfarande. Det som bara Node.js har registreras inte längre: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` och `process.runtime.nodejs.active_resources`. Håll i stället koll på `process.runtime.nodejs.memory.rss` i förhållande till containerns minnesgräns.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Hur sent händelseloopen körde det som stod på tur, sedan senaste avläsningen: det första talet att läsa när OneUptime är långsamt |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | Andelen av tiden som händelseloopen var upptagen sedan senaste avläsningen, från 0 till 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | Andelen av en CPU-kärna som processen använde sedan senaste avläsningen; över 1 på flera kärnor |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | JavaScript-heap som används |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | Allokerad JavaScript-heap |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | Den största heap som processen får använda |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | Heap som används, som andel av den gränsen, från 0 till 1 |
+| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Hur sent händelseloopen under den senaste minuten körde det som stod på tur: det första talet att läsa när OneUptime är långsamt |
+| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | Andelen av den senaste minuten som händelseloopen var upptagen, från 0 till 1 |
+| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | Andelen av en CPU-kärna som processen använde under den senaste minuten; över 1 på flera kärnor |
 | `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | Allt minne som processen håller |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | Minne för objekt utanför heapen som JavaScript-objekt håller |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | Minne för buffertar, inklusive Node.js egna |
-| `process.runtime.nodejs.gc.duration` | Histogram | `ms` | `gc.type` | Hur länge varje skräpsamling pausade processen, efter `gc.type` |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | Handtag och begäranden som håller processen igång: socketar, timers, filer |
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | Hur länge processen har körts |
 
 ### Hälsokontroller, loggar och fel
@@ -439,21 +437,20 @@ Varje OneUptime-process registrerar dessa. I Prometheus-formatet har `process.ru
 | `status.live.failed` | Räknare | `1` | — | Svar på `/status/live` som sa inte levande |
 | `status.dependency.check.count` | Räknare | `1` | `dependency`, `outcome` | Svar på `/status/database`, `/status/analytics-database` och `/status/global-cache`, efter `dependency` och `outcome` |
 | `oneuptime.log.count` | Räknare | `1` | `severity` | Rader som OneUptime loggade, efter `severity` |
+| `oneuptime.log.dropped.count` | Räknare | `1` | — | Rader som OneUptime inte skrev ut, eftersom dess utdata lästes långsammare än den loggade |
 | `oneuptime.fault.count` | Räknare | `1` | `error.class`, `error.type` | Fel som OneUptime stötte på, efter `error.class` och `error.type`, även de som hålls utanför dess lista ”Problem” |
-| `oneuptime.process.uncaught_exception.count` | Räknare | `1` | `outcome` | Fel som inget fångade, efter `outcome`: `exit` när processen avslutas så att den startas om, `kept_running` när `EXIT_ON_UNCAUGHT_EXCEPTION=false` eller felet kommer från en socket, `shutting_down` när den redan höll på att stanna |
-| `oneuptime.process.unhandled_rejection.count` | Räknare | `1` | — | Promise-avvisningar som inget hanterade; processen fortsätter att köra om inte `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Räknare | `1` | `error.type` | Loggrader som skickats över OTLP; `error.type` säger `queue_full` eller `export_failed` för de som gick förlorade |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Loggrader som väntar på att skickas |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | Det största antal rader som den kön rymmer innan den kastar nya |
 
 ### Intagning av telemetri
 
-De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projekt. `telemetry.signal` är sorten, till exempel `logs` eller `traces`, och `telemetry.surface` hur den kom in: OTLP, en kompatibel slutpunkt, en uppladdning.
+De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projekt. `telemetry.signal` är sorten, till exempel `logs` eller `traces`, och `telemetry.surface` hur den kom in: OTLP, en kompatibel slutpunkt, en uppladdning. Avkodade storlekar gäller OTLP:s egna nyttolaster, över HTTP och gRPC. Av det som avvisas räknas de begäranden och batcher som avvisades på grund av sin nyckel, en budget eller telemetrikön, de som är större än OTLP tillåter, de meddelanden som MQTT kastar, de begäranden som besvaras medan intagningen är avstängd och de batcher som ClickHouse avvisar efter att de togs emot. Raderna som väntar på att skrivas är de som fortfarande finns i minnet: när de står i write-ahead-loggen på disken räknas de in i de byte som väntar tills ClickHouse har dem. `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration` och `oneuptime.telemetry.body_store.bytes` förblir tomma: en Rust-server läser varje nyttolast medan den svarar på dess begäran och låter ingen vänta i en kö. `oneuptime.telemetry.fanin.capacity_waiters` förblir också tomt: när bufferten är full avvisar den en skrivning i stället för att hålla kvar den.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Räknare | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Intagningsbegäranden, efter `outcome`: `accepted`, `rejected` eller `error` |
-| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Hur lång tid varje begäran tog att besvara |
+| `telemetry.ingest.request.count` | Räknare | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Intagningsbegäranden, efter `outcome`: `accepted`, `rejected` eller `error`. En chunk av en sessionsuppspelning kan också vara `refused`, när den inte ska spelas in, eller `dropped` efter att den accepterats. `reason`, `reason.detail` och `drop.reason` säger varför |
+| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Hur lång tid varje begäran tog att besvara |
 | `telemetry.ingest.request.payload.size` | Histogram | `By` | `telemetry.signal`, `telemetry.surface` | Storleken på varje begärans body som den kom, innan den dekomprimeras |
 | `telemetry.ingest.bytes` | Räknare | `By` | `telemetry.signal`, `telemetry.surface` | Mottagna byte, innan de dekomprimeras |
 | `telemetry.ingest.decoded.bytes` | Räknare | `By` | `telemetry.signal` | Lästa byte, när de har dekomprimerats och avkodats |
@@ -484,9 +481,9 @@ De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projek
 | `oneuptime.telemetry.body_store.operation.count` | Räknare | `1` | `operation`, `outcome` | Nyttolaster som lagras, läses och tas bort medan de väntar i en kö, efter `operation` och `outcome` |
 | `oneuptime.telemetry.body_store.operation.duration` | Histogram | `ms` | `operation` | Hur lång tid var och en tog |
 | `oneuptime.telemetry.body_store.bytes` | Räknare | `By` | `operation` | Byte som lagrats och lästs, efter `operation` |
-| `oneuptime.telemetry.decode_budget.wait.duration` | Histogram | `ms` | — | Hur länge ett jobb väntade på minne för att avkoda sin nyttolast |
+| `oneuptime.telemetry.decode_budget.wait.duration` | Histogram | `ms` | — | Hur länge en begäran väntade på minne för att avkoda sin nyttolast |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | Gauge | `By` | — | Minne som nyttolaster under avkodning håller just nu |
-| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | Jobb som just nu väntar på det minnet |
+| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | Begäranden som just nu väntar på det minnet |
 | `oneuptime.security.address_vault.write.count` | Räknare | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | Adresser som en rensningsregel dolde och som sparades för Säkerhetshändelser, efter utfall |
 | `oneuptime.security.user_vault.write.count` | Räknare | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | Användare som en rensningsregel dolde och som sparades för Säkerhetshändelser, efter utfall |
 
@@ -537,6 +534,8 @@ Sonderna registrerar dessa, utom mätvärdena `probe.scheduling.*`, `probe.dispa
 
 Vad varje mätvärde `notification.*` räknar, och värdena för dess attribut, finns på [Mätvärden för aviseringsleverans](/docs/self-hosted/notification-delivery-metrics).
 
+Den här versionen registrerar varje mätvärde i tabellen utom `oneuptime.create_chain.unfinished_at_shutdown.count`, som förblir tomt: innan en Rust-server svarar på ett skapande har den kört postens regler, skrivit körningarna av dess jourpolicyer och köat jobbet som öppnar dess kanaler. Jobbet körs även om servern stoppas, så inget av det som ett skapande sätter i gång går förlorat när en server stoppas.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | Räknare | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | Skapade incidenter, larm och episoder som aviserar personer |
@@ -546,7 +545,7 @@ Vad varje mätvärde `notification.*` räknar, och värdena för dess attribut, 
 | `notification.send.lag` | Histogram | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Hur länge efter förfallotiden en senare skickad avisering nådde sin leverantör |
 | `notification.delivery.count` | Räknare | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hur de aviseringar som leverantörerna tog emot slutade, så som de rapporterar det |
 | `notification.delivery.duration` | Histogram | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Hur länge efter att leverantören tog emot den varje avisering slutade |
-| `oneuptime.on_call.policy_start.failure.count` | Räknare | `1` | `on_call.page.role` | Jourpolicyer som en ny incident, ett nytt larm eller en ny episod skulle larma ut via men som inte kunde starta, så att ingen larmades ut |
+| `oneuptime.on_call.policy_start.failure.count` | Räknare | `1` | `on_call.page.role`, `notification.trigger.type` | Jourpolicyer som en ny incident, ett nytt larm eller en ny episod skulle larma ut via men som inte kunde starta, så att ingen larmades ut |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | Räknare | `1` | `notification.trigger.type` | Incidenter, larm och episoder vars regler, utlarmningar och kanaler fortfarande pågick när en server stannade |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | Räknare | `1` | `scheduled_maintenance.state_change` | Underhållshändelser som inte kunde starta eller avslutas i tid; var och en försöks igen |
 | `oncall_shift_reminders` | Räknare | `1` | `oneuptime.oncall_shift_reminder.outcome` | Jourpasspåminnelser och meddelanden om ändringar, efter utfall |
@@ -556,6 +555,8 @@ Vad varje mätvärde `notification.*` räknar, och värdena för dess attribut, 
 ### Liveuppdateringar
 
 De sidor som personer har öppna följer posterna de visar genom liveuppdateringar.
+
+Den här versionen registrerar de anslutna sidorna och vad de följer, begärandena om att följa poster, anslutningarna per transport, ändringarna som har köats, meddelats och kasserats, och hur länge en skrivning väntade på att få veta vem som kunde läsa dess poster före den. `oneuptime.realtime.cluster.rpc.duration` och `oneuptime.realtime.cluster.rpc.timeout.count` förblir tomma: en Rust-server letar inte efter de sidor som lyssnar på de andra servrarna. Den skickar varje ändring till dem alla, och var och en meddelar den till sina egna sidor. Före en skrivning som kan ta en post ifrån någon frågar den dem alla vem bland deras egna sidor som kunde läsa den.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |

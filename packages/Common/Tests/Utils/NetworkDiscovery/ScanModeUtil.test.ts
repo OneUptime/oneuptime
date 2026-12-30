@@ -417,10 +417,14 @@ describe("ScanModeUtil module boundaries", () => {
 
     jest.isolateModules(() => {
       for (const dependency of FORBIDDEN_DEPENDENCIES) {
-        jest.doMock(dependency, () => {
-          dragged.push(dependency);
-          return {};
-        });
+        jest.doMock(
+          dependency,
+          () => {
+            dragged.push(dependency);
+            return {};
+          },
+          { virtual: true },
+        );
       }
 
       try {
@@ -435,9 +439,7 @@ describe("ScanModeUtil module boundaries", () => {
       }
     });
 
-    for (const dependency of FORBIDDEN_DEPENDENCIES) {
-      jest.dontMock(dependency);
-    }
+    jest.resetModules();
 
     expect(loadFailures).toEqual([]);
     expect(dragged).toEqual([]);

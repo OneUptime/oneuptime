@@ -689,6 +689,11 @@ const DictionaryForm: FunctionComponent<ComponentProps> = (
                   operatorOption.expectsMultiValue && (
                     <Dropdown
                       isMultiSelect={true}
+                      /*
+                       * The options are the values that arrived already: any
+                       * other is typed, such as one a monitor waits for.
+                       */
+                      isCreatable={true}
                       disabled={isReadOnly}
                       placeholder={props.valuePlaceholder}
                       value={(Array.isArray(item.value) ? item.value : []).map(

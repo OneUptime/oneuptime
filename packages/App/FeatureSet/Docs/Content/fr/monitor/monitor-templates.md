@@ -201,7 +201,7 @@ Omettez le tableau ou mettez-le à `[]` pour synchroniser chaque réglage d'éta
 | Site web, API, Ping, IP, Port, Certificat SSL, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API seulement | `requestHeaders`, `requestType`, `requestBody` |
 | Site web et API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (le certificat client, la clé et la phrase secrète ensemble) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (le port d'un moniteur de port et sa vérification LDAP ensemble) |
 | Moniteur synthétique, Code JavaScript personnalisé | `customCode` |
 | Moniteur synthétique | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (le serveur DNS et le port ensemble), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Omettez le tableau ou mettez-le à `[]` pour synchroniser chaque réglage d'éta
 | Journaux, Événements de sécurité, Traces, IA / LLM, Métriques, Exceptions, Profils | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (toute la configuration du moniteur) |
 | Statut de la sonde | `probeStatusMonitor.probeIds` |
 
-Les moniteurs d'infrastructure (Kubernetes, Conteneur Docker, Hôte, Conteneur Podman, Proxmox, Docker Swarm, Ceph, Baie de stockage, Appareil IoT) proposent leur sélecteur de ressources, leurs filtres (tous sauf Hôte), leurs requêtes de métriques et leur fenêtre de requête. Leurs noms sont listés dans **Paramètres de synchronisation du modèle** sur un modèle de ce type.
+Les moniteurs d'infrastructure (Kubernetes, Conteneur Docker, Hôte, Conteneur Podman, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Baie de stockage, Appareil IoT) proposent leur sélecteur de ressources, leurs filtres (tous sauf Hôte), leurs requêtes de métriques et leur fenêtre de requête. Leurs noms sont listés dans **Paramètres de synchronisation du modèle** sur un modèle de ce type.
 :::
 
 ## Dépannage

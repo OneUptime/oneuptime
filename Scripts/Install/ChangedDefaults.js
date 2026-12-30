@@ -5,7 +5,9 @@ const fs = require("fs");
 const path = require("path");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { lastAssignmentOf, withValue } = require("./EditConfig");
+const { compareVersions } = require("./RunningVersion");
 const { listed } = require("./StartOutput");
+const { ELSEWHERE_SETTING } = require("./ScaleTiers");
 
 /*
  * WHY
@@ -66,6 +68,48 @@ const BACKUP_PASSWORD_WHY =
 const BACKUP_DIRECTORY_WHY =
   "./Backups is the Backups folder beside config.env, which /Backups also means unless a folder /Backups exists at the server's root";
 
+const VALKEY_HOST_WHY =
+  "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA";
+const VALKEY_HOST_TELL_WHY =
+  "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it";
+
+// Emptied, npm start would remove that Valkey with the jobs in it (#16933).
+const VALKEY_HOST_LEFT_ONCE = {
+  until: "19.0.0",
+  why: "the release that runs keeps its queued jobs in that Valkey, and the new one goes on with them",
+};
+
+// The scale tiers that run OneUptime's server beside the app, sharing its Valkey.
+const TIERS_SHARING_VALKEY = ["worker", "critical-worker", "telemetry-writer"];
+
+/*
+ * config.env runs a Compose profile that starts the bundled Valkey for
+ * OneUptime's processes to share - ha, or a scale tier's - or names a tier
+ * on another server that shares this one's (ScaleTiers.js): emptying
+ * VALKEY_HOST there could leave the app keeping its cache apart from theirs.
+ * The scale overlay with no profile starts no Valkey, and its one app takes
+ * the new default as the stock install's does: it used to keep valkey there,
+ * which pointed the app at a Valkey Compose did not start (#14660).
+ */
+const usesValkeyComposeProfile = (settings) => {
+  const namedIn = (key) => {
+    return String(settings.get(key) || "")
+      .split(/[\s,]+/)
+      .map((entry) => {
+        return entry.trim().toLowerCase();
+      });
+  };
+
+  return (
+    namedIn("COMPOSE_PROFILES").some((profile) => {
+      return profile === "ha" || TIERS_SHARING_VALKEY.indexOf(profile) !== -1;
+    }) ||
+    namedIn(ELSEWHERE_SETTING).some((tier) => {
+      return TIERS_SHARING_VALKEY.indexOf(tier) !== -1;
+    })
+  );
+};
+
 // config.env reaches PostgreSQL over TLS: DATABASE_SSL_ENABLED, or a CA, client certificate or key.
 const reachesPostgresOverTls = (settings) => {
   const value = (key) => {
@@ -84,6 +128,9 @@ const reachesPostgresOverTls = (settings) => {
  * Each default a release changed on purpose:
  *
  *   key            the setting
+ *   renamedTo      the name config.example.env ships it under now, for a
+ *                  setting's older name, which npm run update keeps
+ *                  (MergeEnvTemplate.js)
  *   oldShipped     every value an older config.example.env shipped for it,
  *                  as config.env reads it
  *   newDefault     what config.example.env ships now
@@ -101,6 +148,9 @@ const reachesPostgresOverTls = (settings) => {
  *                  which the new default could stop OneUptime, so npm run
  *                  update says it and leaves it instead, with tellWhy
  *   tellWhy        why it is left then, said after "as"
+ *   leftOnce       for an "auto" one a release before `until` works with
+ *                  while it runs: { until, why }. An update from such a
+ *                  release leaves it and says why; the next one moves it
  */
 const CHANGED_DEFAULTS = [
   {
@@ -217,14 +267,6 @@ const CHANGED_DEFAULTS = [
     why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
     migrate: "auto",
   },
-  {
-    key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
-    oldShipped: ["1610612736"],
-    newDefault: "",
-    lastShippedIn: "18.4.0",
-    why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
-    migrate: "auto",
-  },
   /*
    * #13107: a new config.env has PostgreSQL's certificate checked. Without
    * TLS to PostgreSQL the setting changes nothing yet, so it is moved; a
@@ -243,6 +285,30 @@ const CHANGED_DEFAULTS = [
     tellWhy:
       "config.env reaches PostgreSQL over TLS, and OneUptime would not connect to a server whose certificate does not pass: check that yours does first",
     healthFinding: "database-tls-unverified",
+  },
+  {
+    key: "VALKEY_HOST",
+    oldShipped: ["valkey"],
+    newDefault: "",
+    lastShippedIn: "18.7.6",
+    why: VALKEY_HOST_WHY,
+    migrate: "auto",
+    tellWhen: usesValkeyComposeProfile,
+    tellWhy: VALKEY_HOST_TELL_WHY,
+    leftOnce: VALKEY_HOST_LEFT_ONCE,
+  },
+  // #17210: a config.env from before 13.0.0 has it under this name for good.
+  {
+    key: "REDIS_HOST",
+    renamedTo: "VALKEY_HOST",
+    oldShipped: ["redis"],
+    newDefault: "",
+    lastShippedIn: "12.0.34",
+    why: VALKEY_HOST_WHY,
+    migrate: "auto",
+    tellWhen: usesValkeyComposeProfile,
+    tellWhy: VALKEY_HOST_TELL_WHY,
+    leftOnce: VALKEY_HOST_LEFT_ONCE,
   },
 ];
 
@@ -281,7 +347,8 @@ const isKept = (kept, key) => {
  */
 const appliesWith = (entry, templateSettings) => {
   return (
-    !templateSettings || templateSettings.get(entry.key) === entry.newDefault
+    !templateSettings ||
+    templateSettings.get(entry.renamedTo || entry.key) === entry.newDefault
   );
 };
 
@@ -503,6 +570,7 @@ const commentLines = (text) => {
  *
  *   templateSettings  config.example.env's settings (see appliesWith)
  *   release           the release being updated to, for the comment
+ *   from              the release that runs here, or nothing
  *   keep              ONEUPTIME_KEEP_OLD_DEFAULTS of this update (the
  *                     environment's, or "true" for --keep-old-defaults)
  *
@@ -515,6 +583,7 @@ const applyChangedDefaults = (options) => {
   const changed = [];
   const kept = [];
   const told = [];
+  const leftOnce = [];
 
   for (const item of oldDefaultsIn(
     options.contents,
@@ -533,6 +602,12 @@ const applyChangedDefaults = (options) => {
     ) {
       if (item.entry.tellWhen && item.entry.tellWhen(settings)) {
         told.push(Object.assign({}, item, { leftAs: item.entry.tellWhy }));
+      } else if (
+        item.entry.leftOnce &&
+        options.from &&
+        compareVersions(options.from, item.entry.leftOnce.until) < 0
+      ) {
+        leftOnce.push(item);
       } else {
         changed.push(item);
       }
@@ -576,6 +651,13 @@ const applyChangedDefaults = (options) => {
     said.push({
       level: "ok",
       text: `Changed ${listed(keysOf(group))} in config.env from ${valuesOf(group)}, the default${one ? "" : "s"} up to OneUptime ${entry.lastShippedIn}, to ${shown(entry.newDefault)}: ${entry.why}.`,
+    });
+  }
+
+  for (const group of groupsOf(leftOnce)) {
+    said.push({
+      level: "ok",
+      text: `Left ${listed(keysOf(group))} in config.env at ${valuesOf(group)} for this update: ${group[0].entry.leftOnce.why}. The next npm run update changes it to ${shown(group[0].entry.newDefault)}.`,
     });
   }
 
@@ -690,7 +772,9 @@ const withoutFindingsSaid = (answer, findings) => {
 module.exports = {
   KEEP_SETTING,
   CHANGED_DEFAULTS,
+  usesValkeyComposeProfile,
   keptOf,
+  isKept,
   readTemplateSettings,
   oldDefaultsIn,
   applyChangedDefaults,

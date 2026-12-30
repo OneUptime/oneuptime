@@ -34,6 +34,11 @@ export interface ComponentProps {
   ariaLabelledby?: string | undefined;
   // What describes the time besides its error, read first: its field's help.
   ariaDescribedby?: string | undefined;
+  /*
+   * The line under the clock that names the zone the time is in, in the
+   * reader's words. Left out, it names the reader's own.
+   */
+  timezoneNote?: string | undefined;
 }
 
 const pad2: (n: number) => string = (n: number): string => {
@@ -508,12 +513,13 @@ const TimePicker: FunctionComponent<ComponentProps> = (
               </div>
             </div>
             <div className="mt-8 text-sm text-gray-500">
-              {translator.translateTemplate(
-                "This time is in your {{timezone}} timezone.",
-                {
-                  timezone: timezoneLabel,
-                },
-              )}
+              {props.timezoneNote ||
+                translator.translateTemplate(
+                  "This time is in your {{timezone}} timezone.",
+                  {
+                    timezone: timezoneLabel,
+                  },
+                )}
             </div>
           </div>
         </Modal>

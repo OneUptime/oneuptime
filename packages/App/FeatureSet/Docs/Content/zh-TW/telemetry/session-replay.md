@@ -38,6 +38,7 @@ flowchart TB
 
 - 一個 RUM 應用程式。在 **產品 → 資源 → 真實使用者監測** 下建立，或讓你的遙測資料建立它：請參閱 [管理應用程式](/docs/rum/applications) 。
 - 一個 **瀏覽器** 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰** 。Browser 金鑰只在你為它列出的來源上有效：請參閱 [在正式環境中設定允許的來源](#在正式環境中設定允許的來源) 。React Native 應用程式則改用它已隨附的 **行動裝置** 金鑰傳送。
+- **在 OneUptime Cloud 上需要 Growth 方案。** 在較低的方案上不會錄製任何內容，也不會為工作階段重播收費。專案使用該方案後，錄製會自動開始；離開該方案後，錄製會停止。在此之前的錄製會保留到保留期結束，並可在包含工作階段重播的方案上再次開啟。自行託管的伺服器不需要方案。
 
 工作階段重播在 OneUptime Cloud 上預設為開啟。自行託管的伺服器則要等管理者開啟後才會提供：請參閱 [自行託管說明](#自行託管說明)。它的設定位於三個地方：
 
@@ -344,14 +345,14 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 
 你的擷取權杖會交給用戶端 — 在頁面的 JavaScript 中，或在行動應用程式的二進位檔中 — 因此有兩道關卡，而且它們會疊加生效：
 
-- **在金鑰上。** 對於 Web，建立 **金鑰類型** 為 **瀏覽器** 的擷取金鑰，並列出它的 **允許的來源** （ `https://app.example.com` ，或用於一層子網域的 `https://*.example.com` ）。對於 React Native，使用應用程式的 **行動裝置** 金鑰傳送，它只錄製其 **固定的服務名稱** 所指的應用程式；或者在瀏覽器金鑰中加入應用程式的確切身分，例如 `app://com.example.storefront` 。也請為金鑰設定 **到期於** ：這樣被複製的權杖會在你選擇的日期失效，而不是永不失效。
+- **在金鑰上。** 對於 Web，建立 **金鑰類型** 為 **瀏覽器** 的擷取金鑰，並列出它的 **允許的來源** （ `https://app.example.com` ，或 `https://*.example.com` ，後者涵蓋 `example.com` 的所有子網域，無論多少層，但不包括 `example.com` 本身）。設定了 **固定的服務名稱** 時，它只錄製該名稱的應用程式。對於 React Native，使用應用程式的 **行動裝置** 金鑰傳送，它只錄製其 **固定的服務名稱** 所指的應用程式；或者在瀏覽器金鑰中加入應用程式的確切身分，例如 `app://com.example.storefront` 。也請為金鑰設定 **到期於** ：這樣被複製的權杖會在你選擇的日期失效，而不是永不失效。
 - **在應用程式上。** **重播政策 → 允許的來源** 限制誰可以向這個應用程式寫入錄製，無論出示的是哪個金鑰。在這裡加入同樣的 Web 來源與確切的行動裝置 `app://` 身分。
 
 `app://` 項目是字面前置詞，加上以 `mobileAppIdentifier` 提供、經過正規化的 Android 應用程式 ID 或 iOS 套件組合識別碼。比對時不區分大小寫，會先修剪空白，並把有效的反向 DNS 識別碼轉換為小寫。行動裝置身分 **不** 接受萬用字元： `app://*.example.com` 是無效的。行動裝置 SDK 不傳送瀏覽器的 `Origin` ；它在專用的標頭中傳送錄製器類型與應用程式身分。如果請求帶有真正的 `Origin` ，一律以該來源為準 — 行動裝置標頭永遠不能用來繞過瀏覽器的來源檢查。
 
 行動裝置身分是自我宣告的 HTTP 中繼資料，不是 Apple/Google 的平台證明，也不能證明請求來自你簽署的二進位檔。從用戶端擷取出權杖的人，可以帶著同樣的應用程式身分標頭傳送非瀏覽器請求。確切的 `app://` 項目仍然可以防止應用程式之間的意外誤用，並區分你希望接受的各個行動裝置身分，但不要把它們當成真實性邊界。被複製的行動裝置金鑰仍可在其上限內為它自己的應用程式傳送捏造的錄製，但絕不能傳送其他應用程式的錄製，也不能從網頁傳送。請設定到期時間、輪替已外洩的金鑰，並保持速率與位元組預算開啟以限制濫用；永遠不要為了保護而在應用程式中放入伺服器機密，因為它可以被擷取出來。
 
-請求必須同時通過兩份允許清單。對於 Web 請求，由瀏覽器控制的 `Origin` 檢查可以防止一個網站重複使用另一個網站的金鑰；對於原生請求，上面的控制會限制並區隔自我宣告的身分。在向任一錄製器導入真實流量之前，先設定好這兩份清單；被拒絕的上傳會在 **健康狀況** 頁面上顯示為 `origin-not-allowed` 。
+請求必須同時通過兩份允許清單。對於 Web 請求，由瀏覽器控制的 `Origin` 檢查可以防止一個網站重複使用另一個網站的金鑰；對於原生請求，上面的控制會限制並區隔自我宣告的身分。在向任一錄製器導入真實流量之前，先設定好這兩份清單。被應用程式拒絕的上傳會在 **健康狀況** 頁面上顯示為 `origin-not-allowed` ，被金鑰拒絕的上傳則顯示在金鑰頁面的 **被拒絕的遙測** 中。
 
 ### 一律遮罩的內容
 
@@ -387,7 +388,7 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 
 在 _Mask all text_ 下，帶有 `oneuptime-unmask` 類別的元素內的文字會按原樣記錄：請把它用於頁面本身的介面文字，例如按鈕、標題和選單。其中的 `oneuptime-mask` 元素或符合你的額外遮蔽選擇器的元素會再次遮蔽文字，表單欄位始終被遮蔽，在其他遮蔽模式下這個類別不起作用。頁面也可以在初始化全域物件上要求比政策更多的遮蔽：`maskAllText: true` 無論政策如何都以 _Mask all text_ 記錄，`blockSelectors` 會加入政策的封鎖選擇器。兩者都不能讓記錄顯示更多內容。
 
-你也可以在應用程式的 **重播政策** 頁面上加入 **額外的遮蔽選取器** 與 **封鎖選取器** ，而不需要修改你的標記。在預設遮罩模式下，它們是保護你的標記沒有宣告為敏感之內容的主要工具。
+你也可以在應用程式的 **重播政策** 頁面上加入 **額外的遮蔽選取器** 與 **封鎖選取器** ，而不需要修改你的標記。在預設遮罩模式下，它們是保護你的標記沒有宣告為敏感之內容的主要工具。不是有效 CSS 的選取器在儲存時會被拒絕。如果訪客的瀏覽器無法讀取某個選取器，例如舊瀏覽器遇到較新的 CSS，它會隱藏得更多而不是更少：對遮蔽選取器，它會遮蔽所有文字；對封鎖選取器，它不錄製任何頁面。
 
 ### 讓頁面不進入錄製
 
@@ -883,7 +884,7 @@ URL 永遠不會包含參照。它包含 `userKey`（儲存此人所用的假名
 - 把 [滾動時間視窗](/docs/monitor/metrics-monitor#滾動時間視窗) 設為 15 分鐘或更長。資料點每 5 分鐘抵達一個，因此更短的時間範圍可能只包含一個資料點或一個都沒有，而空的時間範圍會解決警示：只要有一次執行延遲，就會讓警示反覆跳動。
 - 把查詢的彙總設為 **最大** ，把條件的彙總設為 **最大值** 。 **總和** 會把讀數加在一起 — 每日數字的各個複本（每個正在錄製的應用程式一個），以及在條件中時間範圍內的每個讀數 — 而 **計數** 統計的是讀數的個數，而不是使用它們的值。
 - 依 `rumApplicationId` 篩選每月那一組以監看一個應用程式，或依它 [分組](/docs/monitor/metrics-monitor#依序列警示group-by) 以便每個應用程式一個警示。每日那一組不需要篩選：一個監控就涵蓋整個專案。
-- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。
+- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。 On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status it took when the alert opened, until the next upload.
 - 依百分比發出警示，而不是依位元組。上限以二進位單位計算 — Health 頁面上的「GB」是 1024³ 位元組 — 而圖表以十進位單位縮放位元組，所以用完預設 1 GB 上限的一天，在圖表上顯示為大約 1.07 GB。
 
 **警示何時開啟與解決。** 超出會在下一次每 5 分鐘一次的執行中寫入，因此警示會在大約 6 分鐘內開啟。在數值重新降到臨界值以下 10 到 15 分鐘後，當最後一個等於或高於臨界值的讀數離開 15 分鐘的時間範圍時，警示解決：每日警示會在 00:10–00:15 UTC 左右自行解決，每月警示在當月 1 日的同一時間解決，或在提高預算後 10 到 15 分鐘解決。在 00:00 UTC 之前最後幾分鐘內用完的每日上限，可能根本不會產生警示：下一次執行還沒來得及寫入，這一天就結束了。
@@ -1152,7 +1153,7 @@ flowchart TB
 ## 自行託管說明
 
 - 在自行託管的伺服器上，工作階段重播在你開啟之前都是關閉的，以免在你規劃好容量之前，錄製內容就填滿 ClickHouse 的磁碟。請先規劃磁碟大小和下方的每日上限。然後在 Docker Compose 上，於 `config.env` 中設定 `SESSION_REPLAY_ENABLED_BY_DEFAULT=true` 並執行 `npm start`。在 Kubernetes 上，於 Helm 值中設定 `sessionReplay.enabledByDefault: true` 並執行 `helm upgrade`。將它設回 `false` 即可為整個伺服器關閉它：此後，已經在客戶頁面上執行的錄製器會停止錄製，而不只是停止上傳。
-- 設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁碟用量。重播是系統中最大的資料表，不設上限的設定可能會把 ClickHouse 推向容量修剪。用完上限後， **健康狀況** 頁面會顯示「Uploads paused for today」。上限由應用程式執行，而 [儲存預算警示](#儲存預算警示) 背後的百分比由背景工作程序根據它自己的那份變數複本計算，所以兩者需要相同的值。使用 Docker Compose 時，請在 `config.env` 中設定它：一個 `app` 容器同時執行這兩者。使用 Helm 時，請設定 `sessionReplay.maxBytesPerProjectPerDay`：chart 會為 `app` 和 `worker` Pod 提供相同的值。同名的 `extraEnv` 項目會優先於它，而元件自己的 `extraEnv` 項目又會優先於 chart 層級的同名項目，因此如果你在 `extraEnv` 中設定它，請在 chart 層級設定。用量計數器保存在 Valkey 中，而 Valkey 預設不做持久化，因此重新啟動 Valkey 會把它們歸零：今天的用量以及每個應用程式本月的用量，都會從 0 重新開始。
+- 設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁碟用量。重播是系統中最大的資料表，不設上限的設定可能會把 ClickHouse 推向容量修剪。用完上限後， **健康狀況** 頁面會顯示「Uploads paused for today」。上限由應用程式執行，而 [儲存預算警示](#儲存預算警示) 背後的百分比由背景工作程序根據它自己的那份變數複本計算，所以兩者需要相同的值。使用 Docker Compose 時，請在 `config.env` 中設定它：一個 `app` 容器同時執行這兩者。使用 Helm 時，請設定 `sessionReplay.maxBytesPerProjectPerDay`：chart 會為 `app` 和 `worker` Pod 提供相同的值。同名的 `extraEnv` 項目會優先於它，而元件自己的 `extraEnv` 項目又會優先於 chart 層級的同名項目，因此如果你在 `extraEnv` 中設定它，請在 chart 層級設定。OneUptime 每分鐘把用量計數器複製到 PostgreSQL，因此 Valkey 重新啟動後變空時，計數器會從那裡繼續。
 - `SESSION_REPLAY_INGEST_ENABLED=false`（在 Helm 上為 `sessionReplay.ingestEnabled: false`）會一次拒絕所有專案的每一段錄製，而不變更任何專案的設定。錄製器會被告知停止，**健康狀況** 頁面會顯示此部署已關閉擷取。
 - 每個工作階段重播設定都列在 `config.example.env` 中並附有說明，也列在 Helm chart 的 `sessionReplay` 值中：請參閱 chart 的 [工作階段重播](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#session-replay) 設定。
 - 錄製儲存在 ClickHouse 中。不需要物件儲存。

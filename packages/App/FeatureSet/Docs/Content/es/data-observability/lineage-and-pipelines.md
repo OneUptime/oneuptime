@@ -10,7 +10,7 @@ El linaje dice a partir de qué tablas se construye cada tabla y qué pipelines 
 | **dbt** | A partir de qué se construye cada modelo, cada build como una ejecución y el resultado de cada prueba |
 | **Fivetran y Airbyte** | Cada sincronización como una ejecución de su conector, y las tablas sin procesar que carga |
 | **Jobs de tus trazas** | Un CronJob de Kubernetes o una función programada, sus ejecuciones, y las tablas que leyeron y escribieron las llamadas a su base de datos |
-| **Vistas** | Una vista se construye a partir de las tablas sobre las que está definida (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, vistas materializadas de ClickHouse, Databricks, MongoDB) |
+| **Vistas** | Una vista se construye a partir de las tablas sobre las que está definida (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, vistas y vistas materializadas de ClickHouse, Databricks, MongoDB) |
 | **Historial de consultas** | Una consulta que leyó una tabla y escribió otra (el historial de acceso de Snowflake, los jobs de BigQuery, el registro de consultas de Redshift, el registro de consultas de ClickHouse, la tabla de linaje de Databricks) |
 
 La pestaña **Linaje** de una tabla muestra las tablas a partir de las que se construye, los pipelines que escriben en ella con su última ejecución, y las tablas que se construyen a partir de ella. Cada arista indica dónde se vio.
@@ -38,7 +38,7 @@ Cada flecha es algo que OneUptime registró, nunca una suposición. Las tarjetas
 
 Busca una tabla, un servicio, una canalización o un panel para conservar lo que coincide y todo lo que está aguas arriba y aguas abajo. Selecciona una tarjeta para resaltar todo su linaje, ver de dónde viene y adónde va, y abrir su página; **Mostrar solo su linaje** deja solo eso en el mapa. Los interruptores junto a la búsqueda dejan fuera los servicios, las canalizaciones o los paneles. **Lista** muestra cada flecha como una línea, y es lo que abre un teléfono.
 
-Un mapa dibuja hasta 400 tarjetas, empezando por los flujos vistos más recientemente; cuando tu proyecto tiene más, el mapa lo indica. El mismo mapa lo sirve `POST /api/data-observability/lineage/map`, para quien pueda leer los activos de datos, y sus claves de API. Un mapa con más dice cuántas tablas dejó fuera, cada una contada una vez, y puede empezar en otro sitio: elige una base de datos para trazar los flujos de sus tablas, los paneles construidos sobre ellas y las tarjetas que unen, o escribe un nombre y elige **Buscar en todo el proyecto** para trazar los flujos de cada tabla, canalización, servicio, panel, conjunto de datos y origen de datos cuyo nombre lo contenga, por antiguos que sean. **Mostrar todo el mapa** vuelve atrás. Para que el mapa de la API empiece en otro sitio, envía `{ "dataStoreId": "<database ID>" }` o `{ "search": "orders" }`.
+Un mapa dibuja hasta 400 tarjetas, empezando por los flujos vistos más recientemente; cuando tu proyecto tiene más, el mapa lo indica. El mismo mapa lo sirve `POST /api/data-observability/lineage/map`, para quien pueda leer los activos de datos, y sus claves de API. Un mapa con más dice cuántas tablas dejó fuera, cada una contada una vez, y puede empezar en otro sitio: elige una base de datos para trazar los flujos de sus tablas, elige una herramienta de BI para trazar sus paneles y orígenes, o escribe un nombre y elige **Buscar en todo el proyecto** para trazar los flujos de cada tabla, canalización, servicio, panel, conjunto de datos y origen de datos cuyo nombre lo contenga, por antiguos que sean. **Mostrar todo el mapa** vuelve atrás. Para que el mapa de la API empiece en otro sitio, envía `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` o `{ "search": "orders" }`.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ El impacto real de los datos malos es el panel que alguien abre. En **Paneles de
 
 Hightouch y Census son herramientas de ETL inverso: una sincronización que copia una tabla en un CRM depende de esa tabla igual que un panel, así que se lee del mismo modo y se nombra en las alertas de la tabla.
 
-Solo se leen los nombres y enlaces de los paneles, las tablas que consultan y, en Power BI, quién los abre y cómo fueron sus actualizaciones: nunca sus datos.
+Solo se leen los nombres y enlaces de los paneles, las tablas que consultan y, en Power BI, quién los abre y cómo fueron sus actualizaciones: nunca sus datos. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Vistas y actualizaciones en Power BI
 
@@ -120,7 +120,7 @@ Las vistas, y las actualizaciones en capacidades, no necesitan nada más que el 
 
 ### Alertas de actualizaciones fallidas
 
-Active **Alert on Failed Refreshes** al agregar o editar una herramienta de Power BI (una nueva empieza con la opción activada) y OneUptime mantiene un monitor para la herramienta en **Monitores**, con su nombre. El monitor abre una alerta por cada conjunto de datos cuya última actualización falló o se canceló, con el conjunto de datos y su área de trabajo en el título de la alerta, y la resuelve en cuanto se completa una actualización posterior. Un conjunto de datos publicado más tarde se vigila en cuanto se lee. Al desactivar el interruptor, o al quitar la herramienta, se elimina el monitor; hasta entonces es un monitor corriente, con sus propietarios, políticas de guardia y ventanas de mantenimiento.
+Active **Alert on Failed Refreshes** al agregar o editar una herramienta de Power BI (una nueva empieza con la opción activada) y OneUptime mantiene un monitor para la herramienta en **Monitores**, con su nombre. El monitor abre una alerta por cada conjunto de datos cuya última actualización falló o se canceló, con el conjunto de datos y su área de trabajo en el título de la alerta, y la resuelve en cuanto se completa una actualización posterior. Un conjunto de datos publicado más tarde se vigila en cuanto se lee. Al desactivar el interruptor, o al quitar la herramienta, se elimina el monitor; hasta entonces es un monitor corriente, con sus propietarios, políticas de guardia y ventanas de mantenimiento. El monitor se crea con los permisos de quien guarda la herramienta, también por la API, donde una herramienta nueva empieza con el interruptor desactivado. Si no se pudo crear, la lista de herramientas de BI dice que todavía no se entera nadie, y **Configurar alerta** lo crea.
 
 Las actualizaciones fallidas no usan los monitores de pipelines. Un conjunto de datos cuya actualización falló sigue mostrando los datos de su última actualización completada hasta que se completa una posterior, así que su alerta sigue abierta hasta entonces, mientras que la alerta de una ejecución fallida se cierra una hora después de la ejecución. Y las actualizaciones se leen una vez por hora: una actualización leída hasta una hora después de terminar quedaría a menudo fuera de la hora que mira **Pipeline Run Failed**, un conjunto de datos actualizado cada media hora pasaría una y otra vez a **Pipeline Is Late**, y una actualización terminada pero aún no leída parecería **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ Una comprobación fallando o una tabla con retraso avisa a sus propietarios, per
 - Una tabla con retraso también la detiene en cuanto se activa **Detener cuando una tabla que lee tenga retraso**, en la página **Disyuntor** de la canalización. Está desactivado en todas las canalizaciones, porque una tabla con retraso puede significar solo un día tranquilo.
 - Una comprobación que no pudo ejecutarse o que aún no se ha ejecutado, y una tabla sin comprobaciones, no detienen nada.
 
-El paso pregunta con una clave de API del proyecto que pueda leer Observabilidad de datos, y nombra la canalización como `namespace/name`, solo por su nombre o por su ID. El disyuntor lee las tablas que lee la canalización a partir de su linaje. Una petición también puede nombrar `tables`, o solo esas, cada una como `schema.table`, solo por su nombre o por su ID; un nombre que no coincide con ninguna tabla vuelve en `notFound`, y nunca cuenta como una tabla que pasó. Solo se juzgan las tablas que la clave de API puede leer.
+El paso pregunta con una clave de API del proyecto que pueda leer Observabilidad de datos, y nombra la canalización como `namespace/name`, solo por su nombre o por su ID. El disyuntor lee las tablas que lee la canalización a partir de su linaje. Una petición también puede nombrar `tables`, o solo esas, cada una como `schema.table`, solo por su nombre o por su ID; un nombre que no coincide con ninguna tabla vuelve en `notFound`, y nunca cuenta como una tabla que pasó. Una tabla que la canalización leyó por última vez más de 30 días antes de su última ejecución ya no se juzga; nómbrala en `tables` si la canalización todavía la lee de vez en cuando. Solo se juzgan las tablas que la clave de API puede leer.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Cuando una tabla se queda desactualizada, todas las tablas construidas a partir 
 
 - Empieza en estado **Reconocido**, para que nadie reciba dos avisos por un mismo problema, y se recupera sola en cuanto sus datos se recuperan.
 - Su feed y su tarjeta **Datos** indican qué alerta la causó, y se une al episodio de la causa.
+
+Si no se avisó a nadie por la causa, la nueva alerta avisa como cualquier otra. Una alerta sobre una base de datos entera cuenta como causa solo cuando dice que la base de datos ya no se lee, como hace **Table Health Stopped Reporting**.
 
 La tarjeta **Datos** de la causa enumera su **Impacto aguas abajo**: todas las alertas que causó. La tarjeta de una alerta de tabla también muestra los servicios que escriben en la tabla, con sus escrituras fallidas, y sus despliegues y otros cambios en el día anterior a la alerta.
 

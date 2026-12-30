@@ -112,6 +112,10 @@ const DOCUMENTED: Readonly<
     row: "The monitor opens alerts, and only incidents have on-call rules.",
     fixes: [WhoIsToldFix.AlertOnCallRules],
   },
+  [WhoIsToldBreakKind.EpisodePagesNobody]: {
+    row: "An alert grouping rule notifies on the episode instead of each alert, and no on-call policy runs for the episode.",
+    fixes: [WhoIsToldFix.AlertGroupingRules],
+  },
   [WhoIsToldBreakKind.PolicyHasNoLevels]: {
     row: "An on-call policy has no escalation rules.",
     fixes: [WhoIsToldFix.OnCallPolicy],
@@ -141,7 +145,7 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.ProjectBilling],
   },
   [WhoIsToldBreakKind.ServerCannotSend]: {
-    row: "The server can't send email, SMS or calls yet.",
+    row: "The server can't send email, SMS or calls yet, or push notifications are turned off on it.",
     fixes: [WhoIsToldFix.ServerSettings],
   },
 };
@@ -282,6 +286,23 @@ describe("Show the chain's rows are the card's", () => {
     });
 
     expect(documented.sort()).toEqual(Array.from(drawn).sort());
+  });
+
+  test("the Grouping rule row says whom the episode itself emails, who adds its owners and which chats post it, as the card draws them under the rule (#19183)", () => {
+    const card: string = readDashboard(
+      "Components",
+      "Monitor",
+      "Overview",
+      "MonitorWhoIsToldCard.tsx",
+    );
+
+    expect(section()).toContain(
+      "The row also says whom the episode's own Created email reaches, which episode owner rules add its owners, and which chat notification rules post about it.",
+    );
+
+    for (const row of ["emails", "owner-rules", "workspace-rules"]) {
+      expect(card).toContain(`testId="who-is-told-episode-${row}"`);
+    }
   });
 });
 

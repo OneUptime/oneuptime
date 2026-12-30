@@ -161,6 +161,20 @@ Toutes les cinq minutes, la Web API donne la définition de chaque table, ses li
 Les contrôles s'exécutent comme du SQL en lecture seule sur le point de terminaison TDS de l'environnement, sur le port 1433 ou 5558, en se connectant avec la même application. Ce point de terminaison est activé sauf si un administrateur l'a désactivé. Là où le contrôle d'accès au niveau de l'utilisateur est activé pour lui, le rôle de l'application a besoin du privilège **Allow user to access TDS endpoint**. Son SQL n'a ni expressions régulières, ni `WITH`, ni échantillon, si bien qu'un contrôle y lit chaque ligne.
 :::
 
+## TLS vers PostgreSQL, Redshift et MySQL
+
+La chaîne de connexion dit si OneUptime utilise TLS, et ce qu'il vérifie. Partout où une chaîne PostgreSQL ou Redshift demande TLS, OneUptime vérifie le certificat et l'hôte qu'il nomme : `sslmode=require` est donc aussi strict que `sslmode=verify-full`, contrairement à `psql`.
+
+| PostgreSQL et Redshift | MySQL et MariaDB | Ce que cela fait |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` ou `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Se connecte avec TLS, et seulement à une base de données dont le certificat est de confiance et nomme l'hôte de la chaîne de connexion. |
+| | `ssl-mode=VERIFY_CA` avec `ssl-ca` | Se connecte avec TLS, et seulement à une base de données dont le certificat est signé par l'autorité de `ssl-ca`, quel que soit l'hôte qu'il nomme. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Se connecte avec TLS et accepte n'importe quel certificat. Quelqu'un entre OneUptime et la base de données pourrait lire le mot de passe et les données : ne l'utilisez que sur un réseau de confiance. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Se connecte sans TLS. |
+| Aucun de ceux-ci | Aucun de ceux-ci | Utilise TLS là où la base de données le propose, avec n'importe quel certificat, et se connecte sinon sans TLS. |
+
+Un certificat est de confiance quand une autorité de certification publique l'a signé. Pour un certificat signé par votre propre autorité, connectez-vous par une sonde et nommez le fichier qui contient le certificat de l'autorité, par son chemin sur la sonde : ajoutez `sslrootcert=/path/to/ca.pem` à une chaîne PostgreSQL ou Redshift, ou `ssl-ca=/path/to/ca.pem` à une chaîne MySQL. Si vous faites tourner OneUptime vous-même, vous pouvez à la place [faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification) pour toutes les connexions à la fois.
+
 ## Ce qui est lu, et à quelle fréquence
 
 | Quoi | Quand |
@@ -177,7 +191,7 @@ Chaque base de données a une page **Paramètres** : choisissez **Paramètres** 
 
 - **Modifier les détails** la renomme. Sécurité des données affiche le même nom.
 - **Modifier la connexion** lui donne un nouveau compte, une autre sonde ou un Database Agent. Une chaîne de connexion enregistrée n'est plus jamais affichée : laissez le champ vide pour la conserver. Passer une base de données à un Database Agent supprime sa chaîne de connexion enregistrée, sauf si Sécurité des données s'en sert pour échantillonner le contenu de la base.
-- **Arrêter la surveillance**, dans sa **Vue d'ensemble**, cesse de la lire pendant un temps et conserve ses tables et leur historique. **Surveiller à nouveau** reprend la lecture.
+- **Arrêter la surveillance**, dans sa **Vue d'ensemble**, cesse de la lire pendant un temps et conserve ses tables et leur historique. **Surveiller à nouveau** reprend la lecture. Jusqu'à ce qu'elle soit relue, ses tables affichent **Non surveillée** à la place de leur fraîcheur : aucune n'est dite en retard, et un produit de données est jugé sur ses autres tables.
 - **Retirer de l'Observabilité des données** cesse de la lire et oublie ses tables, leurs contrôles et leur historique. Sécurité des données conserve la base de données, sa connexion et ce que ses analyses ont trouvé, et elle est de nouveau proposée sous **Bases de données que vous pourriez connecter**.
 - **Supprimer la base de données** la supprime de OneUptime, avec ce qu'Observabilité des données et Sécurité des données en conservent. La confirmation liste d'abord ce qui disparaît.
 

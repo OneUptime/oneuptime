@@ -22,7 +22,7 @@ Ouvrez **Produits → Événements de sécurité**. Sur **Vue d'ensemble**, cliq
 
 ### Envoyer une attaque de test
 
-Cliquez sur **Envoyer une attaque de test**. Une douzaine de connexions échouées depuis une adresse de documentation passent par le vrai traitement : elles sont stockées, la règle de force brute les détecte et un dossier s'ouvre. Personne n'est alerté et aucun SIEM ne les reçoit.
+Cliquez sur **Envoyer une attaque de test**. Une douzaine de connexions échouées depuis une adresse de documentation passent par le vrai traitement : elles sont stockées, la règle de force brute les détecte et un dossier s'ouvre. Personne n'est alerté et aucun SIEM ne les reçoit. Ces événements n'appartiennent qu'au test : vos autres règles, vos flux de renseignement sur les menaces et vos moniteurs ne les comptent pas, et **Exécuter sur les événements passés** les laisse de côté.
 
 ### Ouvrir le dossier
 

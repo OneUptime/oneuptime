@@ -16,7 +16,10 @@ import {
 import { ALREADY_PAGED_TIMELINE_MESSAGE } from "./AlreadyPagedTimelineMessage";
 import { readAwayUntil } from "./AwayTimelineMessage";
 import { ON_CALL_DIRECT_PAGE_EMPTY_TEAM_TIMELINE_MESSAGE } from "./OnCallDirectPage";
-import { ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE } from "./OnCallDutyPolicyRunEnding";
+import {
+  ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+  ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
+} from "./OnCallDutyPolicyRunEnding";
 import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
@@ -31,8 +34,11 @@ import {
   NOT_A_PROJECT_MEMBER_STATUS_MESSAGE,
   NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE,
   ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE,
+  OnCallChannelsOffEnding,
+  OnCallChannelsOffLine,
   PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE,
   PUSH_NOT_SENT_TO_BROWSER_THAT_NO_LONGER_RECEIVES_MESSAGE,
+  readOnCallChannelsOffStatusMessage,
   SENDING_NOTIFICATION_TO_USER_TIMELINE_MESSAGE,
 } from "./OnCallPageLine";
 import { OnCallPageChannel } from "./OnCallPageChannel";
@@ -363,6 +369,28 @@ function withName(
   return name ? { code: code, name: name } : { code: code };
 }
 
+const CHANNELS_OFF_CODES: Readonly<
+  Record<OnCallChannelsOffEnding, OnCallTestPageLineCode>
+> = {
+  [OnCallChannelsOffEnding.FellBack]:
+    OnCallTestPageLineCode.ChannelsOffFallsBack,
+  [OnCallChannelsOffEnding.NoFallback]:
+    OnCallTestPageLineCode.ChannelsOffNoFallback,
+  [OnCallChannelsOffEnding.NothingToFallBackTo]:
+    OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo,
+};
+
+const UNUSABLE_METHODS_CODES: Readonly<
+  Record<OnCallChannelsOffEnding, OnCallTestPageLineCode>
+> = {
+  [OnCallChannelsOffEnding.FellBack]:
+    OnCallTestPageLineCode.UnusableMethodsFallsBack,
+  [OnCallChannelsOffEnding.NoFallback]:
+    OnCallTestPageLineCode.UnusableMethodsNoFallback,
+  [OnCallChannelsOffEnding.NothingToFallBackTo]:
+    OnCallTestPageLineCode.UnusableMethodsNothingToFallBackTo,
+};
+
 /*
  * What one line of the run's timeline says - a person, a team, a schedule
  * or a level - as a code with the name it is about. Null for any other line.
@@ -442,6 +470,18 @@ export function readOnCallTestPageStepLine(data: {
     return { code: OnCallTestPageLineCode.FallbackFailed };
   }
 
+  const channelsOff: OnCallChannelsOffLine | null =
+    readOnCallChannelsOffStatusMessage(message);
+
+  if (channelsOff) {
+    return {
+      code: (channelsOff.hasUnusableMethod
+        ? UNUSABLE_METHODS_CODES
+        : CHANNELS_OFF_CODES)[channelsOff.ending],
+      channels: channelsOff.channels as Array<OnCallPageChannel>,
+    };
+  }
+
   return null;
 }
 
@@ -455,6 +495,7 @@ export function readOnCallTestPageRunLine(
   switch ((statusMessage || "").trim()) {
     case ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE:
     case ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE:
+    case ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE:
       return { code: OnCallTestPageLineCode.NobodyPaged };
     case ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE:
       return { code: OnCallTestPageLineCode.FirstLevelReachedNobody };

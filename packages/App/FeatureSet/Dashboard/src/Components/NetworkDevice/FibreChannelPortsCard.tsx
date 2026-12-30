@@ -1,5 +1,6 @@
 import MetricView from "../Metrics/MetricView";
 import { chartWordsInReadersLanguage } from "../Metrics/Utils/ChartWordsInReadersLanguage";
+import { readablePortName } from "./PortName";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -74,7 +75,9 @@ function seriesOfPort(data: AggregateModel, fallback: string): ChartSeries {
 
   const name: unknown = attributes?.["interfaceName"];
 
-  return { title: typeof name === "string" && name ? name : fallback };
+  return {
+    title: typeof name === "string" && name ? readablePortName(name) : fallback,
+  };
 }
 
 const FibreChannelPortsCard: FunctionComponent<ComponentProps> = (

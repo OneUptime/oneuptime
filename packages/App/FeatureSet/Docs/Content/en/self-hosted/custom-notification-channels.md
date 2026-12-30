@@ -42,7 +42,7 @@ On the **Delivery** step, **Page everyone through this channel** is on. OneUptim
 
 People see the channel under **User Settings**, then **Notification Methods**, then **Custom Channels**, with a **Send test** button, and pick it in How to Reach Me as `Custom Channel: CorpoApp`. They set nothing up: your service is told who each page is for.
 
-To stop sending without changing anyone's rules, choose **Disable** in the channel's ⋯ menu, or edit the channel and turn off **On**; **Enable** in the same menu turns it back on. Pages that would have gone to it are recorded in the on-call log as not sent. Deleting a channel deletes every on-call rule that uses it.
+To stop sending without changing anyone's rules, choose **Disable** in the channel's ⋯ menu, or edit the channel and turn off **On**; **Enable** in the same menu turns it back on. Pages that would have gone to it are recorded in the on-call log as not sent. Enabling it gives the channel to people who joined a project while it was off, if **Page everyone through this channel** is on, and leaves everyone else's rules as they are. Deleting a channel deletes every on-call rule that uses it.
 
 ## What Your Service Receives
 

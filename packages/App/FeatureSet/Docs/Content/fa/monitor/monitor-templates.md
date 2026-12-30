@@ -201,7 +201,7 @@ flowchart TB
 | وب‌سایت، API، Ping، IP، پورت، گواهی SSL، NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | فقط API | `requestHeaders`, `requestType`, `requestBody` |
 | وب‌سایت و API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (گواهی کلاینت، کلید و عبارت عبور با هم) |
-| پورت، NTP | `monitorDestinationPort` |
+| پورت، NTP | `monitorDestinationPort` (پورت یک مانیتور پورت و بررسی LDAP آن با هم) |
 | مانیتور سینتتیک، کد JavaScript سفارشی | `customCode` |
 | مانیتور سینتتیک | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (سرور DNS و پورت با هم), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | لاگ‌ها، رویدادهای امنیتی، ترِیس‌ها، هوش مصنوعی / LLM، متریک‌ها، استثناها، پروفایل‌ها | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (کل پیکربندی مانیتور) |
 | وضعیت پراب | `probeStatusMonitor.probeIds` |
 
-مانیتورهای زیرساخت (Kubernetes، کانتینر Docker، میزبان، کانتینر Podman، Proxmox، Docker Swarm، Ceph، آرایه ذخیره‌سازی، دستگاه IoT) انتخاب‌گر منبع، فیلترها (همه جز میزبان)، کوئری‌های متریک و بازهٔ زمانی کوئری خود را برای محافظت ارائه می‌کنند. نام آن‌ها در **تنظیمات همگام‌سازی قالب** روی قالبی از همان نوع فهرست شده است.
+مانیتورهای زیرساخت (Kubernetes، کانتینر Docker، میزبان، کانتینر Podman، Proxmox، OpenStack، VMware، XCP-ng، Docker Swarm، Ceph، آرایه ذخیره‌سازی، دستگاه IoT) انتخاب‌گر منبع، فیلترها (همه جز میزبان)، کوئری‌های متریک و بازهٔ زمانی کوئری خود را برای محافظت ارائه می‌کنند. نام آن‌ها در **تنظیمات همگام‌سازی قالب** روی قالبی از همان نوع فهرست شده است.
 :::
 
 ## رفع اشکال

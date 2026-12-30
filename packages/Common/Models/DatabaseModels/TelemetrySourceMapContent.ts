@@ -3,15 +3,12 @@ import Service from "./Service";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT A SOURCE MAP HOLDS, KEPT ONCE FOR ITS SERVICE (#12293).
@@ -44,9 +41,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "TelemetrySourceMapContent",
-})
 @TableMetadata({
   tableName: "TelemetrySourceMapContent",
   singularName: "Source Map Content",
@@ -56,7 +50,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.",
 })
 // One row per map JSON in a service: how a map's content is found, and kept once.
-@Index(["projectId", "serviceId", "contentHash"], { unique: true })
 export default class TelemetrySourceMapContent extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -70,18 +63,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -95,11 +76,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -115,18 +91,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     title: "Service",
     description: "The telemetry service whose source maps hold this JSON",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   /*
@@ -139,18 +103,12 @@ export default class TelemetrySourceMapContent extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Service ID",
     description: "ID of the telemetry service whose source maps hold this JSON",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -166,11 +124,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     description:
       "SHA-256 of the source map JSON, in hex: what the source maps holding it name it by",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public contentHash?: string = undefined;
 
   @ColumnAccessControl({
@@ -184,10 +137,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     title: "Size in Bytes",
     description: "Size of the source map JSON in bytes, before compression",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-  })
   public sizeInBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -200,10 +149,6 @@ export default class TelemetrySourceMapContent extends BaseModel {
     type: TableColumnType.File,
     title: "Compressed Content",
     description: "The source map JSON, compressed with Brotli",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.File,
   })
   public compressedContent?: Buffer = undefined;
 }

@@ -296,12 +296,14 @@ function chart(name: string): HTMLElement {
 }
 
 // The Topology page opens the drawer over its default range, a day.
-async function renderDrawer(): Promise<void> {
+async function renderDrawer(
+  relationship: TopologyRelationship = RELATIONSHIP,
+): Promise<void> {
   render(
     <EdgeDetailPanel
       fromEntity={CHECKOUT}
       toEntity={PAYMENTS}
-      relationship={RELATIONSHIP}
+      relationship={relationship}
       timeRange={{ range: TimeRange.PAST_ONE_DAY }}
       metricsWindowSeconds={900}
       onClose={(): void => {}}
@@ -406,6 +408,25 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+});
+
+describe("Topology drawer: the figures of the latest minutes", () => {
+  test("a connection that had no calls in them says so, above its history of the day", async () => {
+    await renderDrawer({
+      fromEntityKey: CHECKOUT.entityKey,
+      toEntityKey: PAYMENTS.entityKey,
+    });
+    expect(screen.getByTestId("edge-no-calls")).toHaveTextContent(
+      "No calls counted in the latest 15 minutes",
+    );
+    expect(plottedCalls()).toHaveLength(96);
+  });
+
+  test("one that had some shows them", async () => {
+    await renderDrawer();
+    expect(screen.queryByTestId("edge-no-calls")).not.toBeInTheDocument();
+    expect(screen.getByText("60/min")).toBeInTheDocument();
+  });
 });
 
 describe("Topology drawer: a zoom from the page's day brings finer buckets (sdn-3)", () => {

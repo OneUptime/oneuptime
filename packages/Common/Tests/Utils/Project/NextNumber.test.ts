@@ -9,18 +9,15 @@ import {
   NumberPrefixColumnInfo,
 } from "../../../Utils/Project/NumberPrefix";
 import Project from "../../../Models/DatabaseModels/Project";
-import ColumnType from "../../../Types/Database/ColumnType";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { describe, expect, test } from "@jest/globals";
-import { getMetadataArgsStorage } from "typeorm";
-import type { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
 /*
  * NextNumberUtil is the one definition of a next number: the number a
  * project's next incident, alert, episode or scheduled maintenance event
- * gets, and what may be chosen for it. ProjectService takes numbers by
+ * gets, and what may be chosen for it. the server takes numbers by
  * getNextNumber's rule (in SQL) and stores what normalize() returns; the
  * dashboard's Next Number card shows getNextNumber() and refuses what
  * getProblem() refuses. If they drifted, the card would promise a number
@@ -28,23 +25,6 @@ import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
  */
 
 const KINDS: Array<NumberedRecordKindInfo> = [...NUMBERED_RECORD_KINDS];
-
-// The TypeORM @Column options of a Project column: what the database holds.
-function databaseColumnOf(propertyName: string): ColumnMetadataArgs {
-  const args: ColumnMetadataArgs | undefined = getMetadataArgsStorage()
-    .columns.filter((candidate: ColumnMetadataArgs): boolean => {
-      return candidate.target === Project;
-    })
-    .find((candidate: ColumnMetadataArgs): boolean => {
-      return candidate.propertyName === propertyName;
-    });
-
-  if (!args) {
-    throw new Error(`Project.${propertyName} has no TypeORM @Column metadata`);
-  }
-
-  return args;
-}
 
 describe("the kinds of numbered record", () => {
   test("are the six kinds a project numbers, each once", () => {
@@ -108,12 +88,6 @@ describe("the kinds of numbered record", () => {
       expect(
         project.getTableColumnMetadata(info.startsAtColumn).required,
       ).toBeFalsy();
-
-      const column: ColumnMetadataArgs = databaseColumnOf(info.startsAtColumn);
-
-      expect(column.options.type).toBe(ColumnType.Number);
-      expect(column.options.nullable).toBe(true);
-      expect(column.options.default).toBeUndefined();
     },
   );
 

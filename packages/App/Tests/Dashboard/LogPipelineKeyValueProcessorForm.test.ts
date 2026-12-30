@@ -45,10 +45,13 @@ const ENGINE_SOURCE: string = fs.readFileSync(
     __dirname,
     "..",
     "..",
-    "FeatureSet",
-    "Telemetry",
-    "Services",
-    "LogPipelineService.ts",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-telemetry",
+    "src",
+    "pipeline_config.rs",
   ),
   "utf8",
 );
@@ -120,7 +123,7 @@ describe("the form saves the configuration the engine reads", () => {
       "overrideOnConflict",
     ]) {
       expect(branchSource).toMatch(new RegExp(`\\b${key}:`));
-      expect(ENGINE_SOURCE).toMatch(new RegExp(`config\\.${key}\\b`));
+      expect(ENGINE_SOURCE).toContain(`"${key}"`);
     }
   });
 
@@ -159,14 +162,13 @@ describe("the form validates and tests with the shared parser", () => {
     );
   });
 
-  test("the tester runs the same parser ingest runs", () => {
+  test("the tester runs the same key-value delimiter rules Rust telemetry runs", () => {
     expect(FORM_SOURCE).toMatch(
       /import \{[\s\S]*?parseKeyValuePairs[\s\S]*?\} from ["']Common\/Utils\/Log\/KeyValueParser["']/,
     );
     expect(FORM_SOURCE).toMatch(/parseKeyValuePairs\(keyValueSample/);
-    expect(ENGINE_SOURCE).toMatch(
-      /from ["']Common\/Utils\/Log\/KeyValueParser["']/,
-    );
+    expect(ENGINE_SOURCE).toContain("resolve_key_value_parser_options");
+    expect(ENGINE_SOURCE).toContain("LogPipelineProcessor::KeyValueParser");
   });
 
   test("a rejected save shows what the API said", () => {

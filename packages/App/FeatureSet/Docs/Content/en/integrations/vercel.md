@@ -165,7 +165,7 @@ On the invoice, each resource has a line for its users, its active monitors, its
 | Delete the project in OneUptime | The resource is deleted in Vercel too. |
 
 > [!CAUTION]
-> Deleting a project deletes its monitors, status page, incidents and telemetry for good. Export anything you want to keep first.
+> Deleting a project deletes its monitors, status page and incidents for good, and its telemetry within a day. Export anything you want to keep first.
 
 ## Self-hosted OneUptime
 

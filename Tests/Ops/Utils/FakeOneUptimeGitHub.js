@@ -129,6 +129,11 @@ function fakeOneUptimeGitHub({
       return answer(200, releases);
     }
 
+    // No pull request was squashed into `release`: ReleaseHistory.test.js has those.
+    if (parsed.pathname === "/repos/OneUptime/oneuptime/commits") {
+      return answer(200, []);
+    }
+
     return answer(404, { message: `Nothing answers ${url}` });
   }
 

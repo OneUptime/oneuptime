@@ -4,14 +4,11 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * "Through this SAML provider, this account is this person in the identity
@@ -39,14 +36,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index(
-  "IDX_UserProjectSsoIdentity_projectSsoId_userId",
-  ["projectSsoId", "userId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
 @TableMetadata({
   tableName: "UserProjectSsoIdentity",
   singularName: "Project SSO Identity",
@@ -54,9 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Lock,
   tableDescription:
     "Binds an account to the identity provider's immutable ID for the person it signed in as through a project's SAML provider.",
-})
-@Entity({
-  name: "UserProjectSsoIdentity",
 })
 export default class UserProjectSsoIdentity extends BaseModel {
   @ColumnAccessControl({
@@ -71,18 +57,6 @@ export default class UserProjectSsoIdentity extends BaseModel {
     title: "User",
     description: "The account that is bound.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -90,17 +64,11 @@ export default class UserProjectSsoIdentity extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "ID of the account that is bound.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -117,18 +85,6 @@ export default class UserProjectSsoIdentity extends BaseModel {
     description:
       "The project whose SAML provider the account signs in through.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,18 +92,12 @@ export default class UserProjectSsoIdentity extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Project ID",
     description:
       "ID of the project whose SAML provider the account signs in through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -163,18 +113,6 @@ export default class UserProjectSsoIdentity extends BaseModel {
     title: "Project SSO",
     description: "The SAML provider the binding holds for.",
   })
-  @ManyToOne(
-    () => {
-      return ProjectSSO;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectSsoId" })
   public projectSso?: ProjectSSO = undefined;
 
   @ColumnAccessControl({
@@ -182,17 +120,11 @@ export default class UserProjectSsoIdentity extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Project SSO ID",
     description: "ID of the SAML provider the binding holds for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectSsoId?: ObjectID = undefined;
 
@@ -207,11 +139,6 @@ export default class UserProjectSsoIdentity extends BaseModel {
     title: "Object ID",
     description:
       "The identity provider's immutable ID for the person: Microsoft Entra ID's object ID, a GUID kept in lower case.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public objectId?: string = undefined;
 }

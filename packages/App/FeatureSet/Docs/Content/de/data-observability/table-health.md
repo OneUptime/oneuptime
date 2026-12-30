@@ -63,7 +63,7 @@ Jede Zeile trägt `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneup
 
 ## Ungenutzte Tabellen
 
-Jede Engine, die Lesezugriffe zählt, sagt, wann jede Tabelle zuletzt gelesen wurde: die Scans von PostgreSQL, das performance_schema von MySQL, die Seeks, Scans und Lookups von SQL Server sowie der Abfrageverlauf von Redshift, ClickHouse und Databricks. Auch ein Lesezugriff, der in den Datenbank-Spans Ihrer Dienste erscheint, zählt.
+Jede Engine, die Lesezugriffe zählt, sagt, wann jede Tabelle zuletzt gelesen wurde: die Scans von PostgreSQL, das performance_schema von MySQL, die Seeks, Scans und Lookups von SQL Server sowie der Abfrageverlauf von Redshift, ClickHouse und Databricks. Auch ein Lesezugriff, der in den Datenbank-Spans Ihrer Dienste erscheint, zählt. Die Stichproben, die Datensicherheit von einer Tabelle nimmt, zählen nicht.
 
 **Ungenutzte Tabellen** listet die Tabellen auf, die seit 90 Tagen niemand gelesen hat, die größten zuerst, mit dem Zeitpunkt, zu dem jede zuletzt beschrieben wurde: Eine Tabelle, die noch beschrieben, aber nie gelesen wird, kostet ihre Schreibvorgänge und ihren Speicher. Ein Zähler von 0 bei der ersten Erfassung einer Tabelle bedeutet, dass sie seit dem Start der Statistiken der Engine nicht gelesen wurde, sodass eine ungenutzte Tabelle von Anfang an als ungenutzt erscheint.
 
@@ -87,7 +87,7 @@ Der Tab **Eigentümer** einer Tabelle nennt die Personen und Teams, denen sie ge
 
 Das sollten Sie nicht hunderte Male tun müssen. **Eigentümerregeln** und **Beschriftungsregeln** gelten für jede Tabelle, sobald sie zum ersten Mal erscheint, zugeordnet nach ihren Beschriftungen oder nach einem regulären Ausdruck auf ihren Namen, ihr Schema oder ihre Datenbank: Alles in `finance` geht an das Finanzteam, und alles mit dem Namen `*_pii` bekommt eine Beschriftung.
 
-Eine auf `Owned` beschränkte Berechtigung erreicht nur die Tabellen, die ihrem Inhaber oder dessen Teams gehören, sowie deren Prüfungen, Aktivität und gemeldete Probleme. Wer eine Datenbank besitzt, besitzt damit nicht ihre Tabellen: Mit einer Eigentümerregel geben Sie einem Team eine ganze Datenbank. Die **Übersicht**, **Probleme** und die Zahl neben **Übersicht** zählen und listen nur die Tabellen, die eine solche Berechtigung erreicht, so wie **Tabellen** und **Prüfungen**.
+Eine auf `Owned` beschränkte Berechtigung erreicht nur die Tabellen, die ihrem Inhaber oder dessen Teams gehören, sowie deren Prüfungen, Aktivität und gemeldete Probleme. Wer eine Datenbank besitzt, besitzt damit nicht ihre Tabellen: Mit einer Eigentümerregel geben Sie einem Team eine ganze Datenbank. Eine auf `Owned` oder auf Labels beschränkte Berechtigung erreicht die Datenbanken mit mindestens einer Tabelle, die sie erreicht: Diese zeigt, öffnet, erfasst und ändert sie und beendet ihre Überwachung, und jede andere antwortet wie eine Datenbank, die das Projekt nicht hat. Beim Entfernen oder Löschen einer Datenbank gehen alle ihre Tabellen mit, daher braucht es dafür eine Berechtigung, die sie alle erreicht. Die **Übersicht**, **Probleme** und die Zahl neben **Übersicht** zählen und listen nur die Tabellen, die eine solche Berechtigung erreicht, so wie **Tabellen** und **Prüfungen**.
 
 ## Wenn eine Warnung sich öffnet
 

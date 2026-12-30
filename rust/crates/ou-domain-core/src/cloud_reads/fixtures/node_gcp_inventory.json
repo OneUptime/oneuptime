@@ -1,0 +1,1641 @@
+{
+ "projectId": "shop-prod",
+ "assets": [
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instances/web-1",
+   "assetType": "compute.googleapis.com/Instance",
+   "location": "us-central1-a",
+   "data": {
+    "id": "1234567890123",
+    "name": "web-1",
+    "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a",
+    "status": "RUNNING",
+    "machineType": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/machineTypes/e2-standard-4",
+    "cpuPlatform": "Intel Broadwell",
+    "scheduling": {
+     "preemptible": false
+    },
+    "deletionProtection": true,
+    "labels": {
+     "env": "prod",
+     "goog-k8s-cluster-name": "gke-1",
+     "goog-k8s-cluster-location": "us-central1"
+    },
+    "tags": {
+     "items": [
+      "web",
+      "ssh"
+     ]
+    },
+    "serviceAccounts": [
+     {
+      "email": "Web@shop-prod.iam.gserviceaccount.com"
+     }
+    ],
+    "networkInterfaces": [
+     {
+      "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+      "subnetwork": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/subnetworks/app",
+      "networkIP": "10.0.0.5",
+      "accessConfigs": [
+       {
+        "natIP": "34.1.2.3"
+       },
+       {}
+      ]
+     }
+    ],
+    "metadata": {
+     "items": [
+      {
+       "key": "startup-script",
+       "value": "secret stuff"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-b/instances/db-1",
+   "assetType": "compute.googleapis.com/Instance",
+   "location": "us-central1-b",
+   "data": {
+    "id": "999",
+    "name": "db-1",
+    "zone": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-b",
+    "networkInterfaces": [
+     {
+      "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-b/instances/noid",
+   "assetType": "compute.googleapis.com/Instance",
+   "location": "us-central1-b",
+   "data": {
+    "name": "noid"
+   }
+  },
+  {
+   "name": "//cloudsql.googleapis.com/projects/shop-prod/instances/orders",
+   "assetType": "sqladmin.googleapis.com/Instance",
+   "location": "us-central1",
+   "data": {
+    "name": "orders",
+    "region": "us-central1",
+    "databaseVersion": "POSTGRES_15",
+    "state": "RUNNABLE",
+    "settings": {
+     "tier": "db-custom-2-7680",
+     "availabilityType": "REGIONAL",
+     "dataDiskSizeGb": "100",
+     "dataDiskType": "PD_SSD",
+     "databaseFlags": [
+      {
+       "name": "x",
+       "value": "y"
+      }
+     ]
+    },
+    "dnsName": "orders.abc.sql.goog.",
+    "ipAddresses": [
+     {
+      "ipAddress": "10.1.0.3"
+     },
+     {
+      "ipAddress": "35.2.2.2"
+     }
+    ],
+    "userLabels": {
+     "team": "data"
+    }
+   }
+  },
+  {
+   "name": "//storage.googleapis.com/shop-assets",
+   "assetType": "storage.googleapis.com/Bucket",
+   "location": "us",
+   "data": {
+    "name": "shop-assets",
+    "storageClass": "STANDARD",
+    "location": "US",
+    "locationType": "multi-region",
+    "labels": {
+     "env": "prod"
+    }
+   }
+  },
+  {
+   "name": "//run.googleapis.com/projects/shop-prod/locations/europe-west1/services/checkout",
+   "assetType": "run.googleapis.com/Service",
+   "location": "europe-west1",
+   "data": {
+    "name": "projects/shop-prod/locations/europe-west1/services/checkout",
+    "ingress": "INGRESS_TRAFFIC_ALL",
+    "launchStage": "GA",
+    "uri": "https://checkout-abc-ew.a.run.app",
+    "urls": [
+     "https://checkout-123.europe-west1.run.app"
+    ],
+    "labels": {
+     "team": "pay"
+    }
+   }
+  },
+  {
+   "name": "//run.googleapis.com/projects/shop-prod/locations/us-east1/services/legacy",
+   "assetType": "run.googleapis.com/Service",
+   "location": "us-east1",
+   "data": {
+    "metadata": {
+     "name": "legacy"
+    },
+    "status": {
+     "url": "https://legacy-xyz-ue.a.run.app"
+    }
+   }
+  },
+  {
+   "name": "//cloudfunctions.googleapis.com/projects/shop-prod/locations/us-central1/functions/resize",
+   "assetType": "cloudfunctions.googleapis.com/CloudFunction",
+   "location": "us-central1",
+   "data": {
+    "name": "projects/shop-prod/locations/us-central1/functions/resize",
+    "runtime": "nodejs20",
+    "status": "ACTIVE",
+    "availableMemoryMb": 256,
+    "timeout": "60s",
+    "httpsTrigger": {
+     "url": "https://us-central1-shop-prod.cloudfunctions.net/resize"
+    },
+    "environmentVariables": {
+     "SECRET": "x"
+    }
+   }
+  },
+  {
+   "name": "//cloudfunctions.googleapis.com/projects/shop-prod/locations/us-central1/functions/notify",
+   "assetType": "cloudfunctions.googleapis.com/Function",
+   "location": "us-central1",
+   "data": {
+    "name": "projects/shop-prod/locations/us-central1/functions/notify",
+    "state": "ACTIVE",
+    "environment": "GEN_2",
+    "buildConfig": {
+     "runtime": "python312"
+    },
+    "serviceConfig": {
+     "availableMemory": "256M",
+     "timeoutSeconds": 60,
+     "uri": "https://notify-abc-uc.a.run.app"
+    },
+    "url": "https://us-central1-shop-prod.cloudfunctions.net/notify"
+   }
+  },
+  {
+   "name": "//redis.googleapis.com/projects/shop-prod/locations/us-central1/instances/cache",
+   "assetType": "redis.googleapis.com/Instance",
+   "location": "us-central1",
+   "data": {
+    "name": "projects/shop-prod/locations/us-central1/instances/cache",
+    "tier": "STANDARD_HA",
+    "memorySizeGb": 5,
+    "redisVersion": "REDIS_7_0",
+    "state": "READY",
+    "host": "10.2.0.4"
+   }
+  },
+  {
+   "name": "//spanner.googleapis.com/projects/shop-prod/instances/ledger",
+   "assetType": "spanner.googleapis.com/Instance",
+   "location": "",
+   "data": {
+    "name": "projects/shop-prod/instances/ledger",
+    "config": "projects/shop-prod/instanceConfigs/regional-us-central1",
+    "nodeCount": 1,
+    "processingUnits": 1000,
+    "state": "READY"
+   }
+  },
+  {
+   "name": "//pubsub.googleapis.com/projects/shop-prod/topics/orders",
+   "assetType": "pubsub.googleapis.com/Topic",
+   "location": "",
+   "data": {
+    "name": "projects/shop-prod/topics/orders",
+    "messageRetentionDuration": "604800s"
+   }
+  },
+  {
+   "name": "//pubsub.googleapis.com/projects/shop-prod/topics/orders-dlq",
+   "assetType": "pubsub.googleapis.com/Topic",
+   "location": "",
+   "data": {
+    "name": "projects/shop-prod/topics/orders-dlq"
+   }
+  },
+  {
+   "name": "//pubsub.googleapis.com/projects/shop-prod/subscriptions/orders-worker",
+   "assetType": "pubsub.googleapis.com/Subscription",
+   "location": "",
+   "data": {
+    "name": "projects/shop-prod/subscriptions/orders-worker",
+    "topic": "projects/shop-prod/topics/orders",
+    "ackDeadlineSeconds": 30,
+    "enableMessageOrdering": true,
+    "deadLetterPolicy": {
+     "deadLetterTopic": "projects/shop-prod/topics/orders-dlq"
+    }
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+   "assetType": "compute.googleapis.com/Network",
+   "location": "global",
+   "data": {
+    "name": "vpc-1",
+    "autoCreateSubnetworks": false,
+    "routingConfig": {
+     "routingMode": "REGIONAL"
+    },
+    "mtu": 1460
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/subnetworks/app",
+   "assetType": "compute.googleapis.com/Subnetwork",
+   "location": "us-central1",
+   "data": {
+    "name": "app",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "ipCidrRange": "10.0.0.0/20",
+    "ipv6CidrRange": "fd20:abc::/64",
+    "gatewayAddress": "10.0.0.1",
+    "purpose": "PRIVATE",
+    "stackType": "IPV4_IPV6",
+    "privateIpGoogleAccess": true
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/subnetworks/default",
+   "assetType": "compute.googleapis.com/Subnetwork",
+   "location": "europe-west1",
+   "data": {
+    "name": "default",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/europe-west1",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "purpose": "REGIONAL_MANAGED_PROXY",
+    "internalIpv6Prefix": "fd20:1::/64"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-web",
+   "assetType": "compute.googleapis.com/Firewall",
+   "location": "global",
+   "data": {
+    "name": "allow-web",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "direction": "INGRESS",
+    "priority": 1000,
+    "disabled": false,
+    "allowed": [
+     {
+      "IPProtocol": "tcp",
+      "ports": [
+       "80",
+       "443"
+      ]
+     },
+     {
+      "IPProtocol": "icmp"
+     }
+    ],
+    "sourceRanges": [
+     "0.0.0.0/0"
+    ],
+    "targetTags": [
+     "web"
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-all-internal",
+   "assetType": "compute.googleapis.com/Firewall",
+   "location": "global",
+   "data": {
+    "name": "allow-all-internal",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "direction": "INGRESS",
+    "priority": 65534,
+    "allowed": [
+     {
+      "IPProtocol": "all"
+     }
+    ],
+    "sourceRanges": [
+     "10.0.0.0/8"
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/firewalls/deny-off",
+   "assetType": "compute.googleapis.com/Firewall",
+   "location": "global",
+   "data": {
+    "name": "deny-off",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "disabled": true,
+    "denied": [
+     {
+      "IPProtocol": "tcp",
+      "ports": [
+       "22"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/firewalls/by-account",
+   "assetType": "compute.googleapis.com/Firewall",
+   "location": "global",
+   "data": {
+    "name": "by-account",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "targetServiceAccounts": [
+     "web@shop-prod.iam.gserviceaccount.com"
+    ],
+    "allowed": [
+     {
+      "IPProtocol": "tcp",
+      "ports": [
+       "8080"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/securityPolicies/edge",
+   "assetType": "compute.googleapis.com/SecurityPolicy",
+   "location": "global",
+   "data": {
+    "name": "edge",
+    "type": "CLOUD_ARMOR",
+    "description": "Blocklist",
+    "rules": [
+     {
+      "priority": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/urlMaps/web-map",
+   "assetType": "compute.googleapis.com/UrlMap",
+   "location": "global",
+   "data": {
+    "name": "web-map",
+    "defaultService": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/backendServices/web-backend",
+    "hostRules": [
+     {
+      "hosts": [
+       "shop.example.com",
+       "*.example.com"
+      ]
+     }
+    ],
+    "pathMatchers": [
+     {
+      "defaultService": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/backendServices/web-backend",
+      "pathRules": [
+       {
+        "service": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/backendBuckets/static"
+       }
+      ],
+      "routeRules": [
+       {
+        "service": "projects/shop-prod/global/backendServices/api-backend"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/urlMaps/internal-map",
+   "assetType": "compute.googleapis.com/UrlMap",
+   "location": "us-central1",
+   "data": {
+    "name": "internal-map",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+    "defaultService": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/backendServices/internal-backend"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/urlMaps/regional-external",
+   "assetType": "compute.googleapis.com/UrlMap",
+   "location": "europe-west1",
+   "data": {
+    "name": "regional-external",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/europe-west1",
+    "defaultService": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/europe-west1/backendServices/ext-backend"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/backendServices/web-backend",
+   "assetType": "compute.googleapis.com/BackendService",
+   "location": "global",
+   "data": {
+    "name": "web-backend",
+    "loadBalancingScheme": "external_managed",
+    "protocol": "HTTP",
+    "port": 80,
+    "portName": "http",
+    "timeoutSec": 30,
+    "sessionAffinity": "NONE",
+    "localityLbPolicy": "ROUND_ROBIN",
+    "enableCDN": false,
+    "backends": [
+     {
+      "group": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/instanceGroups/web-group"
+     },
+     {
+      "group": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/networkEndpointGroups/neg-1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/backendServices/internal-backend",
+   "assetType": "compute.googleapis.com/RegionBackendService",
+   "location": "us-central1",
+   "data": {
+    "name": "internal-backend",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+    "loadBalancingScheme": "INTERNAL_MANAGED",
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/backendServices/ext-backend",
+   "assetType": "compute.googleapis.com/RegionBackendService",
+   "location": "europe-west1",
+   "data": {
+    "name": "ext-backend",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/europe-west1",
+    "loadBalancingScheme": "EXTERNAL_MANAGED"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/targetHttpsProxies/web-proxy",
+   "assetType": "compute.googleapis.com/TargetHttpsProxy",
+   "location": "global",
+   "data": {
+    "name": "web-proxy",
+    "urlMap": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/urlMaps/web-map"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/forwardingRules/web-https",
+   "assetType": "compute.googleapis.com/GlobalForwardingRule",
+   "location": "global",
+   "data": {
+    "name": "web-https",
+    "IPAddress": "34.120.1.1",
+    "IPProtocol": "TCP",
+    "portRange": "443-443",
+    "loadBalancingScheme": "EXTERNAL_MANAGED",
+    "networkTier": "PREMIUM",
+    "target": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/targetHttpsProxies/web-proxy"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/forwardingRules/internal-fr",
+   "assetType": "compute.googleapis.com/ForwardingRule",
+   "location": "us-central1",
+   "data": {
+    "name": "internal-fr",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+    "IPAddress": "10.0.0.50",
+    "IPProtocol": "TCP",
+    "ports": [
+     "80"
+    ],
+    "allPorts": false,
+    "network": "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/vpc-1",
+    "subnetwork": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/subnetworks/app",
+    "backendService": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/backendServices/internal-backend"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/forwardingRules/pool-fr",
+   "assetType": "compute.googleapis.com/ForwardingRule",
+   "location": "us-central1",
+   "data": {
+    "name": "pool-fr",
+    "region": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1",
+    "IPAddress": "35.3.3.3",
+    "target": "https://www.googleapis.com/compute/v1/projects/shop-prod/regions/us-central1/targetPools/pool-1"
+   }
+  },
+  {
+   "name": "//container.googleapis.com/projects/shop-prod/locations/us-central1/clusters/gke-1",
+   "assetType": "container.googleapis.com/Cluster",
+   "location": "us-central1",
+   "data": {
+    "name": "gke-1",
+    "location": "us-central1",
+    "status": "RUNNING",
+    "currentMasterVersion": "1.30.2-gke.1",
+    "currentNodeVersion": "1.30.2-gke.1",
+    "currentNodeCount": 3,
+    "autopilot": {
+     "enabled": false
+    },
+    "releaseChannel": {
+     "channel": "REGULAR"
+    },
+    "nodePools": [
+     {
+      "name": "default-pool",
+      "config": {
+       "machineType": "e2-standard-4"
+      }
+     },
+     {
+      "name": "spot"
+     }
+    ],
+    "privateClusterConfig": {
+     "enablePrivateNodes": true,
+     "privateEndpoint": "10.9.0.2"
+    },
+    "networkConfig": {
+     "network": "projects/shop-prod/global/networks/vpc-1",
+     "subnetwork": "projects/shop-prod/regions/us-central1/subnetworks/app"
+    },
+    "endpoint": "34.9.9.9",
+    "resourceLabels": {
+     "env": "prod"
+    },
+    "masterAuth": {
+     "clusterCaCertificate": "secret"
+    }
+   }
+  },
+  {
+   "name": "//container.googleapis.com/projects/shop-prod/locations/us-east1-b/clusters/gke-zonal",
+   "assetType": "container.googleapis.com/Cluster",
+   "location": "us-east1-b",
+   "data": {
+    "name": "gke-zonal",
+    "location": "us-east1-b"
+   }
+  },
+  {
+   "name": "//compute.googleapis.com/projects/shop-prod/global/unknown/x",
+   "assetType": "compute.googleapis.com/Disk",
+   "location": "global",
+   "data": {
+    "name": "x"
+   }
+  }
+ ],
+ "items": [
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "gce_instance",
+    "name": "web-1",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instances/web-1",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:4899fabbbe921fc2409af3149a2fd3563135bb39"
+   },
+   "displayName": "web-1",
+   "tags": {
+    "env": "prod",
+    "goog-k8s-cluster-name": "gke-1",
+    "goog-k8s-cluster-location": "us-central1"
+   },
+   "properties": {
+    "machineType": "https://www.googleapis.com/compute/v1/projects/shop-prod/zones/us-central1-a/machineTypes/e2-standard-4",
+    "status": "RUNNING",
+    "cpuPlatform": "Intel Broadwell",
+    "scheduling.preemptible": false,
+    "deletionProtection": true
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/subnetworks/app",
+     "targetType": "compute.googleapis.com/Subnetwork"
+    },
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    },
+    {
+     "kind": "protected-by",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-web",
+     "targetType": "compute.googleapis.com/Firewall"
+    },
+    {
+     "kind": "protected-by",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-all-internal",
+     "targetType": "compute.googleapis.com/Firewall"
+    },
+    {
+     "kind": "protected-by",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/firewalls/by-account",
+     "targetType": "compute.googleapis.com/Firewall"
+    },
+    {
+     "kind": "part-of",
+     "target": "//container.googleapis.com/projects/shop-prod/locations/us-central1/clusters/gke-1",
+     "targetType": "container.googleapis.com/Cluster"
+    }
+   ],
+   "endpoints": [
+    "10.0.0.5",
+    "34.1.2.3"
+   ],
+   "fingerprint": "17b7560dbda8576d7de5375dbcdb68c439bb29c2b5678b476877f9a52b0e0575"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "gce_instance",
+    "name": "db-1",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-b/instances/db-1",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:9467c47b57ea9a310a29825e1ad228a759feb877"
+   },
+   "displayName": "db-1",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    },
+    {
+     "kind": "protected-by",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-all-internal",
+     "targetType": "compute.googleapis.com/Firewall"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "7fb93634819f0dfa784dcb70106ca189268946c99e9dabc0867b29a989857e08"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "cloudsql_database",
+    "name": "orders",
+    "providerResourceId": "//cloudsql.googleapis.com/projects/shop-prod/instances/orders",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:d2dbabe25f5bd318dc46d0fd072c629461758c15"
+   },
+   "displayName": "orders",
+   "tags": {},
+   "properties": {
+    "databaseVersion": "POSTGRES_15",
+    "state": "RUNNABLE",
+    "settings.tier": "db-custom-2-7680",
+    "settings.availabilityType": "REGIONAL",
+    "settings.dataDiskSizeGb": "100",
+    "settings.dataDiskType": "PD_SSD"
+   },
+   "relationships": [],
+   "endpoints": [
+    "orders.abc.sql.goog",
+    "10.1.0.3",
+    "35.2.2.2"
+   ],
+   "fingerprint": "c6740748353277d5cd01870112d99b36eab4a92cdc0286e4d28643b00374a0c3"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "gcs_bucket",
+    "name": "shop-assets",
+    "providerResourceId": "//storage.googleapis.com/projects/_/buckets/shop-assets",
+    "accountId": "shop-prod",
+    "region": "us",
+    "resourceGroup": "",
+    "identifier": "gcp:53a00a15f577416d09c643986457337a7aad3d7a"
+   },
+   "displayName": "shop-assets",
+   "tags": {
+    "env": "prod"
+   },
+   "properties": {
+    "storageClass": "STANDARD",
+    "location": "US",
+    "locationType": "multi-region"
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "0575fd57974a84c07e41cef8d1892295d0376c587ac74d6b4a223f9d1e33f186"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "cloud_run_revision",
+    "name": "checkout",
+    "providerResourceId": "//run.googleapis.com/projects/shop-prod/locations/europe-west1/services/checkout",
+    "accountId": "shop-prod",
+    "region": "europe-west1",
+    "resourceGroup": "",
+    "identifier": "gcp:b7d42693bb2a31c09aecc9fd7d2a7448514cff75"
+   },
+   "displayName": "checkout",
+   "tags": {
+    "team": "pay"
+   },
+   "properties": {
+    "ingress": "INGRESS_TRAFFIC_ALL",
+    "launchStage": "GA"
+   },
+   "relationships": [],
+   "endpoints": [
+    "checkout-abc-ew.a.run.app",
+    "checkout-123.europe-west1.run.app"
+   ],
+   "fingerprint": "b67c2257eee18cf715e84814e5f03a253e6a683d249c04a0dcfb35e2eccb892c"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "cloud_run_revision",
+    "name": "legacy",
+    "providerResourceId": "//run.googleapis.com/projects/shop-prod/locations/us-east1/services/legacy",
+    "accountId": "shop-prod",
+    "region": "us-east1",
+    "resourceGroup": "",
+    "identifier": "gcp:ad8d381fff8b78d7c6d6c3b70e1cbdd525978741"
+   },
+   "displayName": null,
+   "tags": {},
+   "properties": {},
+   "relationships": [],
+   "endpoints": [
+    "legacy-xyz-ue.a.run.app"
+   ],
+   "fingerprint": "063e14a360b37b0c7d0e27e6e51f74bbbcac3145fee6158fab4002bc527e74f6"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "cloud_function",
+    "name": "resize",
+    "providerResourceId": "//cloudfunctions.googleapis.com/projects/shop-prod/locations/us-central1/functions/resize",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:44ac6fc6516364d9e1860d927dc9b284e358aae4"
+   },
+   "displayName": "resize",
+   "tags": {},
+   "properties": {
+    "runtime": "nodejs20",
+    "status": "ACTIVE",
+    "availableMemoryMb": 256,
+    "timeout": "60s"
+   },
+   "relationships": [],
+   "endpoints": [
+    "us-central1-shop-prod.cloudfunctions.net"
+   ],
+   "fingerprint": "56bf8bd11ba9b8b0b5ca429eb0e61863bc8b8829f38f9b2cde01464923be3b1d"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "cloud_function",
+    "name": "notify",
+    "providerResourceId": "//cloudfunctions.googleapis.com/projects/shop-prod/locations/us-central1/functions/notify",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:b9feffceef9a97d1461eae22dcd1c96d7191118b"
+   },
+   "displayName": "notify",
+   "tags": {},
+   "properties": {
+    "state": "ACTIVE",
+    "environment": "GEN_2",
+    "buildConfig.runtime": "python312",
+    "serviceConfig.availableMemory": "256M",
+    "serviceConfig.timeoutSeconds": 60
+   },
+   "relationships": [],
+   "endpoints": [
+    "notify-abc-uc.a.run.app",
+    "us-central1-shop-prod.cloudfunctions.net"
+   ],
+   "fingerprint": "50a16f38d8355d200093bbd66cccc1738f44ed4ae60b6df97f4157d2c54f67d1"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "redis_instance",
+    "name": "cache",
+    "providerResourceId": "redis_instance project_id=shop-prod region=us-central1 instance_id=cache",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:f551ea4ef9887a462af68c53f2925274590225a4"
+   },
+   "displayName": "cache",
+   "tags": {},
+   "properties": {
+    "tier": "STANDARD_HA",
+    "memorySizeGb": 5,
+    "redisVersion": "REDIS_7_0",
+    "state": "READY"
+   },
+   "relationships": [],
+   "endpoints": [
+    "10.2.0.4"
+   ],
+   "fingerprint": "45e89d13942f9535205c3674fe723b58523f226d504a8d54f89111752d25841f"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "spanner_instance",
+    "name": "ledger",
+    "providerResourceId": "//spanner.googleapis.com/projects/shop-prod/instances/ledger",
+    "accountId": "shop-prod",
+    "region": "",
+    "resourceGroup": "",
+    "identifier": "gcp:7a84003bd305b1e519a6833f5ccbbcf2774acc46"
+   },
+   "displayName": "ledger",
+   "tags": {},
+   "properties": {
+    "config": "projects/shop-prod/instanceConfigs/regional-us-central1",
+    "nodeCount": 1,
+    "processingUnits": 1000,
+    "state": "READY"
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "8848af5c81f2c32c00d1ea1c6c572a02f47c1b4e76c681dc06b250f83dc88903"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "pubsub_topic",
+    "name": "orders",
+    "providerResourceId": "//pubsub.googleapis.com/projects/shop-prod/topics/orders",
+    "accountId": "shop-prod",
+    "region": "",
+    "resourceGroup": "",
+    "identifier": "gcp:dcc809af0990de104e6c637366597ab7dd146f24"
+   },
+   "displayName": "orders",
+   "tags": {},
+   "properties": {
+    "messageRetentionDuration": "604800s"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//pubsub.googleapis.com/projects/shop-prod/subscriptions/orders-worker",
+     "targetType": "pubsub_subscription"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "40abc1ab1ccc55c3950a89b3b79be6913d3f306aeee1d75984c92e6166f21769"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "pubsub_topic",
+    "name": "orders-dlq",
+    "providerResourceId": "//pubsub.googleapis.com/projects/shop-prod/topics/orders-dlq",
+    "accountId": "shop-prod",
+    "region": "",
+    "resourceGroup": "",
+    "identifier": "gcp:10c9ca8c3fe572692fdd50268ac156e676f19513"
+   },
+   "displayName": "orders-dlq",
+   "tags": {},
+   "properties": {},
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "a88e16cdcce61f39e8a6c09545610345c7319a750260d7bed535248c8d4ddbef"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "pubsub_subscription",
+    "name": "orders-worker",
+    "providerResourceId": "//pubsub.googleapis.com/projects/shop-prod/subscriptions/orders-worker",
+    "accountId": "shop-prod",
+    "region": "",
+    "resourceGroup": "",
+    "identifier": "gcp:c76db1fa7f83ccb18424b4d088168564fd7d0d2d"
+   },
+   "displayName": "orders-worker",
+   "tags": {},
+   "properties": {
+    "ackDeadlineSeconds": 30,
+    "enableMessageOrdering": true
+   },
+   "relationships": [
+    {
+     "kind": "dead-letters-to",
+     "target": "//pubsub.googleapis.com/projects/shop-prod/topics/orders-dlq",
+     "targetType": "pubsub_topic"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "8035f9e5bac862a4c0a2340e97857680d8f15442545a46248421d49eb58558df"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Network",
+    "name": "vpc-1",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:d168daeebcbbc6ec4eb99e779fa8fbad8fc6585d"
+   },
+   "displayName": "vpc-1",
+   "tags": {},
+   "properties": {
+    "autoCreateSubnetworks": false,
+    "routingConfig.routingMode": "REGIONAL",
+    "mtu": 1460
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "aa1f5ca7bba4f048b7d504415800098b1820bfc36c342b58a2036c7f44b27268"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Subnetwork",
+    "name": "app",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/subnetworks/app",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:2a8c26dbf6af3815d056296be973ebdea29e5ac5"
+   },
+   "displayName": "app",
+   "tags": {},
+   "properties": {
+    "ipCidrRange": "10.0.0.0/20",
+    "ipv6CidrRange": "fd20:abc::/64",
+    "gatewayAddress": "10.0.0.1",
+    "purpose": "PRIVATE",
+    "stackType": "IPV4_IPV6",
+    "privateIpGoogleAccess": true
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "64710f47ffca7908959270efd5c9f429d330983293e19466af4fd1731117ef06"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Subnetwork",
+    "name": "default",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/subnetworks/default",
+    "accountId": "shop-prod",
+    "region": "europe-west1",
+    "resourceGroup": "",
+    "identifier": "gcp:96c3d49dfd6f1dc7ff98671a3892c06928525a3f"
+   },
+   "displayName": "default",
+   "tags": {},
+   "properties": {
+    "internalIpv6Prefix": "fd20:1::/64",
+    "purpose": "REGIONAL_MANAGED_PROXY"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "0a231e0ce4b42bbd7284a1ce3fc81013cf000a128966bf17f6c5d59a4212a0c3"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Firewall",
+    "name": "allow-web",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-web",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:5fd9c4cc9155b4b685c124630dc9aba2286cc520"
+   },
+   "displayName": "allow-web",
+   "tags": {},
+   "properties": {
+    "direction": "INGRESS",
+    "priority": 1000,
+    "disabled": false,
+    "allowed": [
+     "tcp:80,443",
+     "icmp"
+    ],
+    "sourceRanges": [
+     "0.0.0.0/0"
+    ],
+    "targetTags": [
+     "web"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "f562fc0462c188342888972d1de7211dfbc4534433555f8da11ad86596b63612"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Firewall",
+    "name": "allow-all-internal",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/firewalls/allow-all-internal",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:b0fb5990cb9c1e4511af571d419e101bb897aeff"
+   },
+   "displayName": "allow-all-internal",
+   "tags": {},
+   "properties": {
+    "direction": "INGRESS",
+    "priority": 65534,
+    "allowed": [
+     "all"
+    ],
+    "sourceRanges": [
+     "10.0.0.0/8"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "a173f9dded3b565d7d1c2261ff196b0b8fc7e6e8a9b2a42a440a32e5382f8164"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Firewall",
+    "name": "deny-off",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/firewalls/deny-off",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:a1722422e8d734010627184188f010129ca3ab2e"
+   },
+   "displayName": "deny-off",
+   "tags": {},
+   "properties": {
+    "disabled": true,
+    "denied": [
+     "tcp:22"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "f2a66b885bfe2d100a8b92d3b413eb128198ae0335bfddb3b5864a54431eac09"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/Firewall",
+    "name": "by-account",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/firewalls/by-account",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:2804d793848f3d95185c937e4027257019ac0579"
+   },
+   "displayName": "by-account",
+   "tags": {},
+   "properties": {
+    "allowed": [
+     "tcp:8080"
+    ],
+    "targetServiceAccounts": [
+     "web@shop-prod.iam.gserviceaccount.com"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "c87492daa0cc468edbeda3039656d7562327b59eb375a039c98e5b84e47c333f"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/SecurityPolicy",
+    "name": "edge",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/securityPolicies/edge",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:62bee831ba229e610a47bf01ca7b5bc2b7103899"
+   },
+   "displayName": "edge",
+   "tags": {},
+   "properties": {
+    "type": "CLOUD_ARMOR",
+    "description": "Blocklist"
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "9cd91ac8749cd66b9550c8b41e8726dccf8fe0cfdc35689314e9c7fae10da5f2"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "https_lb_rule",
+    "name": "web-map",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/urlMaps/web-map",
+    "accountId": "shop-prod",
+    "region": "",
+    "resourceGroup": "",
+    "identifier": "gcp:67b8b545777ed85c618d9d6046005c65d7e113d0"
+   },
+   "displayName": "web-map",
+   "tags": {},
+   "properties": {
+    "hosts": [
+     "shop.example.com"
+    ],
+    "defaultBackend": "web-backend"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/backendServices/web-backend",
+     "targetType": "compute.googleapis.com/BackendService"
+    },
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/backendBuckets/static",
+     "targetType": "compute.googleapis.com/BackendBucket"
+    },
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/backendServices/api-backend",
+     "targetType": "compute.googleapis.com/BackendService"
+    }
+   ],
+   "endpoints": [
+    "shop.example.com",
+    "34.120.1.1"
+   ],
+   "fingerprint": "d4965cbf5a741a7c5b8c7c891d4bad37a48b453f10fd715dd126e1b85b26371f"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "internal_http_lb_rule",
+    "name": "internal-map",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/urlMaps/internal-map",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:c8bd9104e677e3cefea7760405ae6b5c38676091"
+   },
+   "displayName": "internal-map",
+   "tags": {},
+   "properties": {
+    "defaultBackend": "internal-backend"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/backendServices/internal-backend",
+     "targetType": "compute.googleapis.com/BackendService"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "7eb0acaecd9cbaa0251af8d00883312bbccd8859e7fc6181b5d0eaae3a19b408"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/UrlMap",
+    "name": "regional-external",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/urlMaps/regional-external",
+    "accountId": "shop-prod",
+    "region": "europe-west1",
+    "resourceGroup": "",
+    "identifier": "gcp:e401fbf260b41aeab979764c8c18aa377d48befa"
+   },
+   "displayName": "regional-external",
+   "tags": {},
+   "properties": {
+    "defaultBackend": "ext-backend"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/backendServices/ext-backend",
+     "targetType": "compute.googleapis.com/BackendService"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "d513eb41b4814523140afb8764f74034887b895a3ff4eeefe3235f90dff77441"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/BackendService",
+    "name": "web-backend",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/backendServices/web-backend",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:8b7b3ac6f05e65b1a13774fc68dc83dc3e027776"
+   },
+   "displayName": "web-backend",
+   "tags": {},
+   "properties": {
+    "loadBalancingScheme": "external_managed",
+    "protocol": "HTTP",
+    "port": 80,
+    "portName": "http",
+    "timeoutSec": 30,
+    "sessionAffinity": "NONE",
+    "localityLbPolicy": "ROUND_ROBIN",
+    "enableCDN": false
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/zones/us-central1-a/instanceGroups/web-group",
+     "targetType": "compute.googleapis.com/InstanceGroup"
+    },
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/networkEndpointGroups/neg-1",
+     "targetType": "compute.googleapis.com/NetworkEndpointGroup"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "884d805b04863fa3a871af37a9270c99af319efd032aae8457b7d4dcb1975fe3"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/BackendService",
+    "name": "internal-backend",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/backendServices/internal-backend",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:b76e6bda883e9defa7a967d8d2fd230d0ac5767f"
+   },
+   "displayName": "internal-backend",
+   "tags": {},
+   "properties": {
+    "loadBalancingScheme": "INTERNAL_MANAGED"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "64dece2d746acda387f881b0ba03d96c41eef3c628d1335dbb3ba8a08a10ef22"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/BackendService",
+    "name": "ext-backend",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/backendServices/ext-backend",
+    "accountId": "shop-prod",
+    "region": "europe-west1",
+    "resourceGroup": "",
+    "identifier": "gcp:123ad8dc7e4bc3138afaa5e9a3138b37d611776f"
+   },
+   "displayName": "ext-backend",
+   "tags": {},
+   "properties": {
+    "loadBalancingScheme": "EXTERNAL_MANAGED"
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "b6a3741bd12f788607d0fe2bc4580b0a1444e7fce498194599e2a93213cbef61"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/ForwardingRule",
+    "name": "web-https",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/forwardingRules/web-https",
+    "accountId": "shop-prod",
+    "region": "global",
+    "resourceGroup": "",
+    "identifier": "gcp:cce75108a1700baba7197b6c6a2eb25b65623ef6"
+   },
+   "displayName": "web-https",
+   "tags": {},
+   "properties": {
+    "IPAddress": "34.120.1.1",
+    "IPProtocol": "TCP",
+    "portRange": "443-443",
+    "loadBalancingScheme": "EXTERNAL_MANAGED",
+    "networkTier": "PREMIUM"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/urlMaps/web-map",
+     "targetType": "https_lb_rule"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "53e59db94708d65b863208a8df47c8873833ecd6c2a1198a7c3c5c7af75faa81"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/ForwardingRule",
+    "name": "internal-fr",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/forwardingRules/internal-fr",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:3c5f3aacba345680cd3a8776f606abbb29eaa1bb"
+   },
+   "displayName": "internal-fr",
+   "tags": {},
+   "properties": {
+    "IPAddress": "10.0.0.50",
+    "IPProtocol": "TCP",
+    "ports": [
+     "80"
+    ],
+    "allPorts": false
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/subnetworks/app",
+     "targetType": "compute.googleapis.com/Subnetwork"
+    },
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    },
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/backendServices/internal-backend",
+     "targetType": "compute.googleapis.com/BackendService"
+    }
+   ],
+   "endpoints": [
+    "10.0.0.50"
+   ],
+   "fingerprint": "dfcace2bee419325b7e2a03da2599ee5c5116605d4c3c16cda497fa499c9d0be"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "compute.googleapis.com/ForwardingRule",
+    "name": "pool-fr",
+    "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/forwardingRules/pool-fr",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:008d68d29e8b1a75e1df653fdf31e631e699909b"
+   },
+   "displayName": "pool-fr",
+   "tags": {},
+   "properties": {
+    "IPAddress": "35.3.3.3"
+   },
+   "relationships": [
+    {
+     "kind": "routes-to",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/targetPools/pool-1",
+     "targetType": "compute.googleapis.com/TargetPool"
+    }
+   ],
+   "endpoints": [
+    "35.3.3.3"
+   ],
+   "fingerprint": "be67ffcfc9eb4b13fc241e450967f2d2e5eb97c7c2f28dbbb675a546531a507f"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "container.googleapis.com/Cluster",
+    "name": "gke-1",
+    "providerResourceId": "//container.googleapis.com/projects/shop-prod/locations/us-central1/clusters/gke-1",
+    "accountId": "shop-prod",
+    "region": "us-central1",
+    "resourceGroup": "",
+    "identifier": "gcp:3906fb6df72f8a8bc697b467933cce76cb376bbf"
+   },
+   "displayName": "gke-1",
+   "tags": {
+    "env": "prod"
+   },
+   "properties": {
+    "status": "RUNNING",
+    "currentMasterVersion": "1.30.2-gke.1",
+    "currentNodeVersion": "1.30.2-gke.1",
+    "currentNodeCount": 3,
+    "autopilot.enabled": false,
+    "releaseChannel.channel": "REGULAR",
+    "nodePools": [
+     "default-pool (e2-standard-4)",
+     "spot"
+    ],
+    "privateClusterConfig.enablePrivateNodes": true
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/regions/us-central1/subnetworks/app",
+     "targetType": "compute.googleapis.com/Subnetwork"
+    },
+    {
+     "kind": "runs-in",
+     "target": "//compute.googleapis.com/projects/shop-prod/global/networks/vpc-1",
+     "targetType": "compute.googleapis.com/Network"
+    }
+   ],
+   "endpoints": [
+    "34.9.9.9",
+    "10.9.0.2"
+   ],
+   "fingerprint": "cc3eddea173e16f3a6b3c61a42181105f88b540be738b1486d75bbc637af6574"
+  },
+  {
+   "resource": {
+    "provider": "gcp",
+    "resourceType": "container.googleapis.com/Cluster",
+    "name": "gke-zonal",
+    "providerResourceId": "//container.googleapis.com/projects/shop-prod/locations/us-east1-b/clusters/gke-zonal",
+    "accountId": "shop-prod",
+    "region": "us-east1",
+    "resourceGroup": "",
+    "identifier": "gcp:d0b9649bc52fe8863cd29014ed856e9491f3ba85"
+   },
+   "displayName": "gke-zonal",
+   "tags": {},
+   "properties": {},
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "f4691cecf3c2379c0814d296b5d7eba159e8256edd89380729a27bb41bb1e009"
+  }
+ ],
+ "listedAssetTypes": [
+  "compute.googleapis.com/Instance",
+  "sqladmin.googleapis.com/Instance",
+  "storage.googleapis.com/Bucket",
+  "run.googleapis.com/Service",
+  "cloudfunctions.googleapis.com/CloudFunction",
+  "cloudfunctions.googleapis.com/Function",
+  "redis.googleapis.com/Instance",
+  "spanner.googleapis.com/Instance",
+  "pubsub.googleapis.com/Topic",
+  "pubsub.googleapis.com/Subscription",
+  "compute.googleapis.com/Network",
+  "compute.googleapis.com/Subnetwork",
+  "compute.googleapis.com/Firewall",
+  "compute.googleapis.com/SecurityPolicy",
+  "compute.googleapis.com/UrlMap",
+  "compute.googleapis.com/BackendService",
+  "compute.googleapis.com/RegionBackendService",
+  "compute.googleapis.com/ForwardingRule",
+  "compute.googleapis.com/GlobalForwardingRule",
+  "container.googleapis.com/Cluster",
+  "compute.googleapis.com/TargetHttpProxy",
+  "compute.googleapis.com/TargetHttpsProxy",
+  "compute.googleapis.com/TargetSslProxy",
+  "compute.googleapis.com/TargetTcpProxy"
+ ],
+ "resourceTypes": [
+  "gce_instance",
+  "cloudsql_database",
+  "gcs_bucket",
+  "cloud_run_revision",
+  "cloud_function",
+  "redis_instance",
+  "spanner_instance",
+  "pubsub_topic",
+  "pubsub_subscription",
+  "compute.googleapis.com/Network",
+  "compute.googleapis.com/Subnetwork",
+  "compute.googleapis.com/Firewall",
+  "compute.googleapis.com/SecurityPolicy",
+  "https_lb_rule",
+  "internal_http_lb_rule",
+  "compute.googleapis.com/UrlMap",
+  "compute.googleapis.com/BackendService",
+  "compute.googleapis.com/ForwardingRule",
+  "container.googleapis.com/Cluster"
+ ],
+ "fullNames": [
+  [
+   "https://www.googleapis.com/compute/v1/projects/shop-prod/global/networks/n",
+   "//compute.googleapis.com/projects/shop-prod/global/networks/n"
+  ],
+  [
+   "projects/shop-prod/regions/r/subnetworks/s",
+   "//compute.googleapis.com/projects/shop-prod/regions/r/subnetworks/s"
+  ],
+  [
+   "//compute.googleapis.com/projects/p/x",
+   "//compute.googleapis.com/projects/p/x"
+  ],
+  [
+   "zones/z",
+   ""
+  ],
+  [
+   "",
+   ""
+  ]
+ ],
+ "zoneRegions": [
+  [
+   "us-central1-a",
+   "us-central1"
+  ],
+  [
+   "us-central1",
+   "us-central1"
+  ],
+  [
+   "europe-west12-b",
+   "europe-west12"
+  ],
+  [
+   "global",
+   "global"
+  ],
+  [
+   "us-east1-bb",
+   "us-east1-bb"
+  ],
+  [
+   "",
+   ""
+  ]
+ ]
+}

@@ -169,12 +169,12 @@ Prima l'IA ha bisogno di tre cose: un provider LLM, un repository collegato (su 
 
 ## Trovare e correggere le eccezioni nuove e in aumento con l'IA
 
-Ogni 15 minuti OneUptime esamina le vostre eccezioni alla ricerca di quelle nuove, di quelle che all'improvviso si verificano molto più spesso e dei servizi le cui eccezioni non hanno alcuno stack trace, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per quelli che può correggere quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni 15 minuti OneUptime esamina le vostre eccezioni alla ricerca di quelle nuove, di quelle che all'improvviso si verificano molto più spesso e dei servizi le cui eccezioni non hanno alcuno stack trace, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno di quelli che persistono e apre una pull request per quelli che può correggere quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 | Rilevamento | Quando OneUptime lo registra | La pull request |
 | --- | --- | --- |
-| **Nuova eccezione** | Un'eccezione vista per la prima volta nelle ultime 24 ore che si è già verificata 3 volte o più. | Corregge l'eccezione, o la gestisce meglio. |
-| **Picco di eccezioni** | Un'eccezione che si è verificata 10 volte o più nell'ultima ora, a 5 volte o più il suo ritmo orario delle 24 ore precedenti. | Corregge l'eccezione, o la gestisce meglio. |
+| **Nuova eccezione** | Un'eccezione vista per la prima volta nelle ultime 48 ore che si è verificata 3 volte o più e si verifica ancora. Nelle prime 24 ore di un servizio, quando nessuno può ancora dire quali dei suoi errori siano nuovi, solo da 50 volte in su. Un'eccezione che ritorna dopo che OneUptime ha chiuso il suo rilevamento ne riceve uno nuovo. | Corregge l'eccezione, o la gestisce meglio. |
+| **Picco di eccezioni** | Un'eccezione vista per la prima volta più di 48 ore fa che si è verificata 10 volte o più nell'ultima ora, a 5 volte o più il suo ritmo orario delle 24 ore precedenti. | Corregge l'eccezione, o la gestisce meglio. |
 | **Stack trace mancante** | Le eccezioni che un servizio ha registrato nell'ultimo giorno non hanno alcuno stack trace e, insieme, si sono verificate 20 volte o più. | Fa sì che il servizio registri uno stack trace con ogni eccezione. |
 
 La pull request di un'eccezione nuova o in aumento è l'attività IA propria dell'eccezione, quella che avvia la sua pagina **Correggi con l'IA**, e aspetta che OneUptime AI abbia analizzato il rilevamento. Se trova il codice responsabile (`code-fault`), la pull request lo corregge, come fa **Correggi il codice**. Se trova un errore previsto (`user-error` o `expected-denial`), la pull request gestisce meglio l'errore, come fa **Gestisci meglio l'errore**. Qualsiasi altro verdetto non apre da solo alcuna pull request. Con **Archivia le eccezioni previste** attivo, un rifiuto previsto viene invece archiviato e non riceve alcuna pull request.
@@ -185,11 +185,11 @@ OneUptime AI ne apre una da solo solo per un'eccezione sollevata nel vostro codi
 
 **Eccezioni → IA → Impostazioni** contiene due interruttori: **Trova le eccezioni nuove e in aumento**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Correggi le eccezioni nuove e in aumento con pull request**, disattivato finché non lo attivi. Finché **Trova le eccezioni nuove e in aumento** è disattivato, le eccezioni nuove e in aumento restano agli insight IA, come prima: vedere [AI SRE](/docs/ai/ai-sre#insight-rilevamento-proattivo). Con **Abilita IA** disattivato, vengono ancora trovate, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni eccezione che trova e apre una pull request per ciascuna che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza ogni eccezione che trova e apre una pull request per ciascuna che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |
@@ -197,7 +197,7 @@ Senza regole, OneUptime AI analizza subito ogni eccezione che trova e apre una p
 | **Indagare** | **Subito**, oppure **Solo se ancora trovato dopo un'attesa**: un'eccezione che scompare durante l'attesa non viene analizzata. |
 | **Correzione** | **Non correggere**, **Chiedi prima di correggere** o **Correggi senza chiedere**. Chiedere prima lascia la pull request a una persona: il rilevamento offre **Correggi con l'IA**. |
 
-In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto.
+In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto. Il suo **Contesto IA** contiene [note su ciò a cui corrisponde](/docs/ai/ai-context#le-note-proprie-di-una-regola-ia), che OneUptime AI legge dopo quelle del progetto.
 
 ### Vedere cosa ha fatto
 
@@ -226,7 +226,7 @@ Quando OneUptime non riesce a leggere a quale eccezione appartiene un'occorrenza
 :::
 
 :::details L'impronta di un'eccezione è cambiata
-Quando una regola di mascheramento nasconde parte di ciò da cui è stata calcolata l'impronta di un'eccezione, come un numero di carta nel suo messaggio, chiunque legga l'eccezione potrebbe calcolare l'hash di ipotesi sul valore nascosto e confrontarle con l'impronta. Per questo, alla prossima occorrenza che la regola modifica, OneUptime sposta l'eccezione su un'impronta calcolata con una chiave del vostro progetto. Resta la stessa eccezione, con il suo stato, l'assegnatario, la cronologia e i conteggi. Le occorrenze registrate prima mantengono la vecchia impronta finché non termina la loro conservazione, e la pagina dell'eccezione continua a mostrarle; poi la vecchia impronta viene eliminata. Un valore che OneUptime toglie prima di calcolare l'impronta, come un indirizzo email, non cambia nulla.
+Quando una regola di mascheramento nasconde parte di ciò da cui è stata calcolata l'impronta di un'eccezione, come un numero di carta nel suo messaggio, chiunque legga l'eccezione potrebbe calcolare l'hash di ipotesi sul valore nascosto e confrontarle con l'impronta. Per questo, alla prossima occorrenza che la regola modifica, OneUptime sposta l'eccezione su un'impronta calcolata con una chiave del vostro progetto. Resta la stessa eccezione, con il suo stato, l'assegnatario, la cronologia e i conteggi. Le occorrenze registrate prima mantengono la vecchia impronta finché non termina la loro conservazione, e la pagina dell'eccezione continua a mostrarle; poi la vecchia impronta viene eliminata. Un valore che OneUptime toglie prima di calcolare l'impronta, come un indirizzo email, non cambia nulla. Un'eccezione di un programma Java che una versione precedente di OneUptime raggruppava in base a una classe creata dalla JVM durante l'esecuzione, come `$Proxy45`, viene spostata allo stesso modo alla sua prossima occorrenza: questi nomi cambiano a ogni riavvio, quindi non contano più.
 :::
 
 :::details Un'eccezione risolta continua a tornare

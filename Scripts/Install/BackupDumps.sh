@@ -165,12 +165,20 @@ backup_dump_version_is_newer() {
     return 1
 }
 
-# The version of OneUptime installed here: the one the app runs, else the
+# The version of OneUptime installed here: the one the app container's
+# Config.Env (APP_VERSION) or OCI version label says via docker inspect (works
+# on distroless Rust and stopped containers alike, with no printenv), else the
 # one in this folder's package.json; nothing when neither says.
 backup_dumps_installed_version() {
-    local version
+    local container_id="" version=""
 
-    version="$(docker compose exec -T app printenv APP_VERSION 2>/dev/null || true)"
+    container_id="$(docker compose ps --all --quiet app 2>/dev/null | awk 'NR == 1')"
+    if [ -n "$container_id" ]; then
+        version="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container_id" 2>/dev/null | sed -n 's/^APP_VERSION=//p' | awk 'NR == 1')"
+        if [ -z "$version" ]; then
+            version="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$container_id" 2>/dev/null || true)"
+        fi
+    fi
     version="$(printf '%s' "$version" | tr -cd '0-9A-Za-z._+-')"
 
     if [ -z "$version" ] && [ -f ./package.json ]; then
@@ -179,6 +187,31 @@ backup_dumps_installed_version() {
     fi
 
     printf '%s\n' "${version:0:40}"
+}
+
+# What pg_dump leaves out of a backup while OneUptime runs (#17692): the rows
+# of its own queue, when each workflow with a schedule runs next, and what the
+# server keeps of its work under way, such as who still has to get an email to
+# all users. By the time the backup is restored all of it has run, and would
+# run again. With OneUptime stopped, as for a move to another server, nothing
+# is left out: what waits has not run yet.
+# `oneuptime backup` (ou-ops) and the Enterprise Edition's backups leave out
+# the same tables.
+backup_dump_left_out() {
+    local table
+
+    case " $(docker compose ps --services --status running 2>/dev/null | tr '\n' ' ') " in
+        *" app "*) ;;
+        *) return 0 ;;
+    esac
+
+    for table in ou_jobs ou_job_dead_letters ou_job_list_items ou_cron_leases \
+        ou_incoming_request_lists ou_incoming_requests \
+        ou_kept_values ou_kept_members ou_copied_values ou_waiting_telemetry \
+        ou_stored_telemetry ou_workflow_schedules \
+        ou_emails_to_all_users_readers; do
+        printf -- '--exclude-table-data=public.%s ' "$table"
+    done
 }
 
 # The size of a file, in bytes.
@@ -281,13 +314,13 @@ backup_dump_describe() {
 # Bytes free on the file system that holds <folder>, or nothing when df
 # cannot say.
 backup_dumps_free_bytes() {
-    df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }'
+    df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }'
 }
 
 # The size of the file system that holds <folder>, in bytes, or nothing when
 # df cannot say.
 backup_dumps_disk_bytes() {
-    df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }'
+    df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }'
 }
 
 # What a scheduled backup leaves free on the disk of <folder> besides its

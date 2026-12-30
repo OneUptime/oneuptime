@@ -115,13 +115,13 @@ Trascinate su un grafico per ingrandire un momento, e fate doppio clic per torna
 
 ## Informazioni sulle metriche
 
-La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi che inviano dati** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano.
+La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi che inviano dati** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano. Quando un intervallo di tempo contiene troppi dati per contarli in una volta, la scheda ne descrive la parte più recente e indica da quando.
 
 ## Migliorare le metriche e aggiungere quelle mancanti con l'IA
 
 Ogni ora OneUptime esamina le metriche che i vostri servizi hanno inviato nell'ultima ora alla ricerca di quelle che registrano troppi valori, di istogrammi i cui bucket non sono adatti e di servizi molto usati che non inviano metriche per le loro richieste. Registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
-OneUptime legge con attenzione le 10 metriche per cui i vostri servizi hanno inviato più punti dati nell'ora, ciascuna con almeno 1.000 punti, e registra quattro tipi di rilevamento:
+Ogni ora OneUptime legge a fondo fino a 10 delle metriche per cui i vostri servizi hanno inviato almeno 1.000 punti dati, e registra quattro tipi di rilevamento:
 
 | Rilevamento | Quando OneUptime lo registra | La pull request |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime legge con attenzione le 10 metriche per cui i vostri servizi hanno inv
 | **Metriche mancanti** | Un servizio ha inviato 1.000 o più span nell'ora e non ha mai inviato una metrica. | Aggiunge come metriche il numero di richieste, gli errori e la durata delle sue operazioni più usate. |
 | **Metriche delle richieste mancanti** | Un servizio ha inviato 1.000 o più span nell'ora, e anche metriche, ma non ha mai inviato una metrica delle richieste per le richieste HTTP, le chiamate RPC o i messaggi che gestisce, come `http.server.request.duration`. | Aggiunge quelle metriche delle richieste, con la strumentazione OpenTelemetry del suo framework. |
 
+Se più metriche hanno così tanti punti dati, le ore successive proseguono con quelle lette da più tempo, e una metrica non ancora letta viene per prima. Le metriche i cui nomi differiscono solo per un ID sono lette come una sola. **Metriche mancanti** e **Metriche delle richieste mancanti** sono registrate ciascuna per un massimo di tre servizi all'ora, e le ore successive proseguono con gli altri.
+
 Un rilevamento non memorizza mai i valori di un attributo: solo il nome dell'attributo, quanti valori ha assunto e che aspetto hanno.
 
 ### Attivarlo
 
 **Metriche → IA → Impostazioni** contiene due interruttori: **Trova problemi nelle metriche e metriche mancanti**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Migliora le metriche e aggiungi quelle mancanti con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, i problemi nelle vostre metriche vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
@@ -148,7 +150,7 @@ Senza regole, OneUptime AI analizza subito ogni problema nelle tue metriche e ap
 | **Indagare** | **Subito**, oppure **Solo se ancora trovato dopo un'attesa**: un problema che scompare durante l'attesa non viene analizzato. |
 | **Correzione** | **Non correggere**, **Chiedi prima di correggere** o **Correggi senza chiedere**. Chiedere prima lascia la pull request a una persona: il rilevamento offre **Correggi con l'IA**. |
 
-In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto.
+In **Altri campi** una regola sceglie i repository di codice, i server MCP e il provider LLM che OneUptime AI può usare per essa. Se non se ne sceglie nessuno, può usarli tutti, e il provider LLM predefinito del progetto. Il suo **Contesto IA** contiene [note su ciò a cui corrisponde](/docs/ai/ai-context#le-note-proprie-di-una-regola-ia), che OneUptime AI legge dopo quelle del progetto.
 
 ### Vedere cosa ha fatto
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Riavviate il collector. Ogni servizio le cui tracce lo attraversano invia allora
 
 ## Che cosa succede alle metriche quando arrivano
 
-**Metriche → Impostazioni → Regole pipeline** modifica le metriche quando arrivano, prima che vengano memorizzate. Le regole vengono eseguite nell'ordine dell'elenco, che cambiate trascinandole; una regola per un servizio viene eseguita prima delle regole per tutti i servizi.
+**Metriche → Impostazioni → Regole pipeline** modifica le metriche quando arrivano, prima che vengano memorizzate. Le regole vengono eseguite nell'ordine dell'elenco, che cambiate trascinandole; una regola per un servizio viene eseguita prima delle regole per tutti i servizi. Indicate un attributo così come viene inviato, anche uno inviato dalla risorsa, come `deployment.environment`. Con `resource.` davanti, come in `resource.deployment.environment`, si intende solo quello della risorsa.
 
 | Tipo di regola | Cosa fa |
 | --- | --- |
 | Filtro (allowlist) | Conserva solo i punti dati che corrispondono e scarta il resto. |
 | Scarta | Scarta i punti dati che corrispondono. |
-| Rinomina metrica | Rinomina la metrica. |
+| Rinomina metrica | Rinomina la metrica indicata in **Rinomina da** e nessun'altra. Una regola senza quel nome rinomina ciò che corrisponde ai suoi filtri, e nulla se non ne ha. |
 | Rinomina attributo | Rinomina la chiave di un attributo sui punti dati che corrispondono. |
 | Aggiungi attributo | Aggiunge un attributo ai punti dati che corrispondono. |
 | Rimuovi attributo | Rimuove un attributo, ad esempio uno con troppi valori per essere utile. |
@@ -198,7 +198,7 @@ Riavviate il collector. Ogni servizio le cui tracce lo attraversano invia allora
 
 Una regola agisce su ogni punto dati, o solo su quelli che corrispondono ai suoi filtri. Un filtro confronta il nome della metrica o un attributo con un valore o un'espressione regolare, oppure chiede con **Corrisponde al tipo di pattern** se contiene un indirizzo email, un numero di carta di credito, un numero di previdenza sociale, un numero di telefono, un indirizzo IP, un codice postale o una coordinata, trovato come lo trova una regola di pulizia di log o di tracce di quel **Tipo di pattern**, sotto la chiave dell'attributo: un numero di telefono nazionale da solo sotto `user.phone` è uno di questi, e così anche un codice ZIP statunitense da solo sotto `address.zip`. Un attributo che contiene una lista o una mappa viene letto come il testo JSON in cui è salvato, sia da **Corrisponde al tipo di pattern** sia da un'espressione regolare, quindi un numero di telefono inviato come numero in `[{"system": "phone", "value": 2012345678}]` è uno di questi. La regola **Oscura attributo** che [Sicurezza dei dati](/docs/data-security/telemetry) crea per un indirizzo IP, un indirizzo email, un numero di carta, un numero di telefono, un numero di previdenza sociale, un codice postale o una posizione precisa in un attributo lo usa. Una regola di tipo Scarta, Rimuovi attributo o Oscura attributo, che nasconde dati, applica anche la sua espressione regolare a un valore letto come lo legge Sicurezza dei dati: con le sue sequenze di escape percentuali decodificate, come un modulo scrive la query string di un URL, con un segno più per ogni spazio, con le cifre di ogni scrittura lette come cifre ASCII, con i segni e i separatori a larghezza piena di un numero e gli altri tipi di trattino tra le sue cifre letti come caratteri ASCII, e con le lettere a larghezza piena lette come caratteri ASCII. Le altre regole confrontano il valore così come è scritto.
 
-**Metriche → Impostazioni → Regole di registrazione** calcola ogni minuto nuove metriche a partire da altre metriche. Vedere [Regole di registrazione dei log](/docs/telemetry/log-recording-rules) per come funzionano le regole di registrazione.
+**Metriche → Impostazioni → Regole di registrazione** calcola ogni minuto nuove metriche a partire da altre metriche. Vedere [Regole di registrazione dei log](/docs/telemetry/log-recording-rules) per come funzionano le regole di registrazione. Una regola legge un istogramma, un istogramma esponenziale o un summary in base alle sue misurazioni, come fa un grafico della stessa metrica: **Conteggio** è quante sono state, **Media** è la loro somma divisa per il loro numero, e **Minimo** e **Massimo** sono la più piccola e la più grande, per quanto i punti dati le indicano. Una regola creata tramite l'API può registrare anche un percentile, `P50`, `P75`, `P90`, `P95` o `P99`, che viene calcolato dai bucket o dai quantili di un summary.
 
 ## Risoluzione dei problemi
 

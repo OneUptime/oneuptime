@@ -10,8 +10,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -32,15 +30,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Timezone from "../../Types/Timezone";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A CLOUD COST REPORT (#11009): what the clouds cost, sent on a schedule to
@@ -130,9 +119,6 @@ const deletePermissions: Array<Permission> = [
   delete: deletePermissions,
   update: updatePermissions,
 })
-@Entity({
-  name: "CloudCostReport",
-})
 export default class CloudCostReport extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -146,18 +132,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Project",
     description: "Relation to the project this report belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -165,18 +139,12 @@ export default class CloudCostReport extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this report belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,11 +162,6 @@ export default class CloudCostReport extends BaseModel {
       "What the report is called: its emails' subject. One of its kind in the project.",
     example: "Weekly cloud costs by team",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -207,7 +170,6 @@ export default class CloudCostReport extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -215,11 +177,6 @@ export default class CloudCostReport extends BaseModel {
     description: "Whether the report goes out on its schedule.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -241,12 +198,6 @@ export default class CloudCostReport extends BaseModel {
     allowedValues: Object.values(CloudCostReportScope),
     example: CloudCostReportScope.CostView,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudCostReportScope.AllAccounts,
-  })
   public scope?: CloudCostReportScope = undefined;
 
   @ColumnAccessControl({
@@ -261,18 +212,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cloud Account",
     description: "The account a report of one account covers.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -280,7 +219,6 @@ export default class CloudCostReport extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -288,11 +226,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cloud Account ID",
     description:
       "ID of the account a report of one account covers (scope Account).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -308,18 +241,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cost View",
     description: "The cost view a report of a view covers, with its groups.",
   })
-  @ManyToOne(
-    () => {
-      return CloudCostView;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudCostViewId" })
   public cloudCostView?: CloudCostView = undefined;
 
   @ColumnAccessControl({
@@ -327,7 +248,6 @@ export default class CloudCostReport extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -335,11 +255,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cost View ID",
     description:
       "ID of the cost view a report of a view covers (scope CostView).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudCostViewId?: ObjectID = undefined;
 
@@ -355,18 +270,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cost Group",
     description: "The cost group a report of one group covers.",
   })
-  @ManyToOne(
-    () => {
-      return CloudCostGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudCostGroupId" })
   public cloudCostGroup?: CloudCostGroup = undefined;
 
   @ColumnAccessControl({
@@ -374,7 +277,6 @@ export default class CloudCostReport extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -382,11 +284,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Cost Group ID",
     description:
       "ID of the cost group a report of one group covers (scope CostGroup).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudCostGroupId?: ObjectID = undefined;
 
@@ -406,12 +303,6 @@ export default class CloudCostReport extends BaseModel {
     allowedValues: Object.values(CloudCostReportPeriod),
     example: CloudCostReportPeriod.LastMonth,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudCostReportPeriod.LastWeek,
-  })
   public period?: CloudCostReportPeriod = undefined;
 
   @ColumnAccessControl({
@@ -428,11 +319,6 @@ export default class CloudCostReport extends BaseModel {
     allowedValues: Object.values(CloudCostBasis),
     example: "amortized",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public costBasis?: CloudCostBasis = undefined;
 
   @ColumnAccessControl({
@@ -448,11 +334,6 @@ export default class CloudCostReport extends BaseModel {
       "For a report of a cost view: each group that has a team gets its own section, by email to that team's members.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isSentToGroupTeams?: boolean = undefined;
 
@@ -471,23 +352,6 @@ export default class CloudCostReport extends BaseModel {
     description:
       "The project's members the report is emailed to, each through their own notification settings and as they may read the costs.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudCostReportUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudCostReportId",
-      referencedColumnName: "_id",
-    },
-  })
   public recipientUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -503,23 +367,6 @@ export default class CloudCostReport extends BaseModel {
     description:
       "The teams whose members the report is emailed to, each as they may read the costs.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudCostReportTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudCostReportId",
-      referencedColumnName: "_id",
-    },
-  })
   public recipientTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -533,10 +380,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Email Addresses",
     description:
       "Addresses outside the project the report is emailed to, such as an accountant's: a list of up to 25. Setting them takes Cloud Admin, Project Admin or Project Owner.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public emailAddresses?: Array<string> = undefined;
 
@@ -552,10 +395,6 @@ export default class CloudCostReport extends BaseModel {
     description:
       "The Slack channels a short summary is posted to, by name, such as #finops. Setting them takes Cloud Admin, Project Admin or Project Owner.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public slackChannelNames?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -570,10 +409,6 @@ export default class CloudCostReport extends BaseModel {
     description:
       "The Microsoft Teams channels a short summary is posted to, by name. Setting them takes Cloud Admin, Project Admin or Project Owner.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public microsoftTeamsChannelNames?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -587,11 +422,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Microsoft Teams Team",
     description:
       "The Microsoft Teams team its channels are in, by name or ID. Empty: the connection's team.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public microsoftTeamsTeamName?: string = undefined;
 
@@ -614,17 +444,6 @@ export default class CloudCostReport extends BaseModel {
       "The Cloud admin who last set the report's addresses and channels: they are read as this person may read the costs.",
     serverOwned: ServerOwned.Always,
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "outsideRecipientsSetByUserId" })
   public outsideRecipientsSetByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -639,11 +458,6 @@ export default class CloudCostReport extends BaseModel {
     description:
       "ID of the Cloud admin who last set the report's addresses and channels.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public outsideRecipientsSetByUserId?: ObjectID = undefined;
 
@@ -661,11 +475,6 @@ export default class CloudCostReport extends BaseModel {
       'How often the report goes out: {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}, Week or Month. Every week when left out.',
     required: false,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    transformer: Recurring.getDatabaseTransformer(),
-  })
   public recurringInterval?: Recurring = undefined;
 
   @ColumnAccessControl({
@@ -679,10 +488,6 @@ export default class CloudCostReport extends BaseModel {
       "When the first report goes out: the day of the week (or of the month) and the time of day every report after it keeps. Next Monday (or the 1st) at 09:00 in the report's time zone when left out.",
     required: false,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sendFirstReportAt?: Date = undefined;
 
@@ -699,11 +504,6 @@ export default class CloudCostReport extends BaseModel {
     type: TableColumnType.ShortText,
     example: "Europe/Berlin",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public timezone?: Timezone = undefined;
 
   @ColumnAccessControl({
@@ -718,11 +518,6 @@ export default class CloudCostReport extends BaseModel {
     description: "When the report goes out next.",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public nextSendAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -736,10 +531,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Last Sent At",
     description: "When the report last went out to anyone.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSentAt?: Date = undefined;
 
@@ -761,10 +552,6 @@ export default class CloudCostReport extends BaseModel {
       "What the last send did: who it reached, and who it left out and why. Written by OneUptime only.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public lastSendResult?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -779,17 +566,6 @@ export default class CloudCostReport extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who created this report.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -801,11 +577,6 @@ export default class CloudCostReport extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who created this report.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

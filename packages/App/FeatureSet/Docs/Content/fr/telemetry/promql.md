@@ -73,7 +73,7 @@ OneUptime stocke les métriques à la manière d'OpenTelemetry. PromQL les lit a
 | Un attribut de ressource `service.name` | L'étiquette `resource_service_name`, et `job` |
 | Un attribut de ressource `service.instance.id` | L'étiquette `resource_service_instance_id`, et `instance` |
 
-- **Les points et les tirets deviennent des tirets bas** dans les noms de métriques et d'étiquettes. Pour nommer une métrique ou une étiquette exactement comme elle est stockée, mettez son nom entre guillemets, comme le fait Prometheus 3 : `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Les points et les tirets deviennent des tirets bas** dans les noms de métriques et d'étiquettes. Pour nommer une métrique ou une étiquette exactement comme elle est stockée, mettez son nom entre guillemets, comme le fait Prometheus 3 : `{"http.requests", "http.route"="/checkout"}`.
 - **L'unité fait partie du nom**, comme l'écrivent Prometheus 3 et l'OpenTelemetry Collector : `s` ajoute `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` et `%` `_percent` ; une jauge en `1` se termine par `_ratio` et un compteur par `_total`, et une unité entre accolades, comme `{request}`, n'ajoute rien. Le nom sans son unité trouve aussi la métrique, et **Ajouter un nom de métrique** liste chaque métrique avec elle.
 - **Les compteurs delta sont additionnés** depuis le début de la plage de temps de la requête, si bien que `rate()` et `increase()` les lisent comme n'importe quel autre compteur.
 - **Les histogrammes exponentiels** ont `_count` et `_sum`, mais pas de buckets.
@@ -145,6 +145,8 @@ Chaque requête est bornée, pour qu'un tableau de bord aux nombreux panneaux ne
 | Points dans une série d'une requête de plage | 11 000 |
 | Échantillons qu'une requête peut lire et garder en mémoire | 5 000 000 |
 | Points de métrique qu'un sélecteur peut lire | 1 000 000 |
+| Métriques, étiquettes ou valeurs qu'une liste peut contenir | 10 000 |
+| Points de métrique dont est tirée une liste d'étiquettes ou de valeurs, les plus récents d'abord | 10 000 000 ou 2 Go |
 | Durée maximale d'une lecture | 30 secondes |
 | Durée maximale de l'évaluation | 30 secondes |
 | Jusqu'où un sélecteur remonte pour trouver le dernier échantillon d'une série | 5 minutes |

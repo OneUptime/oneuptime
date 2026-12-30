@@ -1,0 +1,58 @@
+[package]
+name = "ou-telemetry-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Node's telemetry, RUM and LLM observability background jobs, as executors of the worker's catalog"
+
+[lints]
+workspace = true
+
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+ou-blob.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-databases.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-markdown.workspace = true
+ou-message-queues.workspace = true
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-telemetry.workspace = true
+ou-workers = { version = "19.0.0", path = "../ou-workers" }
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+fred.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
+# The tests run over Node's PostgreSQL tables, each in a database of its own
+# copied from the baseline (`ou_db_pg::testing`).
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
+ou-telemetry-jobs = { path = ".", features = ["testkit"] }
+ou-testkit.workspace = true
+ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true

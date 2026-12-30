@@ -1234,17 +1234,29 @@ describe("who is told, said only when it is true (#7409)", () => {
     }
   });
 
-  test("a project whose policies decide: the email is promised only to the owner", () => {
+  test("a project whose policies decide: the email is promised only when owner and switch is on", () => {
     expect(
       getWhoIsToldHelp({
         mode: WhoIsToldMode.ExistingPolicy,
         isMonitorOwner: true,
+        isMonitorStatusEmailOn: true,
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoExistingHelp);
     expect(
       getWhoIsToldHelp({
         mode: WhoIsToldMode.ExistingPolicy,
+        isMonitorOwner: true,
+        isMonitorStatusEmailOn: false,
+      }),
+    ).toBe(WEBSITE_DOWN_COPY.whoExistingHelpEmailOff);
+    expect(WEBSITE_DOWN_COPY.whoExistingHelpEmailOff).toContain(
+      "Monitor status changed is off in your notification settings, so you are not emailed",
+    );
+    expect(
+      getWhoIsToldHelp({
+        mode: WhoIsToldMode.ExistingPolicy,
         isMonitorOwner: false,
+        isMonitorStatusEmailOn: true,
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoExistingHelpNotOwner);
     // Not read yet: what is true either way.
@@ -1252,6 +1264,14 @@ describe("who is told, said only when it is true (#7409)", () => {
       getWhoIsToldHelp({
         mode: WhoIsToldMode.ExistingPolicy,
         isMonitorOwner: null,
+        isMonitorStatusEmailOn: null,
+      }),
+    ).toBe(WEBSITE_DOWN_COPY.whoExistingHelpNotOwner);
+    expect(
+      getWhoIsToldHelp({
+        mode: WhoIsToldMode.ExistingPolicy,
+        isMonitorOwner: true,
+        isMonitorStatusEmailOn: null,
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoExistingHelpNotOwner);
     expect(WEBSITE_DOWN_COPY.whoExistingHelpNotOwner).not.toContain("emailed");
@@ -1261,17 +1281,29 @@ describe("who is told, said only when it is true (#7409)", () => {
     );
   });
 
-  test("someone who may not set paging up: told the email is theirs, or how to make it so", () => {
+  test("someone who may not set paging up: told the email is theirs only when switch is on", () => {
     expect(
       getWhoIsToldHelp({
         mode: WhoIsToldMode.OwnerEmailOnly,
         isMonitorOwner: true,
+        isMonitorStatusEmailOn: true,
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoOwnerOnlyHelp);
     expect(
       getWhoIsToldHelp({
         mode: WhoIsToldMode.OwnerEmailOnly,
+        isMonitorOwner: true,
+        isMonitorStatusEmailOn: false,
+      }),
+    ).toBe(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff);
+    expect(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff).toContain(
+      "Monitor status changed is off in your notification settings, so you are not emailed",
+    );
+    expect(
+      getWhoIsToldHelp({
+        mode: WhoIsToldMode.OwnerEmailOnly,
         isMonitorOwner: false,
+        isMonitorStatusEmailOn: true,
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpNotOwner);
     expect(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpNotOwner).toContain(
@@ -1282,36 +1314,53 @@ describe("who is told, said only when it is true (#7409)", () => {
       getWhoIsToldHelp({
         mode: WhoIsToldMode.OwnerEmailOnly,
         isMonitorOwner: null,
+        isMonitorStatusEmailOn: null,
+      }),
+    ).toBeNull();
+    expect(
+      getWhoIsToldHelp({
+        mode: WhoIsToldMode.OwnerEmailOnly,
+        isMonitorOwner: true,
+        isMonitorStatusEmailOn: null,
       }),
     ).toBeNull();
   });
 
-  test("the done line: the owner's email only for the owner", () => {
+  test("the done line: the owner's email only when owner and switch is on", () => {
     const line: (
       mode: WhoIsToldMode,
       isMonitorOwner: boolean | null,
+      isMonitorStatusEmailOn?: boolean | null,
     ) => string = (
       mode: WhoIsToldMode,
       isMonitorOwner: boolean | null,
+      isMonitorStatusEmailOn: boolean | null = true,
     ): string => {
       return getWhoIsToldDoneLine({
         translator: english,
         mode,
         isMonitorOwner,
+        isMonitorStatusEmailOn,
       });
     };
 
-    expect(line(WhoIsToldMode.OwnerEmailOnly, true)).toBe(
+    expect(line(WhoIsToldMode.OwnerEmailOnly, true, true)).toBe(
       "You are emailed as the monitor's owner.",
     );
-    expect(line(WhoIsToldMode.OwnerEmailOnly, false)).toBe(
+    expect(line(WhoIsToldMode.OwnerEmailOnly, true, false)).toBe(
+      "Monitor status changed is off in your notification settings, so you are not emailed.",
+    );
+    expect(line(WhoIsToldMode.OwnerEmailOnly, false, true)).toBe(
       "Project Owners are emailed about incidents nobody owns.",
     );
-    expect(line(WhoIsToldMode.OwnerEmailOnly, null)).toBe(
+    expect(line(WhoIsToldMode.OwnerEmailOnly, null, true)).toBe(
       "Project Owners are emailed about incidents nobody owns.",
     );
     for (const isMonitorOwner of [true, false, null]) {
-      expect(line(WhoIsToldMode.ExistingPolicy, isMonitorOwner)).toBe(
+      expect(line(WhoIsToldMode.ExistingPolicy, isMonitorOwner, true)).toBe(
+        "This project's on-call policies and rules decide who is paged.",
+      );
+      expect(line(WhoIsToldMode.ExistingPolicy, isMonitorOwner, false)).toBe(
         "This project's on-call policies and rules decide who is paged.",
       );
     }
@@ -1535,6 +1584,7 @@ const summaryFacts: (
     policyName: WEBSITE_DOWN_POLICY_NAME,
     policyResponders: ["Ana Lopez", "Platform"],
     isMonitorOwner: true,
+    isMonitorStatusEmailOn: true,
     canSendEmail: true,
     testResult: acknowledged,
     testResultSentence: "Ana Lopez acknowledged it by email after 14 seconds.",
@@ -1748,6 +1798,25 @@ describe("the summary, read from the records", () => {
       "You own this monitor, but this server cannot send email yet, so nobody is emailed.",
     );
     expect(text).not.toContain("you are emailed");
+  });
+
+  test("never claims an email when Monitor status changed is off (#20954)", () => {
+    const text: string | undefined = rowText(
+      getWebsiteDownSummaryRows(
+        english,
+        summaryFacts({
+          mode: WhoIsToldMode.OwnerEmailOnly,
+          policyName: null,
+          isMonitorStatusEmailOn: false,
+        }),
+      ),
+      "who_is_told",
+    );
+
+    expect(text).toBe(
+      "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+    );
+    expect(text).not.toContain("so you are emailed");
   });
 
   test("nothing read about ownership: says only what the server does anyway", () => {

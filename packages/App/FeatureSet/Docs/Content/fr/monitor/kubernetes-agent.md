@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 Le lecteur de journaux tourne alors à côté des collecteurs de nœud, uniquement pour les pods des nœuds Windows. Les pods Linux conservent la lecture de fichiers, moins coûteuse, et les deux se partagent les pods selon l'OS du nœud, donc aucune ligne de journal n'est envoyée deux fois.
 
-- **Version de l'image du lecteur.** La répartition limitée à Windows est intégrée à l'image `kubernetes-log-tailer`. Une image plus ancienne l'ignore et suit *tous* les pods, en envoyant deux fois les journaux de chaque pod Linux. N'épinglez pas `logs.api.image.tag` sur une version plus ancienne que la version du chart, et si un nœud a pu mettre en cache une ancienne image `release`, ajoutez `--set logs.api.image.pullPolicy=Always` à la mise à niveau.
+- **Version de l'image du lecteur.** La répartition limitée à Windows est intégrée au lecteur de journaux, qui s'exécute depuis l'image `oneuptime/agent`. Le chart refuse les valeurs qui nomment encore l'image `kubernetes-log-tailer` qu'elle a remplacée : réglez `logs.api.image.repository` sur `oneuptime/agent`, ou sur votre miroir de celle-ci. N'épinglez pas `logs.api.image.tag` sur une version plus ancienne que la version du chart, et si un nœud a pu mettre en cache une ancienne image `release`, ajoutez `--set logs.api.image.pullPolicy=Always` à la mise à niveau.
 - **Filtrage par gravité.** Avec `filters.logs.minSeverity` défini, une ligne sans gravité reconnaissable est supprimée sur le chemin du collecteur de nœud mais conservée sur celui du lecteur de journaux - voir [Filtrage par gravité des journaux](/docs/telemetry/kubernetes-agent#filtrage-par-gravité-des-journaux). Les pods Windows peuvent alors envoyer davantage de lignes sans niveau que les pods Linux.
 
 ## Traces applicatives avec eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Active l'enrichisseur de journaux d'OBI et la remontée de `trace_id` par le collecteur de nœud. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Les processus que touche l'enrichisseur. Chaque entrée est un sélecteur [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) d'OBI, avec des champs comme `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` et `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Relie aussi les lignes de journal en texte brut (non JSON). Modifie la ligne que conserve le fichier de journaux du conteneur. |
+
+> [!NOTE]
+> Chaque ligne qu'écrit un processus sélectionné figure alors deux fois dans le fichier de journaux du conteneur sur le nœud, dont une fois sous forme d'octets nuls : OBI ne peut pas arrêter une écriture, il écrase donc la ligne et la réécrit lui-même, qu'elle soit en JSON ou non et qu'il y ait une trace à relier ou non. Le collecteur de nœud écarte les octets nuls. Le fichier se remplit et tourne tout de même environ deux fois plus vite, `grep` le prend pour un fichier binaire, et un autre collecteur de journaux sur le nœud doit lui aussi écarter les lignes qui correspondent à `^[\x00\s]*$`. Aucune version d'OBI jusqu'à la 1.0.1 n'a d'option contre cela : faites donc pointer `ebpf.logEnricher.services` sur les services dont vous reliez les journaux.
 
 #### Agents APM qui plantent avec
 
@@ -339,7 +342,7 @@ Le [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry
 
 **Le profilage est désactivé par défaut :** il coûte plus de CPU et de mémoire par nœud que l'instrumentation eBPF. Activez-le avec `--set profiling.enabled=true`.
 
-Avec l'instrumentation eBPF également activée (le comportement par défaut), chaque échantillon porte la trace à laquelle il appartient, donc un span a son propre flame graph. Pour cela, le chart demande à OBI de garder disponible le contexte de trace en cours (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), ce qui coûte un peu aux applications instrumentées à chaque changement de contexte asynchrone. Définissez `profiling.obiProcessContext=false` pour avoir des flame graphs sans le lien vers les spans.
+Avec l'instrumentation eBPF également activée (désactivée par défaut), chaque échantillon porte la trace à laquelle il appartient, donc un span a son propre flame graph. Pour cela, le chart demande à OBI de garder disponible le contexte de trace en cours (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), ce qui coûte un peu aux applications instrumentées à chaque changement de contexte asynchrone. Définissez `profiling.obiProcessContext=false` pour avoir des flame graphs sans le lien vers les spans.
 
 Le profilage nécessite **Linux 5.10** ou une version ultérieure, et un pod privilégié avec les ID de processus du nœud : il ne peut pas tourner sur GKE Autopilot ni sur EKS Fargate, et leurs presets le laissent désactivé. Sur des nœuds qui sont eux-mêmes des conteneurs, comme kind ou k3d, il ne sait pas distinguer les processus, et presque aucun échantillon n'est relié à un span.
 
@@ -487,16 +490,15 @@ Un agent APM qui se charge via `LD_PRELOAD` est dans les mêmes pods : voir [Age
 :::
 
 :::details Un seul lecteur de journaux ne suffit pas pour le cluster (mode api)
-Répartissez les namespaces entre plusieurs releases, chacune installée avec ses propres règles de namespaces :
+Augmentez le nombre de lecteurs de journaux. Ils se répartissent les pods, donc les journaux de chaque pod sont lus, et envoyés, par un seul d'entre eux :
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Augmenter `logs.api.replicas` ajoute des lecteurs, mais chacun lit chaque namespace autorisé, donc vous devez quand même répartir les namespaces pour éviter les doublons.
+Un lecteur de journaux lit quelques milliers de conteneurs. Changez leur nombre avec ce réglage, pas avec `kubectl scale` : chaque lecteur est un Deployment à part, et tous les pods d'un même Deployment lisent la même chose.
 :::
 
 ## Étapes suivantes

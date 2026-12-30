@@ -235,25 +235,40 @@ function columnsOf(
   );
 }
 
-/*
- * The per-feature AI switches the server turns on for a new project
- * (ProjectService.NEW_PROJECT_AI_DEFAULT_COLUMNS), read from its source.
- */
-function newProjectAiDefaultColumns(): Array<string> {
-  const source: string = fs.readFileSync(
-    path.join(COMMON_ROOT, "Server", "Services", "ProjectService.ts"),
-    "utf8",
-  );
-  const start: number = source.indexOf(
-    "export const NEW_PROJECT_AI_DEFAULT_COLUMNS",
-  );
-  const list: string = source.slice(start, source.indexOf("];", start));
+const PG_SCHEMA_FILE: string = path.join(
+  COMMON_ROOT,
+  "..",
+  "..",
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "baseline",
+  "schema.sql",
+);
 
-  return Array.from(list.matchAll(/"([A-Za-z]+)"/g)).map(
-    (match: RegExpMatchArray): string => {
-      return match[1] as string;
-    },
-  );
+/*
+ * The per-feature AI switches a new project starts with, held against the
+ * Postgres Project table schema.
+ */
+const NEW_PROJECT_AI_DEFAULT_COLUMNS: ReadonlyArray<string> = [
+  "enableAutomaticIncidentInvestigation",
+  "enableAutomaticAlertInvestigation",
+  "enableAutomaticSecurityCaseTriage",
+  "enableAutomaticSecurityCaseResponse",
+  "enableAutomaticDataSecurityAi",
+  "enableAutomaticPostmortemDraft",
+  "enableAiInsights",
+  "autoArchiveNonActionableExceptions",
+];
+
+function newProjectAiDefaultColumns(): Array<string> {
+  const schema: string = fs.readFileSync(PG_SCHEMA_FILE, "utf8");
+
+  for (const column of NEW_PROJECT_AI_DEFAULT_COLUMNS) {
+    expect(schema).toContain(`"${column}" boolean`);
+  }
+
+  return [...NEW_PROJECT_AI_DEFAULT_COLUMNS];
 }
 
 describe("every AI behaviour is a switch", () => {

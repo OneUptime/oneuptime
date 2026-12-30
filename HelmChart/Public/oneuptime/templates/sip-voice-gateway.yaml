@@ -1,5 +1,5 @@
 {{- /*
-Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
+Standalone offline SIP Voice Gateway (rust/crates/ou-sip-gateway) for air-gapped
 on-call phone alerts over a local SIP PBX (UDP/TCP/TLS) with offline Piper ONNX
 or eSpeak-NG TTS. Off by default (sipVoiceGateway.enabled: false).
 */}}
@@ -54,6 +54,7 @@ spec:
         app.kubernetes.io/component: sip-voice-gateway
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $gw.terminationGracePeriodSeconds "Default" 90) }}
       {{- if $rtp.hostNetwork }}
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
@@ -200,9 +201,13 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
           failureThreshold: 6
+        # A restart does not bring back a telephone system that is away. The
+        # gateway goes on asking it, with its calls and what it has to report,
+        # so whether it is registered is left out here. An older gateway does
+        # not know the question and answers as to /healthz.
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /healthz?exclude=registration
             port: http
           initialDelaySeconds: 15
           periodSeconds: 30

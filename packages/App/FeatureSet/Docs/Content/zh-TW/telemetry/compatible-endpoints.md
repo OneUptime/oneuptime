@@ -86,8 +86,8 @@ remote write 1.0 與 2.0 都可以接受，並且與所有傳送端的傳送方�
 
 - **名稱與標籤保持不變。** `http_requests_total{job="checkout", code="500"}` 會成為帶有屬性 `job` 與 `code` 的指標 `http_requests_total`，因此從 Grafana 移過來的查詢也能找到它。
 - **job 就是服務。** 依照 OpenTelemetry 對 Prometheus 的對應規則，每個 `job` 成為一個服務，每個 `instance` 成為該服務的執行個體。
-- **類型會保留。** 計數器，以及直方圖的區間與計數，都是累積總和，因此它們的速率能正確繪製成圖表。類型來自傳送端附帶的中繼資料；沒有中繼資料時，名稱以 `_total` 結尾的是計數器，帶有 `le` 標籤的 `_bucket` 是直方圖的區間。
-- **傳統直方圖可以繪製百分位數。** 傳統直方圖保留其 `_bucket`、`_count` 與 `_sum` 序列。在[指標瀏覽器](/docs/telemetry/metrics-explorer)中以 P50 到 P99 繪製其 `_bucket` 指標，每次抓取的區間都會作為一個直方圖讀取，無論每個區間是透過哪個請求抵達。在 [PromQL](/docs/telemetry/promql) 中，`histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))` 的結果與 Prometheus 中相同。
+- **類型會保留。** 計數器，以及直方圖的區間與計數，都是累積總和，因此它們的速率能正確繪製成圖表。類型來自傳送端附帶的中繼資料；沒有中繼資料時，名稱以 `_total` 結尾的是計數器，帶有 `le` 標籤的 `_bucket` 是直方圖的區間。 Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
+- **傳統直方圖可以繪製百分位數。** 傳統直方圖保留其 `_bucket`、`_count` 與 `_sum` 序列。在[指標瀏覽器](/docs/telemetry/metrics-explorer)中以 P50 到 P99 繪製其 `_bucket` 指標，或用[指標監控](/docs/monitor/metrics-monitor)監視它，區間從一次抓取到下一次抓取的增長量會作為一個直方圖讀取，無論每個區間是透過哪個請求抵達。在 [PromQL](/docs/telemetry/promql) 中，`histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))` 的結果與 Prometheus 中相同。
 - **原生直方圖** 會變成指數直方圖，具有自訂區間的原生直方圖會變成直方圖。
 - **exemplar 連結到追蹤。** 帶有 `trace_id`（或 `traceID`）標籤的 exemplar 會將它的資料點連結到該追蹤與 span：在指標的圖表上點選它的點，即可檢視該追蹤或它的日誌。它的值與其他標籤不會保留，資料點透過另一個請求抵達的 exemplar 也不會保留。
 - **不保留：** 過時標記（staleness marker）以及其他 NaN 或無限大的值，以及計數器的 `_created` 序列。它們仍會計為已寫入，因此傳送端不會回報失敗的樣本。
@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### 事件會變成什麼
 
-- **一筆日誌**，以其 `time` 作為時間戳記。字串事件本身就是內文；物件事件的 `message`、`msg`、`log`、`line` 或 `text` 是內文，其他欄位是屬性。
+- **一筆日誌**，以其 `time` 作為時間戳記。字串事件本身就是內文；物件事件的 `message`、`msg`、`log`、`line` 或 `text` 是內文，其他欄位是屬性。容器輸出的 JSON 行由 Docker 驅動程式以物件形式放入 `line`，讀取方式相同：它自己的訊息是內文，`level` 是日誌的等級，其他欄位是 `line.order` 這樣的屬性。
 - **中繼資料會保留：** `host` 是主機，`source`、`sourcetype` 與 `index` 分別保存為 `com.splunk.source`、`com.splunk.sourcetype` 與 `com.splunk.index`。事件中缺少的部分，由查詢字串中的 `host`、`source`、`sourcetype` 與 `index` 補上。
 - **欄位都是屬性。** `service.name` 欄位指定服務，日誌的 `service` 欄位也一樣。
 - **指標事件**（`"event": "metric"`，帶有 `metric_name` 與 `_value`，或 `metric_name:<name>` 欄位）會儲存為指標，絕不會儲存為日誌。
@@ -238,10 +238,10 @@ DSN 結尾的 `1` 是 Sentry SDK 所要求的，不會被讀取。瀏覽器應�
 
 ## 限制與擷取預算
 
-- **請求大小**：OneUptime 的輸入端在 `/telemetry` 下接受最大 4 MB 的請求，每個內文解壓縮後最多 64 MB。Prometheus remote write 請求解壓縮後最多 32 MB，最多包含 500,000 個序列、標籤與樣本，因此任何單一請求都無法耗盡伺服器的記憶體。Prometheus 與 Alloy 預設每個請求傳送 2,000 個樣本，遠低於這兩個上限；超過上限的請求會以 `413` 拒絕，此時請調低 `queue_config` 中的 `max_samples_per_send`。
-- **Loki push**：一次 push 解壓縮後最多 32 MB，最多包含 500,000 個項目、標籤與結構化中繼資料，其中日誌串流的標籤按它的每個項目各計一次。Promtail 與 Alloy 預設傳送 1 MB 的批次，遠低於這兩個上限；超過上限的 push 會以 `413` 拒絕，此時請調低用戶端的批次大小。
-- **JSON、MessagePack 與 Datadog 承載**：JSON 或 MessagePack 內文最多包含 1,000,000 個值（物件、陣列、字串與數字），Datadog Agent 的 protobuf 承載最多包含 500,000 個序列、資料點、span、標籤與 sketch。它們都會在讀取前計數，超過上限的請求會以 `413` 拒絕。
-- **擷取預算**：Prometheus remote write 與 Loki 在讀取內文之前，就會對照指標或日誌預算進行檢查，預算用完時以 `403` 拒絕。之後，每個請求都會像 OTLP 請求一樣按解壓縮後的大小計入，也會計入團隊或標籤的預算。HEC 批次、Datadog 承載或 Sentry 信封可能帶有多種訊號，因此每種訊號會在儲存時計入它自己的預算，並在該預算用完時遭到捨棄：HEC 批次中的日誌與指標事件分攤它的大小，Sentry 信封中的每個項目計入它自己的訊號——效能剖析資料計入效能剖析預算，check-in 與意見回饋計入日誌預算——而不保留的附件、重播與工作階段不計入任何預算。
+- **請求大小**：OneUptime 的輸入端在 `/telemetry` 下接受最大 4 MB 的請求，無論由哪個用戶端傳送，每個內文解壓縮後最多 50 MB。
+- **請求中的記錄**：一個請求的記錄讀取後，最多占用伺服器 256 MB 記憶體，因此任何單一請求都無法耗盡伺服器的記憶體。每個樣本、日誌、事件與 span 至少以 1 KB 計算，再加上它的文字與標籤，包括它所屬序列或日誌串流的標籤。因此，含有大量小記錄的請求，在解壓縮後遠未達到 50 MB 時就會被拒絕：最多約可容納 260,000 筆，標籤越多，可容納的越少。在 JSON 內文中，每個物件、陣列與字串（包括名稱）以 256 位元組計算；MessagePack 內文最多包含 1,000,000 個值。
+- **以 `413` 拒絕的請求**：它超過了其中一個上限，請減少每個請求中的記錄：在 Prometheus 與 Alloy 中調低 `queue_config` 的 `max_samples_per_send`，在傳送日誌的用戶端中調低批次大小。預設值遠低於這些上限：Prometheus 與 Alloy 每個請求傳送 2,000 個樣本，Promtail 與 Alloy 傳送 1 MB 日誌的批次。
+- **擷取預算**：Prometheus remote write 與 Loki 在讀取內文之前，就會對照指標或日誌預算進行檢查，預算用完時以 `403` 拒絕。之後，每個請求都會像 OTLP 請求一樣按儲存的大小計入，也會計入團隊或標籤的預算。HEC 批次、Datadog 承載或 Sentry 信封可能帶有多種訊號，因此每種訊號會在儲存時計入它自己的預算，並在該預算用完時遭到捨棄：HEC 批次中的日誌與指標事件以及 Sentry 信封中的每個項目都計入它們自己的訊號——效能剖析資料計入效能剖析預算，check-in 與意見回饋計入日誌預算——而不保留的附件、重播與工作階段不計入任何預算。
 
 ## 疑難排解
 

@@ -79,7 +79,7 @@ Binnen een minuut of twee toont de rij van de feed **Laatst opgevraagd**, en **S
 | **Ernst van incident** | Zoals **Ernst van waarschuwing**, voor incidenten. |
 | **Detection Finding schrijven bij overeenkomst** | Standaard aan: elke match schrijft een bevinding in de gebeurtenisstroom. |
 
-De tokens, sleutels en wachtwoorden van een feed worden versleuteld en na het opslaan nooit meer getoond. Om ze te wijzigen, kies je **Inloggegevens bijwerken** in de rij van de feed en daarna **Bearer-token**, **Gebruikersnaam en wachtwoord** of **Niet aanmelden**, dat wist wat is opgeslagen: je keuze vervangt de aanmelding van de feed, dus het opslaan van een token wist een opgeslagen wachtwoord, en omgekeerd. Een lijst biedt geen token. Bij een CrowdSec-feed vraagt **Inloggegevens bijwerken** alleen om een nieuwe **Bouncer-API-sleutel**, en zijn volgende ophaalronde leest elke beslissing opnieuw.
+De tokens, sleutels en wachtwoorden van een feed worden versleuteld en na het opslaan nooit meer getoond. Om ze te wijzigen, kies je **Inloggegevens bijwerken** in de rij van de feed en daarna **Bearer-token**, **Gebruikersnaam en wachtwoord** of **Niet aanmelden**, dat wist wat is opgeslagen: je keuze vervangt de aanmelding van de feed, dus het opslaan van een token wist een opgeslagen wachtwoord, en omgekeerd. Een lijst biedt geen token. Bij een CrowdSec-feed vraagt **Inloggegevens bijwerken** alleen om een nieuwe **Bouncer-API-sleutel**, en zijn volgende ophaalronde leest elke beslissing opnieuw. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Hoe een feed wordt opgehaald
 
@@ -87,7 +87,7 @@ Elke ophaalronde vraagt om de objecten die sinds de vorige zijn toegevoegd, via 
 
 Ophaalrondes noemen zichzelf met de user agent `OneUptime/<version> (+https://oneuptime.com)`. Antwoordt de firewall van de aanbieder `403`, vraag dan om hem toe te staan: veel firewalls blokkeren verzoeken die op een naamloos script lijken.
 
-Een uitgeschakelde feed wordt niet opgehaald en niet vergeleken. De indicatoren die hij al heeft, blijven nieuwe gebeurtenissen markeren tot ze verlopen.
+Een uitgeschakelde feed wordt niet opgehaald en niet vergeleken. De indicatoren die hij al heeft, blijven nieuwe gebeurtenissen markeren tot ze verlopen. Als je een feed verwijdert, matchen zijn indicatoren ook niet meer.
 
 ### Hoe een lijst wordt gelezen
 
@@ -154,6 +154,7 @@ Een indicator kan een bereik van IPv4- of IPv6-adressen noemen: de `198.51.100.0
 
 - Een indicator matcht vanaf zijn `valid_from` tot zijn `valid_until`. Zonder `valid_until` blijft hij 365 dagen actief vanaf `valid_from`, en opnieuw ophalen verlengt dat niet.
 - Een ingetrokken indicator, of een indicator die is bijgewerkt met een `valid_until` in het verleden, stopt met matchen zodra de update is opgehaald. Hetzelfde geldt voor een waarde die de aanbieder uit een bijgewerkt patroon laat vallen.
+- Als je **Minimale betrouwbaarheid** of **Betrouwbaarheid** van een feed wijzigt, leest hij zijn bron opnieuw vanaf het begin, en geldt de nieuwe waarde voor al zijn indicatoren. Die onder het nieuwe minimum matchen niet meer.
 - Waarden worden in kleine letters opgeslagen en gematcht ongeacht hun hoofdletters.
 
 De tabel **Indicatoren** toont indicatoren zoals ze zijn opgeslagen, met een **Status** van **Actief**, **Verlopen** of **Ingetrokken**. Een opnieuw opgehaalde indicator kan een tijdje dubbel verschijnen, en een verlopen of ingetrokken rij blijft in de lijst staan tot de opslagopschoning hem verwijdert, tot ongeveer een maand nadat hij verloopt. Matchen controleert altijd geldigheid en intrekking, dus zo'n rij matcht nooit.
@@ -192,11 +193,13 @@ Markeren kent alleen de indicatoren die bestaan wanneer een gebeurtenis binnenko
 
 ### Elke minuut vergeleken
 
-Elke minuut worden de actieve indicatoren van elke ingeschakelde feed vergeleken met de gebeurtenissen waarvan de gebeurtenistijd na de vorige controle van de feed valt. Zo wordt intel opgevangen die binnenkwam nadat een gebeurtenis was gemarkeerd.
+Elke minuut worden de actieve indicatoren van elke ingeschakelde feed vergeleken met de gebeurtenissen die sinds de vorige controle van de feed zijn binnengekomen, tot een halve minuut geleden, ook als ze tot een dag eerder plaatsvonden. Zo wordt intel opgevangen die binnenkwam nadat een gebeurtenis was gemarkeerd.
 
-- De eerste controle dekt de laatste 15 minuten. Na een storing haalt de volgende controle hoogstens de laatste 24 uur in.
-- Elk venster wordt één keer gecontroleerd. Intel die binnenkomt nadat zijn venster is gecontroleerd, geldt alleen voor latere gebeurtenissen.
-- Een gebeurtenis die te laat binnenkomt, met een tijd van vóór de vorige controle, wordt nog steeds bij binnenkomst gemarkeerd, maar niet vergeleken.
+- De eerste controle dekt de laatste 15 minuten. Na een storing halen de controles hoogstens de laatste 24 uur in.
+- Elke gebeurtenis wordt één keer gecontroleerd. Intel die daarna binnenkomt, geldt alleen voor latere gebeurtenissen.
+- Een controle die mislukt, omdat haar gebeurtenissen niet te lezen zijn of een zaak, waarschuwing of incident niet te schrijven is, wordt elke minuut overgedaan en opent niets twee keer. Wat drie keer wordt geweigerd of na een uur nog mislukt, wordt opgegeven, en de **Laatste fout bij matchen** van de feed zegt een dag lang wat er ontbreekt.
+- Een gebeurtenis die meer dan een dag nadat ze plaatsvond binnenkomt, wordt bij binnenkomst gemarkeerd, maar niet vergeleken.
+- Zolang binnengekomen gebeurtenissen wachten om te worden opgeslagen, wachten de controles mee, net als de uitvoeringen van detectieregels: zie [Beveiligingsgebeurtenissen](/docs/telemetry/security-events).
 - Elke controle legt elke gematchte indicatorwaarde vast als Detection Finding, tot 10.000 per feed. Waarschuwingen, incidenten en zaken openen voor de 100 waarden die in de meeste gebeurtenissen voorkomen; de rest deelt één zaak over de feed, en de **Laatste fout bij matchen** van de feed zegt hoeveel er matchten.
 
 ### Wat een match doet

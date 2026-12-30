@@ -156,7 +156,9 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 不使用主机网络时，例如上面的 Kubernetes Deployment，或 Docker 的桥接网络，探测器的检查会从主机自身的地址离开机器，而探测器在容器内看不到这个地址。`PROBE_HOST_IP_ADDRESSES` 把这个地址告诉它，使 [安全事件](/docs/telemetry/security-events) 能把探测器的轮询、发现和监控检查认作它自己的工作。Kubernetes Deployment 从 `status.hostIPs` 设置它，其中包含双栈节点的两个地址；在早于 1.29 的 Kubernetes 上，请使用 `status.hostIP`。在 Docker 桥接网络上，请自行提供主机的地址，例如 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`。
 
-Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernetes 会为其命名空间中的每个 Service 给探测器一个变量，名为 `redis`、`database` 或 `clickhouse` 的 Service 会以某个 OneUptime 设置的名称给它一个诸如 `REDIS_PORT=tcp://10.96.12.7:6379` 的值：探测器会忽略它，并在日志中说明。在 2Gi 内存限制下，探测器一次运行一个合成检查：[合成监控](/docs/monitor/synthetic-monitor)说明了同时运行更多检查需要什么。当 `/status/live` 停止响应时，Kubernetes 会重启探测器；当 `/status/ready` 表示它已连接到 OneUptime 时，才认为它已就绪。
+Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernetes 会为其命名空间中的每个 Service 给探测器一个变量，名为 `redis`、`database` 或 `clickhouse` 的 Service 会以某个 OneUptime 设置的名称给它一个诸如 `REDIS_PORT=tcp://10.96.12.7:6379` 的值：探测器会忽略它，并在日志中说明。当 `/status/live` 停止响应时，Kubernetes 会重启探测器；当 `/status/ready` 表示它已连接到 OneUptime 时，才认为它已就绪。
+
+这种方式可以运行除合成监视器以外的所有类型的监视器。合成监视器需要探测器旁边有一个 `browser-runner`，安装脚本也会启动它：请参阅[运行合成监视器](#运行合成监视器)。
 
 ### 检查它是否连接
 
@@ -168,7 +170,7 @@ Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernet
 
 - **监控间隔** ：监视器的每个探测器检查它的频率。选择一个间隔后会立即保存。合成、Custom Code 和 SSL 证书监视器提供 5 分钟或更长的间隔；已经使用更短间隔或通过 API 设置了计划的监视器会保留原设置，并在列表中显示。
 - **探测器** ：点击 **添加探测器** ，选择你的自定义探测器。要让某个探测器不再检查此监视器，可在该行菜单中用 **编辑** 关闭它，或删除该行。
-- **探测器一致性** ：监视器状态改变前，需要有多少个探测器看到相同的结果，填入句子"一致的探测器达到 ... 时更改此监视器的状态"中。留空表示全部。只有已启用且已连接的探测器参与，因此比它们更大的数字也表示全部。离开输入框或按 **Enter** 时保存该数字。
+- **探测器一致性** ：监视器状态改变前，需要有多少个探测器看到相同的结果，填入句子"一致的探测器达到 ... 时更改此监视器的状态"中。留空表示全部。只有已启用且已连接的探测器参与，因此比它们更大的数字也表示全部。如果某个探测器已有 15 分钟或更久无法检查此监视器（例如没有浏览器的探测器遇到合成监视器），它在再次检查此监视器之前不参与。离开输入框或按 **Enter** 时保存该数字。
 
 探测器不检查的监视器（手动、入站请求、入站邮件、服务器、网络设备和遥测监视器）没有探测器与间隔页面。
 :::
@@ -176,11 +178,160 @@ Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernet
 > [!TIP]
 > 需要检查私有地址（如 `http://10.0.0.5/health`）的探测器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允许之前，探测器会拒绝私有地址：参见 [私有网络访问](/docs/self-hosted/private-network-access)。 如果不需要在宿主机端口被动接收 Syslog 或流数据，请设置 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 和 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用服务器提供的 `/install/probe` 脚本，它默认关闭这两个监听器）。
 
+## 运行合成监视器
+
+探测器自身没有浏览器。[合成监视器](/docs/monitor/synthetic-monitor)在它旁边的第二个容器 `browser-runner`（`oneuptime/browser-runner`）中运行，其中包含 Chromium 和 Firefox。没有它时，探测器会检查所有其他类型的监视器，但没有其他探测器检查的合成监视器则完全不会被检查：它的页面会说明这一点，并通知其所有者一次。安装脚本会在探测器旁边启动一个 `browser-runner`。使用其他方式时，请这样设置探测器：
+
+:::tabs
+@tab Docker
+启动 `browser-runner`：
+
+```bash
+docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
+  --user 65532:65532 \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner \
+  -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+```
+
+然后用 `docker rm -f oneuptime-probe` 删除探测器，再加上三行重新运行它：
+
+```bash
+docker run --name oneuptime-probe --network host --restart unless-stopped \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner:ro \
+  -e PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100 \
+  -e PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key \
+  -e PROBE_KEY=<probe-key> \
+  -e PROBE_ID=<probe-id> \
+  -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
+```
+@tab Docker Compose
+```yaml title="docker-compose.yml"
+services:
+  oneuptime-probe:
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
+    container_name: oneuptime-probe
+    environment:
+      - PROBE_KEY=<probe-key>
+      - PROBE_ID=<probe-id>
+      - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
+      - PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100
+      - PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner:ro
+    network_mode: host
+    restart: unless-stopped
+
+  browser-runner:
+    image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+    user: "65532:65532"
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+    network_mode: host
+    restart: unless-stopped
+
+volumes:
+  browser-runner-key:
+```
+
+然后用 `docker compose up -d` 启动两者。
+@tab Kubernetes
+在 `oneuptime-probe.yaml` 中把 `browser-runner` 加入探测器的 Pod，并把以下几行加入探测器自身的容器：
+
+```yaml title="oneuptime-probe.yaml"
+spec:
+  template:
+    spec:
+      containers:
+        - name: oneuptime-probe
+          env:
+            - name: PROBE_BROWSER_RUNNER_URL
+              value: "http://127.0.0.1:4100"
+            - name: PROBE_BROWSER_RUNNER_KEY_FILE
+              value: "/run/oneuptime-browser-runner/key"
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+              readOnly: true
+        - name: browser-runner
+          image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+          resources:
+            requests:
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+      volumes:
+        - name: browser-runner-key
+          emptyDir:
+            medium: Memory
+```
+
+然后用 `kubectl apply -f oneuptime-probe.yaml` 应用它。`browser-runner` 的内存限制为 2Gi，一次运行一个合成检查：[合成监控](/docs/monitor/synthetic-monitor#限制) 说明了同时运行更多检查需要什么。
+@tab install.sh
+安装脚本会同时启动两者。对于在 OneUptime 18.8 之前安装的探测器，请用相同的 ID 和密钥再次运行 `install.sh`：它会添加 `browser-runner`，并保留探测器 `.env` 中的设置。
+:::
+
+`browser-runner` 只监听 `127.0.0.1`，并且只接受带有密钥的检查。它每次启动时都会把该密钥写入共享文件夹，因此只有探测器能使用它。它以探测器的用户 `65532` 运行，以便探测器能读取密钥。
+
+如果端口 4100 被其他程序占用（例如在运行 OneUptime 本身的服务器上），请把 `browser-runner` 的 `PORT` 设为空闲端口，并在 `PROBE_BROWSER_RUNNER_URL` 中使用同一端口。安装脚本接受 `PROBE_BROWSER_RUNNER_PORT`。如果探测器[通过代理](#通过代理连接)连接，请给 `browser-runner` 相同的 `HTTP_PROXY_URL`、`HTTPS_PROXY_URL` 和 `NO_PROXY`：它的浏览器也通过代理访问。
+
+:::details 在 Docker Compose 上运行第二个全局探测器
+Docker Compose 会为 `probe-1` 启动一个 `browser-runner`。如果你还运行 `docker-compose.base.yml` 中的 `probe-2`，请在 `docker-compose.override.yml` 中为它单独配置一个，然后运行 `npm start`：
+
+```yaml title="docker-compose.override.yml"
+services:
+  probe-2:
+    image: oneuptime/probe:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: probe-2
+    environment:
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4101
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+  browser-runner-2:
+    image: oneuptime/browser-runner:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: browser-runner
+    environment:
+      PORT: 4101
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+volumes:
+  browser-runner-2-key:
+```
+:::
+
+## 探测器执行 Ping 需要什么
+
+探测器的镜像以用户 `65532` 运行，而不是 root。Docker 以及使用大多数容器运行时的 Kubernetes 会授予容器 `NET_RAW` 能力，镜像再把它交给 `ping`、网络发现和抓包。用上面任一命令启动的探测器不需要更多设置。
+
+无法执行 Ping 的探测器会在其页面的**自检**下说明这一点及其原因。它需要以下其中一项：
+
+- **`NET_RAW` 能力。** 在 Docker 中用 `--cap-add NET_RAW` 添加，在 Docker Compose 中用 `cap_add`，在 Kubernetes 中用 `securityContext.capabilities.add`。如果 Docker 版本低于 26，请去掉 `no-new-privileges`：它会让 root 以外的任何用户都得不到该能力。
+- **包含其用户的 `net.ipv4.ping_group_range`。** 使用主机网络时，以主机的值为准：`sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`。在 Kubernetes 中，请在探测器 Pod 的 `securityContext.sysctls` 下设置。这足以用于 Ping 和 IP 监视器以及发现，但不足以用于抓包。
+
+使用 1024 以下端口的接收器（例如用于 SNMP 陷阱的 UDP 162）同样需要 `NET_BIND_SERVICE` 能力，或者不高于该端口的 `net.ipv4.ip_unprivileged_port_start`。
+
 ## 更新探测器
 
 探测器运行的是它启动时所用镜像的版本。要更新它，请使用相同的探测器 ID 和密钥，从 OneUptime 运行的版本的镜像 `oneuptime/probe:{{PROBE_IMAGE_TAG}}` 再次启动它。`oneuptime/probe:release` 镜像始终是最新版本，可能比自托管的 OneUptime 更新。
 
 跟随稳定通道的服务器的探测器可以改为运行最新的稳定版本 `oneuptime/probe:stable`：请参阅[发布通道](/docs/installation/upgrading#发布通道)。
+
+探测器旁边的 [`browser-runner`](#运行合成监视器) 来自同一个版本：请用同样的方式把 `oneuptime/browser-runner` 和探测器一起更新。`update.sh` 会同时更新两者。
 
 :::tabs
 @tab Docker
@@ -214,7 +365,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 要让探测器在无人运行 `update.sh` 的情况下保持在 OneUptime 的版本上，请在运行 `install.sh` 时设置 `ONEUPTIME_PROBE_DAILY_UPDATE=true`：它会把 `update.sh` 加入运行它的用户的 crontab，每天运行一次。
 :::
 
-探测器的页面在 **探测器状态** 下显示它运行的版本。早于 17.1.0 的探测器无法生成[一次性验证码密钥](/docs/monitor/monitor-secrets#使用一次性验证码登录)的验证码：它的页面会说明这一点，它检查的监视器的表单也会。过旧而无法发送 JSON 数组、单个值或文本形式的 API 监视器请求正文的探测器也是如此。
+探测器的页面在 **探测器状态** 下显示它运行的版本。早于 17.1.0 的探测器无法生成[一次性验证码密钥](/docs/monitor/monitor-secrets#使用一次性验证码登录)的验证码：它的页面会说明这一点，它检查的监视器的表单也会。过旧而无法发送 JSON 数组、单个值或文本形式的 API 监视器请求正文，或无法请求端口监视器所要求的 [LDAP 应答](/docs/monitor/port-monitor#目录服务器)的探测器也是如此。
 
 版本比 OneUptime 更新的探测器（例如在自托管 OneUptime 升级到某个版本之前，就已从 `oneuptime/probe:release` 启动的探测器）也会在其页面上说明这一点，并给出用于启动它的 OneUptime 版本的镜像。
 
@@ -223,6 +374,8 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 ## 探测器上报时发送的内容
 
 探测器发送的每个请求都带有它的 ID 和密钥、它运行的版本以及它能做什么；它每分钟上报一次，附上它所知道的自身地址，以及自上次上报以来它出现的问题。除了检查结果以及其警告和错误的内容之外，不会发送关于你网络的其他任何信息。
+
+每个请求还会在 `User-Agent` 标头中写明探测器及其版本，例如 `OneUptime-Probe/19.0.0`。自托管 OneUptime 前面的防火墙可以凭这个名称让探测器通过：请参阅[让探测器、代理和 CLI 通过防火墙](/docs/installation/docker-compose#让探测器代理和-cli-通过防火墙)。
 
 | 字段 | 发送时机 | OneUptime 如何使用 |
 | --- | --- | --- |
@@ -338,7 +491,7 @@ spec:
 经过代理的内容：
 
 - **探测器自身发往 OneUptime 的请求。**
-- **监视器的 HTTP 检查** ：Website、API、外部状态页、Custom Code、SSL 证书、合成和域名监视器。SSL 证书和合成监视器使用 `HTTPS_PROXY_URL`，只设置了 `HTTP_PROXY_URL` 时则使用它。
+- **监视器的 HTTP 检查** ：Website、API、外部状态页、SSL 证书、合成和域名监视器。SSL 证书和合成监视器使用 `HTTPS_PROXY_URL`，只设置了 `HTTP_PROXY_URL` 时则使用它。Custom Code 监视器的请求直接发出，不经过代理。
 - **不包括其他检查。** Ping、Port、DNS、SNMP 等非 HTTP 的检查直接连接。
 
 `NO_PROXY` 条目可以是主机名（`api.internal`）、以点或 `*.` 开头表示其下所有名称的域名（`.internal.example.com`）、这两者之一加上 `:port`、一个地址（`10.0.0.5`、`fd00::5`）、一个地址范围（`10.0.0.0/8`、`fd00::/8`），或者表示所有内容的 `*`。地址范围匹配的是 URL 中包含该范围内地址的监视器，而不是解析到该范围内的主机名：这样的名称也要列出。每个监视器都以同样的方式读取该列表，探测器会在启动时为每个它无法读取的条目记录一条警告，并忽略该条目。小写的 `http_proxy`、`https_proxy` 和 `no_proxy`，以及 `HTTP_PROXY` 和 `HTTPS_PROXY` 也都可以使用。
@@ -395,7 +548,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 
 开启了 **查询 Windows 名称（NetBIOS）** 的 [网络发现扫描](/docs/monitor/network-device-monitor) 会从探测器向每台没有 SNMP 系统名称的主机发送 NetBIOS 名称查询（NBSTAT）。对使用它的扫描，请允许以下流量：
 
-- **查询哪些主机：** 既没有 SNMP 系统名称也没有反向 DNS 名称（PTR）的已发现主机，并且只查询私有地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）或运营商级 NAT 地址（`100.64.0.0/10`）。从不查询公网地址；如果从探测器进行的反向 DNS 查询返回了名称，也不会向该主机发送查询。反向查询失败、超时，或因查询时间预算用完而被跳过的主机，即使有 PTR 记录，仍可能被查询。
+- **查询哪些主机：** 所有没有 SNMP 系统名称的已发现主机，并且只查询私有地址（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）或运营商级 NAT 地址（`100.64.0.0/10`）。从不查询公网地址。先查询同样没有反向 DNS 名称（PTR）的主机，再查询有反向 DNS 名称的主机。
 - **出站：** 从探测器上一个临时（随机、高编号）源端口发往这些主机 UDP 端口 137 的 UDP。上面的代理设置不适用于它。
 - **入站：** 从每台主机的 UDP 端口 137 回到该临时端口的应答。有状态防火墙会自动放行。没有应答时，这些主机仍以 IP 地址命名。
 
@@ -420,9 +573,12 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_MONITORING_WORKERS` | `10` | 探测器同时检查的监视器批次数。 |
 | `PROBE_MONITOR_FETCH_LIMIT` | `50` | 一个批次中的监视器数量。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 监视器检查首次失败后的重试次数，在步骤没有设置自己的重试次数时使用，因此最多尝试 4 次。`0` 关闭重试。 |
-| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 检查一个监视器的期限，超过后放弃本次检查并在下一个周期重试。提高合成脚本超时时，默认值也会随之增大，因此脚本永远不会被中途截断。 |
+| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 检查一个监视器的期限。到期仍未完成的检查即为失败，监视器会在下一个周期再次检查。提高合成脚本超时时，默认值也会随之增大，因此脚本永远不会被中途截断。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成监视器脚本的超时时间，单位为毫秒。 |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | 设为 `true` 后，合成监视器中的 Chromium 会在它自己的沙箱中运行。只有在探测器的容器使用允许沙箱的 seccomp 配置文件（例如 Playwright 的配置文件）运行时才开启它：没有这样的配置文件，Chromium 无法启动。关闭时，探测器会在启动时记录一条警告。 |
+| `PROBE_BROWSER_RUNNER_URL` | 无 | 探测器的 `browser-runner` 应答的地址，例如 `http://127.0.0.1:4100`。没有它，探测器不会运行合成监视器。请参阅[运行合成监视器](#运行合成监视器)。 |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | 无 | `browser-runner` 写入其密钥的文件。探测器在每次检查时都会发送该密钥。 |
+| `PROBE_BROWSER_RUNNER_KEY` | 无 | 密钥本身，用于没有共享文件夹的探测器和 `browser-runner`：请在两者上设置相同的密钥。 |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | 这是 `browser-runner` 的设置：在那里设为 `true` 后，合成监视器中的 Chromium 会在它自己的沙箱中运行。只有在它的容器使用允许沙箱的 seccomp 配置文件（例如 Playwright 的配置文件）运行时才开启它：没有这样的配置文件，Chromium 无法启动。关闭时，`browser-runner` 会在启动时记录一条警告。 |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | 此探测器停止继续领取任务之前，等待浏览器槽位的合成监视器运行数量上限，最小值为 1。默认为探测器合成并发数的 4 倍（至少为 4）。 |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 监视器脚本的超时时间，单位为毫秒。 |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | 设为 `true` 后，此探测器上的 Website、API、外部状态页 和 Custom Code 监视器可以访问私有地址。参见 [私有网络访问](/docs/self-hosted/private-network-access)。 |
@@ -444,13 +600,13 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_HOST_IP_ADDRESSES` | 无 | 不使用主机网络的探测器的主机 IP 地址，以逗号分隔：每次上报时与探测器自身的地址一起列出。参见 [运行探测器](#运行探测器)。 |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | 探测器在单次批量请求中发送给 OneUptime 的最大检查结果数，范围 1 到 200。 |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探测器发送未满批次检查结果前的最长等待时间（毫秒），范围 0 到 10000。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送检查结果数，范围 1 到 50000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 繁忙或无法连接时探测器在内存中缓存的最大未发送检查结果数，范围 1 到 50000。这些结果合计最多占用 256 MB。 |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探测器在单次批量请求中发送给 OneUptime 的最大网络设备轮询结果数，范围 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探测器发送未满批次网络设备轮询结果前的最长等待时间（毫秒），范围 0 到 10000。 |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送网络设备轮询结果数，范围 1 到 20000。 |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送网络设备轮询结果数，范围 1 到 20000。这些结果合计最多占用 256 MB。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | 设为 `false` 时，上报时不发送探测器记录的任何警告和错误、它无法访问 OneUptime 的时间以及它的启动设置：它们只保留在它自己的日志中。请参阅[探测器上报时发送的内容](#探测器上报时发送的内容)。 |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+对于自托管 OneUptime 运行的探测器，`PROBE_SEND_RECENT_LOGS` 在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_SEND_RECENT_LOGS`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_SEND_RECENT_LOGS`），在 Helm chart 中是值里的 `probes.<name>.sendRecentLogs`。
 
 ### 网络发现
 
@@ -493,9 +649,13 @@ For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL
 
 在容器中，只有使用主机网络或发布端口时，其他机器才能访问该端口。
 
-Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条消息，默认 `600` 条。超过后，它仍会转发它读取为网络事件的消息，最多再转发同样多的数量，丢弃其余的消息，并记录丢弃了多少条。
+Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条消息，默认 `600` 条。超过后，对于发送量不到其十分之一的设备，它仍会转发其消息，最多再转发同样多的数量；对于它读取为网络事件的消息也是如此，最多再转发同样多的数量。它会丢弃其余的消息，并记录丢弃了多少条，以及哪个地址发送得最多。
 
-`PROBE_NAME` 和 `PROBE_DESCRIPTION` 只由使用 `REGISTER_PROBE_KEY` 自行注册的探测器读取，例如自托管安装为所有项目运行的探测器。自定义探测器的名称和描述取自控制台。
+无法连接到 OneUptime 时（包括探测器先于 OneUptime 启动时），探测器会保留收到的 SNMP Trap、Syslog 消息和流记录，并在 OneUptime 响应后从最早的开始发送。最多保留 2,000 条 Trap、5,000 条消息和 15,000 条流记录，内容较大时会更少；超过后会丢弃最早的，并记录丢弃了多少条。它们只保存在探测器的内存中，因此重启探测器会丢失它们。
+
+探测器也会保留其间各项检查发现的内容，并连同每次检查的时间一起发送。结果会等到其监视器该进行下一次检查时为止，最长一天；如果之后有更新的结果，就会略过旧的。最多有 `PROBE_INGEST_MAX_QUEUE_SIZE` 个结果等待，它们同样只保存在探测器的内存中。
+
+`PROBE_NAME` 和 `PROBE_DESCRIPTION` 只由使用 `REGISTER_PROBE_KEY` 自行注册的探测器读取，例如自托管安装为所有项目运行的探测器。这类探测器每次启动时都会重新设置自己的名称和描述，因此要在这些变量中更改，而不是在 Admin Dashboard 中。自定义探测器的名称和描述取自控制台。
 
 ## 故障排除
 
@@ -508,11 +668,11 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 :::steps
 #### 阅读启动时打印的环境信息块
 
-每个探测器在启动时都会打印一个 JSON 块，其中包含它使用的 OneUptime URL、请求截止时间、代理设置、它继承的 DNS 解析器、Node/OS 版本，以及 TLS 验证是否已被禁用。它的页面会在 **启动设置** 下显示这些内容。每次报告问题时，请附上这个块。
+每个探测器在启动时都会把自己的设置打印成一行，以 `Settings of this probe` 开头，其中包含它使用的 OneUptime URL、请求截止时间、代理设置、它继承的 DNS 解析器、它的版本以及它运行的操作系统。它的页面会在 **启动设置** 下显示这些内容。每次报告问题时，请附上这些设置。
 
 #### 找到失败报告
 
-每个发往 OneUptime 的失败请求都会记录一个包含 `stalledAt` 和 `whatThisMeans` 的块。`stalledAt` 是请求始终没能通过的阶段：
+每个发往 OneUptime 的失败请求都会记录一行，其中包含 `stalledAt` 及其含义。`stalledAt` 是请求始终没能通过的阶段：
 
 | `stalledAt` | 含义 |
 | --- | --- |
@@ -523,8 +683,6 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 | `WaitingForServerResponse` | 请求已送达，服务器却没有返回任何内容。 **探测器的网络没有问题** ：请检查 OneUptime 服务器、它的负载均衡器和反向代理。 |
 | `ResponseBody` | 服务器开始应答，却在中途停住了。 |
 | `Unknown` | 探测器无法判断请求停在了哪里。接下来请阅读下面的连接自检。 |
-
-同一个块还会报告 `deadlineOverrunInMs`。如果 45000ms 的期限在实际时间上用了远超 45000ms，说明是探测器进程本身被阻塞了：在排查网络之前，先检查块中的 `probeProcess.eventLoopMaxDriftInMs`。
 
 #### 阅读连接自检
 
@@ -543,7 +701,7 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 探测器也可能因为 OneUptime 没有把工作分派给它而滞后：OneUptime 的 App 副本对大多数探测器的工作请求都回复繁忙，所有探测器会同时滞后。此时探测器页面会说明这一点以及从何时开始，而不是告诉你要在探测器上更改什么。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。在自托管 OneUptime 上，管理员仪表板中的 OneUptime 健康状况会列出这些 App 副本的名称，并说明该怎么做，首先是重启它们。主管理员会通过 [故障通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知) 收到通知，这些副本也会各自在日志中写入一行 `Probe alarm:`。
 
-探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
+探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 500 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。较旧的探测器每分钟只请求一次监视器，因此每分钟最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器。
 - 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_MONITORING_WORKERS`），在 Helm chart 中是值里该探测器的 `monitoringWorkers`。
@@ -563,11 +721,11 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 能访问互联网的探测器会在启动时以及每十分钟检查一次它是否仍能访问：它会通过其代理设置，以 HTTPS 访问 google.com、facebook.com、microsoft.com、youtube.com 和 apple.com。如果它曾访问到其中之一，而现在一个都访问不到，说明它失去了对外的通路（防火墙或代理变更、其主机上的 DNS 解析器故障、NAT 网关中断），对公网地址的每项检查都会因此失败。此时探测器会：
 
 - 记录一行日志说明这一点，并随上报说明发生的时间和原因：Admin Dashboard 中的 OneUptime 健康状况会指出它，自定义探测器的页面会在 **互联网访问** 下说明这一点；
-- 保留它对公网地址的失败检查结果，直到它再次能访问这些站点，就像 OneUptime Cloud 的探测器那样，这样它们的监视器会保持原有状态，而不会同时全部变为宕机。失败的检查会再次询问这些站点，因此从第一次失败开始就会保留结果。对私有地址（RFC 1918、CGNAT 和 IPv6 唯一本地地址、单标签名称、以 `.local` 或 `.internal` 结尾的名称，以及解析到这类地址的名称）的检查仍会被报告，每次测试监视器的运行也一样。
+- 保留它对公网地址的失败检查结果，直到它再次能访问这些站点，就像 OneUptime Cloud 的探测器那样，这样它们的监视器会保持原有状态，而不会同时全部变为宕机。失败的检查会再次询问这些站点，因此从第一次失败开始就会保留结果。对私有地址（RFC 1918、CGNAT 和 IPv6 唯一本地地址、单标签名称、以 `.local` 或 `.internal` 结尾的名称，以及解析到这类地址的名称）的检查仍会被报告，每次测试监视器的运行也一样。如果合成监视器或自定义代码监视器的脚本中写出的地址都是公网地址，其失败的检查也会被保留。
 
 设置 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 可以按原样报告每一次失败的检查。自启动以来从未访问到这些站点的探测器（例如位于隔离网络中的探测器）从不保留结果：它会像以往一样报告每一项检查。
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+对于自托管 OneUptime 运行的探测器，在 Docker Compose 中请在 `config.env` 里设置 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）并运行 `npm start`，或者在 Helm chart 的值中设置 `probes.<name>.holdResultsWhenOffline: false` 并运行 `helm upgrade`。
 
 当有多个探测器检查相同的监视器时，OneUptime 还会指出在其他探测器通过的检查上失败的探测器：在最近 10 分钟内另一个探测器看到正常运行的至少 10 个监视器中，它的检查有超过 80% 失败。OneUptime 健康状况会说明这一点，自定义探测器的页面也会在 **其他探测器** 下说明。
 
@@ -580,7 +738,7 @@ For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WH
 :::
 
 :::details 探测器在无法访问 OneUptime 时启动
-它会不断重试，一旦 OneUptime 响应就会连接：第一次失败后 30 秒重试，之后每次失败后等待时间加倍，最长每 5 分钟一次。每次失败都会记录出了什么问题以及探测器何时重试，以 `Failed to register probe` 开头。连接之前，`/status/ready` 会回答它尚未注册。
+它会不断重试，一旦 OneUptime 响应就会连接：第一次失败后 30 秒重试，之后约每分钟一次。每次失败都会记录出了什么问题以及探测器何时重试，以 `Failed to register probe` 开头。连接之前，`/status/ready` 会回答它尚未注册。
 :::
 
 :::details 主机重启后探测器显示已断开

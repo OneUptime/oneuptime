@@ -166,4 +166,82 @@ describe("the pieces looked for", () => {
 
     expect(pieces).toEqual(["a-much-longer-secret-value", "short-one"]);
   });
+
+  test("hides tokens inside a single-line JSON kubeconfig while keeping the API server address readable", () => {
+    const jsonKubeconfig: string = JSON.stringify({
+      apiVersion: "v1",
+      kind: "Config",
+      clusters: [
+        {
+          name: "prod",
+          cluster: {
+            server: "https://prod.example.com:6443",
+            "certificate-authority-data":
+              "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=",
+          },
+        },
+      ],
+      users: [
+        {
+          name: "ci",
+          user: {
+            token: TOKEN,
+          },
+        },
+      ],
+    });
+
+    expect(jsonKubeconfig.indexOf("\n")).toBe(-1);
+
+    const output: string = [
+      `Using token ${TOKEN}`,
+      "error: Unauthorized at https://prod.example.com:6443",
+      "ca: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=",
+      "kind=Config version=v1",
+    ].join("\n");
+
+    expect(redactSecretValues(output, [jsonKubeconfig])).toBe(
+      [
+        `Using token ${R}`,
+        "error: Unauthorized at https://prod.example.com:6443",
+        `ca: ${R}`,
+        "kind=Config version=v1",
+      ].join("\n"),
+    );
+  });
+
+  test("hides private key lines inside a JSON service account key (pretty or single-line)", () => {
+    const keyLine1: string =
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestkeyline1";
+    const keyLine2: string =
+      "m9a0mNbrSPx9J3iBK3H2bKqLe3xM6l4Ui7xD1wAAAJgAAAAAAAAAtestkeyline2";
+    const pem: string = [
+      "-----BEGIN PRIVATE KEY-----",
+      keyLine1,
+      keyLine2,
+      "-----END PRIVATE KEY-----",
+      "",
+    ].join("\n");
+    const keyId: string = "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c";
+    const serviceAccount: Record<string, string> = {
+      type: "service_account",
+      project_id: "prod-123456",
+      private_key_id: keyId,
+      private_key: pem,
+      token_uri: "https://oauth2.googleapis.com/token",
+    };
+
+    for (const secret of [
+      JSON.stringify(serviceAccount, null, 2),
+      JSON.stringify(serviceAccount),
+    ]) {
+      const lineOutput: string = `line1=${keyLine1} line2=${keyLine2} id=${keyId} uri=https://oauth2.googleapis.com/token type=service_account`;
+      expect(redactSecretValues(lineOutput, [secret])).toBe(
+        `line1=${R} line2=${R} id=${R} uri=https://oauth2.googleapis.com/token type=service_account`,
+      );
+      expect(redactSecretValues(`pem:\n${pem}done`, [secret])).toBe(
+        `pem:\n${R}\ndone`,
+      );
+    }
+  });
 });

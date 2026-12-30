@@ -398,6 +398,7 @@ export function toPresentationInput(data: {
       isAllProbesDisconnected: Boolean(
         monitor.isAllProbesDisconnectedFromThisMonitor,
       ),
+      noProbeCanCheckReason: monitor.noProbeCanCheckReason,
     },
     probes: probes,
     heartbeat: {

@@ -164,7 +164,7 @@ export const NETWORK_DEVICE_METRIC_DESCRIPTIONS: Record<
     "Devices whose most recent check failed: neither ping nor the SNMP walk answered, or a monitor-backed device's bound monitor reports it offline. Counts the whole project, whatever filters are set below.",
   ),
   devicesPending: translationKey(
-    "Devices with no result yet: never polled, no probe assigned, or monitor-backed with no monitor bound or reporting. Up, Down and Pending together add up to every device in the project.",
+    "Devices with no result yet: never polled, polling turned off, no probe assigned, or monitor-backed with no monitor bound or reporting. Up, Down and Pending together add up to every device in the project.",
   ),
   totalInterfacesDown: translationKey(
     "Enabled ports with no link, added up across every device in the project from each one's last successful SNMP walk. It counts ports, not devices, so one switch with three dead ports adds three.",

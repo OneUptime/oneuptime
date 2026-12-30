@@ -31,15 +31,15 @@ OneUptime 在生产环境中需要三个数据存储。它们各自随不同的�
 ```mermaid title="每个数据存储随什么增长"
 flowchart TB
     Tel["日志、指标、追踪"] -->|"摄取速率<br/>× 保留期"| CH[("ClickHouse")]
-    State["监视器、<br/>事件、用户"] -->|"实体数量和历史"| PG[("PostgreSQL")]
-    Work["队列、缓存、会话"] -->|"队列深度"| VK[("Valkey")]
+    State["监视器、<br/>事件、用户、<br/>任务队列"] -->|"实体数量、<br/>历史和任务"| PG[("PostgreSQL")]
+    Work["缓存、<br/>计数器、锁"] -->|"活动量"| VK[("Valkey")]
 ```
 
 | 数据存储 | 存储的内容 | 决定其大小的因素 |
 | --- | --- | --- |
 | **ClickHouse** | 所有遥测数据（日志、指标、追踪、异常、性能剖析） | 遥测的 **摄取速率 × 保留期**。这约占您存储的 95%，是最主要的成本。 |
-| **PostgreSQL** | 配置和状态（监视器、事件、警报、用户、团队、项目、工作流、状态页面、仪表板） | **实体数量和历史**，而不是遥测数据量。增长缓慢。 |
-| **Valkey** | 缓存、工作队列和会话 | **队列深度和活跃会话**。受内存限制，规模不大。不是权威数据源。 |
+| **PostgreSQL** | 配置和状态（监视器、事件、警报、用户、团队、项目、工作流、状态页面、仪表板）。后台任务的队列 | **实体数量和历史**，而不是遥测数据量。增长缓慢。写入量随任务增长。 |
+| **Valkey** | 缓存、计数器、锁和实时更新 | **活动量**：同时进行的请求、登录和打开的页面。受内存限制，规模不大。不是权威数据源。 |
 
 OneUptime 运行时从不需要对象存储（S3、MinIO）。使用 Helm chart 时，ClickHouse 可以把较旧的遥测数据保存在您自己的 S3、GCS 或 Azure 存储桶中，作为它的冷存储层：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。备份到对象存储也需要一个存储桶：CloudNativePG 的 Barman Cloud 插件，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自带的 CloudNativePG 备份（`postgresOperator.cnpg.backup`）会创建卷快照，不需要对象存储。CloudNativePG 从不删除旧快照：请自行清理，否则它们会不断增加。
 
@@ -84,17 +84,19 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days +
 
 PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因此增长缓慢，与 ClickHouse 相比始终很小。即使是大型部署，通常也只有几十 GB。默认的 **25 Gi** 卷适合小型安装；较大的安装请规划 50–100 GB，并为事件和警报历史留出余量。
 
+OneUptime 后台任务的队列也保存在 PostgreSQL 中：探测器的结果、值班呼叫、通知、工作流和计划任务。每个任务是一行：入队时写入，worker 领取时和任务结束时更改，之后删除。因此 PostgreSQL 的写入量随监视器执行的检查数量增长：请把它放在 SSD 上。每台处理队列的服务器还会保持一个连接打开，用来得知新任务。只要 worker 跟得上，队列占用的空间就很少，因为每个队列只保留最近完成的任务。当 worker 落后，或没有服务器处理某个队列时，它的任务会堆积在 PostgreSQL 的磁盘上，直到运行为止：参见 [没有服务器处理队列时](/docs/self-hosted/architecture#没有服务器处理队列时)。
+
 已解决的事件和警报会一直保留，直到每个项目选择保留多久。要为每个项目设置上限，请在 **Admin Dashboard → 设置 → 服务器 → 数据保留** 中设置 **最长保留时间**：参见 [整个服务器的上限](/docs/incidents/settings#整个服务器的上限)。
 
 当应用、worker 和探测器的副本很多时，数据库连接可能会先于存储耗尽。每个 Pod 默认最多打开 50 个连接，而内置的 PostgreSQL 允许 500 个。Chart 正是为此提供了可选的连接池 **PgBouncer**（`pgbouncer.enabled`）：副本很多的部署请开启它。
 
-## Valkey：缓存、队列与会话
+## Valkey：缓存、计数器与锁
 
-缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。`scale` 配置档为 `medium` 或更大时，新安装还会运行第二个只用于队列的 Valkey（`valkey.queue`），它保存在卷上，因此重启后队列中的工作仍在。除非您为它单独设置资源，它使用与缓存相同的资源；是否运行由 `valkey.queue.enabled` 决定。
+缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存，并用于速率限制等计数器、锁和实时更新。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。后台任务在 PostgreSQL 中等待，因此积压的任务不会占满它；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此要留意它的内存：内存写满后，谁也无法登录。
 
 ## 应用的计算资源
 
-除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用和每个探测器 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
+除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用、每个探测器及其 `browser-runner` 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
 
 | 工作负载 | values 键 | 随什么增长 |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 | 入口网关 | `nginx` | 请求量 |
 | 遥测写入器（开启时） | `telemetryWriter` | 不随负载增长：它把每次遥测插入批量写入 ClickHouse，因此按 ClickHouse 能承受的量确定规模 |
 
-它们都运行 Node.js，Node.js 按容器的内存上限（`resources.limits.memory`）确定堆的大小：上限的 75%，最少 256 MB，最多 8096 MB。没有上限时，堆最多可增长到 8096 MB。上限的其余部分留给 Node.js 在堆之外使用的内存。要自己选择堆的大小，请将 `NODE_OPTIONS` 设为 `--max-old-space-size=` 加上以 MB 为单位的大小，写在服务的 `extraEnv` 中（使用 Docker Compose 时，写在覆盖文件里服务的 `environment` 中）。它优先于由上限得出的大小。
+容器的内存上限（`resources.limits.memory`）就是每个服务最多可用的内存：需要更多内存的服务会被 Kubernetes 终止并重新启动。要给它更多内存，请提高上限。它们都不再运行 Node.js，因此没有需要设置大小的堆，`NODE_OPTIONS` 也不会改变任何东西。
 
 Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、critical worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
 
@@ -162,22 +164,22 @@ app:
 
 | 每天的遥测数据（压缩前） | 保留时长 | `scale` | ClickHouse 卷 | PostgreSQL 卷 | Pod 请求（至少） | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 1.9 个 CPU，3.9 GiB | `docker-compose.yml` |
-| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 1.9 个 CPU，3.9 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 45.3 个 CPU，147.3 GiB | 不适用 |
-| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 45.3 个 CPU，147.3 GiB | 不适用 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 121.0 个 CPU，380.0 GiB | 不适用 |
+| 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
+| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 9.9 个 CPU，19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 44.3 个 CPU，131.3 GiB | 不适用 |
+| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 44.3 个 CPU，131.3 GiB | 不适用 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 119.0 个 CPU，348.0 GiB | 不适用 |
 
 ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的安装：请观察您自己的磁盘并调整，如[先测量再决定](#先测量再决定)所述。`large` 和 `petabyte` 这两行在新安装上需要 `highAvailability: true`：它会在 Altinity operator 上运行 ClickHouse，使用配置档的分片，每个分片两个副本。它们的卷是每个副本的卷，通过 `clickhouseOperator.altinity.persistence.size` 设置，PostgreSQL 的卷则通过 `postgresOperator.cnpg.persistence.size` 设置。
 
 这些请求是 OneUptime 的 Pod 和内置数据库在 Pod 数量最少时（自动伸缩增加任何 Pod 之前）的请求量。使用 `highAvailability` 时，operator 会在更多 Pod 中运行数据库，每个 Pod 各自有请求：三个 PostgreSQL 实例、每个 ClickHouse 分片的两个副本，以及三个 ClickHouse Keeper 节点。Docker Compose 在一台服务器上运行所有内容，因此最多到 `medium`，使用该行列出的文件（参见 [Docker Compose](/docs/installation/docker-compose)）。
 
-这些是新安装的请求量，从 `medium` 起包括队列专用的 Valkey（`valkey.queue`）。对于没有它也在运行的安装，`helm upgrade` 到某个配置档不会添加它，除非 `valkey.queue.enabled` 这样设置；这样的安装在 `medium` 上请求 9.9 个 CPU，19.8 GiB，在 `large` 上请求 44.3 个 CPU，131.3 GiB，在 `petabyte` 上请求 119.0 个 CPU，348.0 GiB。
-
 配置档只决定新卷的大小。对于已有卷的安装，请设置更大的大小并运行 `helm upgrade`：在存储类允许的情况下，chart 会原地扩大每个卷。
+
+每个接收遥测数据的 Pod 还会把数据写入其节点自身磁盘上的日志，直到 ClickHouse 将其存储。如果节点的磁盘较小或较慢，请为该日志提供一个卷：将 chart 的 `telemetryWal.volume` 设置为 `claim` 并使用更快的 `telemetryWal.storageClass`，或设置为 `memory`。chart 的[配置页面](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)对它们进行了比较。
 
 这些档位用于确定 OneUptime 后端的规模。在每个受监控集群上安装的代理请参阅 [Kubernetes 代理](/docs/telemetry/kubernetes-agent)页面，那里还介绍了如何减少它发送的数据量。
 
@@ -189,7 +191,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` 会在内置的 [CloudNativePG](https://cloudnative-pg.io) operator（`postgresOperator.cnpg.enabled`）上运行它，使用 **3 个实例**（`postgresOperator.cnpg.instances`）：一个主实例和两个热备实例，并自动故障转移。 |
 | **ClickHouse** | `highAvailability: true` 会在内置的 [Altinity](https://github.com/Altinity/clickhouse-operator) operator（`clickhouseOperator.altinity.enabled`）上运行它，使用 **每个分片 2 个或更多副本**（`clickhouseOperator.altinity.cluster.replicasCount`）。它内置的 ClickHouse Keeper 运行 **3 个节点** 以形成仲裁。当单个节点的磁盘或内存成为瓶颈时，再添加分片（`shardsCount`）。 |
-| **Valkey** | `highAvailability: true` 会为队列提供一个单独的、带卷的 Valkey，但 chart 不复制 Valkey：缓存仍是 **单个 Pod**。如需可故障转移的缓存，请让 OneUptime 指向您自己带 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向托管服务的主端点（`externalValkey`），而不是集群模式的端点。 |
+| **Valkey** | Chart 不会复制 Valkey：缓存仍是**单个 Pod**。如需可故障转移的缓存，请让 OneUptime 指向您自己带 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向托管服务的主端点（`externalValkey`），而不是集群模式的端点。 |
 
 > [!WARNING]
 > `highAvailability: true` 不会移动任何数据。在现有安装上，单实例数据库会保持原位，安装说明会打印把每个数据库迁移到其 operator 上的升级命令，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行开启任一 operator 都会启动一个新的空数据库，因此在数据迁移之前，chart 会拒绝这样做。
@@ -206,7 +208,7 @@ Chart 内置的数据存储默认以 **单实例** 运行，每个 `scale` 配�
 
 遥测数据量会因应用日志的详细程度、命名空间数量、抓取间隔以及是否在某处开启了 DEBUG 日志而相差极大。请把上面的档位当作起点：**从您的环境中至少采集四周的数据**，测量每种信号每天的实际 GB 数，再根据真实数据确定保留期和存储规模。
 
-OneUptime 运行后，**Admin Dashboard → OneUptime 健康状况 → 容量** 会在 **容量规划** 下为您测量这些数据。它会累加最近 30 天中每一天的遥测数据量，算出 ClickHouse 磁盘最终稳定在多少，并把这两者连同容量检查一起与上面的起步档位对照。它会指出合适的 `scale` 配置档，说明它测量了什么以及测量了哪些天，并打印要做的更改：在 Kubernetes 上，是一条设置 `scale` 的 `helm upgrade`，如果 ClickHouse 的卷容纳不下其数据稳定值的 1.5 倍，还会设置卷的大小；在 Docker Compose 上，是 `npm start` 之前要添加到 `config.env` 的几行。
+OneUptime 运行后，**Admin Dashboard → OneUptime 健康状况 → 容量** 会在 **容量规划** 下为您测量这些数据。它会累加最近 30 天中每一天的遥测数据量，算出 ClickHouse 磁盘最终稳定在多少，并读取容量检查。上面的档位说明从哪里起步，而不是某个配置档的上限。只有在没有选择配置档时，规划才按档位来定；一旦服务器上有资源不足，它会指出更大的配置档：某个限制即将达到，或遥测数据到达的速度快于 ClickHouse 存储的速度而被拒绝。它会说明测量了什么以及测量了哪些天，并打印要做的更改：在 Kubernetes 上，是一条设置 `scale` 的 `helm upgrade`，如果 ClickHouse 的卷容纳不下其数据稳定值的 1.5 倍，还会设置卷的大小；在 Docker Compose 上，是 `npm start` 之前要添加到 `config.env` 的几行。
 
 ## 后续步骤
 

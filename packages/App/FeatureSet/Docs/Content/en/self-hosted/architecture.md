@@ -1,6 +1,6 @@
 # Architecture
 
-A self-hosted OneUptime install is a handful of containers: one ingress that every request enters through, one app image that does the work, probes that run your monitors' checks, and three data stores. This page shows how they fit together, what each one does, and which connections cross your network.
+A self-hosted OneUptime install is a handful of containers: one ingress that every request enters through, one app image that does the work, probes that run your monitors' checks, and the data stores. This page shows how they fit together, what each one does, and which connections cross your network.
 
 ```mermaid title="A self-hosted OneUptime install"
 flowchart TB
@@ -15,9 +15,9 @@ flowchart TB
         Probe["Probes"]
         subgraph Data["Data stores"]
             direction LR
-            Postgres[("PostgreSQL<br/>configuration<br/>and state")]
+            Postgres[("PostgreSQL<br/>configuration,<br/>state and queues")]
             ClickHouse[("ClickHouse<br/>logs, metrics,<br/>traces")]
-            Valkey[("Valkey<br/>cache and<br/>queues")]
+            Valkey[("Valkey<br/>(optional)<br/>cache, counts<br/>and locks")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## What this shows
 
 - People reach OneUptime through the **ingress**, which terminates TLS and routes each request to the app: the Dashboard, status pages, the API, and every ingest endpoint telemetry is sent to.
-- The **app** reads and writes its state in PostgreSQL, keeps telemetry in ClickHouse, and uses Valkey (the BSD-licensed fork of Redis 7.2) for caching and for the queues its background jobs work through.
+- The **app** keeps its state and the queues of its background jobs in PostgreSQL, and telemetry in ClickHouse. Its cache, counts and locks are in Valkey (the BSD-licensed fork of Redis 7.2) where one runs, which carries the live updates too. The Helm chart runs one. Docker Compose does not unless you turn it on, and the app then keeps them itself.
 - **Probes** can run inside your cluster (recommended) and/or elsewhere on your network. They can monitor:
   - Internal/private services behind your firewall.
   - External/public resources on the internet.
-- Probe results are sent to the app, queued in Valkey, and processed by the background jobs into your data stores. A probe elsewhere on your network reaches the app through the ingress, at your OneUptime URL.
+- Probe results are sent to the app, queued in PostgreSQL, and processed by the background jobs into your data stores. A probe elsewhere on your network reaches the app through the ingress, at your OneUptime URL.
 - Telemetry (metrics, traces, logs and more) is ingested by the same app and stored in ClickHouse.
 
 > [!NOTE]
@@ -55,10 +55,11 @@ flowchart TB
 | Critical worker | Part of `app` | `criticalWorker` (on from the medium scale profile up) | On-call paging and escalations, the probes' results, the telemetry monitors' evaluations and new incidents' follow-ups, in pods of their own, so a flood of telemetry cannot slow them. |
 | Telemetry writer | Part of `app` | `telemetryWriter` (off by default) | A fixed-size tier that makes every ClickHouse insert, so inserts stay bounded however far the workers scale. |
 | Probe | `probe-1` | `probes` | Runs monitor checks and sends the results back. Every bundled probe is a global probe all projects can use. |
+| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Global Runner | `global-runner` | `globalRunner` | A [global Runner](/docs/runbooks/agents#global-runners): it runs the JavaScript steps of every project that picks no Runner of its own, each in a sandbox that reaches the internet only, and OneUptime AI's code fixes in every code repository that picks none. It holds its own key and nothing else of the server's. Bash, SSH and kubectl steps run on [Runners](/docs/runbooks/agents) you install where they should run. |
-| PostgreSQL | `postgres` | `postgresql`, or `postgresOperator.cnpg` | Projects, monitors, incidents, users and every other setting and state. |
+| PostgreSQL | `postgres` | `postgresql`, or `postgresOperator.cnpg` | Projects, monitors, incidents, users and every other setting and state. The queues of the background jobs. |
 | ClickHouse | `clickhouse` | `clickhouse`, or `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profiles and monitor logs. |
-| Valkey | `valkey` | `valkey` | The cache, the job queues and short-lived state such as pending push receipts. |
+| Valkey | `valkey` | `valkey`, off by default | The cache, counts, locks and short-lived state such as pending push receipts, where one runs. More than one replica of the app needs it. |
 | ClamAV | `clamav` | `clamav` (off by default) | Scans the files people send for malware before they are stored. It runs only when you turn it on: `COMPOSE_PROFILES=clamav` with Docker Compose, `clamav.enabled` with Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (off by default) | Places OneUptime's phone calls through your own SIP phone system, with the speech made on the server, for an installation that cannot reach a phone provider (see [Air-Gapped SMS and Calls](/docs/self-hosted/air-gapped-sms-and-calls)). It runs only when you turn it on: `COMPOSE_PROFILES=sip-voice-gateway` with Docker Compose, `sipVoiceGateway.enabled` with Helm. |
 
@@ -66,7 +67,7 @@ All of the app's roles are the same image: Docker Compose runs them in one `app`
 
 ## The background jobs
 
-Most of what OneUptime does on its own runs as background jobs, through queues in Valkey: on-call paging and escalations, heartbeat checks, subscriber notifications, probe results, telemetry, workflows, runbooks, and the alerts OneUptime sends its master admins about itself.
+Most of what OneUptime does on its own runs as background jobs, through queues in PostgreSQL: on-call paging and escalations, heartbeat checks, subscriber notifications, probe results, workflows, runbooks, and the alerts OneUptime sends its master admins about itself.
 
 A server works the queues unless it runs with `DISABLE_QUEUE_WORKERS=true`:
 
@@ -79,7 +80,7 @@ On the Enterprise Edition, **Admin Dashboard > OneUptime Health > Background Que
 
 ### When no server works the queues
 
-When no server takes jobs from a queue, its jobs wait and none runs, yet the queue looks calm: a scheduled job stays in the queue's delayed set until a worker asks for it, so nothing counts as waiting. The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name such queues, as something to fix when on-call paging or notifications are among them. They also say when a queue's scheduled jobs are more than five minutes late though a worker is connected, and when OneUptime's own checks, which send master admins their alerts and capacity emails, have not run for 15 minutes.
+When no server takes jobs from a queue, its jobs wait and none runs, yet the queue looks calm: of each scheduled job only one run waits there, its next, so hardly anything counts as waiting. The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name such queues, as something to fix when on-call paging or notifications are among them. They also say when a queue's scheduled jobs are more than five minutes late though a worker is connected, and when OneUptime's own checks, which send master admins their alerts and capacity emails, have not run for 15 minutes.
 
 To have a server work the queues again:
 
@@ -95,40 +96,40 @@ To have a server work the queues again:
 
 When the queues are the ones `WORKER_QUEUES=-critical` leaves to the critical workers (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` and `RecordCreatedFollowUp`), the fix names the critical workers instead. On Docker Compose, check that `COMPOSE_PROFILES` names `critical-worker`, run `npm start`, and read their log with `npm run logs -- critical-worker`: the jobs of those queues say there why they fail. On Kubernetes, see why the `<release>-critical-worker` pods take no jobs the same way, and in their log why the jobs of those queues fail; raise `criticalWorker.resources` for pods that keep restarting. When the critical workers fall behind, OneUptime Health names `CRITICAL_WORKER_REPLICAS` on Docker Compose, and `criticalWorker.keda.maxReplicas` or `criticalWorker.replicaCount` on Kubernetes.
 
-Some managed Valkey and Redis services do not answer `CLIENT LIST`. There OneUptime cannot count the workers, and says so rather than call the queues healthy: the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name **Queue workers** as a check that could not run, and the Background Queues page shows their workers as unknown. A queue whose scheduled jobs are late is still named.
+OneUptime counts the workers in PostgreSQL, where each of them says every 30 seconds that it takes a queue's jobs. When that cannot be read, OneUptime says so rather than call the queues healthy: the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name **Queue workers** as a check that could not run, and the Background Queues page shows their workers as unknown.
 
 ### When a scheduled job stops or keeps failing
 
-OneUptime runs some 280 scheduled jobs on these queues: on-call escalations, heartbeat checks, retention, certificate renewal and, on the Enterprise Edition, backups. Each run records in Valkey when it started, how long it took and how it ended, whether or not you send OneUptime's own telemetry anywhere. **Admin Dashboard > OneUptime Health > Scheduled Jobs** lists every job, on every edition, with its schedule, its last run, how that ended, and how many runs in a row failed.
+OneUptime runs some 240 scheduled jobs on these queues: on-call escalations, heartbeat checks, retention, certificate renewal and, on the Enterprise Edition, backups. Each run records when it started, how long it took and how it ended, in PostgreSQL, whether or not you send OneUptime's own telemetry anywhere. **Admin Dashboard > OneUptime Health > Scheduled Jobs** lists every job, on every edition, with its schedule, its last run, how that ended, and how many runs in a row failed.
 
 The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name:
 
-- a job that has not started for three of its intervals: its schedule may be gone from Valkey. A job on a queue no server works is left to that queue's finding, above.
+- a job that has not started for three of its intervals: its next run may not have been queued. A job on a queue no server works is left to that queue's finding, above.
 - a job whose last three runs failed or ran out of time, with its last error. A run that fails is not run again: the job's next scheduled run is the retry.
 - a job whose last three runs were skipped because its previous run was still going: a run takes longer than the job's schedule allows, so the job runs less often than its schedule says.
 
-A job that has not started, or keeps failing, is something to fix when it is an on-call, escalation or heartbeat job, and worth a look otherwise. A job that is skipped is worth a look. A job its dispatcher runs only when it has work, such as an owner notification job, is never said not to run: its dispatcher is. On a new install, or after a Valkey restart that lost its data, a job with no run recorded is not named until three of its intervals have passed.
+A job that has not started, or keeps failing, is something to fix when it is an on-call, escalation or heartbeat job, and worth a look otherwise. A job that is skipped is worth a look. A job its dispatcher runs only when it has work, such as an owner notification job, is never said not to run: its dispatcher is. On a new install, a job with no run recorded is not named until three of its intervals have passed.
 
-A job that stopped runs again once its schedule is back: each server that works the queues puts its schedules back as it starts, when its connection to Valkey comes back, and within two minutes of Valkey losing one while it runs, to a `FLUSHALL`, to eviction when its `maxmemory-policy` is not `noeviction`, or to a removal in the queue dashboard. It logs each schedule it puts back as an error, with `was missing from Valkey and was added again`. To see why a job fails, read the log of those servers for the job's name:
+A job that stopped runs again once its next run is queued: each server that takes jobs from the queues puts the next run of every job there as it starts, and puts a run that is gone there again within seconds of its due time. It logs each run it could not queue as an error, with `Could not queue the run of`. To see why a job fails, read the log of those servers for the job's name:
 
 - **Docker Compose:** `npm run logs -- app`, or `npm run logs -- worker` when the `worker` containers work the queues.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, or `kubectl logs deploy/<release>-worker` when `worker.enabled` is set.
 
 ### When background jobs keep failing
 
-Each background job that fails for good, after its last try, is counted in Valkey by its queue and its name, with the first line of its last error, secrets taken out. A job that removes itself when done, such as a follow-up of a monitor's status change, leaves no failed job behind, and is counted too. A job's data is never kept. A run that stops at its time limit and returns within its grace is not a failure.
+Each background job that fails for good, after its last try, is kept in PostgreSQL by its queue, with its data, its last error and the last lines it logged, secrets taken out of both. A queue keeps its latest 100 failed jobs, `MonitorIngest` and `TelemetryMonitorEvaluation` their latest 50, and the audit log more, as told below. A run that stops at its time limit and returns within its grace is not a failure.
 
-**Admin Dashboard > OneUptime Health > Background Queues** lists, on every edition, the background jobs that failed in the last hour: how many times each failed in the last 15 minutes and in the hour, when it first and last failed, and why it last failed. When 10 or more jobs of one queue failed in the last 15 minutes, the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name that queue, the job that failed last and its error, as worth a look. On the Enterprise Edition, **Admin Dashboard > OneUptime Health > Background Queues** shows that queue as failing, and a queue with fewer failures in the last hour with how many. The failed jobs a queue keeps, however old, no longer make it red.
+**Admin Dashboard > OneUptime Health > Background Queues** lists, on every edition, the background jobs that failed in the last hour: how many times each failed in the last 15 minutes and in the hour, when it first and last failed, and why it last failed. It counts the failed jobs the queue keeps, no more. When 10 or more jobs of one queue failed in the last 15 minutes, the top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name that queue, the job that failed last and its error, as worth a look. On the Enterprise Edition, **Admin Dashboard > OneUptime Health > Background Queues** shows that queue as failing, and a queue with fewer failures in the last hour with how many. The failed jobs a queue keeps, however old, no longer make it red.
 
 To see why the jobs fail, read the error the list shows, then the log of the servers that work the queues, with the commands above: each failure is logged as `Queue job failed`, with the job's name. Fix what the error names, often a mail server, a webhook or another service that refuses OneUptime. Once the jobs stop failing, the counts fall as the hour passes.
 
-Once you have fixed it, run the failed jobs again. A job in the list whose queue keeps its failed jobs has **Retry**, which runs each failed job of it once more, and **Discard**, which removes them with their data once you confirm. Both act on every failed job of it the queue keeps, however old. A job that removes itself when done keeps no failed job, so it has neither. On the Enterprise Edition, **View failures** beside a queue on **Background Queues** shows its failed jobs, with **Retry All** and **Discard All**. Only a master admin can use them, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use: who, which queue and job, and how many jobs. You no longer need the queue dashboard (`ENABLE_QUEUE_DASHBOARD`) for this.
+Once you have fixed it, run the failed jobs again. Each job in the list has **Retry**, which runs each failed job of it once more, and **Discard**, which removes them with their data once you confirm. Both act on every failed job of it the queue keeps, however old. On the Enterprise Edition, **View failures** beside a queue on **Background Queues** shows its failed jobs, with **Retry All** and **Discard All**. Only a master admin can use them, and **Admin Dashboard > OneUptime Health > Health log** records each use: who, which queue and job, and how many jobs. You no longer need the queue dashboard (`ENABLE_QUEUE_DASHBOARD`) for this.
 
 ### When audit log entries could not be stored
 
 A worker stores each audit log entry in ClickHouse. When ClickHouse refuses the insert, the job that holds the entry is tried again for about a day. A job that still fails is kept with the audit log's failed jobs, the latest 10,000 of them, however old: restarts, deploys and new workers no longer remove them. Its entries are stored nowhere else.
 
-While the audit log keeps any, the top of **OneUptime Health** and `npm run doctor` say so, with how many entries at least: each job holds one entry or more. Once ClickHouse accepts inserts again, for example once its disk has room, choose **Retry** under that finding on the first page of **OneUptime Health**. Each job runs once more, and its entries show in the audit log once a worker stores them, timed when they are stored. On the Enterprise Edition, so does **Retry All** in the failures of the `AuditLogWrite` queue on **Background Queues**. **Discard** removes the entries for good. Only a master admin can do either, and **Admin Dashboard > OneUptime Health > Instance Logs** records each use.
+While the audit log keeps any, the top of **OneUptime Health** and `npm run doctor` say so, with how many entries at least: each job holds one entry or more. Once ClickHouse accepts inserts again, for example once its disk has room, choose **Retry** under that finding on the first page of **OneUptime Health**. Each job runs once more, and its entries show in the audit log once a worker stores them, timed when they are stored. On the Enterprise Edition, so does **Retry All** in the failures of the `AuditLogWrite` queue on **Background Queues**. **Discard** removes the entries for good. Only a master admin can do either, and **Admin Dashboard > OneUptime Health > Health log** records each use.
 
 ### When a process keeps restarting
 
@@ -137,14 +138,14 @@ Every OneUptime server process (the app, and the worker, ingest and telemetry wr
 The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
 
 - a container or pod restarted 3 times or more in an hour after runs that ended without a clean shutdown, crashed or failed to start. From 10 times, it is something to fix. A rolling upgrade, a scale-out and `docker compose restart` are not counted: they stop each process cleanly, or start new pods;
-- a process used more than 90% of its heap in each of its last three reports;
+- a process used more than 90% of its container's memory limit in each of its last three reports, or one of an older release, which runs Node.js, more than 90% of its heap;
 - a process's event loop was blocked for a second or more in each of its last three reports;
 - no process of a role has reported for a while, and the last ones did not stop cleanly.
 
 A run that ended without a clean shutdown was killed: most often for running out of memory, sometimes for a failed health check or a lost node. When it last used 90% or more of its memory, OneUptime says it probably ran out. To give a process more memory:
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
-- **Kubernetes:** raise `app.nodeMaxHeapMb` and `app.resources.limits.memory` in your values (the same under `worker`, `telemetryWriter` or `ingest` for those pods), then run `helm upgrade`. Read what a pod logged before its last restart with `kubectl logs --previous <pod>`.
+- **Docker Compose:** OneUptime's containers have no memory limit, so give the server more memory. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. With that profile on, each container has a memory limit: to raise the app's, set `mem_limit` under `app` in `docker-compose.override.yml`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Kubernetes:** raise `app.resources.limits.memory` in your values (the same under `worker`, `telemetryWriter` or `ingest` for those pods), then run `helm upgrade`. Read what a pod logged before its last restart with `kubectl logs --previous <pod>`.
 
 With Valkey down, the page cannot list the processes, and OneUptime Health lists them among the checks it could not run.
 

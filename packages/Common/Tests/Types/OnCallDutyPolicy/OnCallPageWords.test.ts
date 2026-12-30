@@ -5,7 +5,7 @@ import {
   FIRST_STRONG_ISOLATE,
   getServerTranslator,
   POP_DIRECTIONAL_ISOLATE,
-} from "../../../Server/Utils/ServerTranslation";
+} from "../../Helpers/ServerTranslationTestHelper";
 import { CANT_TAKE_IT_ESCALATE } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import {
   DEFAULT_ALERT_SEVERITY_NAMES,

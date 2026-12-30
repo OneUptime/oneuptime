@@ -109,7 +109,7 @@ System Instructions、Prompt 和序列化後的 Context 合計不超過 50,000 �
 
 ## Slack
 
-透過傳入 Webhook 在 Slack 頻道張貼訊息。
+透過專案的 Slack 連線或傳入 Webhook 在 Slack 頻道張貼訊息。
 
 | 設定                           | 作用                                                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ System Instructions、Prompt 和序列化後的 Context 合計不超過 50,000 �
 | **重試** | 在**更多欄位**下，選填。請求因暫時性錯誤失敗時的重試次數（0 到 5）。預設為 0。 |
 | **重試延遲 (ms)** | 在**更多欄位**下，選填。首次重試前的初始延遲（毫秒，每次嘗試加倍）。預設為 1000。 |
 
-Slack 接受訊息時觸發 **成功**，Slack 拒絕時觸發 **錯誤**，Slack 的原因放在 **錯誤** 中。這些區塊透過它們設定中的 Webhook 張貼，而不是透過專案的 Slack 連線。
+Slack 接受訊息時觸發 **成功**，Slack 拒絕時觸發 **錯誤**，Slack 的原因放在 **錯誤** 中。設定了 **已連接的 Slack 頻道** 時，區塊透過專案的 Slack 連線張貼；沒有設定時，透過其設定中的 Webhook 張貼。
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Slack 接受訊息時觸發 **成功**，Slack 拒絕時觸發 **錯誤**，Slac
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **已連接的 Teams 團隊** | 選填。已連接的 Microsoft Teams 工作區中的團隊或團隊 ID，與已連接的 Teams 頻道搭配使用。 |
 | **已連接的 Teams 頻道** | 選填。已連接的 Microsoft Teams 工作區中的頻道，或頻道名稱/ID。留空則使用下方的 Teams 傳入 Webhook URL。 |
-| **Teams 傳入 Webhook URL** | 要張貼的頻道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南說明了如何 [用 Teams Workflows 建立一個](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
+| **Teams 傳入 Webhook URL** | 要張貼的頻道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南說明了如何 [用 Teams Workflows 建立一個](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
 | **訊息文字**               | 要傳送的文字。超過傳入 Webhook 所能接受之大小（以傳送時計算約 12,000 個字元）的訊息會被截斷，並以 "… (truncated — see OneUptime for the full text)" 結尾。                                                                                     |
 | **重試** | 在**更多欄位**下，選填。請求因暫時性錯誤失敗時的重試次數（0 到 5）。預設為 0。 |
 | **重試延遲 (ms)** | 在**更多欄位**下，選填。首次重試前的初始延遲（毫秒，每次嘗試加倍）。預設為 1000。 |
@@ -295,7 +295,7 @@ return {
 
 後續區塊以 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 讀取簡短標題。
 
-程式碼在沙箱中執行，可以使用 `args`、`console.log`（寫入執行的日誌）、用於 HTTP 請求的 `axios`、`crypto` 和 `sleep`。它沒有檔案系統，也沒有處理程序，它的請求遵守與 API 區塊相同的位址規則。它預設有 5 秒的時間；自行託管的安裝可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 變更。
+程式碼在沙箱中執行，可以使用 `args`、`console.log`（寫入執行的日誌）、用於 HTTP 請求的 `axios`、`crypto` 和 `sleep`。它沒有檔案系統，也沒有處理程序，它的請求遵守與 API 區塊相同的位址規則。它預設有 5 秒的時間；自行託管的安裝可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 變更。除了[刻意省略的部分](/docs/monitor/custom-code-monitor#指令碼中可用的模組)，語言本身是完整的。
 
 **成功** 會附上傳回的 **值** 觸發；程式碼擲出例外或逾時時觸發 **錯誤**，訊息放在 **錯誤** 中。對於較重的指令碼，請改用 [Runbook](/docs/runbooks/index)。
 
@@ -725,7 +725,7 @@ Create One 上的 **JSON 物件**、Create Many 上的 **JSON 陣列** 以及 Up
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-不是欄的鍵會被忽略而不是被拒絕——執行的日誌會列出被捨棄的鍵，所以當某個欄位沒有寫進去時，請到那裡查看。Find 元件和觸發器上的 **要傳遞的欄位** 從清單中選擇；它的 **以 JSON 編輯** 顯示同樣的欄鍵，值為 `true`：`{"_id": true, "name": true}`。相關記錄的欄位放在它的鍵底下，例如 `{"monitor": {"name": true}}`：`{"monitor": true}` 只傳遞它的 ID。
+在 Create 元件中，不是欄的鍵會被省略，執行的日誌會列出它，所以當某個欄位沒有寫進去時，請到那裡查看。帶有這種鍵的 Update 會被拒絕，執行的日誌會說明是哪個鍵。Find 元件和觸發器上的 **要傳遞的欄位** 從清單中選擇；它的 **以 JSON 編輯** 顯示同樣的欄鍵，值為 `true`：`{"_id": true, "name": true}`。相關記錄的欄位放在它的鍵底下，例如 `{"monitor": {"name": true}}`：`{"monitor": true}` 只傳遞它的 ID。
 
 **自訂欄位** 是一欄 `customFields`，在每個自訂欄位的名稱底下保存它的值。Update 元件只會變更你提到的自訂欄位，其他欄位保持原值：
 

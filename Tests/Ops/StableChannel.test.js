@@ -338,7 +338,7 @@ describe("the must-do list of a major", () => {
   test("is there for every major the guide has today", () => {
     const guide = fs.readFileSync(path.join(REPO_ROOT, GUIDE), "utf8");
 
-    for (const major of [14, 15, 16, 17, 18]) {
+    for (const major of [14, 15, 16, 17, 18, 19]) {
       expect({ major, listed: hasMustDoList(guide, major) }).toEqual({
         major,
         listed: true,
@@ -608,6 +608,192 @@ describe("stable-channel.yml", () => {
 });
 
 /*
+ * The push of the stable branch (#13496). GitHub refuses it from the job's
+ * own token once a release changed a workflow file, and accepts it from a
+ * deploy key. The step runs here for real, with git, against two repositories
+ * on disk: `origin`, which the job's token pushes to, and the one the step's
+ * SSH address of the same repository leads to.
+ */
+describe("stable-channel.yml: the push of the stable branch (#13496)", () => {
+  const workflow = yaml.load(fs.readFileSync(WORKFLOW, "utf8"));
+  const step = workflow.jobs["promote-stable-release"].steps.find((entry) => {
+    return entry.name === "Move the stable branch to the release";
+  });
+  const SECRET = "STABLE_BRANCH_DEPLOY_KEY";
+  const REFUSAL =
+    "refusing to allow a GitHub App to create or update workflow `.github/workflows/codeql.yml` without `workflows` permission";
+
+  let workDir = "";
+  let runs = 0;
+
+  beforeAll(() => {
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), "stable-channel-push-"));
+  });
+
+  afterAll(() => {
+    if (workDir) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  /*
+   * Runs the step as Actions does (`bash -e`, the script in a file of its
+   * own) in a checkout whose tags are 1.0.0 and, one commit on, 1.1.0.
+   * `stableAt` is the tag stable is at on both repositories, `refuses` makes
+   * origin refuse every push as GitHub refuses the job's token.
+   */
+  function runStep({ key, version = "1.1.0", stableAt = "1.0.0", refuses }) {
+    runs += 1;
+    const dir = path.join(workDir, `run-${runs}`);
+    const checkout = path.join(dir, "checkout");
+    const temporary = path.join(dir, "tmp");
+    const gitConfig = path.join(dir, "gitconfig");
+    const script = path.join(dir, "step.sh");
+    const overToken = path.join(dir, "token.git");
+    const overSsh = path.join(dir, "ssh.git");
+
+    fs.mkdirSync(temporary, { recursive: true });
+    fs.writeFileSync(
+      gitConfig,
+      [
+        "[user]",
+        "  name = Test",
+        "  email = test@example.com",
+        "[commit]",
+        "  gpgsign = false",
+        "[init]",
+        "  defaultBranch = main",
+        `[url "${overSsh}"]`,
+        "  insteadOf = git@github.com:OneUptime/oneuptime.git",
+        "",
+      ].join("\n"),
+    );
+
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const git = (cwd, ...args) => {
+      const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+
+      if (result.status !== 0) {
+        throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      }
+      return result.stdout.trim();
+    };
+
+    git(dir, "init", "--quiet", checkout);
+    for (const tag of ["1.0.0", "1.1.0"]) {
+      git(checkout, "commit", "--quiet", "--allow-empty", "-m", tag);
+      git(checkout, "tag", tag);
+    }
+    for (const remote of [overToken, overSsh]) {
+      git(dir, "init", "--quiet", "--bare", remote);
+      git(checkout, "push", "--quiet", remote, `${stableAt}:refs/heads/stable`);
+    }
+    git(checkout, "remote", "add", "origin", overToken);
+    if (refuses) {
+      fs.writeFileSync(
+        path.join(overToken, "hooks", "pre-receive"),
+        `#!/bin/sh\ncat <<'EOT' >&2\n${REFUSAL}\nEOT\nexit 1\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    fs.mkdirSync(path.join(checkout, "Scripts", "PackageManagers"), {
+      recursive: true,
+    });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "Scripts", "PackageManagers", "GitHubDeployKey.sh"),
+      path.join(checkout, "Scripts", "PackageManagers", "GitHubDeployKey.sh"),
+    );
+    fs.writeFileSync(script, step.run);
+
+    const result = spawnSync("bash", ["-e", script], {
+      cwd: checkout,
+      encoding: "utf8",
+      timeout: 60000,
+      env: {
+        ...env,
+        TMPDIR: temporary,
+        VERSION: version,
+        GITHUB_REPOSITORY: "OneUptime/oneuptime",
+        [SECRET]: key || "",
+      },
+    });
+    const tagOfStable = (remote) => {
+      return git(
+        checkout,
+        "tag",
+        "--points-at",
+        git(remote, "rev-parse", "refs/heads/stable"),
+      );
+    };
+
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+      overToken: tagOfStable(overToken),
+      overSsh: tagOfStable(overSsh),
+      leftBehind: fs.readdirSync(temporary),
+    };
+  }
+
+  test("reads the deploy key from the secret RELEASING.md says how to set", () => {
+    expect(step.env[SECRET]).toBe(`\${{ secrets.${SECRET} }}`);
+    expect(
+      fs.readFileSync(path.join(REPO_ROOT, "RELEASING.md"), "utf8"),
+    ).toContain(`gh secret set ${SECRET}`);
+  });
+
+  test("goes over the deploy key when there is one, so a release that changed a workflow file is promoted too", () => {
+    const run = runStep({ key: "a private key", refuses: true });
+
+    expect(run.output).toContain("Moved stable to 1.1.0");
+    expect(run.status).toBe(0);
+    expect(run.overSsh).toBe("1.1.0");
+    expect(run.overToken).toBe("1.0.0");
+  });
+
+  test("leaves no copy of the key behind, pushed or refused", () => {
+    expect(runStep({ key: "a private key" }).leftBehind).toEqual([]);
+    expect(
+      runStep({ key: "a private key", version: "1.0.0", stableAt: "1.1.0" })
+        .leftBehind,
+    ).toEqual([]);
+  });
+
+  test("goes with the job's own token when there is no key", () => {
+    const run = runStep({});
+
+    expect(run.status).toBe(0);
+    expect(run.overToken).toBe("1.1.0");
+    expect(run.overSsh).toBe("1.0.0");
+  });
+
+  test("refused without a key, fails and names the secret to set", () => {
+    const run = runStep({ refuses: true });
+
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain(REFUSAL);
+    expect(run.output).toContain(`set the ${SECRET} secret`);
+    expect(run.output).not.toContain("Moved stable");
+    expect(run.overToken).toBe("1.0.0");
+  });
+
+  test("never moves stable back, with the key or without it", () => {
+    for (const key of ["a private key", ""]) {
+      const run = runStep({ key, version: "1.0.0", stableAt: "1.1.0" });
+
+      expect(run.status).not.toBe(0);
+      expect(run.output).toMatch(/rejected|non-fast-forward/);
+      expect([run.overToken, run.overSsh]).toEqual(["1.1.0", "1.1.0"]);
+    }
+  });
+});
+
+/*
  * The images whose stable tags move (#13488). STABLE_IMAGES move with every
  * promotion. An image of STABLE_IMAGES_IF_PUBLISHED, one a release older than
  * the image never published, moves by the same two calls once GHCR has the
@@ -633,20 +819,24 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
   const always = listed("STABLE_IMAGES");
   const ifPublished = listed("STABLE_IMAGES_IF_PUBLISHED");
   const GATEWAY = "sip-voice-gateway";
+  const BROWSER_RUNNER = "browser-runner";
   const VERSION = "9.9.9";
 
   test("STABLE_IMAGES and STABLE_IMAGES_IF_PUBLISHED name every image the compose files run by APP_TAG, each once", () => {
     const run = imagesRunByAppTag();
 
-    expect(run).toEqual(expect.arrayContaining(["app", GATEWAY]));
+    expect(run).toEqual(
+      expect.arrayContaining(["app", GATEWAY, BROWSER_RUNNER]),
+    );
     expect([...always, ...ifPublished].sort()).toEqual(run);
     expect(
       always.filter((image) => {
         return ifPublished.includes(image);
       }),
     ).toEqual([]);
-    // The SIP Voice Gateway's first release is 18.5.0 (#13432).
-    expect(ifPublished).toEqual([GATEWAY]);
+    // The SIP Voice Gateway's first release is 18.5.0 (#13432); browser-runner
+    // is the probe's synthetic-monitor sidecar added later.
+    expect(ifPublished).toEqual([GATEWAY, BROWSER_RUNNER]);
   });
 
   test("each moves from the <version> and enterprise-<version> tags its release's merge publishes", () => {
@@ -682,9 +872,14 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       .slice(start, releasing.indexOf("\n## ", start))
       .replace(/\s+/g, " ");
 
+    const ifPublishedWords =
+      ifPublished.length === 1
+        ? `of the ${ifPublished[0]} image when the release published it`
+        : `of the ${ifPublished.slice(0, -1).join(", ")} and ${ifPublished[ifPublished.length - 1]} images when the release published them`;
+
     expect(start).toBeGreaterThan(-1);
     expect(section).toContain(
-      `tags of the ${always.slice(0, -1).join(", ")} and ${always[always.length - 1]} images, and of the ${ifPublished.join(", ")} image when the release published it`,
+      `tags of the ${always.slice(0, -1).join(", ")} and ${always[always.length - 1]} images, and ${ifPublishedWords}`,
     );
     expect(section).toContain("`STABLE_IMAGES_IF_PUBLISHED`");
   });
@@ -812,37 +1007,44 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       );
     };
 
-    const lookup = `buildx imagetools inspect ghcr.io/oneuptime/${GATEWAY}:${VERSION}`;
+    const lookupOf = (image) => {
+      return `buildx imagetools inspect ghcr.io/oneuptime/${image}:${VERSION}`;
+    };
+    const allLookups = ifPublished.map(lookupOf);
     const notMoved = `::error title=Stable tags not moved::${GATEWAY}`;
 
-    test("moves the gateway's stable and enterprise-stable tags with the other images', by the same calls, once the release has published it", () => {
+    test("moves the optional images' stable and enterprise-stable tags with the other images', by the same calls, once the release has published them", () => {
       const run = runStep();
 
       expect(run.status).toBe(0);
-      expect(run.lookups).toEqual([lookup]);
+      expect(run.lookups).toEqual(allLookups);
       expect(run.moves).toEqual([...always, ...ifPublished].flatMap(moves));
-      expect(stableTagsOf(run, GATEWAY)).toEqual({
-        [`oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
-        [`ghcr.io/oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
-        [`oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
-        [`ghcr.io/oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
-      });
-      expect(run.output).toContain(
-        `Moved ${GATEWAY}'s stable and enterprise-stable tags to ${VERSION}`,
-      );
+      for (const image of ifPublished) {
+        expect(stableTagsOf(run, image)).toEqual({
+          [`oneuptime/${image}:stable`]: `${image}:${VERSION}`,
+          [`ghcr.io/oneuptime/${image}:stable`]: `${image}:${VERSION}`,
+          [`oneuptime/${image}:enterprise-stable`]: `${image}:enterprise-${VERSION}`,
+          [`ghcr.io/oneuptime/${image}:enterprise-stable`]: `${image}:enterprise-${VERSION}`,
+        });
+        expect(run.output).toContain(
+          `Moved ${image}'s stable and enterprise-stable tags to ${VERSION}`,
+        );
+      }
       expect(run.output).not.toContain("::notice");
     });
 
-    test("skips the gateway, saying so, and moves the others when GHCR has no tag of it at the release: a release older than the image", () => {
+    test("skips optional images, saying so, and moves the others when GHCR has no tag of them at the release: a release older than the images", () => {
       const run = runStep({ published: releaseOfImages(always) });
 
       expect(run.status).toBe(0);
-      expect(run.lookups).toEqual([lookup]);
+      expect(run.lookups).toEqual(allLookups);
       expect(run.moves).toEqual(always.flatMap(moves));
-      expect(stableTagsOf(run, GATEWAY)).toEqual({});
-      expect(run.output).toContain(
-        `::notice title=${GATEWAY} skipped::${VERSION} published no ${GATEWAY} image (GHCR: ghcr.io/oneuptime/${GATEWAY}:${VERSION}: not found). The release is older than the image, so ${GATEWAY}'s stable and enterprise-stable tags did not move.`,
-      );
+      for (const image of ifPublished) {
+        expect(stableTagsOf(run, image)).toEqual({});
+        expect(run.output).toContain(
+          `::notice title=${image} skipped::${VERSION} published no ${image} image (GHCR: ghcr.io/oneuptime/${image}:${VERSION}: not found). The release is older than the image, so ${image}'s stable and enterprise-stable tags did not move.`,
+        );
+      }
       expect(run.output).not.toContain("::error");
     });
 
@@ -877,20 +1079,28 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
           const run = runStep({ published, lookupFailsWith: answer });
 
           expect(run.status).not.toBe(0);
-          expect(run.lookups).toEqual(Array(attempts).fill(lookup));
+          expect(run.lookups).toEqual(
+            ifPublished.flatMap((image) => {
+              return Array(attempts).fill(lookupOf(image));
+            }),
+          );
           expect(run.moves).toEqual(always.flatMap(moves));
-          expect(stableTagsOf(run, GATEWAY)).toEqual({});
+          for (const image of ifPublished) {
+            expect(stableTagsOf(run, image)).toEqual({});
+            expect(run.output).toContain(
+              `::error title=${image} lookup failed::Could not tell whether ${VERSION} published ${image}`,
+            );
+          }
           expect(run.output).toContain(answer);
           expect(run.output).toContain(
-            `::error title=${GATEWAY} lookup failed::Could not tell whether ${VERSION} published ${GATEWAY}`,
+            `::error title=Stable tags not moved::${ifPublished.join(" ")}`,
           );
-          expect(run.output).toContain(notMoved);
           expect(run.output).not.toContain("::notice");
         }
       },
     );
 
-    test("asks again after an error a later attempt can clear, then moves or skips the gateway by GHCR's answer", () => {
+    test("asks again after an error a later attempt can clear, then moves or skips the optional images by GHCR's answer", () => {
       const busy = `ERROR: unexpected status from HEAD request to https://ghcr.io/v2/oneuptime/${GATEWAY}/manifests/${VERSION}: 429 Too Many Requests`;
       const published = runStep({ lookupFailsWith: busy, lookupFailures: 1 });
       const older = runStep({
@@ -900,19 +1110,32 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       });
 
       expect(published.status).toBe(0);
-      expect(published.lookups).toEqual([lookup, lookup]);
+      expect(published.lookups).toEqual([
+        lookupOf(GATEWAY),
+        lookupOf(GATEWAY),
+        ...ifPublished.slice(1).map(lookupOf),
+      ]);
       expect(published.moves).toEqual(
         [...always, ...ifPublished].flatMap(moves),
       );
       expect(older.status).toBe(0);
-      expect(older.lookups).toEqual([lookup, lookup]);
+      expect(older.lookups).toEqual([
+        lookupOf(GATEWAY),
+        lookupOf(GATEWAY),
+        ...ifPublished.slice(1).map(lookupOf),
+      ]);
       expect(older.moves).toEqual(always.flatMap(moves));
-      expect(older.output).toContain(`::notice title=${GATEWAY} skipped::`);
+      for (const image of ifPublished) {
+        expect(older.output).toContain(`::notice title=${image} skipped::`);
+      }
     });
 
     test("fails the run when the release published the gateway's <version> tag but not its enterprise-<version> tag, as it does for any image", () => {
       const run = runStep({
-        published: [...releaseOfImages(always), `${GATEWAY}:${VERSION}`],
+        published: [
+          ...releaseOfImages([...always, BROWSER_RUNNER]),
+          `${GATEWAY}:${VERSION}`,
+        ],
       });
 
       expect(run.status).not.toBe(0);

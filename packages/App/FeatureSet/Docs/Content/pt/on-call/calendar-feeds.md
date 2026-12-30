@@ -24,7 +24,7 @@ flowchart TB
 - As substituições são respeitadas. Quando alguém cobre você, o evento passa para essa pessoa (`(covering for <Name>)` é acrescentado) e continua sendo o mesmo evento no seu app de calendário, então é atualizado no lugar em vez de duplicado. Uma substituição parcial divide o turno em eventos contíguos.
 - Dois dias de histórico e 90 dias à frente por padrão. Você pode ampliar para 60 dias para trás e 180 para frente; um feed que passaria de 5.000 eventos é encurtado e avisa isso na descrição do calendário.
 - Os eventos são marcados como livres (`TRANSP:TRANSPARENT`), então um feed assinado nunca bloqueia sua disponibilidade, e nada é marcado como privado, então um calendário de equipe compartilhado mostra os títulos para todos que podem vê-lo.
-- Os horários são enviados em UTC e convertidos pelo seu app de calendário; a descrição traz o horário local no fuso do agendamento e no seu. Defina o seu fuso como **Fuso horário** no seu **Perfil do usuário** (sua foto no canto superior direito do painel), e o do agendamento no cartão **Fuso horário do agendamento** da página **Camadas** dele. Um agendamento sem fuso horário é calculado no fuso do servidor, como nos acionamentos, e o evento avisa isso.
+- Os horários são enviados em UTC e convertidos pelo seu app de calendário; a descrição traz o horário local no fuso do agendamento e no seu. Defina o seu fuso como **Fuso horário** no seu **Perfil do usuário** (sua foto no canto superior direito do painel), e o do agendamento no cartão **Fuso horário do agendamento** da página **Camadas** dele. Um agendamento sem fuso horário é calculado em UTC, como nos acionamentos, e o evento avisa isso.
 
 Atribuições fixas — um usuário ou uma equipe citado diretamente em uma regra de política de escalonamento — não têm início nem fim e não aparecem em nenhum feed. No OneUptime Cloud, os feeds seguem o mesmo plano dos agendamentos de plantão (Growth); um projeto abaixo desse plano recebe um calendário vazio em vez de um erro.
 
@@ -184,12 +184,12 @@ As URLs dos feeds nunca redirecionam. Elas respondem `200` em qualquer esquema q
 Os apps de calendário não entregam os alarmes de feeds assinados — o Google os descarta, a Apple os remove por padrão, o Outlook os achata —, então o OneUptime envia os seus.
 
 :::steps
-1. Abra **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário**.
-2. No cartão **Lembrar-me antes dos turnos**, escolha as antecedências: **1 semana**, **1 dia**, **1 hora**, **15 min** ou, com **Personalizado**, um valor próprio entre 15 minutos e 14 dias. Você pode escolher várias ao mesmo tempo.
+1. Abra **Configurações do usuário** > **Configurações de notificação** (aba Plantão) em **Antes de o meu turno de prevenção começar**, ou **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário** no cartão **Lembrar-me antes dos turnos**.
+2. Escolha as antecedências: **1 semana**, **1 dia** (ativado por padrão), **1 hora**, **15 min** ou, com **Personalizado**, um valor próprio entre 15 minutos e 14 dias. Você pode escolher várias ao mesmo tempo.
 3. Escolha como os lembretes chegam até você em **Antes de o meu turno de prevenção começar**, em **Configurações do usuário** > **Configurações de notificação** (aba Plantão). E-mail e push vêm ligados por padrão.
 :::
 
-Cada lembrete é enviado uma vez por turno. A mensagem cita o agendamento, as políticas pelas quais ele aciona e o horário de início no seu fuso.
+Cada lembrete é enviado uma vez por turno. A mensagem cita o agendamento, as políticas que acionam você nesse turno e o horário de início no seu fuso. Quando alguém cobre você em apenas uma política, essa pessoa é lembrada dessa política, e você, das outras.
 
 - Um turno que entra em uma das suas antecedências por causa de uma substituição tardia — alguém passa um turno para você 20 minutos antes de ele começar — recebe na hora um único lembrete de recuperação.
 - Se um turno sobre o qual você foi lembrado passar para outra pessoa, você recebe **O meu próximo turno de prevenção é reatribuído**, um tipo de evento separado para que possa ser silenciado à parte.
@@ -246,7 +246,7 @@ O feed mostra a rotação **como está configurada agora**, inclusive para os di
 O Nginx do próprio OneUptime mantém as requisições dos feeds fora dos logs:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -327,7 +327,7 @@ Esses apps validam o TLS no dispositivo. Importe a sua CA interna para o reposit
 :::
 
 :::details Os horários estão errados
-Todos os horários do arquivo estão em UTC; o app de calendário os converte para o próprio fuso. Se os turnos parecerem deslocados por um valor fixo, confira o fuso do agendamento (**Fuso horário do agendamento** na página **Camadas** dele) e o seu (**Fuso horário** no seu **Perfil do usuário**). Um agendamento sem fuso horário é calculado no fuso do servidor, e o evento avisa isso.
+Todos os horários do arquivo estão em UTC; o app de calendário os converte para o próprio fuso. Se os turnos parecerem deslocados por um valor fixo, confira o fuso do agendamento (**Fuso horário do agendamento** na página **Camadas** dele) e o seu (**Fuso horário** no seu **Perfil do usuário**). Um agendamento sem fuso horário é calculado em UTC, e o evento avisa isso.
 :::
 
 :::details O feed diz que foi encurtado

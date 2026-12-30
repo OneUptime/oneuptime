@@ -186,7 +186,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`: Graph がアラートの一覧取得を拒否しました。メッセージには Graph のエラーコードとヒントが含まれます。
   - `403`（`Authorization_RequestDenied`）: `SecurityAlert.Read.All` またはその管理者の同意がないか、テナントに Defender XDR のライセンスがありません。同意が反映されるまで数分かかります。
   - トークン発行後の `401`（`InvalidAuthenticationToken`）: 通常は **クラウド** がテナントと一致していません。
-  - `429`（`TooManyRequests`）: Graph がアプリを制限しており、次のポーリングが同じ時間枠を読み直します。OneUptime の HTTP クライアントはエラー時に応答ヘッダーを保持しないため、メッセージに Graph の `Retry-After` を含めることはできません。続く場合は **ポーリング間隔（分）** を大きくします。
+  - `429`（`TooManyRequests`）: Graph がアプリを制限しており、次のポーリングが同じ時間枠を読み直します。Graph が待ち時間を伝えた場合は、メッセージにも `it asked to retry after ... seconds` と示されます。続く場合は **ポーリング間隔（分）** を大きくします。
   - `5xx`: Graph 側の問題です。次のポーリングで再試行されます。
   - `400`: Graph がクエリを実行しませんでした。クエリを組み立てているのはあなたの設定ではなく OneUptime です。メッセージをコピーして OneUptime サポートに送ってください。
 - `Microsoft Defender XDR alerts request returned ...`: Graph は `200` を返しましたが、JSON でない本文、`value` リストがない、またはクラウドの Graph ホスト上の `https://` リンクではない `@odata.nextLink` など、コネクターが使えない内容でした。そのようなリンクは拒否され、トークンが他の場所に送られることはありません。誰も読んでいないアラートをカーソルが飛び越えないよう、空の時間枠とは見なさずに報告します。

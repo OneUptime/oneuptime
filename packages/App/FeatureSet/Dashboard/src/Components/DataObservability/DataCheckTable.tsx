@@ -5,6 +5,7 @@ import DataCheckFactsLine from "./DataCheckFactsLine";
 import {
   DATA_CHECK_ALERT_CONDITION_LABELS,
   getDataCheckAlertConditionWords,
+  isAlertNotSetUp,
 } from "./DataCheckAlertConditionWords";
 import {
   DATA_CHECK_TYPE_LABELS,
@@ -47,6 +48,7 @@ import OneUptimeDate from "Common/Types/Date";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import { RowActionContext } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -402,6 +404,26 @@ const DataCheckTable: FunctionComponent<ComponentProps> = (
             ) => {
               setFailingRowsOf(item);
               onCompleteAction();
+            },
+          },
+          {
+            title: "Set Up Alert",
+            buttonStyleType: ButtonStyleType.NORMAL,
+            icon: IconProp.Bell,
+            isVisible: isAlertNotSetUp,
+            onClick: async (
+              item: DataCheck,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+              context?: RowActionContext | undefined,
+            ) => {
+              try {
+                await DataObservabilityApi.syncCheckAlert(item.id!);
+                onCompleteAction();
+                context?.refresh();
+              } catch (err) {
+                onError(err as Error);
+              }
             },
           },
           {
@@ -878,7 +900,18 @@ const DataCheckTable: FunctionComponent<ComponentProps> = (
                   <span>{text}</span>
                 </AppLink>
               ) : (
-                <span className="text-sm text-gray-700">{text}</span>
+                <div className="min-w-0">
+                  <span className="block text-sm text-gray-700">{text}</span>
+                  {isAlertNotSetUp(check) ? (
+                    <span className="block whitespace-normal text-xs text-yellow-700">
+                      {translator.translateText(
+                        "Nobody is told yet: its alert is not set up.",
+                      )}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                </div>
               );
             },
           },

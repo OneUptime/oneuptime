@@ -208,7 +208,7 @@ Der Schlüssel ist kein API-Schlüssel von OneUptime, ist abgelaufen oder wurde 
 In OneUptime Cloud liegt das Projekt unter dem Tarif **Growth**, daher funktionieren seine API-Schlüssel nicht mehr. Stufen Sie das Projekt hoch, und derselbe Schlüssel funktioniert wieder: An der CLI ist nichts zu ändern.
 :::
 
-:::details Meldung „API error (422): You do not have permissions“
+:::details Meldung „API error (422): You do not have permission to read incidents“
 Die Berechtigungen des Schlüssels reichen nicht bis zu dem, was der Befehl verlangt. Geben Sie dem Schlüssel auf seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel** eine Rolle oder eine Berechtigung: Die Meldung nennt die Berechtigungen, die die Anfrage durchlassen würden.
 :::
 
@@ -222,6 +222,14 @@ Eine Umgebungsvariable oder ein Flag ersetzt den Wert des Kontexts. `env | grep 
 
 :::details Die Anfrage an die Adresse schlägt fehl
 `Error: Request failed to https://...` bedeutet, dass die CLI OneUptime unter dieser Adresse nicht erreichen konnte. Prüfen Sie die URL mit `oneuptime whoami`: Es ist die Adresse, unter der Sie OneUptime öffnen, mit `https://`, etwa `https://oneuptime.com`.
+:::
+
+:::details Die Adresse hat geantwortet, aber nicht wie OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` bedeutet, dass etwas anderes auf den Befehl geantwortet hat: eine andere Website oder ein Proxy vor OneUptime, der zuerst eine Anmeldung verlangt. OneUptime hat den Befehl nie gesehen, also wurde nichts gespeichert, geändert oder gelöscht, und der Exit-Code ist `1`. Prüfen Sie die URL mit `oneuptime whoami`. Verlangt ein Proxy eine Anmeldung, lassen Sie die Anfragen der CLI ohne sie durch: Der Schlüssel darin sagt, wer sie gesendet hat. Steht `API error (502)`, `(503)` oder `(504)` vor der Adresse, hat ein Proxy vor OneUptime keine Antwort von ihm erhalten: OneUptime startet vielleicht gerade oder läuft nicht. Versuchen Sie es in einer Minute erneut.
+:::
+
+:::details Das Zertifikat des Servers wurde nicht akzeptiert
+`Error: Request failed to https://... The server's certificate was not accepted` bedeutet, dass die CLI dem Zertifikat, das der Server gezeigt hat, nicht vertraut: oft einem, das die eigene Zertifizierungsstelle Ihres Unternehmens signiert hat, oder einem, das ein Proxy zeigt, der TLS prüft. Legen Sie das Zertifikat der Zertifizierungsstelle in eine PEM-Datei und setzen Sie `NODE_EXTRA_CA_CERTS` auf deren Pfad: Die CLI vertraut ihm neben den Zertifikaten des Systems. `NODE_TLS_REJECT_UNAUTHORIZED=0` schaltet die Prüfung ab, was Sie nur tun sollten, um etwas auszuprobieren. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Nächste Schritte

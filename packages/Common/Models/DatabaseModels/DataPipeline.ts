@@ -8,8 +8,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { DataCircuitBreakerReason } from "../../Types/DataObservability/DataCircuitBreaker";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A JOB THAT MOVES DATA, AS ITS OPENLINEAGE EVENTS DESCRIBE IT.
@@ -101,9 +98,6 @@ const serverWrittenColumnAccess: {
   delete: deletePermissions,
 })
 @CrudApiEndpoint(new Route("/data-pipeline"))
-@Entity({
-  name: "DataPipeline",
-})
 @TableMetadata({
   tableName: "DataPipeline",
   singularName: "Data Pipeline",
@@ -112,8 +106,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "A job that moves data - an Airflow task, a Spark job, a dbt model - as its OpenLineage events describe it, with how its last run went.",
 })
-@Index(["projectId", "pipelineKey"], { unique: true })
-@Index(["projectId", "lastRunEndedAt"])
 export default class DataPipeline extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -124,18 +116,6 @@ export default class DataPipeline extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -147,11 +127,6 @@ export default class DataPipeline extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -160,11 +135,6 @@ export default class DataPipeline extends BaseModel {
     title: "Namespace",
     description:
       "The job's OpenLineage namespace: where it runs, such as airflow://prod.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public jobNamespace?: string = undefined;
 
@@ -181,11 +151,6 @@ export default class DataPipeline extends BaseModel {
     description:
       "The job's OpenLineage name, such as orders_daily.load_orders.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public jobName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -195,11 +160,6 @@ export default class DataPipeline extends BaseModel {
     title: "Pipeline Key",
     description:
       "The job's namespace and name together: what its events are matched by.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public pipelineKey?: string = undefined;
 
@@ -211,10 +171,6 @@ export default class DataPipeline extends BaseModel {
     description:
       "What the pipeline does and who relies on it, in your own words.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -224,11 +180,6 @@ export default class DataPipeline extends BaseModel {
     computed: true,
     title: "Last Run ID",
     description: "The OpenLineage run id of the pipeline's latest run.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public lastRunId?: string = undefined;
 
@@ -250,11 +201,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Run State",
     description: "How the latest run stands: Running, Complete, Fail or Abort.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastRunState?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -268,10 +214,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Run Started At",
     description: "When the latest run started.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRunStartedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -283,10 +225,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Run Ended At",
     description: "When the latest run ended.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRunEndedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -296,10 +234,6 @@ export default class DataPipeline extends BaseModel {
     computed: true,
     title: "Last Run Duration",
     description: "How long the latest finished run took, in seconds.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public lastRunDurationInSeconds?: number = undefined;
 
@@ -312,10 +246,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Success At",
     description: "When a run last completed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSuccessAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -327,10 +257,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Failure At",
     description: "When a run last failed or was aborted.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastFailureAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -341,10 +267,6 @@ export default class DataPipeline extends BaseModel {
     title: "Last Error",
     description: "The error the latest failed run reported.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastErrorMessage?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -354,10 +276,6 @@ export default class DataPipeline extends BaseModel {
     computed: true,
     title: "Runs",
     description: "How many runs OneUptime has seen.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public runCount?: number = undefined;
 
@@ -370,10 +288,6 @@ export default class DataPipeline extends BaseModel {
     description:
       "How long a run usually takes, in seconds: the median of the last 20 completed runs, once there are five.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public typicalRunDurationInSeconds?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -384,10 +298,6 @@ export default class DataPipeline extends BaseModel {
     title: "Expected Run Interval",
     description:
       "The longest the pipeline goes between runs on its schedule, in seconds: the longest gap between the starts of its last 50 runs, once there are five.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public expectedRunIntervalInSeconds?: number = undefined;
 
@@ -403,10 +313,6 @@ export default class DataPipeline extends BaseModel {
     title: "Late At",
     description:
       "When the pipeline is late if no run has started by then: its expected interval after its last start, plus a quarter of it and at least fifteen minutes. Empty until it has a schedule to judge by.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lateAt?: Date = undefined;
 
@@ -427,11 +333,6 @@ export default class DataPipeline extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public circuitBreakerStopsOnLateTables?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -443,10 +344,6 @@ export default class DataPipeline extends BaseModel {
     title: "Circuit Breaker Checked At",
     description:
       "When the pipeline's circuit breaker was last asked whether it may run.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public circuitBreakerCheckedAt?: Date = undefined;
 
@@ -462,10 +359,6 @@ export default class DataPipeline extends BaseModel {
     title: "Circuit Breaker Stopped At",
     description:
       "When the pipeline's circuit breaker stopped a run because a table it reads failed a check or was late. Empty once it says go again, or a run starts after it.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public circuitBreakerStoppedAt?: Date = undefined;
 
@@ -489,10 +382,6 @@ export default class DataPipeline extends BaseModel {
     description:
       "Why the pipeline's circuit breaker last stopped it: each failing check and late table it found.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public circuitBreakerReasons?: Array<DataCircuitBreakerReason> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -502,10 +391,6 @@ export default class DataPipeline extends BaseModel {
     computed: true,
     title: "Inputs",
     description: "The datasets the pipeline reads, as namespace and name.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public inputs?: Array<string> = undefined;
 
@@ -517,10 +402,6 @@ export default class DataPipeline extends BaseModel {
     title: "Outputs",
     description: "The datasets the pipeline writes, as namespace and name.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public outputs?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -530,10 +411,6 @@ export default class DataPipeline extends BaseModel {
     computed: true,
     title: "First Seen At",
     description: "When the pipeline's first event arrived.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -546,17 +423,6 @@ export default class DataPipeline extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -565,11 +431,6 @@ export default class DataPipeline extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

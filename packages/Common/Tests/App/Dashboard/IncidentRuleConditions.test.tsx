@@ -131,7 +131,6 @@ import Route from "../../../Types/API/Route";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import Permission from "../../../Types/Permission";
 import {
-  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
@@ -331,9 +330,7 @@ describe("Create New Incident Privacy Rule - Match Criteria", () => {
       filterCondition: FilterCondition.All,
       filters: [],
     });
-    expect(submittedRule!.incidentTitlePattern).toBe(
-      RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
-    );
+    expect(submittedRule!.incidentTitlePattern).toBeUndefined();
   });
 
   test("'Only incidents that match conditions' opens the conditions with one ready, on Monitors", async () => {
@@ -459,11 +456,9 @@ describe("Create New Incident Privacy Rule - Match Criteria", () => {
         },
       ],
     });
-    // Old API pods still read the legacy columns: they match nothing.
-    expect(submittedRule!.incidentTitlePattern).toBe(
-      RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
-    );
-    expect(submittedRule!.monitors).toEqual([]);
+    // The conditions alone: the server keeps the settings in step.
+    expect(submittedRule!.incidentTitlePattern).toBeUndefined();
+    expect(submittedRule!.monitors).toBeUndefined();
   });
 
   test("a pattern is one operator away, keeping the text typed", async () => {

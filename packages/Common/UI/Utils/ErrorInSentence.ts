@@ -33,6 +33,12 @@ import { ISSUE_PULL_REQUEST_ALREADY_LINKED } from "../../Types/DataSecurity/Data
 import { PLAN_REQUIRED_REFUSAL } from "../../Types/Billing/PlanRequiredRefusal";
 import { UNIQUE_VALUE_TAKEN_REFUSAL } from "../../Types/Database/UniqueValueTaken";
 import { PROJECT_BILLING_REFUSALS_WITH_VALUES } from "../../Types/Billing/ProjectBillingRefusals";
+import { OUTPUT_METRIC_NAME_TAKEN_REFUSALS } from "../../Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  REPORT_DELIVERY_PROBLEMS,
+  REPORT_MAIL_SERVER_PROBLEM,
+} from "../../Types/StatusPage/UndeliveredReport";
+import { CLOUD_COST_REPORT_SEND_ERRORS } from "../../Types/Cloud/CloudCostReportSendErrors";
 
 /*
  * AN ERROR INSIDE A SENTENCE A CARD WRITES (#7307).
@@ -184,6 +190,24 @@ const REFUSALS_WITH_VALUES: ReadonlyArray<RefusalWithValues> = [
    * Change Plan and the Admin Dashboard's project page meet them.
    */
   ...PROJECT_BILLING_REFUSALS_WITH_VALUES,
+  /*
+   * An output metric name another recording rule has, with that rule's kind
+   * and name (#18721): the three recording rule forms and a rule's Enable
+   * meet it.
+   */
+  ...OUTPUT_METRIC_NAME_TAKEN_REFUSALS,
+  /*
+   * Why a status page's report is not with its subscribers, with what is
+   * wrong with the page's own mail server (#17781): its Email Reports card
+   * says it.
+   */
+  REPORT_MAIL_SERVER_PROBLEM,
+  ...REPORT_DELIVERY_PROBLEMS,
+  /*
+   * Whom a cost report's last send could not reach yet, and which report was
+   * given up (#17781): the report's preview says it.
+   */
+  ...CLOUD_COST_REPORT_SEND_ERRORS,
 ];
 
 /*

@@ -60,7 +60,6 @@ const PROCESSORS = [
   "resource",
   "transform/xen-orchestra",
   "filter/xcp-ng-pool-only",
-  "batch",
 ];
 
 function read(relativePath) {
@@ -415,9 +414,15 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
   });
 
   test("never splits a scrape across exports", () => {
-    const { batch } = config().processors;
-    expect(batch).toEqual({ timeout: "10s", send_batch_size: 8192 });
-    expect(configText()).toContain("deliberately NO send_batch_max_size");
+    const parsed = config();
+    expect(parsed.processors.batch).toBeUndefined();
+    expect(parsed.exporters.otlp_http.sending_queue.batch).toEqual({
+      sizer: "items",
+      flush_timeout: "10s",
+      min_size: 8192,
+      max_size: 0,
+    });
+    expect(configText()).toContain("deliberately 0 (no cap)");
   });
 
   test("runs one metrics pipeline, in the order each step needs, into OneUptime", () => {
@@ -434,8 +439,9 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
     });
     /*
      * By its type, not the otlphttp alias collector 0.165.0 warns about.
-     * Bounded as #11752 bounds the other agents' exporters, with a queue of
-     * 64 requests: each is a whole scrape (#12456).
+     * Bounded as #11752 bounds the other agents' exporters, with a 64 MiB
+     * byte-sized queue and exporter-level batching (max_size 0 so each
+     * scrape stays whole, #18802).
      */
     expect(parsed.exporters).toEqual({
       otlp_http: {
@@ -451,7 +457,14 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         sending_queue: {
           enabled: true,
           num_consumers: 4,
-          queue_size: 64,
+          sizer: "bytes",
+          queue_size: 67108864,
+          batch: {
+            sizer: "items",
+            flush_timeout: "10s",
+            min_size: 8192,
+            max_size: 0,
+          },
         },
         headers: {
           "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
@@ -595,9 +608,8 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       read_only: true,
       bind: { create_host_path: false },
     });
-    // The agent's own default (ONEUPTIME_AI_XO_CA_FILE), so the compose file sets none.
-    expect(read("agents/ResourceAIAgent/Executors/XcpNgExecutor.ts")).toContain(
-      `DEFAULT_XO_CA_FILE: string = "${CA_FILE_IN_CONTAINER}"`,
+    expect(read("agents/XcpNgAgent/otel-collector-config.yaml")).toContain(
+      `ca_file: ${CA_FILE_IN_CONTAINER}`,
     );
   });
 
@@ -639,14 +651,14 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
     ]);
   });
 
-  test("names only variables the agent reads", () => {
+  test("names only variables the agent and XCP-ng stack read", () => {
     const sources = [
-      "agents/ResourceAIAgent/Config.ts",
-      "agents/ResourceAIAgent/Executors/XcpNgExecutor.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/AiResourceType.ts",
-      "agents/ResourceAIAgent/Common/Types/AI/AgentAiSettings.ts",
-      "agents/ResourceAIAgent/Logger.ts",
+      "rust/crates/ou-agent/src/resource_ai.rs",
+      "rust/crates/ou-runtime/src/lib.rs",
+      "packages/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
+      "packages/Common/Types/ResourceAiAgent/AiResourceType.ts",
+      "packages/Common/Types/AI/AgentAiSettings.ts",
+      "agents/XcpNgAgent/otel-collector-config.yaml",
     ]
       .filter((file) => {
         return fs.existsSync(path.join(REPO_ROOT, file));
@@ -658,7 +670,11 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       if (name.startsWith("ONEUPTIME_URL") || name.endsWith("_KEY")) {
         continue;
       }
-      expect({ name, read: sources.includes(`"${name}"`) }).toEqual({
+      expect({
+        name,
+        read:
+          sources.includes(`"${name}"`) || sources.includes(`\${env:${name}`),
+      }).toEqual({
         name,
         read: true,
       });

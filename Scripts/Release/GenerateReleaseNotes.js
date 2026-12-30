@@ -17,7 +17,9 @@
  * The range is always named: the end is the commit the run built, and the
  * start is the newest published release older than this one. Nothing is worked
  * out from the newest tag, because a draft has no tag: that is how each
- * release's page came to list the release before it.
+ * release's page came to list the release before it. A release's pull request
+ * is squashed into `release`: what it brought is read from the pull request
+ * (ReleaseHistory.js).
  *
  * A release that moves ClickHouse, PostgreSQL or Valkey to another image says
  * so above its changes, with the old and the new version (#12892). The images
@@ -54,6 +56,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { commitsShipped } = require("./ReleaseHistory");
 
 const GITHUB_API = "https://api.github.com";
 const UPGRADE_GUIDE = "https://oneuptime.com/docs/installation/upgrading";
@@ -418,24 +421,33 @@ function isReleaseGate(pullRequest) {
   );
 }
 
+// Whether `commit` is all of a merged pull request in one.
+function isSquashOf(commit, pullRequest) {
+  return Boolean(
+    pullRequest.merged &&
+      pullRequest.mergeCommit &&
+      pullRequest.mergeCommit.oid === commit.sha,
+  );
+}
+
 /*
  * Sorts the commits of a release into the pull requests that brought them and
  * the commits pushed straight to main. GitHub answers a commit pushed to
  * main with the gate pull request that later carried it, so the gate is no
  * answer at all: those commits are the ones the notes must not lose (fixes
- * made on main just before a cut). The version bump and merges of branches
- * into each other change nothing of their own.
+ * made on main just before a cut). The gate's own commit on `release`, the
+ * version bump and merges of branches into each other change nothing of
+ * their own.
  */
 function sortChanges(commits, pullRequestsOfCommits) {
   const pullRequests = new Map();
   const directCommits = [];
 
   for (const commit of commits) {
-    const merged = (pullRequestsOfCommits.get(commit.sha) || []).filter(
-      (pullRequest) => {
-        return pullRequest.merged && !isReleaseGate(pullRequest);
-      },
-    );
+    const found = pullRequestsOfCommits.get(commit.sha) || [];
+    const merged = found.filter((pullRequest) => {
+      return pullRequest.merged && !isReleaseGate(pullRequest);
+    });
 
     if (merged.length > 0) {
       for (const pullRequest of merged) {
@@ -443,7 +455,10 @@ function sortChanges(commits, pullRequestsOfCommits) {
       }
     } else if (
       commit.parents.length < 2 &&
-      !VERSION_BUMP.test(subjectOf(commit))
+      !VERSION_BUMP.test(subjectOf(commit)) &&
+      !found.some((pullRequest) => {
+        return isSquashOf(commit, pullRequest);
+      })
     ) {
       directCommits.push(commit);
     }
@@ -1243,23 +1258,11 @@ function createGitHub({ token, fetcher, sleep, api = GITHUB_API }) {
   };
 }
 
+// The commits the release `to` has and the release `from` did not.
 async function listCommits(github, repository, from, to) {
-  const commits = [];
-  const range = `${encodeURIComponent(from)}...${encodeURIComponent(to)}`;
-
-  for (let page = 1; ; page += 1) {
-    const comparison = await github.rest(
-      `/repos/${repository}/compare/${range}?per_page=100&page=${page}`,
-    );
-    commits.push(...comparison.commits);
-
-    if (
-      comparison.commits.length === 0 ||
-      commits.length >= comparison.total_commits
-    ) {
-      return commits;
-    }
-  }
+  return await commitsShipped(repository, from, to, (path) => {
+    return github.rest(path);
+  });
 }
 
 function pullRequestsQuery(repository, shas) {
@@ -1273,6 +1276,7 @@ function pullRequestsQuery(repository, shas) {
             number
             title
             merged
+            mergeCommit { oid }
             baseRefName
             author { __typename login }
             labels(first: 20) { nodes { name } }

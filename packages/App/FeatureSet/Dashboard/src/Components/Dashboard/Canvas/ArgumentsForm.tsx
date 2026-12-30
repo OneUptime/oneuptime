@@ -1422,6 +1422,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                       keyPlaceholder="attribute (e.g. host.name)"
                       valuePlaceholder="value"
                       enableOperators={true}
+                      joinsRowsOnOneKey={true}
                       onKeySelected={(attributeKey: string): void => {
                         for (const metricName of tableMetricNames) {
                           void loadAttributeValues(metricName, attributeKey);

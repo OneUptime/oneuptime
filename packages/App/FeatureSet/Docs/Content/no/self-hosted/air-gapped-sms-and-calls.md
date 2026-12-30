@@ -40,9 +40,9 @@ For interne selvsignerte sertifikater limer du inn det interne CA-sertifikatet d
 
 ## Innebygd SMPP v3.4
 
-Koble direkte til en intern bedrifts-SMSC, et privat LTE/5G-kjernenett eller en operatør-MPLS-forbindelse med OneUptimes rene Node SMPP v3.4-transceiverklient:
+Koble direkte til en intern bedrifts-SMSC, et privat LTE/5G-kjernenett eller en operatør-MPLS-forbindelse med OneUptimes SMPP v3.4-transceiverklient:
 
-- Støtter TCP (standardport `2775`) og TLS (standardport `2776`) med verifisering mot egendefinert intern CA-PEM.
+- Støtter TCP og TLS, med verifisering mot egendefinert intern CA-PEM. Uten `port` kobler OneUptime til `2775`, også med TLS: angi `port` når SMSC-en din tar TLS på en annen, for eksempel `2776`.
 - Forhandler automatisk GSM-7- og UCS-2-Unicode-koding og deler lange varsler inn i flerdelte UDH-sammenkjedede segmenter.
 - Opprettholder vedvarende delte forbindelser med `enquire_link`-keep-alives og tolker `deliver_sm`-leveringskvitteringer (DLR-er) i sanntid for å oppdatere `SmsLog` og vakttidslinjer.
 
@@ -57,12 +57,13 @@ For sykehus, produksjonsgulv og forsyningsanlegg som driver lokale personsøkert
 
 ## Offline SIP Voice Gateway
 
-Den frittstående **SIP Voice Gateway** (`packages/SipVoiceGateway`) gjør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fullstendig interaktiv taleleverandør for OneUptime helt uten sky-TTS eller CPaaS-kall:
+Den frittstående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gjør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fullstendig interaktiv taleleverandør for OneUptime helt uten sky-TTS eller CPaaS-kall:
 
 - **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-autentisering.
-- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming.
-- **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs).
-- **Offline talesyntese:** Bruker lokale nevrale Piper ONNX-stemmemodeller montert på `/voices` når de er til stede, og faller automatisk tilbake på innebygd flerspråklig eSpeak-NG-syntese.
+- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming. Gatewayen snakker bare G.711, så PBX-en din må tilby ett av de to formatene. Den avviser et anrop uten dem, og loggen nevner formatene som ble tilbudt.
+- **Ringetid:** Telefonen til den som varsles, ringer i 30 sekunder. Når ingen tar anropet i løpet av den tiden, stopper gatewayen ringingen og melder til OneUptime at ingen svarte.
+- **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs). Anropet sier hva tasten gjorde, for eksempel at hendelsen er bekreftet, eller at du ikke har lov til å løse den, og avsluttes så. Gjør en tast ingenting, sier anropet det og spør på nytt, høyst to ganger. Trykker ingen på en tast, sier det alt én gang til.
+- **Offline talesyntese:** Bruker lokale nevrale Piper ONNX-stemmemodeller montert på `/voices` for språkene de snakker, og innebygd eSpeak-NG for alle andre språk. Når ingen av dem kan lese språket til en person, snakker anropet engelsk.
 - **Autentisering:** Alle forespørsler til `/call`, `/test`, handlingslenker og webhooks for anropsstatus signeres med HMAC-SHA256 (`X-OneUptime-Signature`).
 
 ### Distribuer SIP Voice Gateway
@@ -121,6 +122,12 @@ callProvider:
 > [!TIP]
 > Hvis SIP-PBX-en din kjører utenfor Kubernetes-klyngen og krever direkte toveis UDP RTP-medier uten NAT, setter du `sipVoiceGateway.rtp.hostNetwork: true` og setter `sipVoiceGateway.sip.localIp` til node-IP-en som PBX-en kan nå.
 
+> [!NOTE]
+> Hvert anrop bruker to porter i lydområdet, så standardområdet (10000 til 10200) holder til 101 samtidige anrop. Når flere personer ringes opp på én gang, venter det neste anropet i opptil ett minutt på en port. Deretter bruker det en hvilken som helst annen ledig port, og en brannmur som bare slipper gjennom området, kan gjøre anropet lydløst. Utvid området med `sipVoiceGateway.rtp.portMin` og `sipVoiceGateway.rtp.portMax`, eller med `SIP_RTP_PORT_MIN` og `SIP_RTP_PORT_MAX` i `config.env`.
+
+> [!IMPORTANT]
+> Bare PBX-en din trenger å nå lydportene (10000 til 10200). La brannmuren slippe dem gjennom bare for adressen til PBX-en, og for adressene til telefonene dine hvis PBX-en lar dem sende lyden direkte (direct media). Gatewayen tar bare imot lyd og taster fra adressen som PBX-en oppgir for et anrop. Bak en adresseoversettelse (NAT) lærer den den virkelige adressen én gang, i begynnelsen av anropet. Når den forkaster noe annet, står det i loggen, én gang per anrop. Hvis PBX-en din kan kryptere lyden, setter du `SIP_SRTP_MODE=required` i `config.env`, eller `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Installer offline nevrale Piper-stemmer
 
 Containerbildet inneholder både den neurale **Piper ONNX**-TTS-binærfilen (`piper`) og **eSpeak-NG** uten nedlastinger under kjøring, slik at taleanrop fungerer offline med én gang. For å bytte fra eSpeak-NG til naturlige flerspråklige neurale stemmer (for eksempel fransk `fr_FR`, tysk `de_DE` eller engelsk `en_US`) legger du parede `.onnx`- og `.onnx.json`-filer i `/voices`:
@@ -150,6 +157,16 @@ sipVoiceGateway:
 
 3. Bekreft at `GET /voices` på gateway-containeren rapporterer `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, modellene dine i `piperVoices` og en tom `orphanedPiperVoices`-liste uten `warning`. OneUptime ruter automatisk språket for hvert anrop (som `fr-FR`, `de-DE` eller `en-US`) til den tilhørende stemmefilen.
 
+### Språkene i et anrop
+
+OneUptime forteller gatewayen hva den skal si på språket til personen den ringer, og også på engelsk. Gatewayen lar aldri ett språk bli lest opp av stemmen til et annet. Disse av OneUptimes språk snakker hver motor:
+
+- **Piper** snakker et språk når du har installert en stemme for det. Det finnes stemmer for Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`).
+- **eSpeak-NG** trenger ingen stemmefiler. Den snakker alle OneUptimes språk unntatt 日本語, der den ikke leser kanji.
+- For **日本語** snakker anropet engelsk. Det finnes japanske stemmer for Piper, men de trenger en nyere Piper enn den som er i imaget.
+
+Når ingen av motorene kan snakke, for eksempel fordi en stemmefil er skadet eller disken er full, ringer ikke gatewayen. Loggen for varselet sier hvorfor, og vaktpolicyen går videre. `GET /voices` oppgir årsaken i `warning` og `GET /healthz` i `ttsWarning` til talen virker igjen.
+
 ### SIP REGISTER-trunkregistrering
 
 Som standard (`SIP_REGISTER_ENABLED=false`) fungerer SIP Voice Gateway som en statisk IP-peer-trunk. For PBX-er som **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** eller **FreeSWITCH** som krever en aktiv RFC 3261 `REGISTER`-binding (eller ruter innkommende DID-er bak NAT til en registrert SIP-konto), aktiverer du trunkregistrering:
@@ -171,6 +188,14 @@ sipVoiceGateway:
 
 For Docker Compose setter du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` og valgfritt `SIP_AUTH_USERNAME` og `SIP_PUBLIC_HOST` i `config.env`. Sanntids registreringsstatus (`disabled`, `registering`, `registered`, `failed`), utløpstidspunkt og degradert helse rapporteres på `GET /healthz` og `POST /test`, og gatewayen sender en kontrollert avregistrering med `Expires: 0` ved avslutning.
 
+### Når OneUptime ikke svarer gatewayen
+
+Mens OneUptime starter på nytt, for eksempel under en oppgradering, spør gatewayen det igjen i et halvt minutt. Den som ringer, hører at de skal bli på linjen, og settes over så snart OneUptime svarer.
+
+Når det ikke svarer innen den tiden, hører den som ringer at anropet ikke kan settes over, og at de må prøve igjen senere. Gatewayen melder anropet så snart OneUptime svarer igjen, i opptil et døgn, og eierne av policyen får beskjed om det tapte anropet. En gateway som selv startes på nytt før det, mister meldingen: da er det bare loggen dens som nevner anropet.
+
+En gateway som stoppes, tar ingen nye anrop og lar pågående anrop fortsette i opptil et minutt. Docker Compose og Helm-chartet gir den 90 sekunder. I Kubernetes endrer `sipVoiceGateway.terminationGracePeriodSeconds` den tiden.
+
 ### Krypterte stemmemedier (SDES-SRTP)
 
 I tillegg til SIP over TLS (`transport: tls`) støtter SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` og `AES_CM_128_HMAC_SHA1_32`) for ende-til-ende-kryptering av G.711-stemmelyd og RFC 4733 DTMF-sifre på både utgående anrop og innkommende B2BUA-broer:
@@ -191,14 +216,14 @@ sipVoiceGateway:
 
 For Docker Compose setter du `SIP_SRTP_MODE=required` (eller `optional`) i `config.env`. Innebygde `a=crypto`-hovednøkler fjernes automatisk fra logger og feilmeldinger.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## Autentisering med OAuth2 og tokenutveksling (HTTP-mal)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+Når en intern SMS- eller talegateway ikke tillater statiske API-nøkler med lang levetid (for eksempel en gateway bak **Keycloak**, **Authentik** eller **Wazo `wazo-auth`**), utvider du delen **Avansert** hos leverandøren **HTTP-mal** og setter **Token-autentisering** (`tokenAuthMode`) til en av disse:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0-klientlegitimasjon** (`oauth2-client-credentials`): bytter `oauth2ClientId` og den krypterte `oauth2ClientSecret` (eventuelt med `oauth2Scope`) mot et token på `tokenUrl` med `application/x-www-form-urlencoded` eller `application/json`.
+- **Tilpasset innloggingsendepunkt** (`custom-login`): sender et eget innhold som JSON eller skjema (`tokenBodyTemplate`) eller HTTP Basic-legitimasjon til `tokenUrl` og henter sesjonstokenet fra en hvilken som helst nestet JSON-sti (`tokenResponseJsonPath`, f.eks. `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+Tokenene mellomlagres for hver leverandørkonfigurasjon og fornyes 30 sekunder før de utløper. Kommer det mange varsler på én gang, deler de én tokenforespørsel, og svarer endepunktet for SMS eller anrop med HTTP `401`, forkastes det lagrede tokenet automatisk, og det prøves én gang til. Alle tokenforespørsler følger `customCaPem` og klyngens `ssl.trustedCaBundle`, og både klienthemmeligheter og utstedte tokener fjernes fra logger og feilmeldinger.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

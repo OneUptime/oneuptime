@@ -169,7 +169,7 @@ import {
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
-import WidgetBuilder from "Common/Server/Utils/AI/Toolbox/WidgetBuilder";
+import WidgetBuilder from "../../Helpers/WidgetBuilder";
 import {
   getEmptyRunbookCardWords,
   getEmptyTeamCardWords,
@@ -180,8 +180,8 @@ import {
   getSloCardWords,
   getStatusPageCardWords,
   getUnrunWorkflowCardWords,
-} from "Common/Server/Utils/AI/Toolbox/ReadCardWords";
-import { getMonitorsTable } from "Common/Server/Utils/AI/Toolbox/MonitorsTableWords";
+} from "../../Helpers/ReadCardWords";
+import { getMonitorsTable } from "../../Helpers/MonitorsTableWords";
 import { SecurityEntityType } from "Common/Types/SecurityCase/SecurityEntity";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";

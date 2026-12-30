@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-podman-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-podman-agent-config-check:
+    image: oneuptime/podman-agent:release
+    container_name: oneuptime-podman-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 Starta den i den mappen:
@@ -217,7 +233,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 Collectorn startar inte med en operator som den inte kan bygga, så kontrollera operatorerna innan agenten kör dem:
 
 - `install.sh` kontrollerar dem, när du kör det med variablerna satta, med collectorns egen `validate` innan det rör agenten du har. Om collectorn avvisar dem stoppar skriptet med collectorns meddelande, och din agent fortsätter att köra.
-- Med Podman Compose lägger du dem i `.env` bredvid `docker-compose.yml`, varje värde inom enkla citattecken, och kör `podman compose up -d`. Tjänsten `oneuptime-podman-agent-config-check` kör samma kontroll först. När `podman compose` kör Docker Compose startar agenten bara om den går igenom; podman-compose startar agenten oavsett vad kontrollen säger, så läs kontrollens utdata med `podman compose logs oneuptime-podman-agent-config-check`.
+- Med Podman Compose lägger du dem i `.env` bredvid `docker-compose.yml`, varje värde inom enkla citattecken, och kör `podman compose up -d`. Tjänsten `oneuptime-podman-agent-config-check` kör samma kontroll först. När `podman compose` kör Docker Compose startar agenten bara om den går igenom; podman-compose startar agenten oavsett vad kontrollen säger, så läs kontrollens utdata med `podman compose logs oneuptime-podman-agent-config-check`. En `docker-compose.yml` utan den tjänsten skickar dem inte vidare: använd den under [Starta agenten](#starta-agenten) med dina egna värden.
 - Med Podman CLI kör du kontrollen själv, med agentens övriga variabler, och startar sedan agenten med samma `-e`-flaggor:
 
 ```bash

@@ -126,7 +126,7 @@ import {
   SlackConnectionDescription,
 } from "../Slack/SlackOrganizationCard";
 import { fetchMattermostRuleTeams } from "../Mattermost/MattermostTeamsCard";
-import { canRuleCreateChannel } from "./NotificationRuleForm/NotificationRuleOwnChannel";
+import { canRuleCreateChannel } from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 import {
   getTestRuleChannelWarning,
   TEST_RULE_CHANNEL_WARNING_TEST_ID,
@@ -1243,6 +1243,7 @@ const WorkspaceNotificationRuleTable: FunctionComponent<ComponentProps> = (
                           elementProps.onChange?.(value);
                         }}
                         eventType={props.eventType}
+                        workspaceType={props.workspaceType}
                         error={elementProps.error}
                       />
                     ) : (

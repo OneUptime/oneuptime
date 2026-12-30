@@ -185,11 +185,11 @@ OneUptime には 122 個のテンプレートがあり (FlashArray 用が 12 個
 | Capacity Above 90% | 容量 | 重大 | `powerstore_cap_physical_used_percent`、`appliance_id` ごとに Max、過去 15 分 | > 90 — アプライアンスが書き込みを拒否する寸前。≤ 81 で回復 |
 | High Read Latency | パフォーマンス | 警告 | `powerstore_perf_avg_read_latency`、`appliance_id` ごとに Avg、過去 15 分 | > 5000 µs (5 ms)。≤ 4500 で回復 |
 | High Write Latency | パフォーマンス | 警告 | `powerstore_perf_avg_write_latency`、`appliance_id` ごとに Avg、過去 15 分 | > 5000 µs (5 ms)。≤ 4500 で回復 |
-| Drive Failed | ハードウェア | 重大 | `powerstore_hardware_Drive_state`、`name` ごとに Min、過去 10 分 | < 1 — ドライブが故障したか取り外された。≥ 1 で回復 |
+| Drive Failed | ハードウェア | 重大 | `powerstore_hardware_drive_state`、`name` ごとに Min、過去 10 分 | < 1 — ドライブが故障したか取り外された。≥ 1 で回復 |
 | Node Unhealthy | ハードウェア | 重大 | `powerstore_hardware_node_state`、`name` ごとに Min、過去 10 分 | < 1 — ノードが Healthy ではない。≥ 1 で回復 |
-| Power Supply Unhealthy | ハードウェア | 警告 | `powerstore_hardware_Power_Supply_state`、`name` ごとに Min、過去 10 分 | < 1 — 電源装置が故障したか電源を失った。≥ 1 で回復 |
-| Fan Unhealthy | ハードウェア | 警告 | `powerstore_hardware_Fan_state`、`name` ごとに Min、過去 10 分 | < 1 — ファンが故障した。≥ 1 で回復 |
-| Battery Unhealthy | ハードウェア | 警告 | `powerstore_hardware_Battery_state`、`name` ごとに Min、過去 10 分 | < 1 — バッテリーバックアップモジュールに障害が発生した。≥ 1 で回復 |
+| Power Supply Unhealthy | ハードウェア | 警告 | `powerstore_hardware_power_supply_state`、`name` ごとに Min、過去 10 分 | < 1 — 電源装置が故障したか電源を失った。≥ 1 で回復 |
+| Fan Unhealthy | ハードウェア | 警告 | `powerstore_hardware_fan_state`、`name` ごとに Min、過去 10 分 | < 1 — ファンが故障した。≥ 1 で回復 |
+| Battery Unhealthy | ハードウェア | 警告 | `powerstore_hardware_battery_state`、`name` ごとに Min、過去 10 分 | < 1 — バッテリーバックアップモジュールに障害が発生した。≥ 1 で回復 |
 | Drive Wearing Out | ハードウェア | 警告 | `powerstore_wear_metrics_by_drive`、`name` ごとに Min、過去 15 分 | < 10 — ドライブの耐久性の残りが 10% 未満。≥ 11 で回復 |
 | NAS Server Not Started | ファイルシステム | 警告 | `powerstore_nas_server_operational_status`、`name` ごとに Max、過去 10 分 | < 1 — NAS サーバーが停止しているか劣化している。≥ 1 で回復 |
 | Volume Not Ready | アレイのヘルス | 警告 | `powerstore_volume_state`、`name` ごとに Max、過去 15 分 | < 1 — ボリュームがオフライン。≥ 1 で回復 |
@@ -212,7 +212,7 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | テンプレート | カテゴリ | 重大度 | 監視対象 | 発火する条件 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 可用性 | 重大 | `netapp_cluster_new_status`、Count、過去 10 分 | ウィンドウ全体でデータがない — エージェントか Harvest が停止した、またはクラスターが Harvest に応答しなくなった。データが再び届くと回復 |
-| Cluster Not Healthy | アレイのヘルス | 警告 | `netapp_cluster_new_status`、Max、過去 10 分 | < 1 — ONTAP がクラスターを正常でないと報告している。≥ 1 で回復 |
+| Cluster Not Healthy | アレイのヘルス | 警告 | `netapp_cluster_new_status`、Min、過去 10 分 | < 1 — ONTAP がクラスターを正常でないと報告している。≥ 1 で回復 |
 | System Health Alert | アレイのヘルス | 警告 | `netapp_health_support_alerts`、`name` ごとに Max、過去 5 分 | > 0 — ONTAP のシステムヘルスモニターがアラートを上げた (シェルフへのパスの欠落、ノードの接続の問題)。アラートごとに一つのインシデント。ONTAP が解消すると回復 |
 | Emergency EMS Event | アレイのヘルス | 重大 | `netapp_ems_events` を `severity=emergency` に絞り込み、`message` ごとに Max、過去 1 時間、いずれかの値 | > 0 — ONTAP が emergency のイベントを記録した。イベントごとに一つのインシデント。次のイベントがないまま 1 時間が過ぎると回復 |
 | Alert EMS Event | アレイのヘルス | 重大 | `netapp_ems_events` を `severity=alert` に絞り込み、`message` ごとに Max、過去 1 時間、いずれかの値 | > 0 — ONTAP が alert のイベントを記録した (ファンの故障など)。次のイベントがないまま 1 時間が過ぎると回復 |
@@ -225,22 +225,22 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | High Read Latency | パフォーマンス | 警告 | `netapp_cluster_read_latency`、Avg、過去 15 分 | > 10000 µs (10 ms)。≤ 9000 で回復 |
 | High Write Latency | パフォーマンス | 警告 | `netapp_cluster_write_latency`、Avg、過去 15 分 | > 10000 µs (10 ms)。≤ 9000 で回復 |
 | Volume Latency Above 20 ms | パフォーマンス | 警告 | `netapp_volume_read_latency`、`volume` と `svm` ごとに Avg、過去 15 分 | > 20000 µs。≤ 18000 で回復 |
-| Node Not Healthy | ハードウェア | 重大 | `netapp_node_new_status`、`node` ごとに Max、過去 10 分 | < 1 — ONTAP がノードを正常でないと報告している。≥ 1 で回復 |
+| Node Not Healthy | ハードウェア | 重大 | `netapp_node_new_status`、`node` ごとに Min、過去 10 分 | < 1 — ONTAP がノードを正常でないと報告している。≥ 1 で回復 |
 | Takeover Not Possible | ハードウェア | 重大 | `netapp_health_ha_alerts`、`node` ごとに Max、過去 5 分 | > 0 — ノードが HA パートナーをテイクオーバーできないため、障害が起きるとパートナーのストレージがオフラインになる。再びテイクオーバーできるようになると回復 |
 | Disk Failed | ハードウェア | 重大 | `netapp_health_disk_alerts` を `container_type=broken` に絞り込み、`disk` ごとに Max、過去 5 分 | > 0 — ディスクが破損している。交換されると回復 |
 | Shelf Fault | ハードウェア | 重大 | `netapp_health_shelf_alerts` を `severity=error` に絞り込み、`shelf` ごとに Max、過去 5 分 | > 0 — ONTAP がディスクシェルフのエラー (電源装置、モジュール、パス) を報告している。ONTAP が解消すると回復 |
 | Node Fan Failed | ハードウェア | 警告 | `netapp_node_failed_fan`、`node` ごとに Max、過去 10 分 | > 0 個の故障したファン。≤ 0 で回復 |
 | Node Power Supply Failed | ハードウェア | 重大 | `netapp_node_failed_power`、`node` ごとに Max、過去 10 分 | > 0 個の故障した電源装置。≤ 0 で回復 |
-| Shelf Power Supply Failed | ハードウェア | 重大 | `netapp_shelf_psu_status`、`shelf` ごとに Max、過去 10 分 | < 1 — シェルフの電源装置が正常でない。≥ 1 で回復 |
-| Shelf Fan Failed | ハードウェア | 警告 | `netapp_shelf_fan_status`、`shelf` ごとに Max、過去 10 分 | < 1 — シェルフのファンが正常でない。≥ 1 で回復 |
+| Shelf Power Supply Failed | ハードウェア | 重大 | `netapp_shelf_psu_status`、`shelf` ごとに Min、過去 10 分 | < 1 — シェルフの電源装置が正常でない。≥ 1 で回復 |
+| Shelf Fan Failed | ハードウェア | 警告 | `netapp_shelf_fan_status`、`shelf` ごとに Min、過去 10 分 | < 1 — シェルフのファンが正常でない。≥ 1 で回復 |
 | Ethernet Port Down | ハードウェア | 警告 | `netapp_health_network_ethernet_port_alerts`、`port` と `node` ごとに Max、過去 5 分 | > 0 — 有効な Ethernet ポートがダウンしている。リンクが再びアップすると回復 |
 | FC Port Link Failures | ハードウェア | 警告 | `netapp_fcp_link_failure`、`port` と `node` ごとに Max、過去 15 分 | > 0 — Fibre Channel ポートのリンクがウィンドウ内で障害を起こした。≤ 0 で回復 |
 | SnapMirror Behind Schedule | レプリケーション | 警告 | `netapp_snapmirror_lag_time` を `netapp_snapmirror_schedule_seconds` で割った値、`destination_location` ごとに Max、過去 15 分 | > 1.5 — 関係がスケジュール間隔の 1.5 倍を超えて遅れている (1 時間ごとの関係なら 90 分)。≤ 1.35 で回復 |
 | SnapMirror Relationship Unhealthy | レプリケーション | 重大 | `netapp_snapmirror_labels` を `healthy=false` に絞り込み、`destination_location` ごとに Max、過去 5 分 | > 0 — ONTAP が関係を異常と報告している。理由は `unhealthy_reason` ラベルにある。ONTAP が正常と報告すると回復 |
 | SnapMirror Lag Above 1 Day | レプリケーション | 警告 | `netapp_snapmirror_lag_time`、`destination_location` ごとに Max、過去 15 分 | > 86400 s (スケジュールにかかわらず)。≤ 77760 で回復 |
-| Aggregate Offline | 可用性 | 重大 | `netapp_aggr_new_status`、`aggr` ごとに Max、過去 10 分 | < 1 — アグリゲートがオンラインでないため、そのボリュームのどれにも到達できない。≥ 1 で回復 |
-| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`、`volume` と `svm` ごとに Max、過去 10 分 | < 1 — ボリュームがオンラインでない。≥ 1 で回復 |
-| LUN Offline | 可用性 | 重大 | `netapp_lun_new_status`、`lun`、`volume`、`svm` ごとに Max、過去 10 分 | < 1 — LUN がオンラインでなく、ホストはそのディスクを失っている。≥ 1 で回復 |
+| Aggregate Offline | 可用性 | 重大 | `netapp_aggr_new_status`、`aggr` ごとに Min、過去 10 分 | < 1 — アグリゲートがオンラインでないため、そのボリュームのどれにも到達できない。≥ 1 で回復 |
+| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`、`volume` と `svm` ごとに Min、過去 10 分 | < 1 — ボリュームがオンラインでない。≥ 1 で回復 |
+| LUN Offline | 可用性 | 重大 | `netapp_lun_new_status`、`lun`、`volume`、`svm` ごとに Min、過去 10 分 | < 1 — LUN がオンラインでなく、ホストはそのディスクを失っている。≥ 1 で回復 |
 | SVM Stopped | 可用性 | 警告 | `netapp_svm_labels` を `state=stopped` と `type=data` に絞り込み、`svm` ごとに Max、過去 10 分 | > 0 — データ SVM が停止している。再び実行されると回復。ONTAP が自身のために保持する SVM は監視されない |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`、Max、過去 15 分 | > 80 (仮想ホットスペア用に確保された容量を含む)。≤ 72 で回復 |
 | Capacity Above 90% | 容量 | 重大 | `powerscale_ifs_used_percent`、Max、過去 5 分 | > 90 — クラスターが書き込みを拒否する寸前。≤ 81 で回復 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 15 分 | ハード制限 (ない場合はソフト制限) の > 90。クォータごとに一つのインシデント。≤ 81 で回復 |
-| Quota Full | 容量 | 重大 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 5 分 | ≥ 100 — ハード制限では、クォータのパス配下への書き込みが失敗する。クォータごとに一つのインシデント。< 90 で回復 |
+| Quota Full | 容量 | 重大 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 15 分 | ≥ 100 — ハード制限では、クォータのパス配下への書き込みが失敗する。クォータごとに一つのインシデント。< 90 で回復 |
 | High Protocol Latency | パフォーマンス | 警告 | `powerscale_protocol_latency_microseconds`、`protocol` ごとに Max、過去 10 分 | 最も遅いノードで > 20000 µs (20 ms)。プロトコルごとに一つのインシデント。≤ 18000 で回復 |
 
 ### 3PAR / Primera / Alletra
@@ -511,17 +511,17 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `powerstore_volume_state` | — | PowerStore | `count` | ボリュームが Ready の間は 1、Initializing、Offline、または破棄中の間は 0 です。ホストが到達できないボリュームを見つけるには name でグループ化してください。 |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | ホストから見た各ボリュームのサイズ (バイト) です。 |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | ホストが各ボリュームに書き込んだデータ (バイト) で、重複排除と圧縮の前の値です。 |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | 各ボリュームの平均読み取りレイテンシ (マイクロ秒) です。遅いボリュームを見つけるには、ボリューム名を持つ volume_id でグループ化してください。 |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | 各ボリュームの平均書き込みレイテンシ (マイクロ秒) です。 |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | 各ボリュームの 1 秒あたりの読み取り操作数です。 |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | 各ボリュームの 1 秒あたりの書き込み操作数です。 |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 各ボリュームからの 1 秒あたりの読み取りバイト数です。 |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 各ボリュームへの 1 秒あたりの書き込みバイト数です。 |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | 各ボリュームの平均読み取りレイテンシ (マイクロ秒) です。遅いボリュームを見つけるには、ボリューム名を持つ volume_id でグループ化してください。 |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | 各ボリュームの平均書き込みレイテンシ (マイクロ秒) です。 |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | 各ボリュームの 1 秒あたりの読み取り操作数です。 |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | 各ボリュームの 1 秒あたりの書き込み操作数です。 |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | 各ボリュームからの 1 秒あたりの読み取りバイト数です。 |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | 各ボリュームへの 1 秒あたりの書き込みバイト数です。 |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | 各ボリュームグループのボリュームにプロビジョニングされた容量 (バイト) です。name でグループ化してください。 |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | ホストが各ボリュームグループのボリュームに書き込んだデータ (バイト) で、重複排除と圧縮の前の値です。 |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | 各ボリュームグループのボリューム全体での平均読み取りレイテンシ (マイクロ秒) です。グループ名を持つ volume_group_id でグループ化してください。 |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | 各ボリュームグループのボリューム全体での平均書き込みレイテンシ (マイクロ秒) です。 |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | 各ボリュームグループのボリューム全体での 1 秒あたりの読み取り・書き込み操作数です。 |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | 各ボリュームグループのボリューム全体での平均読み取りレイテンシ (マイクロ秒) です。グループ名を持つ volume_group_id でグループ化してください。 |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | 各ボリュームグループのボリューム全体での平均書き込みレイテンシ (マイクロ秒) です。 |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | 各ボリュームグループのボリューム全体での 1 秒あたりの読み取り・書き込み操作数です。 |
 | `netapp_svm_new_status` | — | ONTAP | — | SVM が実行中の間は 1。`svm` でグループ化します |
 | `netapp_svm_labels` | `state=stopped`、`type=data` | ONTAP | — | 停止しているデータ SVM ごとに 1 シリーズ |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | `volume show` が報告する、各ボリュームの領域のうち使用中の割合。`volume` と `svm` でグループ化します |
@@ -624,22 +624,22 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | 各 Ethernet と Fibre Channel のインターフェイスでの 1 秒あたりのエラー数。エラーが続くときは、たいていケーブル、光モジュール、スイッチポートの不良です |
 | `purefb_hardware_health` | — | FlashBlade | — | 各ハードウェアコンポーネント (ブレード、ファブリックモジュール、電源、ファン、...) の状態: 1 = 正常、2 = 未使用、0 = 異常。`name` ごとに最小値を取ります |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | アプライアンスのノードが Healthy の間は 1、それ以外の状態では 0 です。その状態は state ラベルが示します (Failed、Disconnected、Initializing...)。name と appliance_id でグループ化してください。 |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | ドライブが Healthy の間は 1、故障した、取り外された、または準備ができていないときは 0 です。ドライブごとに一つのインシデントを発生させるには name でグループ化してください。 |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | ドライブが Healthy の間は 1、故障した、取り外された、または準備ができていないときは 0 です。ドライブごとに一つのインシデントを発生させるには name でグループ化してください。 |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | 各ドライブの書き込み耐久性の残りの割合 (パーセント) です。0 に近いドライブは寿命の終わりが近いため、交換を計画してください。 |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | ノードのファンモジュールが Healthy の間は 1、故障したか取り外されたときは 0 です。 |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | ノードの電源装置が Healthy の間は 1、故障した、入力電源を失った、または切断されたときは 0 です。 |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | ノードのバッテリーバックアップモジュールが Healthy の間は 1、障害が発生したか切断されたときは 0 です。 |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | ノードのファンモジュールが Healthy の間は 1、故障したか取り外されたときは 0 です。 |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | ノードの電源装置が Healthy の間は 1、故障した、入力電源を失った、または切断されたときは 0 です。 |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | ノードのバッテリーバックアップモジュールが Healthy の間は 1、障害が発生したか切断されたときは 0 です。 |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | ファイバーチャネルポートのリンクがアップの間は 1、ダウンの間は 0 です。何もケーブル接続されていないポートは常にダウンです。ポート名を持つ fc_port_id でグループ化してください。 |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | Ethernet ポートのリンクがアップの間は 1、ダウンの間は 0 です。ポート名を持つ eth_port_id でグループ化してください。 |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | 各ファイバーチャネルポートを通る読み取りの平均レイテンシ (マイクロ秒) です。 |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | 各ファイバーチャネルポートを通る書き込みの平均レイテンシ (マイクロ秒) です。 |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | 各ファイバーチャネルポートを通る 1 秒あたりの読み取り・書き込み操作数です。 |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 各ファイバーチャネルポートを通る 1 秒あたりの読み取り・書き込みバイト数です。 |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 各ファイバーチャネルポートで 1 秒あたりに受信した、CRC が無効なフレームの数です。エラーが続く場合、通常はケーブル、光モジュール、またはスイッチポートの不良です。 |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 各ファイバーチャネルポートでの 1 秒あたりのリンク障害数です。1 件でもあれば、ポートのケーブル、光モジュール、スイッチを確認する価値があります。 |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 各 Ethernet ポートでの 1 秒あたりの受信バイト数です。 |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 各 Ethernet ポートでの 1 秒あたりの送信バイト数です。 |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 各 Ethernet ポートで 1 秒あたりに受信した、CRC エラーのあるパケットの数です。エラーが続く場合、通常はケーブル、光モジュール、またはスイッチポートの不良です。 |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | 各ファイバーチャネルポートを通る読み取りの平均レイテンシ (マイクロ秒) です。 |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | 各ファイバーチャネルポートを通る書き込みの平均レイテンシ (マイクロ秒) です。 |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | 各ファイバーチャネルポートを通る 1 秒あたりの読み取り・書き込み操作数です。 |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | 各ファイバーチャネルポートを通る 1 秒あたりの読み取り・書き込みバイト数です。 |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | 各ファイバーチャネルポートで 1 秒あたりに受信した、CRC が無効なフレームの数です。エラーが続く場合、通常はケーブル、光モジュール、またはスイッチポートの不良です。 |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | 各ファイバーチャネルポートでの 1 秒あたりのリンク障害数です。1 件でもあれば、ポートのケーブル、光モジュール、スイッチを確認する価値があります。 |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | 各 Ethernet ポートでの 1 秒あたりの受信バイト数です。 |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | 各 Ethernet ポートでの 1 秒あたりの送信バイト数です。 |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | 各 Ethernet ポートで 1 秒あたりに受信した、CRC エラーのあるパケットの数です。エラーが続く場合、通常はケーブル、光モジュール、またはスイッチポートの不良です。 |
 | `netapp_node_new_status` | — | ONTAP | — | ONTAP がノードを正常と報告している間は 1。`node` でグループ化します |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | 各ノードのプロセッサーの使用状況 |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | 各ノードの故障したファン |
@@ -707,16 +707,16 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | 各ファイルシステムが使う物理容量 |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | 各ファイルシステムのプロビジョニング済みサイズのうち、まだ空いている割合 (0 から 1)。0 に近いときは、クォータがいっぱいになりかけています |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | NAS サーバーが Started の間は 1、Stopped、Starting、Stopping、フェイルオーバー済み、または Degraded (バックアップノードなしで稼働中) の間は 0 です。name でグループ化してください。 |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | 各 NAS サーバーが処理する読み取りの平均レイテンシ (マイクロ秒) です。サーバー名を持つ nas_id でグループ化してください。 |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | 各 NAS サーバーが処理する書き込みの平均レイテンシ (マイクロ秒) です。 |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | 各 NAS サーバーが処理する 1 秒あたりの読み取り・書き込み操作数です。 |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | 各 NAS サーバーが処理する読み取りの平均レイテンシ (マイクロ秒) です。サーバー名を持つ nas_id でグループ化してください。 |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | 各 NAS サーバーが処理する書き込みの平均レイテンシ (マイクロ秒) です。 |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | 各 NAS サーバーが処理する 1 秒あたりの読み取り・書き込み操作数です。 |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | 各ファイルシステムのサイズのうち使用中の割合 (パーセント) です。論理使用量をプロビジョニング済みサイズで割ったものです。name でグループ化してください。 |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | クライアントから見た各ファイルシステムのサイズ (バイト) です。 |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | クライアントが各ファイルシステムに書き込んだデータ (バイト) です。 |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | 各ファイルシステムからの読み取りの平均レイテンシ (マイクロ秒) です。name でグループ化してください。 |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | 各ファイルシステムへの書き込みの平均レイテンシ (マイクロ秒) です。 |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 各ファイルシステムの 1 秒あたりの読み取り操作数です。 |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 各ファイルシステムの 1 秒あたりの書き込み操作数です。 |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | 各ファイルシステムからの読み取りの平均レイテンシ (マイクロ秒) です。name でグループ化してください。 |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | 各ファイルシステムへの書き込みの平均レイテンシ (マイクロ秒) です。 |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | 各ファイルシステムの 1 秒あたりの読み取り操作数です。 |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | 各ファイルシステムの 1 秒あたりの書き込み操作数です。 |
 
 ### バケット
 
@@ -759,7 +759,7 @@ FlashArray には、ボリュームごとのレイテンシのテンプレート
 | 2 | _モニター名_ がオンラインか確認 | 最初のクエリにデータがある | モニターを **稼働中** にします。 |
 
 > [!IMPORTANT]
-> `0` という値もデータです。再起動やエラーのように 0 であることが多いメトリクスで、モニターがオフラインになることはありません。値でアラートを出すには、テンプレートから始めるか、しきい値付きの条件を追加してください。データがまったく届かず、どの条件にも一致しない間、モニターはステータスを保ち、未解決のインシデントも開いたままです。沈黙は回復ではありません。OneUptime 自体がデータを受信していなかった時間は、データなしとは見なされません。その時間を含むウィンドウのチェックは代わりに待機します。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
+> `0` という値もデータです。再起動やエラーのように 0 であることが多いメトリクスで、モニターがオフラインになることはありません。値でアラートを出すには、テンプレートから始めるか、しきい値付きの条件を追加してください。データがまったく届かず、どの条件にも一致しない間、モニターはステータスを保ち、未解決のインシデントも開いたままです。沈黙は回復ではありません。ほかのリソースが報告を続ける中で 1 つのリソースが沈黙した場合も同じで、再び報告するか、アーカイブされるか、24 時間沈黙が続くまで変わりません。OneUptime 自体がデータを受信していなかった時間は、データなしとは見なされません。その時間を含むウィンドウのチェックは代わりに待機します。詳しくは [OneUptime がデータを受信していないとき](/docs/monitor/when-oneuptime-is-not-receiving) を参照してください。
 
 ## Terraform
 
@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` はアレイの `storage.array.name` (エージェントを起動したときの `STORAGE_ARRAY_NAME`) で、OneUptime の ID ではありません。`storageSystem` は `purestorage.flasharray`、`purestorage.flashblade`、または `netapp.ontap` です。これによって、フォームが表示するカタログとテンプレート、そしてボリュームやハードウェアのフィルターがどのラベルを読むかが決まります。
+`arrayIdentifier` はアレイの `storage.array.name` (エージェントを起動したときの `STORAGE_ARRAY_NAME`) で、OneUptime の ID ではありません。`storageSystem` は `purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powermax`、`dell.powerscale`、`netapp.ontap`、`hpe.3par`、または `hpe.nimble` です。これによって、フォームが表示するカタログとテンプレート、そしてボリュームやハードウェアのフィルターがどのラベルを読むかが決まります。
 
 ## トラブルシューティング
 

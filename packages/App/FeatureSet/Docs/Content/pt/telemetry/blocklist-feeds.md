@@ -61,10 +61,10 @@ A página do feed abre com o segredo dele, mostrado uma única vez: o OneUptime 
 A URL de um feed é `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, e a página do feed a mostra preenchida para o seu firewall. Com `?comments=1`, a lista fica assim:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Um feed fornece os bloqueios ativos cuja ação é **Bloquear**. Ele nunca fornece um desafio, que um firewall não consegue fazer, e um feed que fornece somente IPv4 ou somente IPv6 deixa os outros endereços de fora. O arquivo do nftables deixa de fora um endereço que um intervalo da lista já contém, porque o nftables recusa entradas sobrepostas em um set.
@@ -96,6 +96,8 @@ Um bloqueio conta como aplicado por um feed depois que um firewall obteve uma li
 Depois de dez minutos sem obtenção, o chip diz que o firewall não obteve o feed desde então: o firewall ainda pode estar bloqueando o endereço, mas o OneUptime não consegue saber. Por isso, faça seu firewall obter o feed a cada cinco minutos ou com mais frequência. Um firewall que obtém com menos frequência, como o OPNsense, continua bloqueando entre as obtenções, e o OneUptime só considera o bloqueio aplicado ali durante os dez minutos após cada uma.
 
 Um bloqueio que expira ou é revogado some da obtenção seguinte, e o chip dele aguarda um firewall obter a lista sem ele. Quando o OneUptime não consegue ler quais endereços estão protegidos, o feed responde `503 Service Unavailable` com `Retry-After: 60` em vez de uma lista que poderia conter um deles, e o firewall mantém a lista que tem.
+
+Um feed fornece no máximo 20.000 endereços e intervalos. Quando há mais bloqueados, ele fornece primeiro os que uma pessoa bloqueou, depois os mais recentes, e o chip dele em **Aplicado por** diz que ele está cheio em cada bloqueio para o qual não há lugar.
 
 ## Quando um firewall para de ler
 

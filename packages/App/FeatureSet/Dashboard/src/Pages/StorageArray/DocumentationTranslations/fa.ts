@@ -86,8 +86,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **هر کار روی سری‌هایش برچسب `scrape_endpoint: <endpoint>` می‌زند**، تا OneUptime بداند هر دسته فهرست کامل کدام اشیاست؛ شیء حذف‌شده این‌گونه از موجودی بیرون می‌رود. برچسب‌ها را همان‌طور که عرضه شده‌اند نگه دارید.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **تأخیر به‌ازای هر حجم و هر میزبان سه بُعد را نگه می‌دارد** (`usec_per_read_op`، `usec_per_write_op`، `usec_per_mirrored_write_op`)؛ یک قاعده `metric_relabel_configs` تفکیک QoS، صف، SAN و زمان سرویس را کنار می‌گذارد، که شمار سری‌های یک آرایه بزرگ را چند برابر می‌کند. تفکیک کل آرایه حفظ می‌شود.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **بدون `send_batch_max_size`.** OneUptime موجودی را از یک اسکرپ کامل از نو می‌سازد، پس پردازنده `batch` هرگز یک اسکرپ را تقسیم نمی‌کند.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **بدون سقف اندازه دسته (`max_size: 0`).** OneUptime موجودی را از یک اسکرپ کامل از نو می‌سازد، پس `sending_queue.batch` در اکسپورتر هرگز یک اسکرپ را تقسیم نمی‌کند.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "این همان `otel-collector-config.yaml` کاملی است که عامل اجرا می‌کند؛ فایل `.env` مقدارهای `${env:...}` را فراهم می‌کند:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

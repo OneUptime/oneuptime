@@ -378,6 +378,39 @@ function isRetryablePolicyFailure(config: ResolvedReplayConfig): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
+/* Why nothing is recorded, as the diagnostics say it. */
+interface DisabledDetails extends Record<string, unknown> {
+  reason: string;
+  /* Which switch, plan or budget it is, when the server says so. */
+  detail?: string;
+  /* When a spent budget clears. */
+  budgetResetsAt?: string;
+  /* The server's own sentence, when it refused the request. */
+  message?: string;
+}
+
+function disabledDetails(config: ResolvedReplayConfig): DisabledDetails {
+  const eventsOnly: string | undefined = config.sessionReplayDisabledDetail;
+  const detail: string | undefined = config.disabledDetail ?? eventsOnly;
+  let reason: string = "not-reported";
+  if (eventsOnly) {
+    reason = config.budgetResetsAt
+      ? "budget-exhausted"
+      : "not-enabled-for-application";
+  }
+  const details: DisabledDetails = { reason: config.disabledReason ?? reason };
+  if (detail) {
+    details.detail = detail;
+  }
+  if (config.budgetResetsAt) {
+    details.budgetResetsAt = config.budgetResetsAt;
+  }
+  if (config.disabledMessage) {
+    details.message = config.disabledMessage;
+  }
+  return details;
+}
+
 export default class MobileReplayRecorder {
   private readonly storage: ReplayStorage;
   private readonly nativeViewTree: NativeViewTreeAdapter;
@@ -576,9 +609,10 @@ export default class MobileReplayRecorder {
   private analytics: MobileProductAnalytics | null = null;
 
   /*
-   * The replay sample left the session out under "Always": nothing of it
-   * is recorded, but its product analytics events are still sent - and,
-   * nothing else moving the session, they are what keeps it alive
+   * The replay sample left the session out under "Always", or the server
+   * lets no session of the app be recorded: nothing of it is recorded, but
+   * its product analytics events are still sent - and, nothing else moving
+   * the session, they are what keeps it alive
    * (ReplaySessionStore.continueSession), as the browser recorder does.
    */
   private analyticsOnly: boolean = false;
@@ -754,9 +788,7 @@ export default class MobileReplayRecorder {
     }
     this.config = config;
     if (!config.enabled) {
-      this.disable("config-disabled", {
-        reason: config.disabledReason ?? "not-reported",
-      });
+      this.disable("config-disabled", disabledDetails(config));
       return false;
     }
     /* A cached policy is refreshed at the first chance, not in five minutes. */
@@ -826,8 +858,7 @@ export default class MobileReplayRecorder {
       !this.sampled &&
       !config.isTargeted
     ) {
-      this.analyticsOnly = this.analytics !== null;
-      this.disable("not-sampled");
+      this.leaveUnrecorded(config);
       return false;
     }
 
@@ -2821,6 +2852,12 @@ export default class MobileReplayRecorder {
   ): void {
     this.diagnostic("server-directive", { directive, reason });
     if (directive === "stop") {
+      /*
+       * Only the recording ends. The server may go on taking the app's
+       * events (a spent budget, a session at its chunk cap, a plan without
+       * Session Replay), and tells their own channel when it does not.
+       */
+      this.analyticsOnly = this.analytics !== null;
       this.disable("server-stopped", { reason });
       this.haltCapture();
       this.chunkBuffer.clear();
@@ -3335,7 +3372,7 @@ export default class MobileReplayRecorder {
           reason === "consent"
             ? "config-disabled-after-consent"
             : "config-disabled-after-refresh",
-          freshConfig.disabledReason ?? "not-reported",
+          disabledDetails(freshConfig),
         );
         return false;
       }
@@ -3363,10 +3400,9 @@ export default class MobileReplayRecorder {
         });
         return true;
       }
-      await this.discardForPolicyStop(
-        "config-disabled-after-consent",
-        "config-fetch-failed",
-      );
+      await this.discardForPolicyStop("config-disabled-after-consent", {
+        reason: "config-fetch-failed",
+      });
       return false;
     } finally {
       if (this.running && this.isCurrentGeneration(generation)) {
@@ -3480,10 +3516,19 @@ export default class MobileReplayRecorder {
       !this.sampled &&
       !freshConfig.isTargeted
     ) {
-      await this.discardForPolicyStop(
-        "not-sampled-after-config-refresh",
-        "not-sampled",
-      );
+      if (freshConfig.sessionReplayDisabledDetail) {
+        await this.discardForPolicyStop(
+          "config-disabled-after-refresh",
+          disabledDetails(freshConfig),
+          true,
+        );
+      } else {
+        await this.discardForPolicyStop(
+          "not-sampled-after-config-refresh",
+          { reason: "not-sampled" },
+          true,
+        );
+      }
       return false;
     }
 
@@ -3540,16 +3585,17 @@ export default class MobileReplayRecorder {
 
   private async discardForPolicyStop(
     code: string,
-    reason: string,
+    details: DisabledDetails,
+    keepsEvents: boolean = false,
   ): Promise<void> {
-    if (reason === "not-sampled") {
+    if (keepsEvents) {
       /* Nothing more is recorded, but the session's events still count. */
       this.analyticsOnly = this.analytics !== null;
     } else {
       /* Replay is off: so are the events its recorder sends. */
       this.stopProductAnalytics();
     }
-    this.disable(code, { reason });
+    this.disable(code, details);
     this.haltCapture();
     this.transport?.destroy();
     this.chunkBuffer.clear();
@@ -3948,9 +3994,7 @@ export default class MobileReplayRecorder {
       !this.sampled &&
       !this.config.isTargeted
     ) {
-      /* Nothing of it is recorded, but its events still count (#6629). */
-      this.analyticsOnly = this.analytics !== null;
-      this.disable("not-sampled");
+      this.leaveUnrecorded(this.config);
       this.haltCapture();
       return;
     }
@@ -4176,6 +4220,16 @@ export default class MobileReplayRecorder {
         .slice(0, PRODUCT_ANALYTICS_MAX_CONTEXT_VALUE_LENGTH),
       appVersion: toProductAnalyticsAppVersion(known(this.metadata.appVersion)),
     };
+  }
+
+  /* Nothing of the session is recorded, but its events still count (#6629). */
+  private leaveUnrecorded(config: ResolvedReplayConfig): void {
+    this.analyticsOnly = this.analytics !== null;
+    if (config.sessionReplayDisabledDetail) {
+      this.disable("config-disabled", disabledDetails(config));
+    } else {
+      this.disable("not-sampled");
+    }
   }
 
   private disable(code: string, details?: Record<string, unknown>): void {

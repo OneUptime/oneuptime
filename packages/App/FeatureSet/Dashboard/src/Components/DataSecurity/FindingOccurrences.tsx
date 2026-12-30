@@ -107,6 +107,10 @@ export const UNAVAILABLE_SENTENCES: Readonly<
   [DataSecurityOccurrencesUnavailableReason.NoTelemetryAccess]: translationKey(
     "You need permission to read this telemetry to see the records it was seen in.",
   ),
+  [DataSecurityOccurrencesUnavailableReason.SessionReplayNotInPlan]:
+    translationKey(
+      "This project's plan does not include session replay, so the recorded sessions it was found in cannot be shown.",
+    ),
   [DataSecurityOccurrencesUnavailableReason.UnreadableLocation]: translationKey(
     "Records cannot be looked up at this location.",
   ),

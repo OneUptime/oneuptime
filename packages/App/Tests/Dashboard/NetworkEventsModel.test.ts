@@ -1,17 +1,12 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import { JSONObject } from "Common/Types/JSON";
 import NetworkEventType, {
   NETWORK_EVENT_DEFINITIONS,
   NetworkEventKind,
 } from "Common/Types/NetworkEvent/NetworkEventType";
-import SyslogEventNormalizer from "Common/Utils/Syslog/SyslogEventNormalizer";
-import { getSnmpTrapEventAttributes } from "Common/Utils/NetworkEvent/SnmpTrapEvent";
-import { markNetworkEvent } from "Common/Utils/NetworkEvent/NetworkEventLog";
-import {
-  ALL_SYSLOG_VENDOR_SAMPLES,
-  SyslogVendorSample,
-} from "Common/Tests/Helpers/SyslogVendorSamples";
 import {
   NETWORK_EVENT_DETAIL_LABELS,
   NETWORK_EVENT_FACET_KEYS,
@@ -55,6 +50,35 @@ import {
 
 const DEVICE_ID: string = "84858d6c-0000-4000-8000-000000000001";
 const PROBE_ID: string = "44444444-4444-4444-8444-444444444444";
+
+interface RustSyslogSample {
+  name: string;
+  normalized: {
+    eventName: string | null;
+    attributes: Record<string, string>;
+  } | null;
+}
+
+const RUST_SYSLOG_SAMPLES: Array<RustSyslogSample> = JSON.parse(
+  fs.readFileSync(
+    path.resolve(
+      __dirname,
+      "../../../../rust/crates/ou-network-events/tests/fixtures/node_syslog_samples.json",
+    ),
+    "utf8",
+  ),
+) as Array<RustSyslogSample>;
+
+function withNetworkEventEnvelope(
+  attributes: Record<string, unknown>,
+  device: string,
+): Record<string, unknown> {
+  return {
+    ...attributes,
+    "event.domain": "network",
+    "event.device": device,
+  };
+}
 
 function log(
   attributes: Record<string, unknown>,
@@ -272,10 +296,11 @@ describe("a log as a row of an Events page", () => {
     const row: NetworkEventRow | null = toNetworkEventRow(
       log(
         {
-          ...getSnmpTrapEventAttributes({
-            trapOid: "1.3.6.1.6.3.1.1.5.3",
-            varbinds: [{ oid: "1.3.6.1.2.1.31.1.1.1.1.7", value: "ether7" }],
-          }),
+          "event.domain": "network",
+          "event.name": "interface.down",
+          "event.kind": "problem",
+          "event.category": "interface",
+          "network.interface.name": "ether7",
           "event.device": "Branch Router",
           "snmpTrap.oid": "1.3.6.1.6.3.1.1.5.3",
           "snmpTrap.sourceIp": "10.9.0.1",
@@ -301,12 +326,13 @@ describe("a log as a row of an Events page", () => {
   });
 
   test("an event a project named itself is information, called by its name, with whatever it names as its subject", () => {
-    const attributes: Record<string, unknown> = {
-      "event.name": "ups.on_battery",
-      "hw.name": "rack-1",
-    };
-
-    markNetworkEvent(attributes, { device: "Rack UPS" });
+    const attributes: Record<string, unknown> = withNetworkEventEnvelope(
+      {
+        "event.name": "ups.on_battery",
+        "hw.name": "rack-1",
+      },
+      "Rack UPS",
+    );
 
     const row: NetworkEventRow | null = toNetworkEventRow(log(attributes), 0);
 
@@ -544,19 +570,17 @@ describe("what the rest of an event's attributes are called", () => {
   });
 
   test("a Sophos tunnel line, read by the real parser: the tunnel is the subject, the far end its peer address", () => {
-    const sample: SyslogVendorSample = ALL_SYSLOG_VENDOR_SAMPLES.find(
-      (candidate: SyslogVendorSample): boolean => {
+    const sample: RustSyslogSample = RUST_SYSLOG_SAMPLES.find(
+      (candidate: RustSyslogSample): boolean => {
         return (
           candidate.name === "sophos ipsec tunnel terminated, central reporting"
         );
       },
     )!;
-    const attributes: Record<string, unknown> = {
-      ...(SyslogEventNormalizer.readLine(sample.line)?.normalized.attributes ||
-        {}),
-    };
-
-    markNetworkEvent(attributes, { device: "fw-hq-01" });
+    const attributes: Record<string, unknown> = withNetworkEventEnvelope(
+      sample.normalized?.attributes || {},
+      "fw-hq-01",
+    );
 
     const row: NetworkEventRow | null = toNetworkEventRow(log(attributes), 0);
 
@@ -621,38 +645,33 @@ describe("what a list calls an event", () => {
 
 describe("every vendor's sample line, as a row", () => {
   /*
-   * The line is read by the real parsers, completed the way ingest
+   * Each line from the Rust parser fixture is completed the way ingest
    * completes it, and turned into a row: what a person would see for it.
    */
-  const eventSamples: Array<SyslogVendorSample> =
-    ALL_SYSLOG_VENDOR_SAMPLES.filter((sample: SyslogVendorSample): boolean => {
-      return sample.expect.eventName !== null;
-    });
+  const eventSamples: Array<RustSyslogSample> = RUST_SYSLOG_SAMPLES.filter(
+    (sample: RustSyslogSample): boolean => {
+      return Boolean(sample.normalized?.eventName);
+    },
+  );
 
   test("there are event samples for every parser that has rules", () => {
     expect(eventSamples.length).toBeGreaterThan(100);
   });
 
   test.each(
-    eventSamples.map(
-      (sample: SyslogVendorSample): [string, SyslogVendorSample] => {
-        return [sample.name, sample];
-      },
-    ),
-  )("%s", (_name: string, sample: SyslogVendorSample) => {
-    const attributes: Record<string, unknown> = {
-      ...(SyslogEventNormalizer.readLine(
-        sample.line,
-        sample.deviceVendor ? { deviceVendor: sample.deviceVendor } : undefined,
-      )?.normalized.attributes || {}),
-    };
-
-    markNetworkEvent(attributes, { device: "Sender" });
+    eventSamples.map((sample: RustSyslogSample): [string, RustSyslogSample] => {
+      return [sample.name, sample];
+    }),
+  )("%s", (_name: string, sample: RustSyslogSample) => {
+    const attributes: Record<string, unknown> = withNetworkEventEnvelope(
+      sample.normalized?.attributes || {},
+      "Sender",
+    );
 
     const row: NetworkEventRow | null = toNetworkEventRow(log(attributes), 0);
 
     expect(row).not.toBeNull();
-    expect(row?.name).toBe(sample.expect.eventName);
+    expect(row?.name).toBe(sample.normalized?.eventName);
     expect(row?.device).toBe("Sender");
     // A built-in event: it has a title, and the row's kind is its own.
     expect(NETWORK_EVENT_COPY[row?.name as NetworkEventType]).toBeDefined();

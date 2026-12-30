@@ -25,7 +25,7 @@ Ett kontos användning är det som det fakturerades för, en dag i taget. Den in
 
 ## Innan du börjar
 
-- Rollen Projektägare eller Projektadministratör. Bara de kan ansluta, ändra eller ta bort ett konto; alla som läser projektets telemetri ser anslutningarna och användningen.
+- Rollen Projektägare, Projektadministratör eller AI-/LLM-administratör. Bara de kan ansluta, ändra eller ta bort ett konto; alla som läser projektets telemetri ser anslutningarna och användningen.
 - Inloggningsuppgifter för kontot från någon som administrerar det. Varje leverantörs avsnitt nedan säger vilka och var de skapas.
 - Inget att installera: OneUptime anropar leverantörens API från sina egna servrar.
 
@@ -38,7 +38,7 @@ Ett kontos användning är det som det fakturerades för, en dag i taget. Den in
 
 ### Klistra in inloggningsuppgifterna
 
-Under **Autentiseringsuppgifter** fyller du i det som leverantören ber om. Hemligheter sparas krypterade och visas aldrig igen, varken i Dashboarden eller via API:et. **Namn** och de inställningar som de flesta låter vara finns under **Fler fält**.
+Under **Autentiseringsuppgifter** fyller du i det som leverantören ber om. Hemligheter sparas krypterade och visas aldrig igen, varken i Dashboarden eller via API:et. **Namn** och de inställningar som de flesta låter vara finns under **Fler fält**. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras klientorganisationen eller dess moln måste den anges igen.
 
 ### Testa dem
 

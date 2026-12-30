@@ -326,9 +326,17 @@ const RECORDER_MAX_BYTES = 352 * 1024;
  * properties (issues #7502, #7501, #8019; the raw budget's note above says
  * what they are). Measured after: recorder.js 106688 gzip, 832 bytes under
  * it; before it 106391.
+ *
+ * Raised from 105 KB to 107 KB on 2026-12-25 for selectors that a browser
+ * cannot read (issue #17862, src/PageMasking.ts): one of them leaves the
+ * rest of its list working, and all it could have meant is hidden, so a
+ * typo no longer shows what it should hide. Measured after: recorder.js
+ * 359291 bytes raw / 107655 gzip; before it 358653 / 107434, which had left
+ * 86 bytes of headroom. The raw budget still holds it and the loader is
+ * unchanged. Same rule.
  */
 const LOADER_MAX_GZIP_BYTES = 6.5 * 1024;
-const RECORDER_MAX_GZIP_BYTES = 105 * 1024;
+const RECORDER_MAX_GZIP_BYTES = 107 * 1024;
 
 function isInside(directory, candidate) {
   const withSeparator = directory.endsWith(path.sep)

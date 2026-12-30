@@ -71,10 +71,7 @@ const SCANNED_PACKAGES: ReadonlyArray<ScannedPackage> = [
   { directory: "packages/Common", testDirectories: ["packages/Common/Tests"] },
   {
     directory: "packages/App",
-    testDirectories: [
-      "packages/App/Tests",
-      "packages/App/FeatureSet/MCP/Tests",
-    ],
+    testDirectories: ["packages/App/Tests"],
   },
   { directory: "ee", testDirectories: ["ee/Tests"] },
 ];
@@ -1118,7 +1115,7 @@ describe("the repository's tests", () => {
     ).toBe(true);
     expect(
       scanned.some((entry: { file: string }): boolean => {
-        return entry.file.startsWith("packages/App/FeatureSet/MCP/Tests/");
+        return entry.file.startsWith("packages/Common/Tests/");
       }),
     ).toBe(true);
   });

@@ -37,7 +37,7 @@ flowchart TB
 
 ## Before you begin
 
-- **A Project Owner or Project Admin.** Only they can connect, test and edit cloud accounts.
+- **A Project Owner, Project Admin or Cloud Admin.** Only they can connect, test and edit cloud accounts.
 - **Your cloud's terminal** (AWS CloudShell, Azure Cloud Shell or Google Cloud Shell), signed in as someone who can create an IAM role or user, an app registration or a service account.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-OneUptime reads every subscription the app can read, up to 50, unless you list some under **Subscriptions**. The app's secret stops working on the date it expires: from 30 days before, each read warns about it. Run the command again and paste what it prints to give it a new one.
+OneUptime reads every subscription the app can read, up to 50, unless you list some under **Subscriptions**. The app's secret stops working on the date it expires: from 30 days before, each read warns about it. Run the command again and paste what it prints to give it a new one. A saved credential is only ever sent to the address it was entered for: changing the tenant or its cloud asks for it again.
 
 In each subscription, OneUptime lists the resources of every type it reads metrics of, with their tags, regions and resource groups, and also each virtual network's subnets and every network security group, with its rules. It also records how they connect: the subnet and virtual network each virtual machine, interface and scale set runs in and the network security groups that guard it, on its interfaces and on its subnet, what each load balancer and application gateway sends traffic to, and the network and node scale sets of each AKS cluster. **Monitoring Reader** reads all of it, so there is nothing more to grant.
 
@@ -322,7 +322,7 @@ A case reads a change only through a connection that reaches the account the cha
 | Read every | 10 minutes | 5 minutes | 5 minutes |
 | A deleted resource | Archived once a full listing no longer has it | Archived once a full listing no longer has it | Archived once a full listing no longer has it |
 
-Each read picks up where the last one stopped, so every data point and every change is written once. With **Cloud audit logs** on in Security Events, the same reads keep the accounts' audit logs as [security events](/docs/telemetry/security-events#read-your-cloud-accounts-audit-logs) too. A new connection's first read starts within a minute and goes an hour back for metrics and 2 hours back for changes; after a pause, a read goes back 6 hours at most. A resource that only reports metrics, which no listing has, is archived after 7 days without metrics. Costs are read twice a day, and the ways to spend less and the commitments once a day.
+Each read picks up where the last one stopped, so every data point and every change is written once. With **Cloud audit logs** on in Security Events, the same reads keep the accounts' audit logs as [security events](/docs/telemetry/security-events#read-your-cloud-accounts-audit-logs) too. A new connection's first read starts within a minute and goes an hour back for metrics and 2 hours back for changes; after a pause, a read goes back up to 6 hours for most metrics and up to 24 hours for changes. A resource that only reports metrics, which no listing has, is archived after 7 days without metrics. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Costs are read twice a day, and the ways to spend less and the commitments once a day.
 
 The calls OneUptime makes are billed to your cloud account, at your cloud's prices. Listing resources, reading changes and health events, reading the ways to spend less and reading Azure's costs cost nothing; reading metrics does, and so does reading AWS's and Google Cloud's costs. The test estimates the cost of what it finds, and reading less often costs less: change **Read metrics every** under **More fields**.
 

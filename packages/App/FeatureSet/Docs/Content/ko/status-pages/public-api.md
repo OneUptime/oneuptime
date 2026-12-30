@@ -23,15 +23,26 @@ flowchart TB
     A -->|"예"| E404
     IP -->|"예"| P{"공개 페이지?"}
     IP -->|"아니요"| E403["403: IP 주소<br/>차단됨"]
-    P -->|"아니요"| S{"로그인했거나<br/>비밀번호로<br/>잠금 해제?"}
+    P -->|"아니요"| S{"로그인, 비밀번호,<br/>또는 API 키?"}
     P -->|"예"| OK["200과 JSON"]
     S -->|"예"| OK
     S -->|"아니요"| E401["401: 인증되지<br/>않음"]
 ```
 
-비공개 페이지는 그 페이지에 로그인했거나 비밀번호로 잠금을 해제한 브라우저에만 응답합니다. API는 페이지와 같은 세션을 읽습니다. 스크립트에서는 공개 페이지를 쓰세요. [페이지를 볼 수 있는 사람 제한하기](/docs/status-pages/index#페이지를-볼-수-있는-사람-제한하기)를 참고하세요.
+비공개 페이지는 그 페이지에 로그인했거나 비밀번호로 잠금을 해제한 브라우저, 또는 `ApiKey` 헤더에 프로젝트 API 키를 담은 서버 측 요청에 응답합니다. [페이지를 볼 수 있는 사람 제한하기](/docs/status-pages/index#페이지를-볼-수-있는-사람-제한하기)를 참고하세요.
 
 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID는 비공개 페이지와 같은 경로를 거쳐 `401`을 받습니다. 공개 페이지가 `401`로 응답한다면 ID를 확인하세요.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## 시작하기 전에
 
@@ -65,12 +76,12 @@ flowchart TB
 엔드포인트는 **상태 페이지에 표시되는 내용** 카드에 있는 페이지 자체의 설정을 따릅니다([페이지에 무엇을 표시할지 고르기](/docs/status-pages/index#페이지에-무엇을-표시할지-고르기) 참고).
 
 - 꺼 둔 목록은 해당 엔드포인트를 거부합니다. 예를 들어 `Incidents are not enabled on this status page.`가 반환됩니다.
-- 각 목록은 **최근 …일 표시** 설정(기본값 14)만큼 거슬러 올라갑니다. 인시던트 목록에는 아직 해결되지 않은 모든 인시던트도 포함되고, 예정된 유지 관리 목록에는 앞으로 있을 이벤트와 진행 중인 이벤트가 모두 포함됩니다.
-- ID로 요청하면 인시던트, 에피소드, 이벤트, 공지는 오래된 것이라도 반환되므로, 오래된 항목에 대한 링크도 계속 작동합니다. 페이지가 아예 보여 주지 않는 항목(예: 페이지에 없는 모니터의 인시던트)은 빈 목록으로, 에피소드는 `404`로 돌아옵니다.
+- 각 목록은 **최근 …일 표시** 설정(기본값 14)만큼 거슬러 올라갑니다. 인시던트 목록에는 아직 해결되지 않은 모든 인시던트도, 에피소드 목록에는 아직 해결되지 않은 모든 에피소드도 포함되고, 예정된 유지 관리 목록에는 앞으로 있을 이벤트와 진행 중인 이벤트가 모두 포함됩니다.
+- ID로 요청하면 인시던트, 에피소드, 이벤트, 공지는 오래된 것이라도 반환되므로, 오래된 항목에 대한 링크도 계속 작동합니다. 페이지가 아예 보여 주지 않는 항목(예: 페이지에 없는 모니터의 인시던트)은 빈 목록으로 돌아오며, 비공개이거나 상태 페이지에서 숨겨진 에피소드도 마찬가지입니다. 인시던트가 하나도 페이지에 없는 에피소드는 `404`를 받습니다.
 
 **페이지가 반환하는 인시던트.** 인시던트 엔드포인트는 페이지 모니터의 인시던트에서 다른 상태 페이지로 한정된 것을 빼고, 페이지가 자신에게 한정된 인시던트만 보여 주도록 설정되어 있다면 이 페이지로 한정되지 않은 인시던트도 모두 뺀 것을 반환합니다([대상별 상태 페이지](/docs/status-pages/one-status-page-per-audience) 참고). 인시던트가 어떤 페이지로 한정되어 있는지는 응답에 절대 포함되지 않습니다.
 
-**페이지가 인시던트를 배치하는 방식.** 개요와 인시던트 및 에피소드 목록은 페이지의 모드를 `incidentListMode`에 담습니다. 값은 `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 중 하나이며, 둘 다 표시하지 않는 페이지의 개요에서는 `None`입니다. 페이지가 인시던트와 에피소드를 모두 표시하는 동안에는 `episodes`와 `activeEpisodes`의 각 에피소드에 `incidents`가 붙습니다. 그 에피소드의 인시던트 중 페이지가 보여 주는 것이 최신순으로 담기며, 각각 `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState`, `monitors`가 붙습니다. 이때 ID로 읽은 인시던트에는 `partOfEpisodes`가 붙습니다. 그 인시던트가 속한 각 에피소드이며, 각각 `_id`와 `title`을 가집니다. 에피소드별로 묶는 경우, 즉 **인시던트를 에피소드별로 묶어 표시**가 켜져 있으면 페이지는 에피소드를 카드 하나로 그리고 그 인시던트를 인시던트 카드에서 빼며, 그런 인시던트가 하나도 없는 에피소드는 목록에서 빠집니다. `incidents`와 `activeIncidents`에는 여전히 페이지가 보여 주는 모든 인시던트가 담기므로, 에피소드를 무시하는 클라이언트도 놓치는 인시던트가 없습니다. 인시던트나 에피소드가 `monitors`를 나타내는 곳에서는 어디서든 페이지 자체의 모니터만 담깁니다. **에피소드에 관련 인시던트 표시**가 꺼져 있으면 `incidents`가 생략되며(에피소드에 개별 인시던트 제목이 전송되지 않음), **인시던트를 에피소드별로 묶어 표시**가 켜져 있는 동안 각 에피소드는 대신 `incidentIds`를 포함해 소비자가 해당 인시던트를 계속 에피소드 카드로 묶을 수 있게 합니다.
+**페이지가 인시던트를 배치하는 방식.** 개요와 인시던트 및 에피소드 목록은 페이지의 모드를 `incidentListMode`에 담습니다. 값은 `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 중 하나이며, 둘 다 표시하지 않는 페이지의 개요에서는 `None`입니다. 페이지가 인시던트와 에피소드를 모두 표시하고 **에피소드에 관련 인시던트 표시**가 켜져 있는 동안에는 `episodes`와 `activeEpisodes`의 각 에피소드에 `incidents`가 붙습니다. 그 에피소드의 인시던트 중 페이지가 보여 주는 것이 최신순으로 담기며, 각각 `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState`, `monitors`가 붙습니다. 이때 ID로 읽은 인시던트에는 `partOfEpisodes`가 붙습니다. 그 인시던트가 속한 각 에피소드이며, 각각 `_id`와 `title`을 가집니다. 에피소드별로 묶는 경우, 즉 **인시던트를 에피소드별로 묶어 표시**가 켜져 있으면 페이지는 에피소드를 카드 하나로 그리고 그 인시던트를 인시던트 카드에서 빼며, 그런 인시던트가 하나도 없는 에피소드는 목록에서 빠집니다. `incidents`와 `activeIncidents`에는 여전히 페이지가 보여 주는 모든 인시던트가 담기므로, 에피소드를 무시하는 클라이언트도 놓치는 인시던트가 없습니다. 인시던트나 에피소드가 `monitors`를 나타내는 곳에서는 어디서든 페이지 자체의 모니터만 담깁니다. **에피소드에 관련 인시던트 표시**가 꺼져 있으면 `incidents`가 생략되며(에피소드에 개별 인시던트 제목이 전송되지 않음), **인시던트를 에피소드별로 묶어 표시**가 켜져 있는 동안 각 에피소드는 대신 `incidentIds`를 포함해 소비자가 해당 인시던트를 계속 에피소드 카드로 묶을 수 있게 합니다.
 
 ## 개요 읽기
 
@@ -407,10 +418,12 @@ for incident in incidents:
 
 | 상태 | 발생하는 경우 |
 | ------ | ---- |
-| `400` | 꺼 둔 목록처럼 페이지가 보여 주지 않는 것을 요청했거나, 가동률 기간이 90일보다 길거나 시작보다 먼저 끝나는 경우. |
-| `401` | 페이지가 비공개이고, 요청에 로그인한 세션도 비밀번호도 없는 경우. 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID도 `401`을 받습니다. |
+| `400` | 꺼 둔 목록처럼 페이지가 보여 주지 않는 것을 요청했거나, 가동률 기간이 90일보다 길거나 시작보다 먼저 끝나거나, `ApiKey` 헤더가 잘못되었거나 만료되었거나 비활성화된 경우. |
+| `401` | 페이지가 비공개이고, 요청에 로그인한 세션, 비밀번호 또는 `ApiKey` 헤더가 없는 경우. 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID도 `401`을 받습니다. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | 페이지의 IP 허용 목록에 호출자의 주소가 없는 경우. |
-| `404` | ID 형식이 올바르지 않거나, 일치하는 검증된 사용자 지정 도메인이 없거나, 페이지가 보관된 경우. 페이지가 보여 주지 않는 에피소드도 `404`를 받습니다. |
+| `404` | ID 형식이 올바르지 않거나, 일치하는 검증된 사용자 지정 도메인이 없거나, 페이지가 보관되었거나, `ApiKey` 헤더가 다른 프로젝트에 속한 경우. 인시던트가 하나도 페이지에 없는 에피소드도 `404`를 받습니다. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## 상태 페이지를 읽는 다른 방법
 

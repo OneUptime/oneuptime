@@ -37,7 +37,7 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 ## Før du starter
 
 - **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
-- **En sonde, der kan nå webstedet.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran webstedet, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et websted på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+- **En sonde, der kan nå webstedet.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran webstedet, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Tjekkene bærer `User-Agent` `OneUptime-Probe/<version>`, så et botfilter kan lukke dem ind på navnet `OneUptime-Probe`. Enhver klient kan sende det navn, så gå efter adresserne, hvor du kender dem. Et websted på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 
 ## Opret en webstedsmonitor
 
@@ -219,7 +219,7 @@ For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en
 :::details Monitoren er offline, men webstedet indlæses i min browser
 Sonden fik et andet svar end din browser. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Almindelige årsager:
 
-- En firewall eller et botfilter blokerer sonderne. Tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
+- En firewall eller et botfilter blokerer sonderne. Tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et botfilter kan også lukke tjekkene ind på den `User-Agent`, de bærer, `OneUptime-Probe/<version>`.
 - Webstedet kan kun nås på dit netværk. Brug en [brugerdefineret sonde](/docs/probe/custom-probe) inde i det.
 - Certifikatet er selvsigneret eller fra en privat certifikatudsteder. Slå **Tillad selvsignerede certifikater** til, eller overvåg certifikatet for sig med en [SSL-certifikatmonitor](/docs/monitor/ssl-certificate-monitor).
 :::

@@ -1,5 +1,5 @@
 import Incident from "Common/Models/DatabaseModels/Incident";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import Permission from "Common/Types/Permission";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
@@ -9,6 +9,7 @@ import { INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS } from "../../../FeatureSet/
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The docs against when subscribers hear about a postmortem.
@@ -24,6 +25,7 @@ import path from "path";
  */
 
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_ROOT, "..");
 const CONTENT_DIR: string = path.join(
   PACKAGES_ROOT,
   "App/FeatureSet/Docs/Content",
@@ -35,6 +37,16 @@ function readDoc(language: string, page: string): string {
 
 function readSource(relativePath: string): string {
   return fs.readFileSync(path.join(PACKAGES_ROOT, relativePath), "utf8");
+}
+
+function readRepoSource(relativePath: string): string {
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The text under a heading, up to the next heading of the same or a higher level.
@@ -188,13 +200,21 @@ describe("the subscriber docs on the postmortem", () => {
       "is not written into a postmortem already switched on with **Publish on Status Page**",
     );
 
-    const runner: string = readSource(
-      "Common/Server/Utils/AI/SRE/IncidentPostmortemRunner.ts",
+    const incidentsApi: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/incidents_api",
+    );
+    const postmortemDrafts: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/postmortem_drafts.rs",
     );
 
-    expect(runner).toContain("showPostmortemOnStatusPage: true,");
-    expect(runner).toContain(
-      "if (incident.showPostmortemOnStatusPage === true) {",
+    expect(incidentsApi).toContain(
+      '"/incident/generate-postmortem-from-ai/{incidentId}"',
+    );
+    expect(incidentsApi).toContain(
+      "async fn generate_incident_postmortem_from_ai(",
+    );
+    expect(postmortemDrafts).toContain(
+      'AND i."showPostmortemOnStatusPage" = FALSE',
     );
   });
 
@@ -314,9 +334,12 @@ describe("the subscriber docs on the postmortem", () => {
 
     // The feed item's own words.
     expect(english).toContain("**Postmortem Note updated**");
-    expect(readSource("Common/Server/Services/IncidentService.ts")).toContain(
-      "Postmortem Note updated for",
+    const editEntries: string = readRepoSource(
+      "rust/crates/ou-model-hooks/src/edit_entries.rs",
     );
+
+    expect(editEntries).toContain("Postmortem Note updated for");
+    expect(editEntries).toContain('RecordEntry::new("PostmortemNote",');
   });
 
   /*

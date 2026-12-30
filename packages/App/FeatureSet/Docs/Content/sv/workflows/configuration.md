@@ -133,8 +133,8 @@ Se [Åtkomst till privata nätverk](/docs/self-hosted/private-network-access) f�
 Vad leverantören tar emot, och vad modellen kan göra med det:
 
 - **Bara det du lägger i blocket.** OneUptime skickar en fast säkerhetsinstruktion och sedan blockets **Systeminstruktioner**, **Prompt** och **Kontext**, med deras referenser ifyllda. **Kontext** kommer sist, efter en markör, och säkerhetsinstruktionen talar om för modellen att allt efter markören är opålitliga data, även text som ser ut som instruktioner.
-- **Inget annat.** Utlösarens data, arbetsflödets historik, andra blocks utdata, projektposter, telemetri och hemligheter bifogas aldrig. De lämnar bara OneUptime när du hänvisar till dem i någon av de tre inställningarna.
-- **Text, och inga verktyg.** Modellen kan inte fråga OneUptime, göra HTTP-förfrågningar eller ändra data. En leverantörs ytterligare parametrar släpper bara igenom en lista över tillåtna fält som enbart justerar genereringen: de kan inte ersätta meddelandena, lägga till verktyg, webbsökning eller andra datakällor, be om något annat än text eller om flera svar, strömma, låta leverantören behålla förfrågan eller höja blockets gräns för utdata. Fält som OneUptime inte känner till släpps.
+- **Inget annat.** Utlösarens data, arbetsflödets historik, andra blocks utdata, projektposter, telemetri och hemligheter bifogas aldrig. De lämnar bara OneUptime när du hänvisar till dem i någon av de tre inställningarna. Är **Använd observerbarhetsverktyg** på går det som modellen slår upp, till exempel loggar och incidenter, också till leverantören.
+- **Text, och inga verktyg om du inte slår på dem.** Modellen kan inte göra HTTP-förfrågningar eller ändra data. Den kan bara fråga OneUptime när **Använd observerbarhetsverktyg** är på, och bara läsa. En leverantörs ytterligare parametrar släpper bara igenom en lista över tillåtna fält som enbart justerar genereringen: de kan inte ersätta meddelandena, lägga till verktyg, webbsökning eller andra datakällor, be om något annat än text eller om flera svar, låta leverantören behålla förfrågan eller höja blockets gräns för utdata. Fält som OneUptime inte känner till släpps.
 - **Modellen är din administratörs val.** Om genereringen måste hållas frånkopplad väljer du en modell som inte hämtar något på egen hand hos leverantören.
 
 Vad som loggas:
@@ -214,7 +214,7 @@ Som standard körs ett arbetsflöde med behörigheterna ovan, och de flesta arbe
 
 - Standard: behörigheterna ovan.
 - Projektägare: det en **Projektägare** får göra i det här projektet, inklusive att ändra vem som är med i ett team och vad ett team får göra. Bara en Projektägare kan välja det.
-- En anpassad roll: exakt det som en av projektets anpassade roller tillåter. Bara den som skulle kunna ge ett team den rollen kan välja den.
+- En anpassad roll: exakt det som en av projektets anpassade roller tillåter. Bara den som skulle kunna ge ett team den rollen kan välja den. Ett **Kör Runbook**-steg startar då bara de runbooks som den rollen får köra, och ett **Föreslå en OpenStack-åtgärd**-steg kräver samma sak som att godkänna en åtgärd: behörighet att starta runbook-körningar i projektet.
 
 Oavsett vad arbetsflödet körs som läser ett steg aldrig inställningar som innehåller autentiseringsuppgifter, ser aldrig privata incidenter, larm eller episoder och ändrar aldrig API-nycklar, enkel inloggning eller SCIM-inställningar. När det ger ett team en behörighet eller en roll kan det bara ge det som det själv har, och saknas något nämner körningens logg behörigheten.
 
@@ -253,6 +253,8 @@ Fönstret är rullande: varje körning som projektet registrerar, manuellt eller
 | Ett **Paus**-block                                               | Högst 30 dagar | —                               |
 
 Körmotorn kontrollerar tidsfristen före och efter varje block och markerar en körning som har dragit över tiden som **Tidsgränsen överskreds** så snart kontrollen återkommer. Den kan inte avbryta ett block mitt i, så block som väntar på nätverket har egna tidsgränser: en förfrågan från Generate Text with AI ger upp efter högst 60 sekunder, och en OAuth 2.0-tokenförfrågan efter 20. Väntan vid ett **Paus**-block räknas inte mot en körnings tid: körningen läggs åt sidan och får 2 nya minuter när den vaknar.
+
+Ett **Kör egen JavaScript**-block kan använda upp till 128 MB minne. Ett skript som behöver mer än 2 MB tar resten från det som servern har för alla skript, 512 MB. När andra skript använder det väntar det tills de är klara. Väntan räknas inte mot blockets 5 sekunder, men den räknas mot körningens 2 minuter.
 
 ## Gräns för att anropa andra arbetsflöden
 

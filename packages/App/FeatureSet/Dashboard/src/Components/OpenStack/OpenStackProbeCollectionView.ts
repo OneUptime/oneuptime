@@ -48,6 +48,7 @@ import {
   ClaimDueState,
   readClaimDue,
 } from "Common/Utils/Probe/ClaimDueTime";
+import { getDefaultCollectionProbeId } from "../Probe/CollectionProbes";
 import { getProbeCollectionDescription } from "../Probe/ProbeCollectionDescription";
 
 /*
@@ -77,71 +78,12 @@ export const OPENSTACK_STATUS_POLL_INTERVAL_IN_MS: number = 10000;
  */
 export const OPENSTACK_TEST_MAX_WAIT_IN_MS: number = 5 * 60 * 1000;
 
-export interface OpenStackProbeOption {
-  label: string;
-  value: string;
-}
-
-/*
- * The probes a cloud may be collected through: the project's own and, on a self-hosted
- * instance (billing off), the instance's global probes, which are its operator's own. On
- * OneUptime Cloud a global probe is shared by every sign-up and never receives a credential,
- * so it is not offered. The server holds to the same rule (OpenStackCollectionSettings).
- */
-export function getOpenStackCollectionProbes(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): Array<Probe> {
-  return probes.filter((probe: Probe): boolean => {
-    if (!probe._id) {
-      return false;
-    }
-
-    return probe.isGlobalProbe !== true || !isBillingEnabled;
-  });
-}
-
-export function getOpenStackCollectionProbeOptions(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-  translator: Translator,
-): Array<OpenStackProbeOption> {
-  return getOpenStackCollectionProbes(probes, isBillingEnabled).map(
-    (probe: Probe): OpenStackProbeOption => {
-      const name: string =
-        probe.name ||
-        translator.translateTemplate("Probe {{id}}", {
-          id: String(probe._id),
-        });
-
-      return {
-        label:
-          probe.isGlobalProbe === true
-            ? translator.translateTemplate("{{name}} (this instance's probe)", {
-                name: name,
-              })
-            : name,
-        value: String(probe._id),
-      };
-    },
-  );
-}
-
-/*
- * The probe a new cloud starts on: the only one it may use, when there is exactly one. With
- * two there is no "the" probe, and with none the person adds one first.
- */
-export function getDefaultOpenStackCollectionProbeId(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): string {
-  const eligible: Array<Probe> = getOpenStackCollectionProbes(
-    probes,
-    isBillingEnabled,
-  );
-
-  return eligible.length === 1 ? String(eligible[0]!._id) : "";
-}
+// Which probes may collect a cloud, and how its forms name them.
+export {
+  getCollectionProbeOptions as getOpenStackCollectionProbeOptions,
+  getCollectionProbes as getOpenStackCollectionProbes,
+  getDefaultCollectionProbeId as getDefaultOpenStackCollectionProbeId,
+} from "../Probe/CollectionProbes";
 
 // Whether a cloud's data comes from a probe that reads its APIs.
 export function isOpenStackProbeCollected(
@@ -1021,7 +963,7 @@ export function getOpenStackSwitchToProbeStart(data: {
     credentialKind: data.cloud?.credentialKind || "applicationCredential",
   };
 
-  const onlyProbeId: string = getDefaultOpenStackCollectionProbeId(
+  const onlyProbeId: string = getDefaultCollectionProbeId(
     data.probes,
     data.isBillingEnabled,
   );

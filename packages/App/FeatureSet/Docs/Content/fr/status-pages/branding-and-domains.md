@@ -1,12 +1,12 @@
 # Personnalisation et domaines de la page de statut
 
-Votre page de statut est l'écran OneUptime que regardent vos clients : elle devrait donc vous ressembler et se trouver sur votre propre domaine, comme `status.yourcompany.com`. Cette page parcourt la page **Image de marque** carte par carte, puis place la page de statut sur votre domaine : ajoutez le domaine, ajoutez ses enregistrements DNS, et le certificat SSL gratuit suit de lui-même.
+Votre page de statut est l'écran OneUptime que regardent vos clients : elle devrait donc vous ressembler et se trouver sur votre propre domaine, comme `status.yourcompany.com`. Cette page parcourt la page **Apparence** carte par carte, puis place la page de statut sur votre domaine : ajoutez le domaine, ajoutez ses enregistrements DNS, et le certificat SSL gratuit suit de lui-même.
 
 > [!TIP]
 > Vous débutez ? Suivez d'abord le guide : [Publier une page de statut](/docs/guides/status-page).
 
 :::cards
-- [La page Image de marque](#la-page-image-de-marque): Logo, thème, titre, favicon, liens, pied de page, couleurs et langues.
+- [La page Apparence](#la-page-apparence): Logo, thème, titre, favicon, liens, pied de page, couleurs et langues.
 - [HTML, CSS et JavaScript personnalisés](#html-css-et-javascript-personnalisés): Tout ce que les réglages intégrés ne couvrent pas.
 - [Domaines personnalisés](#domaines-personnalisés): Votre propre nom d'hôte, avec un certificat gratuit.
 - [La colonne Statut](#lire-la-colonne-statut-du-domaine): Où en est chaque domaine sur le chemin de HTTPS.
@@ -14,21 +14,21 @@ Votre page de statut est l'écran OneUptime que regardent vos clients : elle dev
 
 ## Où se trouve chaque réglage de personnalisation
 
-Ouvrez une page de statut : la section **Image de marque** de son menu latéral contient trois entrées :
+Ouvrez une page de statut : la section **Image de marque** de son menu latéral contient deux pages, la première avec deux onglets :
 
 | Page | Ce que vous y réglez |
 | ---- | ------------------ |
-| **Image de marque** | Logo et image de couverture, thème (clair, sombre, ou selon le réglage de l'appareil de chaque visiteur), liens d'en-tête, texte d'introduction, ligne de copyright et liens du pied de page. Repliés sous **Plus de paramètres** : le titre de la page et la description pour les moteurs de recherche, le favicon, les couleurs du graphique d'historique, les langues et l'indexation par les moteurs de recherche. |
+| **Apparence** (dans l'onglet **Image de marque visuelle**) | Logo et image de couverture, thème (clair, sombre, ou selon le réglage de l'appareil de chaque visiteur), liens d'en-tête, texte d'introduction, ligne de copyright et liens du pied de page. Repliés sous **Plus de paramètres** : le titre de la page et la description pour les moteurs de recherche, le favicon, les couleurs du graphique d'historique, les langues et l'indexation par les moteurs de recherche. |
+| **Apparence** (dans l'onglet **HTML, CSS et JavaScript**) | HTML d'en-tête, HTML du pied de page, CSS personnalisé, JavaScript personnalisé. |
 | **Domaines personnalisés** | Votre propre domaine, son enregistrement DNS et son certificat SSL gratuit. |
-| **HTML, CSS et JavaScript** | HTML d'en-tête, HTML du pied de page, CSS personnalisé, JavaScript personnalisé. |
 
 Trois éléments qui ressemblent à de la personnalisation se trouvent plutôt dans **Pages de statut → votre page → Avancé → Paramètres** (`{id}/settings`), parce qu'ils décident de ce que la page montre et non de son apparence : le pourcentage de disponibilité global, les statuts de moniteur qui comptent contre la disponibilité, et la mention « Powered by OneUptime ». Les deux premiers sont des lignes de la carte **Ce que montre votre page de statut**, et la mention a sa propre carte, juste en dessous, repliée sous **Plus de paramètres**.
 
-La personnalisation était autrefois répartie sur des écrans séparés **Personnalisation essentielle**, **En-tête**, **Pied de page**, **Page de vue d'ensemble** et **Langues**. Leurs anciennes adresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` et `{id}/languages`) ouvrent désormais la page **Image de marque** : les anciens favoris et liens fonctionnent toujours.
+La personnalisation était autrefois répartie sur des écrans séparés **Personnalisation essentielle**, **En-tête**, **Pied de page**, **Page de vue d'ensemble** et **Langues**. Leurs anciennes adresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` et `{id}/languages`) ouvrent désormais la page **Apparence** : les anciens favoris et liens fonctionnent toujours.
 
-## La page Image de marque
+## La page Apparence
 
-**Pages de statut → votre page → Image de marque → Image de marque** (`{id}/branding`). Chaque carte s'enregistre séparément. Après le logo et le thème, les cartes suivent votre page de statut de haut en bas : les liens de l'en-tête, le texte d'introduction en haut de la vue d'ensemble, puis le pied de page. Ce que peu de gens modifient est replié sous **Plus de paramètres**, en bas : le titre et la description pour les moteurs de recherche, le favicon, les couleurs du graphique d'historique, les langues et l'indexation par les moteurs de recherche.
+**Pages de statut → votre page → Image de marque → Apparence** (dans l'onglet **Image de marque visuelle**, `{id}/branding`). Chaque carte s'enregistre séparément. Après le logo et le thème, les cartes suivent votre page de statut de haut en bas : les liens de l'en-tête, le texte d'introduction en haut de la vue d'ensemble, puis le pied de page. Ce que peu de gens modifient est replié sous **Plus de paramètres**, en bas : le titre et la description pour les moteurs de recherche, le favicon, les couleurs du graphique d'historique, les langues et l'indexation par les moteurs de recherche.
 
 ### Logo et image de couverture
 
@@ -145,7 +145,7 @@ C'étaient autrefois deux cartes à part, **Pourcentage de disponibilité global
 
 ## HTML, CSS et JavaScript personnalisés
 
-**Pages de statut → votre page → Image de marque → HTML, CSS et JavaScript** (`{id}/custom-code`) a quatre cartes, chacune modifiée séparément et stockée dans une colonne de la page de statut :
+**Pages de statut → votre page → Image de marque → Apparence** (dans l'onglet **HTML, CSS et JavaScript**, `{id}/custom-code`) a quatre cartes, chacune modifiée séparément et stockée dans une colonne de la page de statut :
 
 | Carte | Colonne | Ce qu'elle contient |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ C'étaient autrefois deux cartes à part, **Pourcentage de disponibilité global
 
 Sur OneUptime Cloud, ajouter ou modifier l'un d'eux demande le forfait **Growth**. Les vider fonctionne sur tous les forfaits, si bien que le code personnalisé ajouté pendant un essai peut toujours être retiré.
 
-**Il n'y a pas de sélecteur de couleur de marque.** En dehors du **Thème**, qui rend la page claire ou sombre, les seuls réglages de couleur intégrés, où que ce soit, sont **Couleur de barre par défaut** et les règles de couleur des barres du graphique d'historique, sous **Plus de paramètres** sur la page **Image de marque**. Les polices, les couleurs de fond, les couleurs d'accent et les ajustements de mise en page passent tous par **CSS personnalisé**. Si vous cherchiez un champ « couleur de marque », voici la réponse : il n'y en a pas, et ce champ est le moyen d'y parvenir.
+**Il n'y a pas de sélecteur de couleur de marque.** En dehors du **Thème**, qui rend la page claire ou sombre, les seuls réglages de couleur intégrés, où que ce soit, sont **Couleur de barre par défaut** et les règles de couleur des barres du graphique d'historique, sous **Plus de paramètres** sur la page **Apparence**. Les polices, les couleurs de fond, les couleurs d'accent et les ajustements de mise en page passent tous par **CSS personnalisé**. Si vous cherchiez un champ « couleur de marque », voici la réponse : il n'y en a pas, et ce champ est le moyen d'y parvenir.
 
 **Code personnalisé dans le thème sombre.** Votre CSS et votre HTML personnalisés s'appliquent dans les deux thèmes. Tant que la page est sombre, son élément `<html>` porte la classe `dark`, donc une règle CSS qui commence par `html.dark` ne stylise que le thème sombre, par exemple `html.dark .my-banner { background: #1e293b; }`. Une règle sans ce préfixe s'applique dans les deux thèmes, si bien qu'une couleur de fond ou de texte définie pour la page claire est conservée aussi sur la page sombre : vérifiez votre CSS personnalisé dans les deux thèmes. Si la page a du CSS personnalisé ou du HTML personnalisé dans l'en-tête ou le pied de page, la carte **Thème** l'indique sous ses options.
 

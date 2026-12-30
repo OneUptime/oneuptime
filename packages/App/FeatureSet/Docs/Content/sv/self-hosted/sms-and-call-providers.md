@@ -69,17 +69,17 @@ Använd **Skicka test-SMS** och **Ring testsamtal** på sidan för att bekräfta
 
 ### Åsidosättningar per projekt
 
-Projekt kan använda egna uppgifter för SMS- eller röstleverantörer utan att påverka andra projekt på samma server. Öppna **Projektinställningar > Aviseringar > Aviseringskanaler**, lägg till en leverantörskonfiguration och ställ in **Använd för** på **Endast SMS**, **Endast samtal** eller **Samtal och SMS**.
+Projekt kan använda egna uppgifter för SMS- eller röstleverantörer utan att påverka andra projekt på samma server. Öppna **Projektinställningar > Aviseringar > Aviseringskanaler**, lägg till en leverantörskonfiguration och ställ in **Använd för** på **Endast SMS**, **Endast samtal** eller **Samtal och SMS**. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ## Åsidosättningar via miljövariabler och Helm
 
-För GitOps-, Terraform- eller Kubernetes-driftsättningar som lagrar autentiseringsuppgifter i Secrets i stället för PostgreSQL anger du `GLOBAL_SMS_PROVIDER` och `GLOBAL_CALL_PROVIDER` var för sig. När de är angivna visar Admin Dashboard att den aktiva leverantören hanteras via miljökonfigurationen.
+För GitOps-, Terraform- eller Kubernetes-driftsättningar som lagrar autentiseringsuppgifter i Secrets i stället för PostgreSQL anger du `GLOBAL_SMS_PROVIDER` och `GLOBAL_CALL_PROVIDER` var för sig. Medan en av dem är angiven visar Admin Dashboard leverantören som den anger och vad som eventuellt är fel med leverantörens inställningar. Leverantören ändras inte där: ändra variabeln och starta om OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Molnleverantörer och lokala leverantörer rapporterar asynkron leveransstatus o
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Ej tillämpligt | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Administratörspanelen läser de här rapporterna för serverns egen leverantör. När fem SMS inom en timme, till tre eller fler nummer, inte levererades trots att leverantören tog emot dem, säger den att SMS misslyckas, tills ett SMS från samma nummer levereras. Samtal som inte kunde kopplas räknas på samma sätt. För Twilio räknas felkoden också: se [Testa leverans och återanrop separat](/docs/self-hosted/twilio-integration#4-testa-leverans-och-återanrop-separat).
 
 ## Nästa steg
 

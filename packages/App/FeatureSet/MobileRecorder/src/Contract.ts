@@ -244,6 +244,13 @@ export interface SessionReplayConfigResponse {
   isTargeted?: boolean;
   disabledReason?: string;
   disabledDetail?: string;
+  /*
+   * Beside enabled:true, in disabledDetail's words: why no session is
+   * recorded while the app sends its product analytics events alone
+   * (Common's SessionReplayConfigResponse, issues #20436 and #20653).
+   */
+  sessionReplayDisabledDetail?: string;
+  /* When the spent budget that either of them names clears. */
   budgetResetsAt?: string;
   debug?: boolean;
   frustrationSignals?: SessionReplayFrustrationSignalsConfig;

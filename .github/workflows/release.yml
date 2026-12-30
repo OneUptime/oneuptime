@@ -39,7 +39,7 @@ jobs:
   # finalize-github-release): 18.7.3's counter tag at its release commit was
   # refused so (run 50127089163), and every job that reads the number was
   # skipped. The tag only holds the number, so it points at the default
-  # branch's head, where the token may make a ref, as main's own runs do.
+  # branch's head, where the token may make a ref.
   generate-build-number:
     runs-on: ubuntu-latest
     outputs:
@@ -112,6 +112,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     outputs:
       major_minor: ${{ steps.determine.outputs.semver_base }}
       semver_base: ${{ steps.determine.outputs.semver_base }}
@@ -126,6 +128,13 @@ jobs:
             /Scripts/Install/SyncPackageVersions.js
             **/package.json
             **/package-lock.json
+            /rust/**/Cargo.toml
+            /rust/Cargo.lock
+            /ee/Rust/**/Cargo.toml
+            /ee/Rust/Cargo.lock
+            /Scripts/Release/CheckReleaseHistory.sh
+            /Scripts/Release/CheckRustTestPassed.js
+            /Scripts/Release/PreviousRelease.js
           sparse-checkout-cone-mode: false
       - name: Check version and verify not already released
         id: determine
@@ -230,8 +239,31 @@ jobs:
           echo "patch=${patch}" >> "$GITHUB_OUTPUT"
           echo "Using version: ${VERSION_RAW}"
 
-      - name: Verify package.json versions match VERSION
+      # A server installed with git clone --depth 1 fetches everything behind
+      # this commit up to the release before it. A commit with the whole of
+      # main behind it is refused here, before anything is published (#20761).
+      # Then the log lists the hotfixes since the last minor release.
+      - name: Verify that servers fetch only what is new
+        env:
+          VERSION: ${{ steps.determine.outputs.semver_base }}
+        run: |
+          previous="$(node ./Scripts/Release/PreviousRelease.js "$VERSION")"
+          bash ./Scripts/Release/CheckReleaseHistory.sh "$VERSION" "$previous" "$GITHUB_SHA"
+
+      # And the Rust crates' version, which the server, CLI, Runner and agent
+      # report where APP_VERSION is not set (#14399).
+      - name: Verify package.json and Cargo versions match VERSION
         run: node ./Scripts/Install/SyncPackageVersions.js --check
+
+      # Refuse to publish a release whose commit (or squash-merged PR with the
+      # identical git tree) has not passed Rust Test (#21816).
+      - name: Verify Rust Test passed for this commit
+        if: github.ref == 'refs/heads/release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: node ./Scripts/Release/CheckRustTestPassed.js
 
 
 
@@ -247,7 +279,7 @@ jobs:
     steps:
 
       - name: Install Helm
-        run: curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - uses: actions/checkout@v4
         with:
@@ -332,7 +364,7 @@ jobs:
     steps:
 
       - name: Install Helm
-        run: curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 
       - uses: actions/checkout@v4
         with:
@@ -836,6 +868,10 @@ jobs:
       - name: Generate Dockerfile from Dockerfile.tpl
         run: npm run prerun
 
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -849,7 +885,59 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image probe \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/Probe/Dockerfile \
+            --dockerfile ./rust/Dockerfile.probe \
+            --context . \
+            --platforms ${{ matrix.platform }} \
+            --git-sha "${{ github.sha }}"
+
+  # The browser runner (packages/BrowserRunner/Dockerfile.tpl), where the
+  # probe's synthetic monitors run their scripts: built wherever the probe is.
+  browser-runner-docker-image-build:
+    needs: [read-version]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
+    # `git pull` (every branch and tag of the repository, ~45s a job).
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Generate Dockerfile from Dockerfile.tpl
+        run: npm run prerun
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Build and push
+        run: |
+          bash ./Scripts/GHA/build_docker_images.sh \
+            --image browser-runner \
+            --version "${{needs.read-version.outputs.major_minor}}" \
+            --dockerfile ./packages/BrowserRunner/Dockerfile \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -899,7 +987,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image runner \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/Runner/Dockerfile \
+            --dockerfile ./rust/Dockerfile.runner \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -1018,11 +1106,13 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
-  kubernetes-log-tailer-docker-image-build:
-    needs: [generate-build-number, read-version, test-docker-image-build]
-    # It moves the agent's own `release` tags, so it runs only for `release`,
-    # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
-    if: github.ref == 'refs/heads/release'
+  # The unified Rust OneUptime Agent (rust/Dockerfile.oneuptime-agent),
+  # replacing the legacy Node kubernetes-log-tailer, kubernetes-cost-agent,
+  # kubernetes-ai-agent, and resource-ai-agent images. Tagged like the Runner:
+  # build and merge publish <version> and enterprise-<version>, and `release` /
+  # `enterprise-release` move in push-release-tags after the e2e jobs pass.
+  agent-docker-image-build:
+    needs: [read-version]
     strategy:
       matrix:
         include:
@@ -1031,27 +1121,13 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
 
       - name: Login to Docker Hub
         run: |
@@ -1064,20 +1140,20 @@ jobs:
       - name: Build and push
         run: |
           bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-log-tailer \
+            --image agent \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesLogTailer/Dockerfile \
+            --dockerfile ./rust/Dockerfile.oneuptime-agent \
             --context . \
             --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}" \
-            --extra-tags release \
-            --extra-enterprise-tags enterprise-release
+            --git-sha "${{ github.sha }}"
 
-  kubernetes-cost-agent-docker-image-build:
-    needs: [generate-build-number, read-version, test-docker-image-build]
-    # It moves the agent's own `release` tags, so it runs only for `release`,
-    # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
-    if: github.ref == 'refs/heads/release'
+  # Resource AI Agent image (`oneuptime/resource-ai-agent`), running the
+  # unified Rust `oneuptime-agent --collector=resource-ai` alongside the CLIs
+  # its resource executors spawn (docker, govc, ceph, nsenter, wget) so every
+  # resource agent's docker-compose.yml and install.sh keeps pulling a matching
+  # release image (#14470).
+  resource-ai-agent-docker-image-build:
+    needs: [read-version]
     strategy:
       matrix:
         include:
@@ -1086,27 +1162,13 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
 
       - name: Login to Docker Hub
         run: |
@@ -1119,16 +1181,15 @@ jobs:
       - name: Build and push
         run: |
           bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-cost-agent \
+            --image resource-ai-agent \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesCostAgent/Dockerfile \
+            --dockerfile ./rust/Dockerfile.resource-ai-agent \
             --context . \
             --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}" \
-            --extra-tags release \
-            --extra-enterprise-tags enterprise-release
+            --git-sha "${{ github.sha }}"
 
-  # The SIP Voice Gateway (packages/SipVoiceGateway), which docker-compose.yml
+  # The SIP Voice Gateway (rust/Dockerfile.sip-voice-gateway, the binary
+  # rust/bins/oneuptime-sip-voice-gateway), which docker-compose.yml
   # runs at APP_TAG under the sip-voice-gateway profile, and the Helm chart
   # with sipVoiceGateway.enabled (#13432). It is tagged like the Probe and the
   # Runner: build and merge publish only <version> and enterprise-<version>,
@@ -1137,7 +1198,7 @@ jobs:
   #
   # No e2e job boots it (it is off unless COMPOSE_PROFILES names it), so
   # nothing on the release's critical path waits for its build, and it waits
-  # for test-docker-image-build, as the four agents above do, instead of
+  # for test-docker-image-build, as the standalone agents above do, instead of
   # taking two of the 20 runners at minute 0 from the app and home builds. It
   # neither reads the build number nor moves a `release` tag, so, unlike
   # them, it needs no generate-build-number and runs for any branch, as the
@@ -1187,123 +1248,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image sip-voice-gateway \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/SipVoiceGateway/Dockerfile \
-            --context . \
-            --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}"
-
-  # The Kubernetes AI agent is tagged like the Runner, not like the two
-  # Kubernetes agents above: build and merge publish only <version> and
-  # enterprise-<version>, and `release` / `enterprise-release` move in
-  # push-release-tags, after the e2e jobs pass. The kubernetes-agent chart
-  # runs it by default at `release`, and it re-checks every kubectl command
-  # against its copy of the server's policy, so its `release` must not get
-  # ahead of the App's.
-  kubernetes-ai-agent-docker-image-build:
-    needs: [read-version]
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Build and push
-        run: |
-          bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-ai-agent \
-            --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesAIAgent/Dockerfile \
-            --context . \
-            --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}"
-
-  # The resource AI agent is tagged like the Kubernetes AI agent above (the
-  # Runner's pattern): build and merge publish only <version> and
-  # enterprise-<version>, and `release` / `enterprise-release` move in
-  # push-release-tags, after the e2e jobs pass. The Docker, Podman, Swarm,
-  # Proxmox, VMware, Ceph, database and host agents run it at `release` next
-  # to their collector, it registers with this release's server API
-  # (/resource-ai-agent-ingest), and it re-checks every command against its
-  # copy of the server's resource command policy, so its `release` must not
-  # get ahead of the App's.
-  resource-ai-agent-docker-image-build:
-    needs: [read-version]
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Build and push
-        run: |
-          bash ./Scripts/GHA/build_docker_images.sh \
-            --image resource-ai-agent \
-            --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/ResourceAIAgent/Dockerfile \
+            --dockerfile ./rust/Dockerfile.sip-voice-gateway \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -1340,6 +1285,10 @@ jobs:
       - name: Generate Dockerfile from Dockerfile.tpl
         run: npm run prerun
 
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -1353,7 +1302,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image app \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/App/Dockerfile \
+            --dockerfile ./rust/Dockerfile.app \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -1371,9 +1320,10 @@ jobs:
       - test-server-docker-image-build
       - test-docker-image-build
       - probe-docker-image-build
+      - browser-runner-docker-image-build
       - runner-docker-image-build
       - sip-voice-gateway-docker-image-build
-      - kubernetes-ai-agent-docker-image-build
+      - agent-docker-image-build
       - resource-ai-agent-docker-image-build
       - app-docker-image-build
     runs-on: ubuntu-latest
@@ -1423,9 +1373,10 @@ jobs:
           run_merge test-server bash ./Scripts/GHA/merge_docker_manifests.sh --image test-server --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge test bash ./Scripts/GHA/merge_docker_manifests.sh --image test --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge probe bash ./Scripts/GHA/merge_docker_manifests.sh --image probe --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge browser-runner bash ./Scripts/GHA/merge_docker_manifests.sh --image browser-runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge sip-voice-gateway bash ./Scripts/GHA/merge_docker_manifests.sh --image sip-voice-gateway --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-          run_merge kubernetes-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge agent bash ./Scripts/GHA/merge_docker_manifests.sh --image agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge resource-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image resource-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge app bash ./Scripts/GHA/merge_docker_manifests.sh --image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           wait
@@ -1452,8 +1403,6 @@ jobs:
       - read-version
       - docker-agent-docker-image-build
       - podman-agent-docker-image-build
-      - kubernetes-log-tailer-docker-image-build
-      - kubernetes-cost-agent-docker-image-build
     if: github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
     steps:
@@ -1494,8 +1443,6 @@ jobs:
           }
           run_merge docker-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image docker-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
           run_merge podman-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image podman-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-          run_merge kubernetes-log-tailer bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-log-tailer --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-          run_merge kubernetes-cost-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-cost-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
           wait
           failed=()
           for image in "${IMAGES[@]}"; do
@@ -1564,6 +1511,7 @@ jobs:
       contents: read
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       CGO_ENABLED: "0"
       GOMEMLIMIT: 10GiB
     steps:
@@ -1578,6 +1526,20 @@ jobs:
 
       - name: Set up the release toolchain
         uses: ./.github/actions/setup-release-toolchain
+
+      # OpenApiSpecRunner.ts invokes `cargo run --bin oneuptime -- generate openapi`.
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
 
       - name: Install root dependencies
         uses: ./.github/actions/npm-install
@@ -2078,6 +2040,8 @@ jobs:
       - test-e2e-release-enterprise
       # The release before runs on the schema this release leaves (#12888).
       - test-previous-release-on-new-schema
+      # The release before updates to this one, and nobody notices (#13759).
+      - test-update-from-previous-release
     runs-on: ubuntu-latest
     # Moves the `release` tags, so it runs only for `release`, as every job
     # that publishes does: a workflow_dispatch from another branch used to
@@ -2093,9 +2057,10 @@ jobs:
         test-server
         test
         probe
+        browser-runner
         runner
         sip-voice-gateway
-        kubernetes-ai-agent
+        agent
         resource-ai-agent
         app
     steps:
@@ -2276,7 +2241,7 @@ jobs:
   # (Tests/Ops/ReleaseE2eImages.test.js).
   test-e2e-release-saas:
     runs-on: ubuntu-latest
-    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     # One shard of the default suite per job (E2E_SHARD), as in
@@ -2302,7 +2267,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2428,11 +2393,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=enterprise-${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.billing.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.billing.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App image to enterprise-release once
       # this job passes (through the merged enterprise- tag, whose amd64 image
       # it first holds to this one), so check it is the Enterprise Edition
@@ -2534,7 +2501,7 @@ jobs:
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), so self-hosted starts ~20m earlier once
     # app finishes instead of waiting on the slower home build.
-    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    needs: [app-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     # One shard of the default suite per job (E2E_SHARD), as in
@@ -2560,7 +2527,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2613,11 +2580,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App tag to release once this job
       # passes, so check it is the Community Edition before booting it: no ee/
       # anywhere in the image or its UI bundles, and the loader finding none.
@@ -2697,10 +2666,9 @@ jobs:
   # serve until the new ones replace them, and after a rollback it runs there
   # until a backup is restored. Its writes name every column it maps, so a
   # migration that dropped, renamed or retyped one fails them ("column ...
-  # does not exist"). Tests/Ops/SchemaMigrationContracts holds each new
-  # migration to the rule (Docs/migrations/README.md, "The release before
-  # keeps working"). This job runs the release before on one database, as an
-  # upgrade and a rollback do:
+  # does not exist"). The rule for migrations is in Docs/migrations/README.md,
+  # "The release before keeps working". This job runs the release before on
+  # one database, as an upgrade and a rollback do:
   #
   #   1. the release before on a new database, and its own smoke specs from
   #      its own e2e image: they pass there, and leave rows to migrate;
@@ -2720,7 +2688,7 @@ jobs:
       contents: read
     # The builds of the images this release's stack boots (docker-compose.yml),
     # as for test-e2e-release-self-hosted. The release before's are published.
-    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, nginx-docker-image-build, read-version]
+    needs: [app-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, nginx-docker-image-build, read-version]
     # Three boots, and two runs of the specs of at most 30 minutes each.
     timeout-minutes: 120
     env:
@@ -2759,7 +2727,7 @@ jobs:
             Scripts/Release
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
         with:
@@ -2793,7 +2761,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # config.env as its `npm run prerun` writes it: its template, with a
       # random value for each secret.
       - name: Configure the release before
@@ -2834,9 +2802,10 @@ jobs:
         run: |
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
-          source ../Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the release before's images and its e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          # Its third parties' images through mirror.gcr.io, OneUptime's from
+          # where they are published (Scripts/GHA/pull_compose_images.sh).
+          bash ../Scripts/GHA/pull_compose_images.sh "Pulling the release before's images and its e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
           docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
           bash ./Tests/Scripts/status-check.sh http://localhost
       - name: "Step 1: the release before's smoke specs, on its own schema"
@@ -2872,9 +2841,8 @@ jobs:
               psql -v ON_ERROR_STOP=1 -U "$DATABASE_USERNAME" -d "$DATABASE_NAME" -qtAX -c "$1"
           }
           BEFORE="$(sql 'SELECT count(*) FROM "migrations"')"
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling this release's images" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling this release's images" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml
           docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
           bash ./Tests/Scripts/status-check.sh http://localhost
           AFTER="$(sql 'SELECT count(*) FROM "migrations"')"
@@ -2941,6 +2909,111 @@ jobs:
             ./previous-release/packages/E2E/container-logs
           retention-days: 7
 
+  # The update that everybody who runs OneUptime with Docker Compose makes to
+  # this release, with the commands they type (#13759).
+  #
+  # The release before is installed as its guide says, and two people make in
+  # it what people have there. Then this commit is released, on this runner
+  # alone (Scripts/GHA/release_here.sh), and `npm run upgrade` installs it,
+  # while somebody opens the public status page twice a second. The page may be
+  # away while the ingress is replaced, about two seconds, and no longer. Last
+  # comes everything people had: who was signed in, the passwords, the keys,
+  # each record, and an outage that still opens an incident and pages who is
+  # on call. Scripts/Release/UpdateCheck.js makes all of it and looks for it.
+  #
+  # push-release-tags waits for it. RELEASING.md says what to do when it fails.
+  test-update-from-previous-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The builds of the images this release's stack boots, as for
+    # test-previous-release-on-new-schema.
+    needs: [app-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, nginx-docker-image-build, read-version]
+    # About 25 minutes, most of them for the images.
+    timeout-minutes: 75
+    steps:
+      # All of it: this commit is what the update checks out.
+      - uses: actions/checkout@v4
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          aggressive: true
+          tool-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      # As in test-previous-release-on-new-schema, with the tag of this
+      # release's amd64 images.
+      - name: Find the release before
+        id: previous
+        run: |
+          set -euo pipefail
+          VERSION="${{needs.read-version.outputs.major}}.${{needs.read-version.outputs.minor}}.${{needs.read-version.outputs.patch}}"
+          PREVIOUS="$(node ./Scripts/Release/PreviousRelease.js "${VERSION}")"
+          echo "The release before ${VERSION} is ${PREVIOUS}."
+          echo "version=${PREVIOUS}" >> "$GITHUB_OUTPUT"
+          THIS_RELEASE="${{needs.read-version.outputs.major_minor}}"
+          {
+            echo "PREVIOUS_RELEASE=${PREVIOUS}"
+            echo "THIS_RELEASE=${VERSION}"
+            echo "THIS_RELEASE_TAG=${THIS_RELEASE//+/-}-amd64"
+            echo "RELEASES_HERE=${RUNNER_TEMP}/releases"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.previous.outputs.version }}
+          path: previous-release
+      # What holds the ingress's ports before it starts, as in
+      # test-e2e-release-saas (#13514).
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
+      - name: Release the release before, on this runner
+        run: bash ./Scripts/GHA/release_here.sh previous-release "${PREVIOUS_RELEASE}" "${PREVIOUS_RELEASE}"
+      # With the ingress's HTTPS on this runner's loopback address, as where
+      # another web server has port 443, and a probe that reads what is on a
+      # private network, as the website of the check is.
+      - name: Install it
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch release "file://${RELEASES_HERE}/oneuptime.git" "${RELEASES_HERE}/oneuptime"
+          cd "${RELEASES_HERE}/oneuptime"
+          cp config.example.env config.env
+          node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+          node ./Scripts/Install/ReplaceValueInConfig.js PROBE_ALLOW_PRIVATE_NETWORK_MONITORS true
+          npm start
+      # Its first account needs the token of the sign-up link npm start printed.
+      - name: Make in it what people have
+        run: |
+          set -euo pipefail
+          SETUP="$(sed -n 's/^ONEUPTIME_SETUP_TOKEN=//p' "${RELEASES_HERE}/oneuptime/config.env")"
+          node ./Scripts/Release/UpdateCheck.js prepare --state "${RELEASES_HERE}/state.json" --setup "${SETUP}"
+      - name: Release this commit, on this runner
+        run: bash ./Scripts/GHA/release_here.sh . "${THIS_RELEASE}" "${THIS_RELEASE_TAG}"
+      # The doctor of a server without HTTPS finds something to do, which does
+      # not keep anybody from an update once they have read it.
+      - name: Update, while somebody opens the status page
+        run: |
+          set -euo pipefail
+          node ./Scripts/Release/UpdateCheck.js watch --state "${RELEASES_HERE}/state.json" --away 6 &
+          WATCH=$!
+          STATUS=0
+          (cd "${RELEASES_HERE}/oneuptime" && ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade) || STATUS=$?
+          kill -TERM "${WATCH}"
+          wait "${WATCH}" || STATUS=$?
+          exit "${STATUS}"
+      - name: Look for what people had
+        run: node ./Scripts/Release/UpdateCheck.js compare --state "${RELEASES_HERE}/state.json"
+      - name: Dump the containers' logs
+        if: failure()
+        run: cd "${RELEASES_HERE}/oneuptime" && bash ./Tests/Scripts/dump-container-logs.sh docker-compose.yml "${GITHUB_WORKSPACE}/container-logs"
+      - name: Upload them
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: container-logs-${{ github.job }}-${{ github.run_attempt }}
+          path: ./container-logs
+          retention-days: 7
+
   # The self-hosted ENTERPRISE stack, on the release pipeline. The job on main
   # test-e2e-test-enterprise (.github/workflows/test-release.yaml) is the same
   # job against the -test tags; this one gates the release tags, so keep the two
@@ -2959,7 +3032,7 @@ jobs:
     runs-on: ubuntu-latest
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), matching test-e2e-release-self-hosted.
-    needs: [app-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
+    needs: [app-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     timeout-minutes: 90
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
@@ -2974,7 +3047,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -3050,11 +3123,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=enterprise-${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App tag to enterprise-release once this
       # job passes, and the whole job is meaningless if the tag is not really the
       # Enterprise Edition: a Community image answers 404 to every SCIM route
@@ -3491,8 +3566,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            Scripts/GHA
-            .github/workflows
+            /Scripts/GHA/
+            /Scripts/Security/
+            /.github/workflows/
+            /rust/Cargo.lock
+            /ee/Rust/Cargo.lock
+          sparse-checkout-cone-mode: false
 
       # syft reads the manifest over the registry API using the credentials in
       # ~/.docker/config.json — no image pull, so this job stays small and fast.
@@ -3578,80 +3657,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
-
-  # The infrastructure agent's archives, packages, MSIs, checksums and SBOMs.
-  # GoReleaser runs in --snapshot mode: it builds, and publishes nothing.
-  infrastructure-agent-build:
-    needs: [read-version]
-    if: github.ref == 'refs/heads/release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free disk space if the runner is short of it
-        uses: ./.github/actions/free-disk-space
-
-      # Go, GoReleaser and syft at the exact versions every release build uses
-      # (.github/actions/setup-release-toolchain/versions.env): a second build
-      # of the same commit is then the same bytes, every archive, package,
-      # SBOM and the checksums file (#11466, #11464). It used to take the
-      # runner's own Go, the newest GoReleaser and the newest syft. syft
-      # writes the SBOMs (.goreleaser.yaml's sboms:, and build-msi.sh's).
-      # GoReleaser makes the .deb, .rpm, .apk and Arch packages itself, with
-      # the nfpm it is built with: the `go install nfpm@latest` this job had
-      # installed a program nothing ran.
-      - name: Set up the release toolchain
-        uses: ./.github/actions/setup-release-toolchain
-        with:
-          syft: 'true'
-
-      - name: Run GoReleaser
-        run: cd agents/InfrastructureAgent && export GORELEASER_CURRENT_TAG=${{needs.read-version.outputs.major_minor}} && goreleaser release --clean --snapshot
-
-      - name: Release MSI Images
-        run: cd agents/InfrastructureAgent && bash build-msi.sh ${{needs.read-version.outputs.major_minor}}
-
-      # What the release gets: the agent's files at the top of dist/ - its
-      # archives, packages, MSIs, SBOMs and GoReleaser's checksums file - and
-      # nothing else there. Not GoReleaser's own working files, artifacts.json,
-      # metadata.json and config.yaml, which every release had carried under
-      # those names since the first: they say nothing to anyone installing
-      # the agent, and metadata.json holds the time of the build, so no
-      # second build of a release could be its bytes (#11466).
-      - name: Collect the files the release attaches
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/release-infrastructure-agent"
-          find agents/InfrastructureAgent/dist -maxdepth 1 -type f \
-            \( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \) \
-            -exec cp {} "$RUNNER_TEMP/release-infrastructure-agent/" \;
-          ls -l "$RUNNER_TEMP/release-infrastructure-agent"
-
-      - name: Keep the infrastructure agent for the GitHub release
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-infrastructure-agent
-          path: ${{ runner.temp }}/release-infrastructure-agent/*
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      # The Homebrew cask and the winget manifests GoReleaser wrote for this
-      # version (dist/homebrew, dist/winget), for the
-      # publish-infrastructure-agent-* jobs. They are not release assets:
-      # finalize-github-release does not download them.
-      - name: Keep the package manager manifests
-        uses: actions/upload-artifact@v4
-        with:
-          name: infrastructure-agent-package-manifests
-          path: |
-            agents/InfrastructureAgent/dist/homebrew
-            agents/InfrastructureAgent/dist/winget
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
 
   # The Android release APK.
   # Required secrets setup guide: packages/MobileApp/docs/RELEASE_SIGNING.md
@@ -3929,6 +3934,516 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # Cross-platform native Rust CLI binaries (rust/bins/oneuptime-cli) built
+  # ahead of the release while images are tested, collected with SHA-256
+  # checksums by oneuptime-cli-release-assets, attached to the GitHub Release
+  # by finalize-github-release, and published via the thin @oneuptime/cli npm
+  # wrapper in publish-cli-npm (#14071).
+  oneuptime-cli-build:
+    name: Build oneuptime-cli (${{ matrix.target }})
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Linux builds are static (musl, with everything they need
+          # linked in), so each starts on any Linux of its CPU, whatever its C
+          # library and its age: Alpine, Debian 12 and Ubuntu 22.04 included,
+          # as the npm package's README and the CLI docs say. The step after
+          # the build checks that they need nothing from the system.
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "false"
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            archive_ext: zip
+            bin_name: oneuptime-cli.exe
+            native_smoke: "true"
+          # Built for Arm on the x64 runner, as oneuptime-agent-build builds
+          # oneuptime-agent: it cannot start there, so only its build is checked.
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+            archive_ext: zip
+            bin_name: oneuptime-cli.exe
+            native_smoke: "false"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      ONEUPTIME_CLI_VERSION: ${{ needs.read-version.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/${{ matrix.target }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cli-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cli-
+
+      # musl-gcc compiles the C code of the CLI's dependencies (aws-lc-sys,
+      # ring) for the static Linux builds.
+      - name: Install musl toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build native oneuptime-cli binary
+        working-directory: rust
+        run: cargo build --release --locked -p oneuptime-cli --target ${{ matrix.target }}
+
+      # The npm package installs the Linux builds on any Linux, and its README
+      # and the CLI docs say they run on Alpine, Debian 12 and Ubuntu 22.04: a
+      # binary that asks for a loader or a shared library would not start
+      # where the one it was built against is not there.
+      - name: Check the Linux binary is static
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          if readelf --program-headers --wide "$bin" | grep -q "Requesting program interpreter"; then
+            echo "::error::$bin asks for a program interpreter, so it is not static: it would not start on a Linux without that loader. Build it for the musl target."
+            exit 1
+          fi
+          needed="$(readelf --dynamic --wide "$bin" | awk '/\(NEEDED\)/ { gsub(/[][]/, "", $NF); print $NF }' | paste -sd, -)"
+          if [ -n "$needed" ]; then
+            echo "::error::$bin needs shared libraries ($needed), so it is not static: it would not start on a Linux without them. Build it for the musl target."
+            exit 1
+          fi
+          echo "$bin is static: it needs no loader and no shared library."
+
+      - name: Verify built binary version (Unix)
+        if: runner.os != 'Windows' && matrix.native_smoke == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bin="rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          actual="$("$bin" --version)"
+          if [ "$actual" != "$VERSION" ]; then
+            echo "::error::oneuptime-cli --version printed '$actual', expected '$VERSION'"
+            exit 1
+          fi
+
+      - name: Verify built binary version (Windows)
+        if: runner.os == 'Windows' && matrix.native_smoke == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          $bin = "rust\target\${{ matrix.target }}\release\${{ matrix.bin_name }}"
+          $actual = (& $bin --version).Trim()
+          if ($actual -ne $env:VERSION) {
+            Write-Error "oneuptime-cli --version printed '$actual', expected '$($env:VERSION)'"
+            exit 1
+          }
+
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/cli-archive"
+          mkdir -p "$out_dir"
+          tar -czf "$out_dir/oneuptime-cli-${VERSION}-${{ matrix.target }}.${{ matrix.archive_ext }}" \
+            -C "rust/target/${{ matrix.target }}/release" "${{ matrix.bin_name }}"
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "cli-archive"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $archive = Join-Path $outDir "oneuptime-cli-$($env:VERSION)-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          Compress-Archive -Path "rust\target\${{ matrix.target }}\release\${{ matrix.bin_name }}" -DestinationPath $archive -Force
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneuptime-cli-binary-${{ matrix.target }}
+          path: ${{ runner.temp }}/cli-archive/*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Collects every target archive from oneuptime-cli-build, computes
+  # oneuptime-cli-checksums.txt, smoke-tests packing and installing the thin
+  # @oneuptime/cli npm wrapper against the freshly built Linux x64 binary, and
+  # keeps one artifact for finalize-github-release and publish-cli-npm.
+  oneuptime-cli-release-assets:
+    name: Package oneuptime-cli release assets
+    needs: [read-version, oneuptime-cli-build]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            rust/bins/oneuptime-cli/npm
+            LICENSE
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Download built CLI archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oneuptime-cli-binary-*
+          path: ${{ runner.temp }}/release-oneuptime-cli
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums and smoke-test @oneuptime/cli package
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          assets_dir="$RUNNER_TEMP/release-oneuptime-cli"
+          (cd "$assets_dir" && LC_ALL=C sha256sum oneuptime-cli-*.tar.gz oneuptime-cli-*.zip | sort -k2 > oneuptime-cli-checksums.txt)
+          cat "$assets_dir/oneuptime-cli-checksums.txt"
+
+          pkg_dir="$RUNNER_TEMP/cli-npm-package"
+          platform_pkgs_dir="$RUNNER_TEMP/cli-platform-packages"
+          tarball_dir="$RUNNER_TEMP/cli-npm-tarball"
+          platform_tarballs_dir="$RUNNER_TEMP/cli-platform-tarballs"
+          mkdir -p "$tarball_dir" "$platform_tarballs_dir"
+          node rust/bins/oneuptime-cli/npm/build-npm-package.cjs \
+            --version "$VERSION" \
+            --checksums "$assets_dir/oneuptime-cli-checksums.txt" \
+            --assets-dir "$assets_dir" \
+            --platform-out-dir "$platform_pkgs_dir" \
+            --out-dir "$pkg_dir"
+          (cd "$pkg_dir" && npm pack --pack-destination "$tarball_dir")
+          for platform_dir in "$platform_pkgs_dir"/cli-*; do
+            (cd "$platform_dir" && npm pack --pack-destination "$platform_tarballs_dir")
+          done
+          tarball="$(ls "$tarball_dir"/oneuptime-cli-*.tgz)"
+          node rust/bins/oneuptime-cli/npm/smoke-test.cjs \
+            --tarball "$tarball" \
+            --assets-dir "$assets_dir" \
+            --platform-tarballs-dir "$platform_tarballs_dir" \
+            --version "$VERSION"
+
+      # The package installs and starts on the Linux systems its README and
+      # the CLI docs name, not only on this runner's Ubuntu.
+      - name: Smoke-test @oneuptime/cli on Alpine, Debian 12 and Ubuntu 22.04
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh \
+            "$(ls "$RUNNER_TEMP"/cli-npm-tarball/oneuptime-cli-*.tgz)" \
+            "$RUNNER_TEMP/release-oneuptime-cli" \
+            "$VERSION" \
+            "$RUNNER_TEMP/cli-platform-tarballs"
+
+      - name: Keep the CLI binaries and checksums for the GitHub release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: ${{ runner.temp }}/release-oneuptime-cli/*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # Native cross-platform builds of the unified Rust `oneuptime-agent` binary
+  # (`rust/bins/oneuptime-agent`), replacing the retired Go InfrastructureAgent
+  # builds (#14070). Built ahead of the release while images are tested,
+  # packaged by infrastructure-agent-build into backward-compatible archives,
+  # .deb/.rpm packages, Windows MSIs, CycloneDX 1.6 SBOMs, Homebrew cask, and
+  # winget manifests, and attached by finalize-github-release.
+  oneuptime-agent-build:
+    name: Build oneuptime-agent (${{ matrix.target }})
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            os: linux
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            os: darwin
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "false"
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            os: darwin
+            arch: arm64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: x86_64-unknown-freebsd
+            runner: ubuntu-latest
+            os: freebsd
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "false"
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            os: windows
+            arch: amd64
+            bin_name: oneuptime-agent.exe
+            native_smoke: "true"
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+            os: windows
+            arch: arm64
+            bin_name: oneuptime-agent.exe
+            native_smoke: "false"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/${{ matrix.target }}
+          key: ${{ runner.os }}-${{ matrix.target }}-agent-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-agent-
+
+      - name: Install musl toolchain (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install FreeBSD cross-compilation toolchain and sysroot
+        if: matrix.target == 'x86_64-unknown-freebsd'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang lld llvm xz-utils
+          sysroot="$RUNNER_TEMP/freebsd-sysroot"
+          mkdir -p "$sysroot"
+          curl -fsSL "https://download.freebsd.org/releases/amd64/14.4-RELEASE/base.txz" -o "$RUNNER_TEMP/base.txz"
+          echo "769f60a6eea2938ad6b7943cfbcc17dfaf7d1f7ba59a32b869a00349302df853  $RUNNER_TEMP/base.txz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/base.txz" -C "$sysroot" ./usr/include ./usr/lib ./lib
+          rm -f "$RUNNER_TEMP/base.txz"
+          python3 - "$sysroot" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          for base, _, files in os.walk(os.path.join(root, "usr", "lib")):
+              for name in files:
+                  path = os.path.join(base, name)
+                  if os.path.islink(path):
+                      target = os.readlink(path)
+                      if target.startswith("/"):
+                          rel = os.path.relpath(os.path.join(root, target.lstrip("/")), base)
+                          os.unlink(path)
+                          os.symlink(rel, path)
+          PY
+          wrapper="$RUNNER_TEMP/freebsd-cc.sh"
+          cat >"$wrapper" <<EOF
+          #!/bin/sh
+          exec clang --target=x86_64-unknown-freebsd14.4 --sysroot="$sysroot" -fuse-ld=lld "\$@"
+          EOF
+          chmod 0755 "$wrapper"
+          cxx_wrapper="$RUNNER_TEMP/freebsd-cxx.sh"
+          cat >"$cxx_wrapper" <<EOF
+          #!/bin/sh
+          exec clang++ --target=x86_64-unknown-freebsd14.4 --sysroot="$sysroot" -fuse-ld=lld "\$@"
+          EOF
+          chmod 0755 "$cxx_wrapper"
+          {
+            echo "CC_x86_64_unknown_freebsd=$wrapper"
+            echo "CXX_x86_64_unknown_freebsd=$cxx_wrapper"
+            echo "AR_x86_64_unknown_freebsd=llvm-ar"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_LINKER=$wrapper"
+          } >> "$GITHUB_ENV"
+
+      # The package by itself, as rust.yml's agent-platforms checks it: a build
+      # of the whole workspace gives its libraries what every other package
+      # asks of them too, such as the server's OpenSSL.
+      - name: Build native oneuptime-agent binary
+        working-directory: rust
+        env:
+          APP_VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: cargo build --release --locked -p oneuptime-agent --target ${{ matrix.target }}
+
+      - name: Verify built binary (Unix)
+        if: runner.os != 'Windows' && matrix.native_smoke == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          bin="rust/target/${TARGET}/release/${BIN_NAME}"
+          "$bin" --version
+          "$bin" help >/dev/null
+
+      - name: Verify built binary (Windows)
+        if: runner.os == 'Windows' && matrix.native_smoke == 'true'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          $bin = "rust\target\$($env:TARGET)\release\$($env:BIN_NAME)"
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload target binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneuptime-agent-binary-${{ matrix.os }}-${{ matrix.arch }}
+          path: rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Packages all 6 compiled Rust `oneuptime-agent` binaries into the
+  # backward-compatible `oneuptime-infrastructure-agent` archives, .deb/.rpm
+  # packages, Windows MSIs, CycloneDX 1.6 SBOMs, checksums file, Homebrew cask,
+  # and winget manifests (#14070). Uses the pinned syft from
+  # setup-release-toolchain and SOURCE_DATE_EPOCH so repeated builds of the
+  # same commit produce identical bytes (#11464, #11466, #11504).
+  infrastructure-agent-build:
+    name: Package infrastructure agent release assets
+    needs: [read-version, oneuptime-agent-build]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
+        with:
+          syft: 'true'
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rpm msitools wixl
+
+      - name: Download built oneuptime-agent binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oneuptime-agent-binary-*
+          path: ${{ runner.temp }}/agent-binaries
+          merge-multiple: false
+
+      - name: Package archives, Linux packages, SBOMs, checksums, and manifests
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/PackageManagers/PackageRustAgentRelease.sh \
+            --version "$VERSION" \
+            --binaries-dir "$RUNNER_TEMP/agent-binaries" \
+            --out-dir "$RUNNER_TEMP/release-infrastructure-agent" \
+            --manifests-dir "$RUNNER_TEMP/infrastructure-agent-package-manifests" \
+            --with-sboms
+
+      - name: Build Windows MSI installers and SBOMs
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/PackageManagers/BuildMsi.sh \
+            --version "$VERSION" \
+            --amd64-exe "$RUNNER_TEMP/agent-binaries/oneuptime-agent-binary-windows-amd64/oneuptime-agent.exe" \
+            --arm64-exe "$RUNNER_TEMP/agent-binaries/oneuptime-agent-binary-windows-arm64/oneuptime-agent.exe" \
+            --out-dir "$RUNNER_TEMP/release-infrastructure-agent"
+          ls -l "$RUNNER_TEMP/release-infrastructure-agent"
+
+      - name: Keep the infrastructure agent for the GitHub release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-infrastructure-agent
+          path: ${{ runner.temp }}/release-infrastructure-agent/*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # The Homebrew cask and winget manifests written for this version, for
+      # the publish-infrastructure-agent-* jobs. They are not release assets:
+      # finalize-github-release does not download them.
+      - name: Keep the package manager manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-agent-package-manifests
+          path: |
+            ${{ runner.temp }}/infrastructure-agent-package-manifests/homebrew
+            ${{ runner.temp }}/infrastructure-agent-package-manifests/winget
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
   # Attaches the SBOMs, the infrastructure agent, the Android agent and the
   # two apps to the draft, then publishes it. Nothing may write the release once it is
   # published, so every attach is a step here, before the publish: 14.0.46
@@ -3954,7 +4469,7 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
@@ -3963,6 +4478,7 @@ jobs:
       && needs.helm-chart-deploy.result == 'success'
       && needs.generate-sboms.result == 'success'
       && needs.infrastructure-agent-build.result == 'success'
+      && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
       && needs.read-version.result == 'success' }}
     permissions:
@@ -4085,6 +4601,19 @@ jobs:
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/ios-app/oneuptime-on-call-ios-app.ipa
 
+      - name: Download the CLI binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: release-assets/cli
+
+      - name: Attach the CLI binaries to release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/cli/*
+
       - name: Publish release
         uses: actions/github-script@v7
         with:
@@ -4185,9 +4714,63 @@ jobs:
               }
             }
 
+  # Publishes the thin @oneuptime/cli npm wrapper package for the native Rust
+  # oneuptime-cli release binaries (#14071). Waits for finalize-github-release
+  # so the GitHub Release archives pinned in checksums.json are already live
+  # the instant `npm install -g @oneuptime/cli` or `npx @oneuptime/cli` runs.
+  # Uses npm OIDC trusted publishing (id-token: write) and skips if this
+  # version is already on npm.
+  publish-cli-npm:
+    name: Publish @oneuptime/cli to npm
+    needs: [read-version, finalize-github-release, oneuptime-cli-release-assets]
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/release'
+      && needs.read-version.result == 'success'
+      && needs.finalize-github-release.result == 'success'
+      && needs.oneuptime-cli-release-assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write  # Required for npm OIDC trusted publishing
+    env:
+      PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            rust/bins/oneuptime-cli/npm
+            Scripts/NPM
+            LICENSE
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Update npm for OIDC support
+        uses: ./.github/actions/npm-install
+        with:
+          # Pin to the stable npm 11.x line (same reason as publish-npm-packages).
+          args: -g npm@11
+
+      - name: Download the CLI release checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: ${{ runner.temp }}/release-oneuptime-cli
+
+      - name: Publish @oneuptime/cli to npm
+        env:
+          CLI_CHECKSUMS_FILE: ${{ runner.temp }}/release-oneuptime-cli/oneuptime-cli-checksums.txt
+          CLI_ASSETS_DIR: ${{ runner.temp }}/release-oneuptime-cli
+        run: bash ./Scripts/NPM/PublishCliPackage.sh
+
   # Lists this release in the official MCP Registry
   # (registry.modelcontextprotocol.io), where MCP clients and directories find
-  # OneUptime Cloud's MCP server: packages/App/FeatureSet/MCP/server.json,
+  # OneUptime Cloud's MCP server: Scripts/MCP/server.json,
   # com.oneuptime/mcp, at this release's version.
   # Scripts/MCP/PublishToMcpRegistry.sh skips a version the registry already
   # has, as Scripts/NPM/PublishAllPackages.sh does on npm, so a re-run
@@ -4231,7 +4814,6 @@ jobs:
         with:
           sparse-checkout: |
             Scripts/MCP
-            packages/App/FeatureSet/MCP
 
       - name: Install mcp-publisher
         run: |
@@ -4251,7 +4833,7 @@ jobs:
           MCP_REGISTRY_PRIVATE_KEY: ${{ secrets.MCP_REGISTRY_PRIVATE_KEY }}
         run: bash ./Scripts/MCP/PublishToMcpRegistry.sh
 
-  # The coding agent plugin (packages/App/FeatureSet/MCP/CodingAgentPlugin),
+  # The coding agent plugin (Scripts/MCP/CodingAgentPlugin),
   # in its own repository, the one the package's plugin.json names, where
   # Cursor's Marketplace and the Claude directory read it. It needs
   # finalize-github-release, so the plugin is published with the release it
@@ -4295,7 +4877,7 @@ jobs:
           if [ -n "$CODING_AGENT_PLUGIN_DEPLOY_KEY" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=Coding agent plugin skipped::CODING_AGENT_PLUGIN_DEPLOY_KEY is not set, so the coding agent plugin was not published to its repository. See packages/App/FeatureSet/MCP/CodingAgentPlugin/README.md."
+            echo "::notice title=Coding agent plugin skipped::CODING_AGENT_PLUGIN_DEPLOY_KEY is not set, so the coding agent plugin was not published to its repository. See Scripts/MCP/CodingAgentPlugin/README.md."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -4310,8 +4892,7 @@ jobs:
           sparse-checkout: |
             Scripts/MCP
             Scripts/PackageManagers
-            packages/App/FeatureSet/MCP
-            packages/Common/Server/Static/Brand/favicons
+            packages/Common/Static/Brand/favicons
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository
@@ -4323,31 +4904,14 @@ jobs:
 
   # ─── The infrastructure agent in package managers ─────────────────────
   #
-  # This release's agent, in the package managers fleet tools install from
-  # (Scripts/PackageManagers/README.md):
-  #
-  #   apt and yum  packages.oneuptime.com, the GitHub Pages site of
-  #                OneUptime/packages, signed with the release key
-  #   Homebrew     the cask in OneUptime/homebrew-tap
-  #   winget       a pull request to microsoft/winget-pkgs
-  #
-  # Each needs finalize-github-release: the packages are this run's release
-  # assets and the cask and manifests download them from the release, so
-  # nothing is published before the release is, or for a release that is not
-  # (and so only for `release`, as that job runs). Each skips a version its
-  # package manager already has, so a re-run publishes nothing twice. Each
-  # reads its secrets from the package-managers environment, and while they
-  # are not set it is skipped with a notice: they are one-time setup, and a
-  # release must not fail without them.
-  # Tests/Ops/InfrastructureAgentPackageManagers.test.js holds all of this.
+  # Publishes the native Rust oneuptime-agent release packages and manifests
+  # to packages.oneuptime.com (apt + yum), OneUptime/homebrew-tap, and
+  # microsoft/winget-pkgs once finalize-github-release has published the
+  # release they download from (#14070). See Scripts/PackageManagers/README.md.
   publish-infrastructure-agent-apt-yum:
     name: Publish the infrastructure agent to apt and yum
     needs: [read-version, infrastructure-agent-build, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4410,10 +4974,6 @@ jobs:
     name: Publish the infrastructure agent to Homebrew
     needs: [read-version, infrastructure-agent-build, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4430,7 +4990,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check the publishing secret
+      - name: Check the publishing secrets
         id: secrets
         env:
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
@@ -4466,10 +5026,6 @@ jobs:
     name: Publish the infrastructure agent to winget
     needs: [read-version, infrastructure-agent-build, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4478,7 +5034,7 @@ jobs:
       && needs.infrastructure-agent-build.result == 'success'
       && needs.finalize-github-release.result == 'success' }}
     runs-on: ubuntu-latest
-    # The 15 minutes the job had, and the 20 PublishWingetManifests.sh may
+    # The 15 minutes the job had, plus the 20 PublishWingetManifests.sh may
     # wait for Microsoft's CLA bot once the pull request is open: up to 15
     # for its Needs-CLA label, then up to 5 for the label to go.
     timeout-minutes: 35

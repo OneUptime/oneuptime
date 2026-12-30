@@ -266,7 +266,6 @@ describe("the resource policy closure", () => {
       expect.arrayContaining([
         "ResourceCommandPolicyCore.ts",
         "ResourceCommandPolicy.ts",
-        "ResourceOutputRedactor.ts",
         "DockerEngineCommandPolicy.ts",
         "DockerSwarmCommandPolicy.ts",
         "ProxmoxCommandPolicy.ts",
@@ -281,13 +280,7 @@ describe("the resource policy closure", () => {
       listTypeScriptFiles(CLOSED_DIRECTORIES[2]!).map((file: string) => {
         return path.basename(file);
       }),
-    ).toEqual(
-      expect.arrayContaining([
-        "DatabaseAgentWork.ts",
-        "DatabaseAgentStatements.ts",
-        "DatabaseAgentRows.ts",
-      ]),
-    );
+    ).toEqual(expect.arrayContaining(["DatabaseAgentWork.ts"]));
   });
 
   test("imports only its own files and the verdict leaf, by relative path, and no Node globals", () => {

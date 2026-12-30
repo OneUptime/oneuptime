@@ -399,7 +399,7 @@ Xen Orchestra brauchte länger als 50 Sekunden, die Grenze des Agents, um die Me
 :::
 
 :::details Ein Pool wird als Getrennt angezeigt
-OneUptime markiert einen Pool als Getrennt, wenn 15 Minuten lang nichts für ihn gelesen wurde; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht.
+OneUptime markiert einen Pool als Getrennt, wenn 15 Minuten lang nichts für ihn gelesen wurde; OneUptime prüft alle 5 Minuten, und Zeit, in der es selbst keine Daten empfing, zählt nicht. Ein Pool, den eine [Sonde liest](/docs/telemetry/xcp-ng-agentless), und zwar seltener als alle 5 Minuten, gilt erst als Getrennt, wenn zwei Lesevorgänge hintereinander fehlen.
 
 1. Sind alle Pools dieses Xen Orchestra getrennt, prüfen Sie den Agent: `docker compose ps` und `docker logs oneuptime-xcp-ng-agent`, im Ordner des Agents.
 2. Ist es nur einer, meldet Xen Orchestra ihn nicht mehr: Unter *Settings → Servers* in Xen Orchestra muss der Server des Pools verbunden sein. Hosts, VMs und Speicher des Pools bleiben so, wie Xen Orchestra sie zuletzt gemeldet hat.

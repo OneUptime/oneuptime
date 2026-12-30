@@ -399,7 +399,7 @@ Xen Orchestra brukte mer enn 50 sekunder, agentens grense, på å samle inn mål
 :::
 
 :::details En pool er Frakoblet
-OneUptime markerer en pool som Frakoblet når ingenting er lest for den på 15 minutter; OneUptime sjekker hvert 5. minutt, og tid da den selv ikke mottok data, teller ikke.
+OneUptime markerer en pool som Frakoblet når ingenting er lest for den på 15 minutter; OneUptime sjekker hvert 5. minutt, og tid da den selv ikke mottok data, teller ikke. En pool som en [sonde leser](/docs/telemetry/xcp-ng-agentless) sjeldnere enn hvert 5. minutt, blir først Frakoblet når to lesinger på rad mangler.
 
 1. Er alle poolene til denne Xen Orchestra-en Frakoblet, kontrollerer du agenten: `docker compose ps` og `docker logs oneuptime-xcp-ng-agent`, i agentens mappe.
 2. Er det bare én, rapporterer ikke Xen Orchestra den lenger: under *Settings → Servers* i Xen Orchestra må poolens server være tilkoblet. Poolens verter, VM-er og lagring blir værende slik Xen Orchestra sist rapporterte dem.

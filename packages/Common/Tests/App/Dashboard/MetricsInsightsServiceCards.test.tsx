@@ -131,53 +131,25 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
-jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: async () => {
-        const MetricModule: {
-          default: new () => {
-            name?: string;
-            primaryEntityId?: unknown;
-            time?: Date;
-          };
-        } = jest.requireActual(
-          "../../../Models/AnalyticsModels/Metric",
-        ) as never;
-        const ObjectIDModule: { default: new (id: string) => unknown } =
-          jest.requireActual("../../../Types/ObjectID") as {
-            default: new (id: string) => unknown;
-          };
-
-        const points: Array<unknown> = [];
-        const add: (entityId: string, names: Array<string>) => void = (
-          entityId: string,
-          names: Array<string>,
-        ): void => {
-          for (const name of names) {
-            const point: {
-              name?: string;
-              primaryEntityId?: unknown;
-              time?: Date;
-            } = new MetricModule.default();
-            point.name = name;
-            point.primaryEntityId = new ObjectIDModule.default(entityId);
-            point.time = new Date("2026-10-24T11:30:00.000Z");
-            points.push(point);
-          }
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryInsightsApi",
+  () => {
+    return {
+      __esModule: true,
+      fetchMetricsInsights: async () => {
+        return {
+          describedSince: null,
+          services: [
+            { serviceId: CHECKOUT_ID, metricNames: CHECKOUT_METRICS },
+            { serviceId: WORKER_ID, metricNames: WORKER_METRICS },
+            { serviceId: NOTIFICATIONS_ID, metricNames: NOTIFICATIONS_METRICS },
+            { serviceId: PROJECT_ID, metricNames: UNATTRIBUTED_METRICS },
+          ],
         };
-
-        add(CHECKOUT_ID, CHECKOUT_METRICS);
-        add(WORKER_ID, WORKER_METRICS);
-        add(NOTIFICATIONS_ID, NOTIFICATIONS_METRICS);
-        add("11111111-1111-4111-8111-111111111111", UNATTRIBUTED_METRICS);
-
-        return { data: points, count: points.length };
       },
-    },
-  };
-});
+    };
+  },
+);
 
 import MetricsDashboard, {
   METRICS_NAME_CHIP_CLASS_NAME,

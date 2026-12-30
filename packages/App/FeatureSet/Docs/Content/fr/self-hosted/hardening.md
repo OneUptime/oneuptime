@@ -13,7 +13,7 @@ Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STI
 
 ## Exécuter les conteneurs avec le moindre privilège
 
-L'application, le worker et le telemetry writer s'exécutent sous l'utilisateur `node` de l'image, UID 1000. Dites-le à Kubernetes, et retirez-leur ce qu'ils n'utilisent jamais :
+L'application, le worker et le telemetry writer s'exécutent sous l'UID 1000, et la sonde sous l'UID 65532. Dites-le à Kubernetes, et retirez-leur ce qu'ils n'utilisent jamais :
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Définissez la même chose sous `worker` et `telemetryWriter` quand vous les exécutez. Chaque service prend ses propres `podSecurityContext` et `containerSecurityContext` ; ceux du niveau supérieur s'appliquent à chaque service qui n'en définit aucun. Essayez d'abord ces paramètres sur un cluster de préproduction, avec vos propres politiques d'admission.
 
-Deux conteneurs démarrent en root, à dessein :
+Un conteneur démarre en root, à dessein :
 
 | Conteneur | Pourquoi | Ce qui le limite |
 | --- | --- | --- |
-| Sonde | Elle exécute chaque vérification synthétique de navigateur sous un autre utilisateur à faibles privilèges, vers lequel seul root peut basculer. | `probeContainerSecurityContext` par défaut : pas d'élévation de privilèges, toutes les capacités retirées sauf les six dont elle a besoin, et le profil seccomp `RuntimeDefault`. |
 | Passerelle d'entrée (nginx) | C'est le seul point d'entrée qui sert l'installation. | Vos politiques réseau et le niveau Pod Security de Kubernetes que vous imposez à son namespace. |
 
 ## Garder le trafic à l'intérieur de votre périmètre
@@ -65,11 +64,32 @@ Une page de statut attire le plus de monde quand quelque chose est en panne, au 
 - **Exigez-le.** Activez **Exiger le SSO pour la connexion** pour tout le serveur dans **Admin Dashboard > Paramètres > Authentification unique** : chaque projet exige alors le SSO de tous, sauf des administrateurs principaux, et la page de connexion ne propose que le SSO.
 - **Liens de connexion.** La page de connexion propose d'envoyer par e-mail aux personnes un lien qui les connecte sans leur mot de passe ; l'authentification à deux facteurs s'applique toujours. Désactivez **Autoriser la connexion avec un lien envoyé par e-mail** sous **Admin Dashboard > Paramètres > Authentification** pour retirer cette option de la page et arrêter les liens déjà envoyés. Consultez [Se connecter avec un lien envoyé par e-mail](/docs/introduction/your-account#se-connecter-avec-un-lien-envoyé-par-e-mail).
 - **Deux facteurs.** Les personnes qui se connectent avec un mot de passe peuvent ajouter une application d'authentification ou une clé de sécurité comme second facteur.
-- **Deux facteurs pour les administrateurs principaux.** Activez **Exiger l'authentification à deux facteurs de chaque administrateur principal** dans **Admin Dashboard > Paramètres > Authentification**, et chaque administrateur principal qui se connecte avec un mot de passe ou un lien envoyé par e-mail passe aussi par une seconde étape, y compris celui qui devient administrateur principal plus tard. L'activer déconnecte les administrateurs principaux qui n'en ont pas, sauf dans la session qui l'a activé, et chacun d'eux configure une application d'authentification ou une clé de sécurité à sa prochaine connexion. Tant qu'il est activé, aucun administrateur principal ne peut désactiver la sienne. Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
+- **Deux facteurs pour les administrateurs principaux.** Activez **Exiger l'authentification à deux facteurs de chaque administrateur principal** dans **Admin Dashboard > Paramètres > Authentification**, et chaque administrateur principal qui se connecte avec un mot de passe ou un lien envoyé par e-mail passe aussi par une seconde étape, y compris celui qui devient administrateur principal plus tard. L'activer déconnecte les administrateurs principaux qui n'en ont pas, sauf dans la session qui l'a activé, et chacun d'eux configure une application d'authentification ou une clé de sécurité à sa prochaine connexion. Tant qu'il est activé, aucun administrateur principal ne peut désactiver la sienne. Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur. Ce n'est que lorsqu'ils se connectent avec un lien envoyé par e-mail qu'ils passent aussi par une seconde étape.
 - **Comptes.** Créez et supprimez les comptes depuis votre fournisseur d'identité avec [SCIM](/docs/identity/scim) (édition Enterprise), pour que la personne qui part perde l'accès quand son compte disparaît.
 - **Suggestions d'invitation.** Pendant que l'on tape une adresse à inviter, OneUptime suggère les membres du projet, et ne propose tous les comptes du serveur qu'aux administrateurs principaux. Laissez **Suggérer tous les comptes de ce serveur** désactivé dans **Admin Dashboard > Paramètres > Authentification** si le serveur héberge plus d'une organisation : activé, il montre à quiconque peut inviter des gens dans un projet le nom et l'e-mail de chaque compte du serveur.
 - **Sessions.** Limitez la durée d'une connexion, et combien de temps elle peut rester inutilisée, avec [Durée de session](/docs/self-hosted/session-length) (édition Enterprise).
 - **Moindre privilège.** Ne donnez à chaque personne, équipe et clé API que les autorisations dont elle a besoin, et une date d'expiration à chaque clé API. Voir [Autorisations](/docs/permissions/index).
+
+### Laisser rentrer un administrateur principal
+
+Un administrateur principal qui a perdu sa seconde étape ou son mot de passe demande à un autre administrateur principal de les réinitialiser. Le seul administrateur principal rentre de nouveau grâce à une commande, exécutée là où OneUptime tourne :
+
+:::tabs
+@tab Docker Compose
+Depuis le dossier dans lequel OneUptime a été installé :
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+La commande supprime les applications d'authentification, les clés d'accès, les clés de sécurité et les codes de secours du compte, met fin à ses sessions et affiche un lien pour choisir un nouveau mot de passe. Le lien fonctionne une seule fois, pendant un jour, pour quiconque l'a. Si une seconde étape était demandée avant, elle l'est toujours : le compte en configure une nouvelle à sa prochaine connexion. La commande ne fonctionne que pour les administrateurs principaux, et elle est enregistrée dans le [journal d'audit](/docs/configuration/audit-logs) (édition Enterprise) de leurs projets.
+
+Sur le démarrage rapide autonome, exécutez `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
 
 ## Enregistrer ce qui se passe
 
@@ -86,7 +106,7 @@ Donnez au chart les mots de passe et les clés dont il a besoin sous forme de se
 Chacun de ces paramètres peut aussi venir d'un fichier. Définissez `NAME_FILE` sur le chemin du fichier, comme `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, et OneUptime lit `NAME` dans le fichier, sans les espaces ni les sauts de ligne qui l'entourent :
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` et `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, et les mots de passe de Valkey : `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` et `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, et les mots de passe de Valkey : `VALKEY_PASSWORD` et `VALKEY_SENTINEL_PASSWORD`
 - Les secrets d'e-mail du serveur : `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` et `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` et `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, comme avant
@@ -211,7 +231,7 @@ Avec HashiCorp Vault, utilisez son fournisseur CSI. Le Vault Agent Injector a be
 
 ## Protéger les données au repos
 
-OneUptime garde la configuration dans PostgreSQL, la télémétrie dans ClickHouse, et le cache et les files d'attente dans Valkey. Chiffrez les volumes qu'ils utilisent avec votre plateforme de stockage. Sauvegardez-les, et testez les restaurations : l'édition Enterprise sauvegarde PostgreSQL et ClickHouse vers un stockage compatible S3 que vous exploitez, comme le décrit [Sauvegardes](/docs/installation/backups).
+OneUptime garde la configuration et les files de tâches dans PostgreSQL, la télémétrie dans ClickHouse, et le cache dans Valkey. Chiffrez les volumes qu'ils utilisent avec votre plateforme de stockage. Sauvegardez-les, et testez les restaurations : l'édition Enterprise sauvegarde PostgreSQL et ClickHouse vers un stockage compatible S3 que vous exploitez, comme le décrit [Sauvegardes](/docs/installation/backups).
 
 ClickHouse conserve aussi ses propres enregistrements. Il écrit chaque requête qu'il exécute dans `system.query_log`, avec ses valeurs renseignées, et aux niveaux de journalisation `debug` et `trace` il écrit les conditions qu'il planifie dans son journal de serveur et dans `system.text_log`. Les analyses de sécurité envoient les mots qu'elles recherchent de sorte qu'aucun de ces enregistrements ne les contienne, à aucun niveau de journalisation. Les lectures qui comparent les valeurs d'une personne les envoient de la même manière, et sur un cluster elles restent aussi hors de la requête que chaque shard reçoit et consigne : une adresse que quelqu'un recherche à côté du jeton derrière lequel une règle de masquage la cache, les e-mails, adresses, URL et empreintes d'un dossier de sécurité, les valeurs recherchées dans le renseignement sur les menaces, les entrées d'une liste de surveillance, les adresses dont le trafic réseau est lu, un nom de métrique qui contient une valeur, et les motifs d'un type de données, y compris les vôtres. Si vous réglez ClickHouse sur son ancien analyseur (`enable_analyzer = 0`), les lignes `trace` de certaines versions, dont la 24.8, peuvent encore montrer une valeur que l'une de ces lectures recherche par un index. Les autres lectures envoient leurs valeurs telles quelles, comme le texte d'une recherche dans les journaux ou une adresse saisie dans un filtre. Le ClickHouse de OneUptime journalise au niveau `warning` et ne garde ses journaux système que pendant une durée limitée. Si vous exécutez votre propre ClickHouse, faites de même : définissez `<logger><level>warning</level></logger>`, et un TTL sur `system.query_log` et `system.text_log`, comme le font les fichiers de [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d).
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## Cryptographie et FIPS 140
 
-Les images de OneUptime ne sont pas des builds validés FIPS 140. Ses services s'exécutent sur Node.js, dont la cryptographie vient de l'OpenSSL avec lequel il est compilé : Node.js n'utilise un module validé FIPS 140 que s'il est compilé avec un tel module et démarré en mode FIPS, et les images de OneUptime ne sont pas compilées ainsi. PostgreSQL, ClickHouse et Valkey utilisent leurs propres bibliothèques cryptographiques. Exécuter vos nœuds en mode FIPS ne change pas ce qui s'exécute dans les conteneurs.
+Les images de OneUptime ne sont pas des builds validés FIPS 140. Ses services sont compilés avec les bibliothèques cryptographiques qu'ils utilisent, comme OpenSSL et AWS-LC, et aucune d'elles n'est un module validé FIPS 140. PostgreSQL, ClickHouse et Valkey utilisent leurs propres bibliothèques cryptographiques. Exécuter vos nœuds en mode FIPS ne change pas ce qui s'exécute dans les conteneurs.
 
 Là où une cryptographie validée FIPS 140 est exigée :
 
@@ -287,7 +307,7 @@ Là où une cryptographie validée FIPS 140 est exigée :
 Lorsque l'ingress nginx de OneUptime termine TLS (pour les pages de statut sur des domaines personnalisés ou pour l'adresse de votre installation avec `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), il utilise `TLSv1.2 TLSv1.3` par défaut et donne la priorité aux groupes hybrides post-quantiques ML-KEM avant le repli ECDHE classique :
 
 - **Groupes hybrides par défaut :** `X25519MLKEM768`, `SecP256r1MLKEM768` et `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combiné à X25519 / NIST P-256 / P-384 classique), avec repli automatique vers `X25519`, `prime256v1`, `secp384r1` et `secp521r1` pour les clients qui n'annoncent pas de groupes hybrides.
-- **TLS 1.3 strict ou groupes personnalisés :** Définissez `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` dans Helm) pour désactiver TLS 1.2, ou remplacez `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` dans Helm) pour personnaliser la liste des groupes OpenSSL. Les protocoles obsolètes (`TLSv1`, `TLSv1.1`, `SSLv3`) ne sont jamais acceptés.
+- **TLS 1.3 strict ou groupes personnalisés :** Définissez `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` dans Helm) pour désactiver TLS 1.2, ou remplacez `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` dans Helm) pour personnaliser la liste des groupes OpenSSL. Les protocoles obsolètes (`TLSv1`, `TLSv1.1`, `SSLv3`) ne sont jamais acceptés. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **Observabilité et vérification :** Chaque ligne HTTPS du journal d'accès de l'ingress enregistre `tls_proto`, `tls_cipher` et `tls_group` (`$ssl_curve`), vous permettant d'auditer la part du trafic négociant ML-KEM hybride par rapport à ECDHE classique. Vous pouvez également tester un point de terminaison en direct avec OpenSSL 3.5+ :
 
 ```bash

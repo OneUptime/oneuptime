@@ -24,6 +24,7 @@ import fs from "fs";
 import path from "path";
 
 const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 function readCode(...relativeParts: Array<string>): string {
   const raw: string = fs.readFileSync(
@@ -37,66 +38,64 @@ function readCode(...relativeParts: Array<string>): string {
     .replace(/\s+/g, " ");
 }
 
-const INDEX_RENDERERS: Array<[string, string]> = [
-  ["standalone status-page container", readCode("StatusPage", "Serve.ts")],
-  ["combined App container", readCode("Frontend", "Index.ts")],
-];
+function readSquashedRust(...relativeParts: Array<string>): string {
+  return fs
+    .readFileSync(path.join(REPO_ROOT, ...relativeParts), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
+    .replace(/\s+/g, " ");
+}
 
-describe.each(INDEX_RENDERERS)(
-  "the index page renderer in the %s",
-  (_name: string, code: string) => {
-    test("hands the flag to the template", () => {
-      /*
-       * index.ejs reads a variable of exactly this name and emits nothing when
-       * it is absent. A renderer that drops it produces an indexable page for
-       * an owner who asked for the opposite.
-       */
-      expect(code).toContain("isSearchEngineIndexingEnabled:");
-      expect(code).toContain("statusPageData.isSearchEngineIndexingEnabled");
-    });
-
-    test("also sets the response header", () => {
-      expect(code).toContain(
-        'import applyStatusPageRobotsHeader from "Common/Server/Utils/StatusPageSearchEngineIndexing"',
-      );
-      expect(code).toContain("applyStatusPageRobotsHeader(");
-    });
-
-    test("keeps a preview URL out of search results when the page could not be looked up", () => {
-      /*
-       * getStatusPageData returns null when the lookup throws or the URL names
-       * no page, and the renderer then serves a placeholder. The path decides
-       * for that placeholder: a preview URL is never indexable, so a failed
-       * lookup must not hand one back to search engines.
-       */
-      expect(code).toContain(
-        "isSearchEngineIndexingAllowed({ path: req.path, indexingFlag: undefined",
-      );
-      expect(code).toContain(
-        "applyStatusPageRobotsHeader(res, isSearchEngineIndexingEnabled)",
-      );
-      expect(code).toContain(
-        "isSearchEngineIndexingEnabled: isSearchEngineIndexingEnabled",
-      );
-    });
-
-    test("tells a preview URL from a custom domain the way the indexing rule does", () => {
-      expect(code).toContain("isStatusPagePreviewPath(req.path)");
-      expect(code).not.toContain('req.path.includes("/status-page/")');
-    });
-
-    test("keeps the response object it needs to set that header", () => {
-      /*
-       * Both renderers used to name the response parameter _res, unused. A
-       * refactor that puts the underscore back would leave
-       * applyStatusPageRobotsHeader with nothing to write to - and TypeScript
-       * would catch that, but only if the call is still there, which is what
-       * the test above is for. This pins the other half.
-       */
-      expect(code).not.toContain("_res: ExpressResponse");
-    });
-  },
+const pgResolverCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-frontend-host",
+  "src",
+  "pg_resolver",
+  "frontend_trait.rs",
 );
+const frontendModCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-app",
+  "src",
+  "frontend",
+  "mod.rs",
+);
+const publicPagesCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-app",
+  "src",
+  "frontend",
+  "public_pages.rs",
+);
+
+describe("the index page renderer in the Rust frontend host", () => {
+  test("computes search engine indexing from the preview path and status page metadata", () => {
+    expect(pgResolverCode).toContain(
+      "allow_search_engine_indexing: is_search_engine_indexing_allowed( is_preview_path, seo.indexing_flag, )",
+    );
+    expect(publicPagesCode).toContain(
+      "indexable: meta.allow_search_engine_indexing,",
+    );
+  });
+
+  test("sets the X-Robots-Tag response header when indexing is disabled or on a preview path", () => {
+    expect(frontendModCode).toContain(
+      'pub const NOINDEX_ROBOTS_DIRECTIVE: &str = "noindex, nofollow";',
+    );
+    expect(publicPagesCode).toContain(
+      'if !head.indexable { headers.insert( "x-robots-tag", HeaderValue::from_static(NOINDEX_ROBOTS_DIRECTIVE), ); }',
+    );
+  });
+
+  test("keeps a preview URL out of search results when the page could not be looked up", () => {
+    expect(publicPagesCode).toContain(
+      "None => ( StatusCode::OK, StatusPageHead::fallback(rss_feed_path, preview.is_none()), )",
+    );
+  });
+});
 
 describe("the dashboard", () => {
   const brandingPage: string = readCode(

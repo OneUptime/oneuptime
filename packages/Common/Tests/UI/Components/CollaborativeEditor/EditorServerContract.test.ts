@@ -8,6 +8,7 @@ import {
   applyMarkdownToYDoc,
   createYDocFromMarkdown,
   getMentionedIds,
+  getMentionedIdsInsertedBy,
   yDocToDocument,
   yDocToMarkdown,
 } from "../../../../Utils/CollaborativeDocument/DocumentYjs";
@@ -281,5 +282,162 @@ describe("the editor and the server read one document", () => {
       normalize(createDocument([]) as JSONContent),
     );
     expect(yDocToMarkdown(document)).toBe("");
+  });
+});
+
+/*
+ * WHO AN EDIT MADE IN THE EDITOR MENTIONS (#13703).
+ *
+ * The server tells the people a postmortem newly mentions as the person
+ * whose edit mentioned them, read from the edit each page sends
+ * (getMentionedIdsInsertedBy), and never as whoever edited last. These
+ * check that against what the real editor sends: the edit that picks or
+ * pastes a mention names its person, and nothing else a page sends - the
+ * typing around it, or another page taking it in - names anyone.
+ */
+describe("the people an edit made in the editor mentions anew", () => {
+  const USER_A: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const USER_B: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const USER_C: string = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+  // Each update a page sends while `change` runs, as the server gets them.
+  const sentWhile: (
+    document: Y.Doc,
+    change: () => void,
+  ) => Array<Uint8Array> = (
+    document: Y.Doc,
+    change: () => void,
+  ): Array<Uint8Array> => {
+    const sent: Array<Uint8Array> = [];
+    const listener: (update: Uint8Array, origin: unknown) => void = (
+      update: Uint8Array,
+      origin: unknown,
+    ): void => {
+      if (origin !== "remote") {
+        sent.push(update);
+      }
+    };
+
+    document.on("update", listener);
+    change();
+    document.off("update", listener);
+
+    return sent;
+  };
+
+  const mentionedBy: (sent: Array<Uint8Array>) => Array<Array<string>> = (
+    sent: Array<Uint8Array>,
+  ): Array<Array<string>> => {
+    return sent.map(getMentionedIdsInsertedBy);
+  };
+
+  // A mention as the editor copies it: what pasting it back reads.
+  const mentionHtml: (id: string, label: string) => string = (
+    id: string,
+    label: string,
+  ): string => {
+    return `<span data-type="mention" data-id="${id}" data-label="${label}">@${label}</span>`;
+  };
+
+  // The table of the issue: the owner first, then the collaborators.
+  const OWNERS_TABLE: string = `<table><tbody><tr><th><p>Owner</p></th><th><p>Collaborators</p></th></tr><tr><td><p>${mentionHtml(USER_A, "User A")}</p></td><td><p>${mentionHtml(USER_C, "User C")}, ${mentionHtml(USER_B, "User B")}</p></td></tr></tbody></table>`;
+
+  // A paste, as the browser hands it to the editor.
+  const paste: (editor: Editor, html: string) => void = (
+    editor: Editor,
+    html: string,
+  ): void => {
+    editor.view.pasteHTML(
+      html,
+      Object.assign(new Event("paste"), {
+        clipboardData: null,
+      }) as unknown as ClipboardEvent,
+    );
+  };
+
+  test("a mention picked as it is typed: its edit names its person, and the typing around it names nobody", () => {
+    const document: Y.Doc = createYDocFromMarkdown("## Summary\n\nThanks");
+    const editor: Editor = openEditor(document);
+
+    const typed: Array<Uint8Array> = sentWhile(document, (): void => {
+      editor.chain().focus("end").insertContent(" to ").run();
+    });
+    const picked: Array<Uint8Array> = sentWhile(document, (): void => {
+      editor
+        .chain()
+        .focus("end")
+        .insertContent([
+          { type: "mention", attrs: { id: USER_C, label: "User C" } },
+        ])
+        .run();
+    });
+    const typedOn: Array<Uint8Array> = sentWhile(document, (): void => {
+      editor.chain().focus("end").insertContent(" for the fix.").run();
+    });
+
+    expect(mentionedBy(typed)).toEqual([[]]);
+    expect(mentionedBy(picked)).toEqual([[USER_C]]);
+    expect(mentionedBy(typedOn)).toEqual([[]]);
+    expect(yDocToMarkdown(document)).toBe(
+      "## Summary\n\nThanks to @User C for the fix.",
+    );
+  });
+
+  test("a table pasted with people mentioned in it: the paste names each of them, in the order they read", () => {
+    const document: Y.Doc = createYDocFromMarkdown("## Owners");
+    const editor: Editor = openEditor(document);
+
+    editor.commands.focus("end");
+    const pasted: Array<Uint8Array> = sentWhile(document, (): void => {
+      paste(editor, OWNERS_TABLE);
+    });
+
+    expect(mentionedBy(pasted)).toEqual([[USER_A, USER_C, USER_B]]);
+    expect(getMentionedIds(yDocToDocument(document))).toEqual([
+      USER_A,
+      USER_C,
+      USER_B,
+    ]);
+  });
+
+  test("another page with the postmortem open takes the mentions in, and names nobody, even as it types after them", () => {
+    const first: Y.Doc = createYDocFromMarkdown("## Owners\n\nShared.");
+    const second: Y.Doc = new Y.Doc();
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
+
+    // Each page's edits reach the other, as the server hands them on.
+    first.on("update", (update: Uint8Array, origin: unknown): void => {
+      if (origin !== "remote") {
+        Y.applyUpdate(second, update, "remote");
+      }
+    });
+    second.on("update", (update: Uint8Array, origin: unknown): void => {
+      if (origin !== "remote") {
+        Y.applyUpdate(first, update, "remote");
+      }
+    });
+
+    const pageOfA: Editor = openEditor(first);
+    const pageOfB: Editor = openEditor(second);
+
+    // User B pastes the table; User A's page takes it in.
+    pageOfB.commands.focus("end");
+    let sentByA: Array<Uint8Array> = [];
+    const sentByB: Array<Uint8Array> = sentWhile(second, (): void => {
+      sentByA = sentWhile(first, (): void => {
+        paste(pageOfB, OWNERS_TABLE);
+      });
+    });
+
+    // Then User A types: the last to edit, and still no one's mentioner.
+    const typedByA: Array<Uint8Array> = sentWhile(first, (): void => {
+      pageOfA.chain().focus("start").insertContent("Reviewed. ").run();
+    });
+
+    expect(mentionedBy(sentByB)).toEqual([[USER_A, USER_C, USER_B]]);
+    expect(mentionedBy(sentByA).flat()).toEqual([]);
+    expect(typedByA.length).toBeGreaterThan(0);
+    expect(mentionedBy(typedByA).flat()).toEqual([]);
+    expect(yDocToMarkdown(first)).toBe(yDocToMarkdown(second));
   });
 });

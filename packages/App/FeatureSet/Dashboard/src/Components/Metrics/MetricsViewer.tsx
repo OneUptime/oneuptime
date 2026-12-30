@@ -18,6 +18,10 @@ import {
   FacetValue,
   SearchHelpRow,
 } from "Common/UI/Components/TelemetryViewer/types";
+import {
+  FacetCountAnswer,
+  readFacetCountAnswer,
+} from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -152,6 +156,7 @@ import {
   METRICS_FIELD_ALIAS_MAP,
   METRICS_KNOWN_FIELD_KEYS,
   MetricNameFilter,
+  MetricsAttributeFilterValue,
   MetricsAttributeFilters,
   MetricsTextMatcher,
   ParsedMetricsSearch,
@@ -789,6 +794,7 @@ const MetricsViewer: FunctionComponent<Props> = (
    * (issue #4707): the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1744,16 +1750,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         /*
          * The host's own values first; the default aggregate skips those
          * names. A host's values cover its whole scope, so they step aside
-         * while the user narrows the list by an attribute of their own.
+         * while the user narrows the list by an attribute, the page's own
+         * included.
          */
-        const hasUserAttributeFilters: boolean = Object.keys(
+        const hasUserAttributeFilters: boolean = Object.entries(
           effectiveAttributes,
-        ).some((key: string): boolean => {
-          return !(
-            attributeFilters &&
-            Object.prototype.hasOwnProperty.call(attributeFilters, key)
-          );
-        });
+        ).some(
+          ([key, value]: [string, MetricsAttributeFilterValue]): boolean => {
+            return value !== attributeFilters?.[key];
+          },
+        );
         let overrides: MetricRowValueOverrideMap = new Map();
         if (props.fetchRowValueOverrides && !hasUserAttributeFilters) {
           try {
@@ -1994,19 +2000,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         "/telemetry/metrics/facets",
         payload,
       );
-      const facets: FacetData = (response.data["facets"] ||
-        {}) as unknown as FacetData;
-      setFacetData(facets);
-      setTimedOutFacets(
-        Array.isArray(response.data["timedOutFacets"])
-          ? (response.data["timedOutFacets"] as Array<string>)
-          : [],
-      );
+      const answer: FacetCountAnswer = readFacetCountAnswer(response.data);
+      setFacetData(answer.facets);
+      setTimedOutFacets(answer.timedOutFacets);
+      setFailedFacets(answer.failedFacets || {});
       setFacetError(undefined);
     } catch (err) {
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
+      setFailedFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
       setFacetLoading(false);
@@ -2688,8 +2691,8 @@ const MetricsViewer: FunctionComponent<Props> = (
         // Search
         searchValue={searchValue}
         onSearchChange={setSearchValue}
-        onSearchSubmit={() => {
-          setSubmittedSearch(searchValue);
+        onSearchSubmit={(search: string = searchValue) => {
+          setSubmittedSearch(search);
           setPage(1);
         }}
         searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
@@ -2767,6 +2770,7 @@ const MetricsViewer: FunctionComponent<Props> = (
         facetConfigs={facetConfigs}
         facetLoading={facetLoading}
         timedOutFacets={timedOutFacets}
+        failedFacets={failedFacets}
         facetError={facetError}
         onRetryFacets={() => {
           void fetchFacets();

@@ -208,7 +208,7 @@ De sleutel is geen API-sleutel van OneUptime, is verlopen of is opnieuw ingestel
 Op OneUptime Cloud zit het project onder het **Growth**-abonnement, dus de API-sleutels ervan werken niet meer. Upgrade het project, en dezelfde sleutel werkt weer: in de CLI hoeft niets te veranderen.
 :::
 
-:::details De melding "API error (422): You do not have permissions"
+:::details De melding "API error (422): You do not have permission to read incidents"
 De rechten van de sleutel reiken niet tot wat de opdracht vraagt. Geef de sleutel een rol of een recht op zijn pagina in **Projectinstellingen → Geavanceerd → API-sleutels**: de melding noemt de rechten die het verzoek zouden doorlaten.
 :::
 
@@ -222,6 +222,14 @@ Een omgevingsvariabele of een vlag vervangt de waarde van de context. `env | gre
 
 :::details Het verzoek naar het adres mislukt
 `Error: Request failed to https://...` betekent dat de CLI OneUptime op dat adres niet kon bereiken. Controleer de URL met `oneuptime whoami`: het is het adres waarop je OneUptime opent, met `https://`, zoals `https://oneuptime.com`.
+:::
+
+:::details Het adres antwoordde, maar niet zoals OneUptime dat doet
+`Error: https://... answered with a web page, not as OneUptime does.` betekent dat iets anders op de opdracht antwoordde: een andere website, of een proxy vóór OneUptime die eerst om aanmelding vraagt. OneUptime heeft de opdracht nooit gezien, dus er is niets opgeslagen, gewijzigd of verwijderd, en de exitcode is `1`. Controleer de URL met `oneuptime whoami`. Vraagt een proxy om aanmelding, laat de verzoeken van de CLI dan zonder aanmelding door: de sleutel erin zegt wie ze heeft verstuurd. Staat `API error (502)`, `(503)` of `(504)` voor het adres, dan kreeg een proxy vóór OneUptime er geen antwoord van: OneUptime start misschien net of staat stil. Probeer het over een minuut opnieuw.
+:::
+
+:::details Het certificaat van de server werd niet geaccepteerd
+`Error: Request failed to https://... The server's certificate was not accepted` betekent dat de CLI het certificaat dat de server toonde niet vertrouwt: vaak een dat de eigen certificaatautoriteit van je bedrijf heeft ondertekend, of een dat een proxy toont die TLS inspecteert. Zet het certificaat van de autoriteit in een PEM-bestand en stel `NODE_EXTRA_CA_CERTS` in op het pad ervan: de CLI vertrouwt het naast de certificaten van het systeem. `NODE_TLS_REJECT_UNAUTHORIZED=0` zet de controle uit, wat je alleen moet doen om iets uit te proberen. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Volgende stappen

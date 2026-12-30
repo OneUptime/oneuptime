@@ -71,7 +71,7 @@ Selecione regras na tabela, abra o menu de ações em massa e escolha **Executar
 - **A regra é aplicada da mesma forma que na criação**, inclusive os rótulos e proprietários herdados dos monitores, hosts e serviços de um incidente. Quando o recurso tem um feed de atividade, o feed registra qual regra o alterou.
 - **Regras desabilitadas não são executadas.** Habilite a regra primeiro.
 - **As regras de monitores das páginas de status** adicionam os monitores com que correspondem e removem os que adicionaram antes e com que não correspondem mais. Os monitores adicionados à mão à página nunca são alterados.
-- **Uma única execução abrange até 100.000 recursos.** Num projeto maior, a execução para e avisa; execute a regra de novo para continuar.
+- **Uma única execução abrange até 100.000 recursos.** Num projeto maior, a execução para ali e avisa: escolha **Continuar** na caixa de diálogo para seguir com o restante. As regras executadas pelo menu de ações em massa percorrem o projeto inteiro.
 
 ## Próximos passos
 

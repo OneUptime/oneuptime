@@ -182,7 +182,7 @@ So that an upgrade happens only when you choose it:
   key:
 
   ```console
-  kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+  kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
   ```
 
   See
@@ -295,8 +295,8 @@ individually. The databases stay single pods under every profile until
 - [ ] **Run PostgreSQL and ClickHouse with replicas and automatic failover**,
   under the operators the chart bundles, instead of the single built-in
   databases. On a new install, one setting does it: a primary and two
-  standbys on CloudNativePG, two ClickHouse replicas with a three-node Keeper
-  on the Altinity operator, and the queue Valkey
+  standbys on CloudNativePG, and two ClickHouse replicas with a three-node
+  Keeper on the Altinity operator
   ([High availability](databases.md#high-availability)):
 
   ```yaml
@@ -333,19 +333,6 @@ individually. The databases stay single pods under every profile until
   `petabyte`), since a shard's data does not move later. The first install of
   CloudNativePG on a cluster takes
   [one pass](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass).
-
-- [ ] **Give the queues a Valkey of their own, on a volume**, so restarting
-  the cache Valkey never drops queued jobs or telemetry already acknowledged
-  to its sender:
-
-  ```yaml
-  valkey:
-    queue:
-      enabled: true
-  ```
-
-  Safe to turn on for a running install: the workers move what is waiting
-  over. See [A separate queue Valkey](databases.md#a-separate-queue-valkey).
 
 - [ ] **For a cache that fails over, use a replicated Valkey of your own.**
   The chart runs the cache Valkey as one pod with every setting,
@@ -438,7 +425,12 @@ own, give the chart its limit so it can check, with
   Keep `pgbouncer.defaultPoolSize` and `pgbouncer.maxDbConnections` below
   PostgreSQL's `max_connections`. With a managed PostgreSQL, you can point
   `externalPostgres.host` at your provider's pooled endpoint (RDS Proxy, Neon
-  `-pooler`, Supabase Supavisor) instead.
+  `-pooler`, Supabase Supavisor) instead. In transaction mode it has to keep
+  prepared statements, as PgBouncer does from 1.21 on with
+  `max_prepared_statements` above 0: OneUptime does not start behind one that
+  keeps none. Give it the database's own address in `externalPostgres.direct`
+  too, or each background job starts up to 10 seconds late
+  ([why](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional)).
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
 

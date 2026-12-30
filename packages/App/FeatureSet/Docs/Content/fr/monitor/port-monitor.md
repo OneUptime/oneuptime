@@ -27,6 +27,8 @@ sequenceDiagram
 
 La sonde n'ouvre que des connexions TCP : un service qui n'écoute qu'en UDP, comme un agent SNMP, ne peut pas être vérifié avec un moniteur de port.
 
+Un serveur d'annuaire bloqué accepte toujours les connexions. Pour Active Directory, OpenLDAP et les autres annuaires, le moniteur peut aussi [exiger une réponse LDAP](#serveurs-dannuaire).
+
 Quand une vérification échoue, la sonde trace aussi la route vers l'hôte et recherche son nom, puis joint ce qu'elle a trouvé au résultat sous **Chemin réseau au moment de l'échec**, pour que vous voyiez où la route s'est interrompue. Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre service hors ligne.
 
 ## Avant de commencer
@@ -68,6 +70,7 @@ Gardez ou changez les **Sondes** et l'**Intervalle de surveillance** (il commenc
 | --- | --- | --- |
 | **Nom d'hôte ou adresse IP** | Aucun | L'hôte, comme `example.com`, `192.168.1.1` ou `2001:db8::1`. Saisissez seulement l'hôte, sans `http://`. |
 | **Port** | Aucun | Le port TCP auquel se connecter, de `1` à `65535`. |
+| **Exiger une réponse LDAP** | Désactivé | Si l'[annuaire derrière le port](#serveurs-dannuaire) doit répondre. Affiché pour les ports `389`, `636`, `3268` et `3269`. |
 | **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `60` | Combien de temps une tentative peut prendre, la résolution DNS et la connexion TCP ensemble. Le maximum est de 60 secondes. |
 | **Tentatives en cas d'échec** (sous **Plus de champs**) | Valeur par défaut de la sonde, généralement `3` | Combien de fois retenter une tentative échouée. Le maximum est 3. |
 
@@ -80,14 +83,30 @@ Ports courants :
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP sur TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Beaucoup d'hébergeurs bloquent le SMTP sortant. Sur une sonde qui ne peut pas envoyer de pings, ce qui permet à une sonde de remarquer qu'elle tourne chez un tel hébergeur, une vérification du port `25` qui expire compte comme en ligne. Pour vérifier de façon fiable le port `25` d'un serveur de messagerie, exécutez le moniteur sur une [sonde personnalisée](/docs/probe/custom-probe) autorisée à s'y connecter.
+> Beaucoup d'hébergeurs bloquent le SMTP sortant et, derrière un tel blocage, tout serveur de messagerie semble en panne. Quand une vérification du port `25` d'une adresse publique expire sur une sonde qui ne peut pas envoyer de pings, la sonde essaie donc les serveurs de messagerie de Google, Microsoft et Apple. La vérification compte comme en ligne seulement si aucun d'eux ne répond non plus et si la sonde n'a joint aucun serveur de messagerie public depuis son démarrage. Pour vérifier de façon fiable le port `25` d'un serveur de messagerie, exécutez le moniteur sur une [sonde personnalisée](/docs/probe/custom-probe) autorisée à s'y connecter.
+
+## Serveurs d'annuaire
+
+Un serveur d'annuaire bloqué accepte toujours les connexions : son port paraît en ligne alors que personne ne peut se connecter. Avec **Exiger une réponse LDAP** activé, le port n'est en ligne qu'une fois que l'annuaire derrière lui a répondu. La case à cocher s'affiche sous le port pour `389` et `636`, ainsi que pour `3268` et `3269`, les ports du catalogue global d'un Active Directory.
+
+Dès que le port a accepté la connexion, la sonde demande l'entrée racine de l'annuaire, ce qui ne nécessite aucune authentification. Un refus compte aussi comme une réponse, par exemple celui d'un annuaire qui ne montre rien avant une authentification. La vérification échoue quand :
+
+- Aucune réponse n'arrive dans **Délai d'expiration de la requête (secondes)**, qui couvre la résolution DNS, la connexion et la réponse ensemble. **Délai de la requête dépassé** est alors vrai aussi.
+- Le serveur ferme la connexion sans répondre, ou envoie autre chose que du LDAP.
+- L'annuaire répond qu'il est trop occupé ou indisponible.
+
+Sur les ports `636` et `3269`, la sonde interroge l'annuaire en TLS 1.2 ou plus récent, et sur tout autre port sans TLS. Elle ne vérifie pas le certificat : un [moniteur de certificat SSL](/docs/monitor/ssl-certificate-monitor) s'en charge. Les [temps de connexion](#temps-de-connexion) n'incluent pas la réponse.
+
+Une sonde personnalisée trop ancienne pour interroger l'annuaire fait échouer la vérification et le dit : [mettez-la à jour](/docs/probe/custom-probe#mettre-à-jour-une-sonde).
 
 ## Temps de connexion
 
@@ -108,7 +127,7 @@ Les critères décident quand le port compte comme en ligne, dégradé ou hors l
 
 | Filtre | Conditions | Ce qu'il vérifie |
 | --- | --- | --- |
-| **En ligne** | **Vrai**, **Faux** | Si le port a accepté une connexion. |
+| **En ligne** | **Vrai**, **Faux** | Si le port a accepté une connexion et si l'annuaire derrière lui a répondu, quand le moniteur [l'exige](#serveurs-dannuaire). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps de connexion complet, y compris la résolution DNS pour un nom d'hôte. |
 | **Temps de résolution DNS du port (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La résolution DNS avant la première tentative TCP. Elle n'a pas de valeur quand la cible est une adresse IP. |
 | **Temps de connexion TCP du port (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | De la première tentative TCP jusqu'à l'acceptation de la connexion, y compris le basculement entre IPv6 et IPv4. |

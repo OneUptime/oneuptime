@@ -5,6 +5,7 @@ import {
   getNotificationMethodsTabForChannel,
   getNotificationMethodsTabQuery,
 } from "Common/Types/NotificationMethod/NotificationMethodsTab";
+import { getOnCallRuleKindQueryForRuleType } from "Common/Types/NotificationRule/OnCallRuleKind";
 import {
   ChannelGatedMethodList,
   getChannelGatedMethodList,
@@ -30,13 +31,18 @@ import {
   OnCallTestPagePreviewPerson,
   OnCallTestPageReachedThrough,
   OnCallTestPageReachedThroughCode,
+  OnCallTestPageRecordKind,
+  OnCallTestPageResult,
   OnCallTestPageStatus,
   OnCallTestPageStepStatus,
   OnCallTestPageWarning,
   OnCallTestPageWarningCode,
+  getOnCallTestPageRuleType,
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import { NOTIFICATION_METHOD_NAMES } from "Common/UI/Utils/NotificationMethodUtil";
 import {
+  composedValue,
+  formatList,
   PluralTemplate,
   TemplateValue,
   translatableTerm,
@@ -98,6 +104,60 @@ export const ACKNOWLEDGED_BY_SENTENCES: Readonly<
     "{{name}} acknowledged it by custom channel after {{time}}.",
   ),
 };
+
+// "14 seconds", "3 minutes": how long acknowledging took.
+export function describeAnswerTime(
+  translator: Translator,
+  seconds: number,
+): string {
+  const whole: number = Math.max(0, Math.round(seconds));
+
+  if (whole < 120) {
+    return translator.translatePlural(
+      { one: "{{count}} second", other: "{{count}} seconds" },
+      whole,
+    );
+  }
+
+  return translator.translatePlural(
+    { one: "{{count}} minute", other: "{{count}} minutes" },
+    Math.round(whole / 60),
+  );
+}
+
+/*
+ * Who acknowledged a test, by what and how fast: "Ana Lopez acknowledged it
+ * by SMS after 14 seconds." - or, with no message of the test that records
+ * the answer, only who. The result's own sentence, and each policy's line of
+ * a monitor's last fire drill (#9386).
+ */
+export function getAcknowledgedSentence(
+  translator: Translator,
+  result: Pick<
+    OnCallTestPageResult,
+    "acknowledgedByName" | "acknowledgedChannel" | "acknowledgedAfterSeconds"
+  >,
+): string {
+  const name: string =
+    result.acknowledgedByName || translator.translateText("Someone") || "";
+
+  if (
+    result.acknowledgedChannel &&
+    typeof result.acknowledgedAfterSeconds === "number"
+  ) {
+    return translator.translateTemplate(
+      ACKNOWLEDGED_BY_SENTENCES[result.acknowledgedChannel],
+      {
+        name: name,
+        time: describeAnswerTime(translator, result.acknowledgedAfterSeconds),
+      },
+    );
+  }
+
+  return translator.translateTemplate("{{name}} acknowledged it.", {
+    name: name,
+  });
+}
 
 export const DELIVERY_STATUS_WORDS: Readonly<
   Record<OnCallTestPageDeliveryStatus, { text: string; color: Color }>
@@ -208,13 +268,25 @@ export const FIX_LINKS: Readonly<
 };
 
 /*
- * The workspace or notification-methods tab a fix opens: the channel the
- * message was sent through, falling back to the bare page when none applies.
+ * The page a fix opens, on the tab it is about: How to Reach Me on the rules
+ * for the kind of page the test stood in for (#20121), a workspace or
+ * Notification Methods on the channel the message was sent through. The bare
+ * page when none applies.
  */
 export function getFixLink(data: {
   fix: OnCallTestPageFix;
   channel: OnCallPageChannel | null;
+  recordKind?: OnCallTestPageRecordKind | undefined;
 }): OnCallTestPageFixLink {
+  if (data.fix === OnCallTestPageFix.OnCallRules && data.recordKind) {
+    return {
+      ...FIX_LINKS[data.fix],
+      query: getOnCallRuleKindQueryForRuleType(
+        getOnCallTestPageRuleType(data.recordKind),
+      ),
+    };
+  }
+
   if (data.fix === OnCallTestPageFix.ProjectWorkspaceConnections) {
     if (data.channel === OnCallPageChannel.MicrosoftTeams) {
       return {
@@ -248,6 +320,32 @@ export function getFixLink(data: {
 
   return FIX_LINKS[data.fix];
 }
+
+/*
+ * Each kind of page a test can stand in for, as the dialog's picker names
+ * it: over its severities, as How to Reach Me names the tab of its rules,
+ * and in each of them.
+ */
+export const PAGE_KIND_WORDS: Readonly<
+  Record<OnCallTestPageRecordKind, { group: string; option: string }>
+> = {
+  [OnCallTestPageRecordKind.Incident]: {
+    group: translationKey("Incidents"),
+    option: translationKey("Incident: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.IncidentEpisode]: {
+    group: translationKey("Incident Episodes"),
+    option: translationKey("Incident episode: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.Alert]: {
+    group: translationKey("Alerts"),
+    option: translationKey("Alert: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.AlertEpisode]: {
+    group: translationKey("Alert Episodes"),
+    option: translationKey("Alert episode: {{severity}}"),
+  },
+};
 
 /*
  * WHAT A PREVIEW SAYS, IN THE READER'S WORDS (#7015). The server sends each
@@ -300,6 +398,43 @@ export const WARNING_SENTENCES: Readonly<
   [OnCallTestPageWarningCode.NoRuleNothingToFallBackTo]: translationKey(
     "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
   ),
+};
+
+/*
+ * A person whose every rule for the severity goes through a channel that is
+ * off (#18293), or names a method that cannot be used (#17996): what a test
+ * does, and what became of a test or a real page.
+ */
+export const CHANNELS_OFF_SENTENCES: Readonly<
+  Record<
+    | OnCallTestPageWarningCode.ChannelsOffFallsBack
+    | OnCallTestPageWarningCode.ChannelsOffNoFallback
+    | OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo
+    | OnCallTestPageWarningCode.UnusableMethodsFallsBack
+    | OnCallTestPageWarningCode.UnusableMethodsNoFallback
+    | OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo,
+    string
+  >
+> = {
+  [OnCallTestPageWarningCode.ChannelsOffFallsBack]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), so their other verified methods are used instead.",
+  ),
+  [OnCallTestPageWarningCode.ChannelsOffNoFallback]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and this project does not fall back to verified methods, so nothing is sent.",
+  ),
+  [OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
+  ),
+  [OnCallTestPageWarningCode.UnusableMethodsFallsBack]: translationKey(
+    "Every on-call rule for this severity names a method that cannot be used ({{channels}}), so their other verified methods are used instead.",
+  ),
+  [OnCallTestPageWarningCode.UnusableMethodsNoFallback]: translationKey(
+    "Every on-call rule for this severity names a method that cannot be used ({{channels}}), and this project does not fall back to verified methods, so nothing is sent.",
+  ),
+  [OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo]:
+    translationKey(
+      "Every on-call rule for this severity names a method that cannot be used ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
+    ),
 };
 
 /*
@@ -484,6 +619,8 @@ export const FIRE_DRILL_WORDS: Readonly<{
   whatFails: string;
   start: string;
   policyYouCantSee: string;
+  pagedByIncidentEpisode: string;
+  pagedByAlertEpisode: string;
   cantTestPolicy: string;
   reachesNobody: string;
   firstLevelsReachNobody: string;
@@ -501,6 +638,13 @@ export const FIRE_DRILL_WORDS: Readonly<{
   whatFails: translationKey("What fails"),
   start: translationKey("Start Fire Drill"),
   policyYouCantSee: translationKey("An on-call policy you can't see"),
+  // Under a policy that only the episode pages which the failure opens (#20121).
+  pagedByIncidentEpisode: translationKey(
+    "Paged by the episode this incident opens. The test reaches each person as their How to Reach Me says for incident episodes.",
+  ),
+  pagedByAlertEpisode: translationKey(
+    "Paged by the episode this alert opens. The test reaches each person as their How to Reach Me says for alert episodes.",
+  ),
   cantTestPolicy: translationKey(
     "You can't test this policy, so who it pages is not shown.",
   ),
@@ -670,6 +814,29 @@ export function getReachedThroughWords(
   );
 }
 
+// One of the sentences above, with the channels in the reader's words; null when none is named.
+function getChannelsOffSentence(
+  translator: Translator,
+  sentence: string,
+  channels: ReadonlyArray<OnCallPageChannel> | undefined,
+): string | null {
+  if (!Array.isArray(channels) || channels.length === 0) {
+    return null;
+  }
+
+  return translator.translateTemplate(sentence, {
+    channels: composedValue((words: Translator): string => {
+      return formatList(
+        channels.map((channel: OnCallPageChannel): string => {
+          const name: string = CHANNEL_NAMES[channel] || channel;
+          return words.translateText(name) || name;
+        }),
+        words,
+      );
+    }),
+  });
+}
+
 /*
  * How many methods a fallback picked are said to be "above" when that is
  * not known: more than one, the general form of the sentence.
@@ -697,6 +864,19 @@ export function getWarningSentence(
     case OnCallTestPageWarningCode.NoRuleFallsBack:
     case OnCallTestPageWarningCode.NoRuleNothingToFallBackTo:
       return translator.translateTemplate(WARNING_SENTENCES[warning.code]);
+    case OnCallTestPageWarningCode.ChannelsOffFallsBack:
+    case OnCallTestPageWarningCode.ChannelsOffNoFallback:
+    case OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo:
+    case OnCallTestPageWarningCode.UnusableMethodsFallsBack:
+    case OnCallTestPageWarningCode.UnusableMethodsNoFallback:
+    case OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo:
+      return (
+        getChannelsOffSentence(
+          translator,
+          CHANNELS_OFF_SENTENCES[warning.code],
+          warning.channels,
+        ) || warning.message
+      );
     case OnCallTestPageWarningCode.ChannelOff: {
       const list: ChannelGatedMethodList | undefined = warning.channel
         ? CHANNEL_OFF_LISTS[warning.channel]
@@ -1250,6 +1430,17 @@ export function getResultLineSentence(
       );
     case OnCallTestPageLineCode.FallbackFailed:
       return translator.translateTemplate(RESULT_LINE_SENTENCES.fallbackFailed);
+    case OnCallTestPageLineCode.ChannelsOffFallsBack:
+    case OnCallTestPageLineCode.ChannelsOffNoFallback:
+    case OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo:
+    case OnCallTestPageLineCode.UnusableMethodsFallsBack:
+    case OnCallTestPageLineCode.UnusableMethodsNoFallback:
+    case OnCallTestPageLineCode.UnusableMethodsNothingToFallBackTo:
+      return getChannelsOffSentence(
+        translator,
+        CHANNELS_OFF_SENTENCES[OnCallTestPageWarningCode[line.code]],
+        line.channels,
+      );
     case OnCallTestPageLineCode.NotProjectMember:
       return translator.translateTemplate(
         NOT_PAGED_SENTENCES.notProjectMember,

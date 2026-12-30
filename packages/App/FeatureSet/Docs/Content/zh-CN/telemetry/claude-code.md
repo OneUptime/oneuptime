@@ -161,7 +161,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 标准属性包括 `session.id`、`app.version`、`app.entrypoint`、`organization.id`、`user.account_uuid`、`user.account_id`、`user.id`、`user.email` 和 `terminal.type`，以及你的 `OTEL_RESOURCE_ATTRIBUTES`。其中一些可以关闭：请参阅 [降低指标量](#降低指标量)。
 
-- 缓存 token 类型使用驼峰命名：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它们，因此 OneUptime 也把它们计为输入 token。
+- 缓存 token 类型使用驼峰命名（camelCase）：`cacheRead` 和 `cacheCreation`。Claude Code 的 `input` 不包含它们，因此 OneUptime 也把它们计为输入 token。
 - 在成本和 token 指标上，除非设置了 `OTEL_LOG_TOOL_DETAILS=1`（Claude Code 2.1.273 或更高版本），否则你自己的代理和 MCP 服务器，以及第三方插件和技能的名称会显示为 `custom` 或 `third-party`。
 
 ## 事件
@@ -210,7 +210,9 @@ export OTEL_METRICS_INCLUDE_SESSION_ID=false
 | `OTEL_LOG_TOOL_CONTENT` | 关闭 | 工具的输入和输出，仅限追踪 span |
 | `OTEL_LOG_RAW_API_BODIES` | 关闭 | 完整的 API 请求和响应正文（`file:<dir>` 会改为写入磁盘） |
 
-我们建议保持关闭：指标和脱敏后的事件已经能回答谁在哪个模型上花了多少钱、接受率是多少。采集内容会把提示词、源代码和工具输出转移到一个访问控制与你的代码仓库不同的遥测存储中。如果为了调查而开启，`CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`（默认 `61440`）会限制每条记录传输的内容量，而 **追踪 → 设置** 下追踪的 **清理规则** 和 **丢弃过滤器** 会在存储前将其屏蔽或丢弃。
+我们建议保持关闭：指标和脱敏后的事件已经能回答谁在哪个模型上花了多少钱、接受率是多少。采集内容会把提示词、源代码和工具输出转移到一个访问控制与你的代码仓库不同的遥测存储中。如果为了调查而开启，`CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH`（默认 `61440`）会限制每条记录传输的内容量。
+
+要在存储前屏蔽或丢弃这些内容，请使用它们到达之处的规则。事件就是日志：适用于它们的是日志的 **清理规则** 和 **丢弃过滤器**，两者都在 **日志 → 设置** 下。span 有自己的规则，在 **追踪 → 设置** 下：`OTEL_LOG_TOOL_CONTENT` 只把文本放在 span 上；一旦你发送追踪，提示词和工具详情就既在事件中，也在 span 上。一边的规则不会影响另一边：请参阅 [清理敏感数据](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感数据)。
 
 ## 指标以增量形式到达
 

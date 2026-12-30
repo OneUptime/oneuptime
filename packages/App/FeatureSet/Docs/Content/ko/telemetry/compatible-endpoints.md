@@ -86,8 +86,8 @@ remote write 1.0과 2.0을 모두 받으며, 모든 발신자가 보내는 대�
 
 - **이름과 레이블은 그대로 유지됩니다.** `http_requests_total{job="checkout", code="500"}`은 속성 `job`과 `code`가 있는 메트릭 `http_requests_total`이 되므로, Grafana에서 옮겨 온 쿼리도 이를 찾습니다.
 - **job이 서비스가 됩니다.** OpenTelemetry의 Prometheus 매핑 규칙대로 각 `job`은 서비스가 되고, 각 `instance`는 그 서비스 인스턴스가 됩니다.
-- **유형이 유지됩니다.** 카운터, 그리고 히스토그램의 버킷과 카운트는 누적 합계가 되므로 rate가 차트에 올바르게 그려집니다. 유형은 발신자가 포함한 메타데이터에서 정해지며, 메타데이터가 없으면 이름이 `_total`로 끝나는 것은 카운터, `le` 레이블이 있는 `_bucket`은 히스토그램 버킷이 됩니다.
-- **클래식 히스토그램은 백분위수를 차트로 그립니다.** 클래식 히스토그램은 `_bucket`, `_count`, `_sum` 시리즈로 유지됩니다. [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 그 `_bucket` 메트릭을 P50부터 P99로 차트에 그리면, 각 버킷이 어느 요청으로 도착했든 스크레이프마다의 버킷이 하나의 히스토그램으로 읽힙니다. [PromQL](/docs/telemetry/promql)에서는 `histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))`가 Prometheus와 같은 값을 돌려줍니다.
+- **유형이 유지됩니다.** 카운터, 그리고 히스토그램의 버킷과 카운트는 누적 합계가 되므로 rate가 차트에 올바르게 그려집니다. 유형은 발신자가 포함한 메타데이터에서 정해지며, 메타데이터가 없으면 이름이 `_total`로 끝나는 것은 카운터, `le` 레이블이 있는 `_bucket`은 히스토그램 버킷이 됩니다. Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
+- **클래식 히스토그램은 백분위수를 차트로 그립니다.** 클래식 히스토그램은 `_bucket`, `_count`, `_sum` 시리즈로 유지됩니다. [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 그 `_bucket` 메트릭을 P50부터 P99로 차트에 그리거나 [메트릭 모니터](/docs/monitor/metrics-monitor)로 지켜보면, 각 버킷이 어느 요청으로 도착했든 한 스크레이프에서 다음 스크레이프까지 버킷이 늘어난 만큼이 하나의 히스토그램으로 읽힙니다. [PromQL](/docs/telemetry/promql)에서는 `histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))`가 Prometheus와 같은 값을 돌려줍니다.
 - **네이티브 히스토그램**은 지수 히스토그램이 되고, 사용자 지정 버킷이 있는 네이티브 히스토그램은 히스토그램이 됩니다.
 - **Exemplar는 트레이스로 연결됩니다.** `trace_id`(또는 `traceID`) 레이블이 있는 exemplar는 데이터 포인트를 그 트레이스와 스팬에 연결합니다. 메트릭 차트에서 그 점을 클릭하면 트레이스나 그 로그를 볼 수 있습니다. exemplar의 값과 다른 레이블은 유지되지 않으며, 데이터 포인트가 다른 요청으로 도착한 exemplar도 유지되지 않습니다.
 - **유지되지 않는 것:** staleness 마커와 그 밖의 NaN 또는 무한대 값, 카운터의 `_created` 시리즈. 그래도 기록된 것으로 집계되므로 발신자는 실패한 샘플을 보고하지 않습니다.
@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### 이벤트가 변환되는 방식
 
-- **로그**가 되며, `time`이 타임스탬프가 됩니다. 문자열 이벤트는 그대로 본문이 되고, 객체 이벤트는 `message`, `msg`, `log`, `line`, `text` 중 하나가 본문이 되며 나머지 필드는 속성이 됩니다.
+- **로그**가 되며, `time`이 타임스탬프가 됩니다. 문자열 이벤트는 그대로 본문이 되고, 객체 이벤트는 `message`, `msg`, `log`, `line`, `text` 중 하나가 본문이 되며 나머지 필드는 속성이 됩니다. 컨테이너가 출력한 JSON 줄은 Docker 드라이버가 `line`에 객체로 넣으며, 같은 방식으로 읽습니다. 그 줄의 메시지가 본문이 되고, `level`이 로그의 레벨이 되며, 나머지 필드는 `line.order` 같은 속성이 됩니다.
 - **메타데이터는 유지됩니다:** `host`는 호스트가 되고, `source`, `sourcetype`, `index`는 `com.splunk.source`, `com.splunk.sourcetype`, `com.splunk.index`로 보존됩니다. 이벤트에 없는 값은 쿼리 문자열의 `host`, `source`, `sourcetype`, `index`가 채웁니다.
 - **필드는 속성이 됩니다.** `service.name` 필드가 서비스를 지정하며, 로그의 `service` 필드도 마찬가지입니다.
 - **메트릭 이벤트**(`metric_name`과 `_value`, 또는 `metric_name:<name>` 필드가 있는 `"event": "metric"`)는 로그가 아니라 항상 메트릭으로 저장됩니다.
@@ -238,10 +238,10 @@ DSN 끝의 `1`은 Sentry SDK가 요구하는 것으로, 읽지는 않습니다. 
 
 ## 한도와 수집 예산
 
-- **요청 크기**: OneUptime의 인그레스는 `/telemetry` 아래에서 최대 4MB의 요청을 받으며, 각 본문은 압축을 풀었을 때 최대 64MB까지입니다. Prometheus remote write 요청은 압축을 풀었을 때 최대 32MB, 시리즈, 레이블, 샘플을 합쳐 최대 500,000개까지 담을 수 있어, 어떤 요청 하나도 서버의 메모리를 바닥낼 수 없습니다. Prometheus와 Alloy는 기본적으로 요청마다 2,000개의 샘플을 보내므로 두 한도에 한참 못 미칩니다. 한도를 넘은 요청은 `413`으로 거부되니, 그런 경우 `queue_config`의 `max_samples_per_send`를 낮추세요.
-- **Loki push**: push는 압축을 풀었을 때 최대 32MB, 항목, 레이블, 구조화 메타데이터를 합쳐 최대 500,000개까지 담을 수 있으며, 스트림의 레이블은 그 항목마다 한 번씩 셉니다. Promtail과 Alloy는 기본적으로 1MB 배치를 보내므로 두 한도에 한참 못 미칩니다. 한도를 넘은 push는 `413`으로 거부되니, 그런 경우 클라이언트의 배치 크기를 낮추세요.
-- **JSON, MessagePack, Datadog 페이로드**: JSON 또는 MessagePack 본문은 값(객체, 배열, 문자열, 숫자)을 최대 1,000,000개, Datadog Agent의 protobuf 페이로드는 시리즈, 포인트, 스팬, 태그, 스케치를 최대 500,000개까지 담을 수 있습니다. 각각 읽기 전에 세며, 한도를 넘은 요청은 `413`으로 거부됩니다.
-- **수집 예산**: Prometheus remote write와 Loki는 본문을 읽기 전에 메트릭 또는 로그 예산과 대조되며, 예산이 소진되면 `403`으로 거부됩니다. 그다음 모든 요청은 OTLP 요청처럼 압축을 푼 크기로 집계되며, 팀이나 레이블의 예산에도 집계됩니다. HEC 배치, Datadog 페이로드, Sentry 엔벨로프는 여러 신호를 담을 수 있으므로, 각 신호는 저장될 때 자체 예산에 집계되고 그 예산이 소진되면 버려집니다. HEC 배치의 로그와 메트릭 이벤트는 그 크기를 나눠 가지며, Sentry 엔벨로프의 항목은 각자의 신호에 집계됩니다. 프로파일은 프로파일 예산에, 체크인과 피드백은 로그 예산에 집계되고, 보관하지 않는 첨부 파일, 리플레이, 세션은 어디에도 집계되지 않습니다.
+- **요청 크기**: OneUptime의 인그레스는 `/telemetry` 아래에서 최대 4MB의 요청을 받으며, 각 본문은 어떤 클라이언트가 보내든 압축을 풀었을 때 최대 50MB까지입니다.
+- **요청에 담긴 레코드**: 한 요청의 레코드는 읽은 뒤 서버 메모리를 최대 256MB까지 차지할 수 있어, 어떤 요청 하나도 메모리를 바닥낼 수 없습니다. 샘플, 로그, 이벤트, 스팬은 각각 최소 1KB로 세며, 여기에 텍스트와 레이블(시리즈나 스트림의 레이블 포함)이 더해집니다. 따라서 작은 레코드가 많은 요청은 압축을 푼 크기가 50MB에 이르기 훨씬 전에 거부됩니다. 최대 약 260,000개까지 담을 수 있으며, 레이블이 많을수록 더 적게 담깁니다. JSON 본문에서는 객체, 배열, 문자열(이름 포함)을 각각 256바이트로 세고, MessagePack 본문은 값을 최대 1,000,000개까지 담을 수 있습니다.
+- **`413`으로 거부된 요청**: 이 한도 중 하나를 넘은 요청이니, 요청마다 더 적은 레코드를 보내세요. Prometheus와 Alloy에서는 `queue_config`의 `max_samples_per_send`를, 로그를 보내는 클라이언트에서는 배치 크기를 낮추세요. 기본값은 한도에 한참 못 미칩니다. Prometheus와 Alloy는 요청마다 2,000개의 샘플을, Promtail과 Alloy는 로그 1MB의 배치를 보냅니다.
+- **수집 예산**: Prometheus remote write와 Loki는 본문을 읽기 전에 메트릭 또는 로그 예산과 대조되며, 예산이 소진되면 `403`으로 거부됩니다. 그다음 모든 요청은 OTLP 요청처럼 저장되는 크기로 집계되며, 팀이나 레이블의 예산에도 집계됩니다. HEC 배치, Datadog 페이로드, Sentry 엔벨로프는 여러 신호를 담을 수 있으므로, 각 신호는 저장될 때 자체 예산에 집계되고 그 예산이 소진되면 버려집니다. HEC 배치의 로그와 메트릭 이벤트, Sentry 엔벨로프의 항목은 각자의 신호에 집계됩니다. 프로파일은 프로파일 예산에, 체크인과 피드백은 로그 예산에 집계되고, 보관하지 않는 첨부 파일, 리플레이, 세션은 어디에도 집계되지 않습니다.
 
 ## 문제 해결
 

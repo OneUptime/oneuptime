@@ -29,10 +29,10 @@ Dépliez **Règles** et vous obtenez neuf pages de plus : **Règles de regroupem
 
 ## Modèles d'incident
 
-Un modèle d'incident est le squelette enregistré d'un incident. Au lieu de retaper le même titre, la même liste de moniteurs et la même politique d'astreinte chaque fois que le cluster de paiement vacille, vous l'enregistrez une fois et déclarez à partir de lui.
+Un modèle d'incident est le squelette enregistré d'un incident. Au lieu de retaper le même titre, la même liste de moniteurs et la même politique d'astreinte chaque fois que le cluster de paiement vacille, vous l'enregistrez une fois et déclarez à partir de lui. Sur OneUptime Cloud, les modèles d'incident nécessitent l'offre **Growth** ou supérieure.
 
 :::steps
-1. Allez dans **Incidents → Paramètres → Modèles d'incident** (`/dashboard/{projectId}/incidents/settings/templates`). La carte s'intitule **Modèles d'incident**.
+1. Allez dans **Incidents → Paramètres → Modèles et notes → Modèles d'incident** (`/dashboard/{projectId}/incidents/settings/templates`). La carte s'intitule **Modèles d'incident**.
 2. Cliquez sur **Créer : Modèle d'incident**. Nommez le modèle dans **Informations du modèle**, puis remplissez l'incident qu'il déclare dans **Détails de l'incident** : un **Titre**, une **Gravité de l'incident** et une **Description**.
 3. Appuyez sur **Suivant** pour parcourir les étapes facultatives — les ressources qu'il touche, ses champs personnalisés et ses politiques d'astreinte — en remplissant ce que partage chaque incident de ce type.
 4. Cliquez sur **Créer : Modèle d'incident** à la dernière étape. Le modèle est désormais proposé par **Créer à partir d'un modèle** dans la liste des incidents.
@@ -56,7 +56,7 @@ Quelques règles rapides :
 - Quiconque peut modifier un modèle peut changer ses détails et ses ressources affectées, **État initial de l'incident** et **Changer le statut du moniteur en** compris : les Propriétaires du projet, Administrateurs du projet et Membres du projet, les Administrateurs des incidents et Membres des incidents, et un rôle avec **Edit Incident Template**.
 - Les modèles prennent en charge l'import et l'export JSON, pour que vous puissiez en déplacer un d'un projet à l'autre.
 - Sans modèle, la liste indique **Aucun modèle d'incident pour l'instant** avec **Créer : Modèle d'incident** juste en dessous.
-- Sans modèle non plus, **Créer à partir d'un modèle** dans la liste des incidents ouvre une boîte de dialogue **Aucun modèle d'incident** qui dit où les modèles se créent, et son bouton **Créer un modèle** ouvre **Incidents → Paramètres → Modèles d'incident**.
+- Sans modèle non plus, **Créer à partir d'un modèle** dans la liste des incidents ouvre une boîte de dialogue **Aucun modèle d'incident** qui dit où les modèles se créent, et son bouton **Créer un modèle** ouvre **Incidents → Paramètres → Modèles et notes → Modèles d'incident**.
 
 ### Comment un modèle est appliqué
 
@@ -118,10 +118,10 @@ Un champ non listé suit ses propres réglages, comme avec `Default`. Une requê
 
 ## Modèles de notes
 
-Les modèles de notes donnent aux intervenants des textes prêts à l'emploi pour les mises à jour d'incident, pour qu'une mise à jour de page de statut à 3 h du matin ne soit pas écrite de zéro par quelqu'un à moitié endormi.
+Les modèles de notes donnent aux intervenants des textes prêts à l'emploi pour les mises à jour d'incident, pour qu'une mise à jour de page de statut à 3 h du matin ne soit pas écrite de zéro par quelqu'un à moitié endormi. Sur OneUptime Cloud, les modèles de notes nécessitent l'offre **Growth** ou supérieure.
 
 :::steps
-1. Allez dans **Incidents → Paramètres → Modèles de notes** (`/dashboard/{projectId}/incidents/settings/note-templates`). La carte s'intitule **Modèles de notes publiques ou privées pour les incidents** — une seule bibliothèque sert les deux types de notes.
+1. Allez dans **Incidents → Paramètres → Modèles et notes → Modèles de notes** (`/dashboard/{projectId}/incidents/settings/note-templates`). La carte s'intitule **Modèles de notes publiques ou privées pour les incidents** — une seule bibliothèque sert les deux types de notes.
 2. Cliquez sur **Créer : Modèle de note d'incident** et remplissez son unique page : **Nom du modèle** et **Description du modèle**, tous deux obligatoires, puis la **Note** elle-même, en Markdown, obligatoire : le texte par lequel commence une note quand le modèle est choisi.
 3. Enregistrez-le. Le modèle est proposé par **Modèles** sur les deux pages de notes, et par **Sélectionner le modèle de note** dans les boîtes de dialogue **Prendre en compte l'incident** et **Résoudre l'incident**.
 :::
@@ -161,7 +161,7 @@ Les modèles de notes apparaissent là où vous en avez réellement besoin : les
 **Approbation des notes publiques** fait approuver les notes publiques des incidents et des épisodes d'incident avant leur publication, pour les mises à jour qui ont besoin d'un second regard avant que les clients les lisent. Elle est désactivée dans chaque projet jusqu'à ce que vous l'activiez.
 
 :::steps
-1. Allez dans **Incidents → Paramètres → Approbation des notes publiques** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Allez dans **Incidents → Paramètres → Modèles et notes → Approbation des notes publiques** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Sous **Qui approuve**, cliquez sur **Ajouter : Étape d'approbation** et choisissez les **Approbateurs** de l'étape : des personnes, des équipes ou les deux, chacune pouvant approuver une note pour l'étape. Un **Nom**, comme Juridique, est facultatif : les notes qui attendent l'étape l'affichent.
 3. Activez **Exiger une approbation avant la publication des notes publiques**. Dès lors, une nouvelle note publique, comme la modification d'une note publiée, attend d'être approuvée.
 :::
@@ -178,7 +178,7 @@ Seuls les Propriétaires du projet et les Administrateurs du projet peuvent modi
 
 ## Notifications aux abonnés
 
-Lorsque quelqu'un déclare un incident, **Notifier les abonnés de la page de statut** démarre cochée, si bien que les abonnés de la page de statut sont informés de l'incident, sauf si la personne qui le déclare décoche la case. Si votre équipe travaille sur un incident avant que quiconque à l'extérieur en entende parler, faites plutôt démarrer la case décochée : allez dans **Incidents → Paramètres → Notifications aux abonnés** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) et désactivez **Notifier les abonnés de la page de statut par défaut**. Il est activé dans chaque projet tant que vous ne le désactivez pas, et s'enregistre dès que vous le basculez. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer ; pour tous les autres, l'interrupteur est verrouillé et indique la permission nécessaire.
+Lorsque quelqu'un déclare un incident, **Notifier les abonnés de la page de statut** démarre cochée, si bien que les abonnés de la page de statut sont informés de l'incident, sauf si la personne qui le déclare décoche la case. Si votre équipe travaille sur un incident avant que quiconque à l'extérieur en entende parler, faites plutôt démarrer la case décochée : allez dans **Incidents → Paramètres → Modèles et notes → Notifications aux abonnés** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) et désactivez **Notifier les abonnés de la page de statut par défaut**. Il est activé dans chaque projet tant que vous ne le désactivez pas, et s'enregistre dès que vous le basculez. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer ; pour tous les autres, l'interrupteur est verrouillé et indique la permission nécessaire.
 
 Tant qu'il est désactivé, la case démarre décochée sur **Déclarer un nouvel incident**, que l'incident soit déclaré depuis la liste des incidents, un modèle, une alerte ou un moniteur, et sa description indique qu'elle est décochée par défaut dans ce projet. Les abonnés ne sont informés que si la personne qui déclare la coche. Sur le récapitulatif, avant l'envoi, son **Non** est accompagné de **Passer à Oui**, qui coche la case sans revenir à **Ressources affectées**. Ce n'est pas proposé pour un incident privé, qu'aucune page de statut n'affiche. L'interrupteur ne change que l'état de départ de la case : l'incident enregistre l'état dans lequel la case a été laissée, et un incident déclaré sans notification reste discret, comme le décrit [Déclarer un incident](/docs/incidents/declaring-incidents).
 
@@ -186,10 +186,10 @@ Les formulaires d'incident de Slack et de Microsoft Teams posent aussi la questi
 
 ## Modèles de post-mortem
 
-Un modèle de post-mortem est le squelette du compte rendu que vous produisez après un incident — vos titres, vos questions guides, vos questions récurrentes — pour que chaque revue du projet suive la même forme.
+Un modèle de post-mortem est le squelette du compte rendu que vous produisez après un incident — vos titres, vos questions guides, vos questions récurrentes — pour que chaque revue du projet suive la même forme. Sur OneUptime Cloud, les modèles de post-mortem nécessitent l'offre **Growth** ou supérieure.
 
 :::steps
-1. Allez dans **Incidents → Paramètres → Modèles de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La carte s'intitule **Modèles de post-mortem**.
+1. Allez dans **Incidents → Paramètres → Modèles et notes → Modèles de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La carte s'intitule **Modèles de post-mortem**.
 2. Cliquez sur **Créer : Modèle de post-mortem d'incident** et remplissez son unique page : **Nom du modèle** et **Description du modèle**, tous deux obligatoires, puis **Modèle de post-mortem**, le corps lui-même, en Markdown, obligatoire.
 3. Enregistrez-le. La page **Post-mortem** de chaque incident propose désormais **Appliquer le modèle** : dans le menu **⋯** de la carte **Post-mortem**, et dans **Commencer par**, sous le post-mortem, tant qu'il est vide.
 :::
@@ -198,16 +198,16 @@ Vous en appliquez un depuis l'incident, pas depuis les paramètres. Ouvrez un in
 
 ## Statuts de post-mortem
 
-Le post-mortem de chaque incident est dans l'un des statuts de post-mortem du projet, si bien que **Incidents → Post-mortems** peut montrer les post-mortems qui restent à faire. Modifiez-les sous **Incidents → Paramètres → Statuts de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`) : un nouveau projet a **Non démarré**, **Brouillon**, **Achevé** et **Pas nécessaire**, et vous ajoutez les vôtres, comme **En relecture**, avec **Créer : Statut du post-mortem**.
+Le post-mortem de chaque incident est dans l'un des statuts de post-mortem du projet, si bien que **Incidents → Post-mortems** peut montrer les post-mortems qui restent à faire. Modifiez-les sous **Incidents → Paramètres → Modèles et notes → Statuts de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`) : un nouveau projet a **Non démarré**, **Brouillon**, **Achevé** et **Pas nécessaire**, et vous ajoutez les vôtres, comme **En relecture**, avec **Créer : Statut du post-mortem**. Sur OneUptime Cloud, ajouter ou modifier un statut nécessite l'offre **Growth** ou supérieure.
 
 **Non démarré**, **Brouillon** et **Achevé** sont intégrés : OneUptime y place les post-mortems à mesure qu'ils sont rédigés et publiés, ils peuvent donc être renommés, mais pas supprimés ni archivés. La position d'un statut détermine si un post-mortem qui s'y trouve reste à faire, affiché sous **Compte comme**. Voir [Post-mortems](/docs/incidents/postmortems#suivre-où-en-est-chaque-post-mortem).
 
 ## Champs personnalisés
 
-Les champs personnalisés vous permettent de porter vos propres métadonnées sur chaque incident — un nom de service interne, une référence de ticket de changement, un niveau de client — et de poser les mêmes questions chaque fois qu'un incident est déclaré, comme son impact et le moment où sa résolution est attendue.
+Les champs personnalisés vous permettent de porter vos propres métadonnées sur chaque incident — un nom de service interne, une référence de ticket de changement, un niveau de client — et de poser les mêmes questions chaque fois qu'un incident est déclaré, comme son impact et le moment où sa résolution est attendue. Sur OneUptime Cloud, les champs personnalisés nécessitent l'offre **Growth** ou supérieure.
 
 :::steps
-1. Allez dans **Incidents → Paramètres → Champs personnalisés** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La page s'intitule **Champs personnalisés des incidents** et liste les champs dans leur **Ordre**, chacun avec seulement son **Nom du champ** et son **Type de champ**.
+1. Allez dans **Incidents → Paramètres → Champs et flux de travail → Champs personnalisés** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La page s'intitule **Champs personnalisés des incidents** et liste les champs dans leur **Ordre**, chacun avec seulement son **Nom du champ** et son **Type de champ**.
 2. Cliquez sur **Créer : Champ personnalisé des incidents** et remplissez son **Nom du champ**, sa **Description du champ** et son **Type de champ** — et, pour un type liste déroulante, ses options, juste sous le type.
 3. Pour demander le champ chaque fois qu'un incident est déclaré, ouvrez **Plus de champs** et activez **Afficher à la création**, et **Obligatoire à la création** s'il faut y répondre.
 4. Enregistrez-le, puis faites glisser la ligne par sa poignée à l'endroit où le champ doit être listé. **Modifier** sur la ligne d'un champ ouvre le reste de ses réglages.
@@ -301,6 +301,8 @@ Sur `POST /api/incident` et lors des mises à jour d'un incident, `customFields`
 }
 ```
 
+Une mise à jour remplace les valeurs de tous les champs personnalisés de l'incident : chaque champ qu'elle omet perd sa valeur, et un fichier que seul ce champ contenait est supprimé avec elle. Pour modifier un champ et garder les autres, lisez les `customFields` de l'incident, modifiez-y votre champ et envoyez-les tous.
+
 Quand un utilisateur ou une clé d'API crée ou met à jour un incident, chaque valeur que la requête définit ou modifie doit convenir à son champ, sinon la requête est refusée avec une erreur `400` qui nomme le champ et la valeur envoyée :
 
 | Type de champ                                                  | Accepte                                                        |
@@ -328,7 +330,7 @@ Un incident qu'un formulaire ou l'étape **Créer : Incident (un seul)** d'un fl
 
 ### Renommer un champ
 
-Les valeurs sont stockées sous le nom du champ ; renommer un champ doit donc les déplacer. Quand vous enregistrez un nouveau **Nom du champ**, OneUptime déplace la valeur du champ vers le nouveau nom sur chaque incident et chaque modèle d'incident du projet, et met à jour les vues enregistrées de la liste des incidents qui affichent le champ ou filtrent sur lui. Le déplacement ne lance aucun flux de travail **À la mise à jour : Incident**, et ne change l'heure de dernière modification d'aucun incident. La **Variable de modèle** du champ reste ce qu'elle était, si bien que les modèles de notes, les modèles de notification personnalisés des abonnés et les intégrations webhook qui l'utilisent continuent de fonctionner.
+Les valeurs sont stockées sous le nom du champ ; renommer un champ doit donc les déplacer. Quand vous enregistrez un nouveau **Nom du champ**, OneUptime déplace la valeur du champ vers le nouveau nom sur chaque incident et chaque modèle d'incident du projet, et met à jour les vues enregistrées de la liste des incidents qui affichent le champ ou filtrent sur lui. Le déplacement ne lance aucun flux de travail **À la mise à jour : Incident**, et ne change l'heure de dernière modification d'aucun incident. La **Variable de modèle** du champ reste ce qu'elle était, si bien que les modèles de notes, les modèles de notification personnalisés des abonnés et les intégrations webhook qui l'utilisent continuent de fonctionner. Les champs personnalisés de toutes les autres ressources se renomment de la même façon, et un champ qui copie un champ de moniteur continue de le copier sous son nouveau nom.
 
 Deux renommages sont refusés : un vers un nom qu'a déjà un autre champ personnalisé d'incident (comparé sans tenir compte de la casse), et une requête d'API qui renommerait plusieurs champs d'un coup. Les flux de travail et les clients d'API qui lisent ou écrivent une valeur sous l'ancien nom du champ doivent passer au nouveau.
 
@@ -349,7 +351,7 @@ Les options d'un champ **Liste déroulante (choix unique)** ou **Liste déroulan
 
 À l'ouverture, le formulaire compte combien d'incidents ont chaque valeur. **Ne sont plus des options** liste chaque option que vous retirez et qu'un incident a encore, et chaque valeur qu'ont des incidents sans qu'elle ait jamais été une option (une valeur écrite par l'API, par exemple), chacune avec le nombre d'incidents qui l'ont. Pour chacune, gardez-la telle quelle ou choisissez l'option que ces incidents doivent avoir à la place. **Annuler** remet une option retirée par erreur.
 
-À l'enregistrement, une option renommée et une valeur pour laquelle vous choisissez une option sont déplacées : sur chaque incident et chaque modèle d'incident du projet, dans les vues enregistrées de la liste des incidents qui filtrent dessus, et dans les réponses que les [modèles de formulaire](/docs/forms/building) donnent pour le champ. Comme pour un champ renommé, le déplacement ne lance aucun flux de travail **À la mise à jour : Incident** et ne change l'heure de dernière modification d'aucun incident ; s'il échoue, rien ne bouge et le champ garde ses anciennes options. Les flux de travail, les clients d'API et les configurations Terraform qui écrivent une option sous son ancien texte ont besoin du nouveau texte.
+À l'enregistrement, une option renommée et une valeur pour laquelle vous choisissez une option sont déplacées : sur chaque incident et chaque modèle d'incident du projet, dans les vues enregistrées de la liste des incidents qui filtrent dessus, et dans les réponses que les [modèles de formulaire](/docs/forms/building) donnent pour le champ. Une question de formulaire affichée seulement pour cette option reste affichée pour elle. Comme pour un champ renommé, le déplacement ne lance aucun flux de travail **À la mise à jour : Incident** et ne change l'heure de dernière modification d'aucun incident ; s'il échoue, rien ne bouge et le champ garde ses anciennes options. Les flux de travail, les clients d'API et les configurations Terraform qui écrivent une option sous son ancien texte ont besoin du nouveau texte.
 
 Un incident dont le champ ne propose plus la valeur affiche la valeur, marquée _n'est plus une option_, sur sa page **Champs personnalisés** et dans la liste des incidents. Modifier ses autres champs la conserve ; choisissez une autre option pour la changer.
 
@@ -378,7 +380,7 @@ Omettez `sort_order` et un nouveau champ va à la fin de la liste. Un nombre que
 
 Une mesure est le temps entre deux moments d'un incident. Le **délai de prise en compte** est le temps entre la déclaration d'un incident et sa prise en compte par quelqu'un ; le **délai de résolution** court de sa déclaration à sa résolution. Vous configurez une mesure une fois, et OneUptime la calcule pour chaque incident, y compris les incidents passés, et en fait un graphique, pour que vous puissiez voir si votre équipe devient plus rapide.
 
-Allez dans **Incidents → Paramètres → Mesures** (`/dashboard/{projectId}/incidents/settings/measurements`) et choisissez **Créer : Mesure d'incident**. Chaque définition a un **nom**, un **point de départ** et un **point d'arrivée**. Sa **clé** permanente est construite à partir du nom pendant que vous le tapez — « Time to Detect » donne `time-to-detect` — il n'y a donc rien à remplir. Pour choisir votre propre clé, choisissez **Modifier** à côté d'elle avant de créer la mesure.
+Allez dans **Incidents → Paramètres → Champs et flux de travail → Mesures** (`/dashboard/{projectId}/incidents/settings/measurements`) et choisissez **Créer : Mesure d'incident**. Chaque définition a un **nom**, un **point de départ** et un **point d'arrivée**. Sa **clé** permanente est construite à partir du nom pendant que vous le tapez — « Time to Detect » donne `time-to-detect` — il n'y a donc rien à remplir. Pour choisir votre propre clé, choisissez **Modifier** à côté d'elle avant de créer la mesure.
 
 ```mermaid title="Une mesure est le temps entre deux moments"
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
     resolved -->|"Délai du post-mortem"| postmortem["Le post-mortem est publié"]
 ```
 
-Les alertes et les événements de maintenance ont la même fonctionnalité, dans **Alertes → Paramètres → Mesures** et **Maintenance planifiée → Paramètres → Mesures**. Tout ce qui suit s'applique aux trois, chacun avec ses propres moments.
+Les alertes et les événements de maintenance ont la même fonctionnalité, dans **Alertes → Paramètres → Modèles et champs → Mesures** et **Maintenance planifiée → Paramètres → Mesures**. Tout ce qui suit s'applique aux trois, chacun avec ses propres moments.
 
 ### Mesures prêtes à l'emploi
 
@@ -437,7 +439,7 @@ Quelques options que la plupart des mesures ne changent jamais sont repliées so
 - **Résumé du graphique** est la façon dont **Voir le graphique** résume de nombreux incidents : **Moyenne** par défaut, ou **Médiane**, le 90e, 95e ou 99e centile, **La plus longue** ou **La plus courte**.
 - **Afficher sur les pages des incidents** place la mesure dans la carte **Mesures** de la page de chaque incident (voir plus bas). C'est activé par défaut ; désactivez-le pour une mesure que vous ne voulez qu'en graphique. Les alertes et la maintenance planifiée l'appellent **Afficher sur les pages des alertes** et **Afficher sur les pages des événements de maintenance**.
 
-Modifier une mesure ajoute un interrupteur **Activé** : désactivez-le pour cesser de mesurer les incidents. Les nombres déjà enregistrés sont conservés.
+Modifier une mesure ajoute un interrupteur **Activé** : désactivez-le pour cesser de mesurer les incidents. Ses nombres disparaissent des graphiques et des pages des incidents, passés compris, jusqu'à ce que vous le réactiviez.
 
 ### Ce que rapporte une mesure
 
@@ -488,7 +490,7 @@ Un incident pour lequel personne n'a été alerté n'a pas de valeur : **Pas enc
 
 Chaque mesure est recalculée de zéro chaque fois que les données sous-jacentes changent — une entrée de chronologie d'état créée, modifiée ou supprimée, `Impact Started At`, `Declared At` ou `Postmortem Posted At` corrigé sur l'incident, ou le départ de sa première alerte. Rien n'est rapiécé par incréments ; il n'y a donc aucune valeur périmée à réparer.
 
-Le champ **Commence le** d'une entrée de chronologie d'état est modifiable. Si un incident a été pris en compte à 09:12 mais que l'entrée indique 09:29, corrigez l'entrée et chaque mesure qui en découle suit.
+Le champ **Commence le** d'une entrée de chronologie d'état est modifiable. Si un incident a été pris en compte à 09:12 mais que l'entrée indique 09:29, corrigez l'entrée et chaque mesure qui en découle suit. L'entrée précédente se termine alors à la nouvelle heure, qui doit se situer entre les débuts des entrées précédente et suivante.
 
 ### Graphiques, API et Terraform
 
@@ -511,18 +513,18 @@ Si vous venez d'un outil avec des définitions de mesures déclaratives, elles s
 | Time to Mitigate        | **Autre chose** : **L'incident est déclaré** → **L'incident passe dans un état de votre choix**, un état **Atténué** que vous ajoutez entre Pris en compte et Résolu |
 | Time to Resolve         | Le **Délai de résolution** prêt à l'emploi                                                          |
 
-Time to Mitigate a besoin d'un état qui n'existe pas par défaut. Ajoutez-le dans **Incidents → Paramètres → État de l'incident** — un nouvel état est ajouté juste au-dessus de l'état résolu, et vous pouvez le faire glisser n'importe où entre les autres.
+Time to Mitigate a besoin d'un état qui n'existe pas par défaut. Ajoutez-le dans **Incidents → Paramètres → États et gravités → État de l'incident** — un nouvel état est ajouté juste au-dessus de l'état résolu, et vous pouvez le faire glisser n'importe où entre les autres.
 
 > [!NOTE]
 > **Une chose à savoir sur l'historique.** Une mesure que vous créez aujourd'hui est aussi calculée pour les incidents passés, en arrière-plan : la valeur sur chaque incident et son point sur le graphique. Changer le début ou la fin d'une mesure, ou son unité, la recalcule pour chaque incident. Pour garder les anciens nombres, créez plutôt une nouvelle mesure.
 
 ## Rôles d'incident
 
-Les rôles d'incident sont les fonctions nommées auxquelles vous affectez des personnes pendant une intervention. Définissez-les dans **Incidents → Paramètres → Rôles d'incident** (`/dashboard/{projectId}/incidents/settings/roles`). Le tableau liste le nom et la description de chaque rôle.
+Les rôles d'incident sont les fonctions nommées auxquelles vous affectez des personnes pendant une intervention. Définissez-les dans **Incidents → Paramètres → Champs et flux de travail → Rôles d'incident** (`/dashboard/{projectId}/incidents/settings/roles`). Le tableau liste le nom et la description de chaque rôle.
 
 Un nouveau projet démarre avec un rôle, **Responsable d'incident**, la personne qui dirige l'intervention. OneUptime le pourvoit pour vous : quand vous déclarez un incident depuis le tableau de bord sans choisir personne pour ce rôle, vous devenez son Responsable d'incident, et un incident qui n'en a toujours pas reçoit la première personne qui change son état, sauf si elle tient déjà un autre rôle sur lui. Responsable d'incident peut être renommé, mais pas supprimé, et il est toujours tenu par une seule personne. Son **Supprimer** est verrouillé, et dit pourquoi.
 
-Ajoutez les autres rôles qu'utilise votre équipe, comme Intervenant, Responsable de la communication ou Scribe, avec **Créer : Rôle d'incident**. Le formulaire tient sur une page : un nom et une description, puis **Plus de champs**, replié, avec **Autoriser plusieurs utilisateurs**, l'icône du rôle et sa couleur. La couleur d'un nouveau rôle est déjà choisie, une que les rôles de la liste n'utilisent pas encore, et l'icône est facultative ; vous n'ouvrez donc **Plus de champs** que pour les changer. Un rôle est tenu par une seule personne par incident, sauf si vous activez **Autoriser plusieurs utilisateurs**. Les projets créés par des versions antérieures de OneUptime démarraient aussi avec Responder, Communications Lead et Observer. Ils les gardent jusqu'à ce que vous les supprimiez.
+Ajoutez les autres rôles qu'utilise votre équipe, comme Intervenant, Responsable de la communication ou Scribe, avec **Créer : Rôle d'incident**. Le formulaire tient sur une page : un nom et une description, puis **Plus de champs**, replié, avec **Autoriser plusieurs utilisateurs**, l'icône du rôle et sa couleur. La couleur d'un nouveau rôle est déjà choisie, une que les rôles de la liste n'utilisent pas encore, et l'icône est facultative ; vous n'ouvrez donc **Plus de champs** que pour les changer. Un rôle est tenu par une seule personne par incident, sauf si vous activez **Autoriser plusieurs utilisateurs**. Tant que quelqu'un le tient, une deuxième personne est refusée, y compris par l'API et dans un flux de travail, avec le nom de la personne qui le tient : transmettez-le plutôt avec **Réattribuer**. Les projets créés par des versions antérieures de OneUptime démarraient aussi avec Responder, Communications Lead et Observer. Ils les gardent jusqu'à ce que vous les supprimiez. Sur OneUptime Cloud, ajouter ou modifier un rôle nécessite l'offre **Growth** ou supérieure.
 
 Les rôles ne sont que des définitions. Vous y affectez des personnes incident par incident — l'assistant de déclaration le demande à son étape **Astreinte et rôles**, avec un champ **Attribuer les rôles de l'incident**, et chaque incident a une page **Rôles** dans son menu latéral. Les critères d'un moniteur et une règle de regroupement d'incidents peuvent choisir des personnes pour eux à l'avance. Chacun de ces formulaires le demande avec les mêmes cartes, une par rôle : un rôle marqué **Principal** est Responsable d'incident ou un autre rôle principal, et un rôle tenu par une personne retire son sélecteur une fois qu'il en a une. Sur la carte **Rôles** d'un incident, un rôle qui accepte plusieurs personnes propose **Ajouter d'autres**. **Réattribuer** transmet un rôle de la personne qui le tient à quelqu'un d'autre en une seule étape, et demande l'autorisation de modifier les rôles de l'incident (**Edit Incident Member** dans un rôle personnalisé) ; **Supprimer** retire quelqu'un d'un rôle, et demande **Delete Incident Member**. Sur un incident que votre autorisation n'atteint pas, parce qu'elle est limitée à certaines étiquettes ou aux incidents dont vous êtes propriétaire, ils sont verrouillés et disent pourquoi.
 
@@ -584,7 +586,7 @@ Les alertes et les événements de maintenance ont la même carte sur leurs page
 
 ## Interrupteurs d'alertes liées
 
-Lier des alertes à un incident ne change jamais leur état à lui seul. Trois interrupteurs de projet, sur la carte **Alertes liées** de **Incidents → Paramètres → Alertes liées** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), gardent l'incident et ses alertes liées en phase : les deux premiers permettent à l'incident d'emmener ses alertes liées avec lui, et le troisième permet aux alertes de résoudre l'incident :
+Lier des alertes à un incident ne change jamais leur état à lui seul. Trois interrupteurs de projet, sur la carte **Alertes liées** de **Incidents → Paramètres → Champs et flux de travail → Alertes liées** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), gardent l'incident et ses alertes liées en phase : les deux premiers permettent à l'incident d'emmener ses alertes liées avec lui, et le troisième permet aux alertes de résoudre l'incident :
 
 - **Prendre en compte les alertes liées quand l'incident est pris en compte** — prendre l'incident en compte prend en compte chaque alerte liée qui ne l'est pas encore, ce qui arrête les escalades d'astreinte de ces alertes.
 - **Résoudre les alertes liées quand l'incident est résolu** — résoudre l'incident résout chaque alerte liée qui ne l'est pas encore, sauf une alerte encore liée à un autre incident non résolu.
@@ -594,7 +596,7 @@ Les deux premiers sont activés pour les nouveaux projets ; un projet créé ava
 
 ## Appartenance aux épisodes
 
-Un incident peut faire partie de plusieurs épisodes à la fois. **Incidents → Paramètres → Appartenance aux épisodes** (`/dashboard/{projectId}/incidents/settings/episode-membership`) a un seul interrupteur, **Un incident ne peut faire partie que d'un seul épisode** : tant qu'il est activé, un incident qui fait partie d'un épisode n'est ajouté à aucun autre, ni depuis le tableau de bord, ni par l'API, un flux de travail ou une règle de regroupement, s'il n'est pas d'abord retiré de cet épisode. Il est désactivé tant que vous ne l'activez pas, et s'enregistre dès que vous le basculez. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer ; pour tous les autres, l'interrupteur est verrouillé et indique la permission nécessaire. L'activer ne retire aucun incident d'un épisode. [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident) décrit ce que fait chaque façon d'ajouter tant qu'il est activé.
+Un incident peut faire partie de plusieurs épisodes à la fois. **Incidents → Paramètres → Champs et flux de travail → Appartenance aux épisodes** (`/dashboard/{projectId}/incidents/settings/episode-membership`) a un seul interrupteur, **Un incident ne peut faire partie que d'un seul épisode** : tant qu'il est activé, un incident qui fait partie d'un épisode n'est ajouté à aucun autre, ni depuis le tableau de bord, ni par l'API, un flux de travail ou une règle de regroupement, s'il n'est pas d'abord retiré de cet épisode. Il est désactivé tant que vous ne l'activez pas, et s'enregistre dès que vous le basculez. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer ; pour tous les autres, l'interrupteur est verrouillé et indique la permission nécessaire. L'activer ne retire aucun incident d'un épisode. [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident) décrit ce que fait chaque façon d'ajouter tant qu'il est activé.
 
 ## Politique d'astreinte
 
@@ -699,7 +701,7 @@ Une règle de propriétaires d'incident peut aussi appartenir à des équipes : 
 
 Tout ce qu'une règle peut faire d'autre est replié sous **Plus de champs**, à la fin de l'étape **Regroupement**, en trois groupes : **Astreinte et propriété** (les politiques d'astreinte à exécuter quand la règle ouvre un épisode, **Propriétaires de l'épisode**, et les attributions de rôles d'épisode), **Cycle de vie de l'épisode** (attendre d'autres incidents avant d'ouvrir un épisode — un interrupteur avec un nombre — puis rouvrir les épisodes récemment résolus, attendre avant de résoudre un épisode, et résoudre les épisodes calmes — chacun un interrupteur avec ses minutes) et **Détails** (la description de la règle, les modèles de titre et de description d'épisode, l'affichage des épisodes sur les pages de statut, et les étiquettes d'épisode). Replié, son en-tête nomme ce qu'il contient, et chaque réglage qu'utilise une règle dit sa valeur — "Politiques d'astreinte: 2", "Rouvrir les épisodes résolus récemment: 30 minutes" — si bien que modifier une règle ne cache jamais ce qu'elle fait. L'ouvrir n'ajoute aucune étape : **Créer une règle de regroupement d'incidents** se trouve sur **Quels incidents**, la dernière étape. Le formulaire des alertes n'a pas de réglages de pages de statut ni de rôles d'épisode.
 
-Rouvrir les épisodes récemment résolus est la seule façon pour un épisode de remonter dans sa liste d'états. Quand un incident correspondant arrive dans le nombre de minutes que fixe ce réglage, OneUptime ramène l'épisode résolu à votre état de création et y ajoute l'incident. Personne d'autre ne peut le faire : un changement d'état d'un épisode est soumis à l'ordre de vos états d'incident exactement comme celui d'un incident, qu'il vienne du tableau de bord, de Slack, de Microsoft Teams, de l'API ou de Terraform (voir [L'ordre est une vraie contrainte](/docs/incidents/states-and-severities#lordre-est-une-vraie-contrainte-pas-une-préférence-daffichage)). La réouverture ne fait pas non plus revenir en arrière les incidents de l'épisode : ceux qui sont déjà résolus le restent. Les règles de regroupement d'alertes rouvrent les épisodes d'alerte de la même façon.
+Rouvrir les épisodes récemment résolus est la seule façon pour un épisode de remonter dans sa liste d'états. Quand un incident correspondant arrive dans le nombre de minutes que fixe ce réglage, OneUptime ramène l'épisode résolu à votre état de création et y ajoute l'incident. Personne d'autre ne peut le faire : un changement d'état d'un épisode est soumis à l'ordre de vos états d'incident exactement comme celui d'un incident, qu'il vienne du tableau de bord, de Slack, de Microsoft Teams, de l'API ou de Terraform (voir [L'ordre est une vraie contrainte](/docs/incidents/states-and-severities#lordre-est-une-vraie-contrainte-pas-une-préférence-daffichage)). La réouverture ne fait pas non plus revenir en arrière les incidents de l'épisode : ceux qui sont déjà résolus le restent. Les règles de regroupement d'alertes rouvrent les épisodes d'alerte de la même façon. Un épisode rouvert exécute de nouveau ses politiques d'astreinte, comme un nouvel épisode.
 
 **Les incidents qu'une règle ajoute sont annoncés ensemble.** Les incidents qu'une règle de regroupement ajoute à un épisode dans les 10 secondes qui suivent l'arrivée de l'un d'eux sont nommés dans une seule entrée du fil de l'épisode, datée du moment où le premier d'entre eux l'a rejoint, et cette entrée est publiée une seule fois dans le canal Slack ou Microsoft Teams de l'épisode. Une tempête de mille incidents fait un message, pas mille. Les incidents que vous ajoutez vous-même, ou par l'API ou un flux de travail, sont publiés au fur et à mesure que vous les ajoutez. Les règles de regroupement d'alertes annoncent de la même façon les alertes qu'elles ajoutent.
 

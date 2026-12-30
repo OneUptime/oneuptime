@@ -1,12 +1,21 @@
 import SecurityEvent from "../../Models/AnalyticsModels/SecurityEvent";
+import InBetween from "../BaseDatabase/InBetween";
 import Includes from "../BaseDatabase/Includes";
+import NotEqual from "../BaseDatabase/NotEqual";
 import Query from "../BaseDatabase/Query";
 import Search from "../BaseDatabase/Search";
-import TelemetryCheckWindow from "./TelemetryCheckWindow";
+import OneUptimeDate from "../Date";
 import Dictionary from "../Dictionary";
 import { JSONObject } from "../JSON";
 import ObjectID from "../ObjectID";
 import OcsfSeverity from "../SecurityEvent/OcsfSeverity";
+import {
+  SECURITY_EVENT_ARRIVAL_QUERY_KEY,
+  SecurityEventArrivalRange,
+  getArrivalEventTimeBounds,
+  toSecurityEventArrivalQueryValue,
+} from "../SecurityEvent/SecurityEventArrival";
+import { SETUP_TEST_PRODUCT_NAME } from "../SecurityEvent/SecuritySetupTest";
 import {
   SecurityWatchlistFilter,
   applySecurityWatchlistFiltersToQuery,
@@ -40,7 +49,10 @@ export class MonitorStepSecurityEventsMonitorUtil {
     monitorStep: MonitorStepSecurityEventsMonitor,
     evaluateUntil?: Date | undefined,
   ): Query<SecurityEvent> {
-    const query: Query<SecurityEvent> = {};
+    // The events of "Send a test attack" are the test's alone.
+    const query: Query<SecurityEvent> = {
+      productName: new NotEqual<string>(SETUP_TEST_PRODUCT_NAME),
+    };
 
     if (
       monitorStep.telemetryServiceIds &&
@@ -68,12 +80,30 @@ export class MonitorStepSecurityEventsMonitorUtil {
       query.message = new Search(monitorStep.messageContains);
     }
 
-    // Its start and not its end, as every check's window (TelemetryCheckWindow).
+    /*
+     * An event counts from when it arrived, as for detection rules and hunts
+     * (SecurityEventArrival): a connection imports what a product found every
+     * few minutes, so most of it happened before the last minute by then.
+     */
     if (monitorStep.lastXSecondsOfEvents) {
-      query.time = TelemetryCheckWindow.ofSeconds(
-        monitorStep.lastXSecondsOfEvents,
-        evaluateUntil,
+      const arrivedUntil: Date =
+        evaluateUntil || OneUptimeDate.getCurrentDate();
+      const arrival: SecurityEventArrivalRange = {
+        arrivedAfter: OneUptimeDate.addRemoveSeconds(
+          arrivedUntil,
+          monitorStep.lastXSecondsOfEvents * -1,
+        ),
+        arrivedUntil: arrivedUntil,
+      };
+      const happened: { happenedAfter: Date; happenedBefore: Date } =
+        getArrivalEventTimeBounds(arrival);
+
+      query.time = new InBetween<Date>(
+        happened.happenedAfter,
+        happened.happenedBefore,
       );
+      (query as Record<string, unknown>)[SECURITY_EVENT_ARRIVAL_QUERY_KEY] =
+        toSecurityEventArrivalQueryValue(arrival);
     }
 
     return applySecurityWatchlistFiltersToQuery(

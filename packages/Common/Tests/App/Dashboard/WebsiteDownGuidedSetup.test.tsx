@@ -41,6 +41,8 @@ const api: Record<string, MockFunction> = {
   loadIncidentSeverityName: getJestMockFunction(),
   isMonitorOwner: getJestMockFunction(),
   ensureMonitorOwner: getJestMockFunction(),
+  isMonitorStatusEmailOn: getJestMockFunction(),
+  enableMonitorStatusEmail: getJestMockFunction(),
   needsPaymentMethod: getJestMockFunction(),
   findOtherMonitor: getJestMockFunction(),
   loadDefaultLocationCount: getJestMockFunction(),
@@ -87,6 +89,8 @@ jest.mock(
       "loadIncidentSeverityName",
       "isMonitorOwner",
       "ensureMonitorOwner",
+      "isMonitorStatusEmailOn",
+      "enableMonitorStatusEmail",
       "needsPaymentMethod",
       "findOtherMonitor",
       "loadDefaultLocationCount",
@@ -650,6 +654,8 @@ beforeEach(() => {
   api["loadIncidentSeverityName"]!.mockResolvedValue("Critical");
   api["isMonitorOwner"]!.mockResolvedValue(true);
   api["ensureMonitorOwner"]!.mockResolvedValue(true);
+  api["isMonitorStatusEmailOn"]!.mockResolvedValue(true);
+  api["enableMonitorStatusEmail"]!.mockResolvedValue(true);
   // Not Cloud's Free plan without a card, as most projects are not.
   api["needsPaymentMethod"]!.mockResolvedValue(false);
   // Nobody else's monitor checks the address (#7254).
@@ -4913,5 +4919,66 @@ describe("the records it makes, beside the steps (#10276)", () => {
       monitorId: MONITOR_ID,
       policyId: POLICY_ID,
     });
+  });
+
+  test("when Monitor status changed is off, step 2 says so, offers to turn it on, and keeps it off if untouched (#20954)", async () => {
+    api["loadWhoIsToldFacts"]!.mockResolvedValue({
+      policyCount: 0,
+      incidentRuleCount: 0,
+      alertRuleCount: 0,
+      mayCreatePolicy: false,
+      mayAddEscalationRules: false,
+      mayAddRules: false,
+    });
+    api["isMonitorStatusEmailOn"]!.mockResolvedValue(false);
+
+    keepRun({ monitorId: MONITOR_ID });
+    await renderSetup();
+
+    expect(screen.getByTestId("guided-setup-who-help")).toHaveTextContent(
+      "Monitor status changed is off in your notification settings, so you are not emailed when it goes down.",
+    );
+    expect(screen.getByTestId("guided-setup-who-help")).not.toHaveTextContent(
+      "so you are emailed",
+    );
+    expect(
+      screen.getByTestId("guided-setup-open-notification-settings"),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining(
+        "/user-settings/notification-settings?tab=monitoring",
+      ),
+    );
+    expect(
+      screen.getByTestId("guided-setup-turn-on-monitor-email"),
+    ).toBeInTheDocument();
+
+    // Continuing without turning it on keeps it off and never calls enableMonitorStatusEmail.
+    await press("guided-setup-who-continue");
+    expect(api["enableMonitorStatusEmail"]).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId("guided-setup-step-who_is_told-done-line"),
+    ).toHaveTextContent(
+      "Monitor status changed is off in your notification settings, so you are not emailed.",
+    );
+
+    // Re-open with a fresh run and click Turn on Monitor status changed: turns it on and updates copy.
+    cleanup();
+    guidedSetupRunServer.reset();
+    keepRun({ monitorId: MONITOR_ID });
+    await renderSetup();
+    await press("guided-setup-turn-on-monitor-email");
+
+    await waitFor(() => {
+      expect(api["enableMonitorStatusEmail"]).toHaveBeenCalledWith({
+        userId: USER_ID,
+      });
+      expect(screen.getByTestId("guided-setup-who-help")).toHaveTextContent(
+        "You own this monitor, so you are emailed when it goes down.",
+      );
+    });
+    expect(
+      screen.queryByTestId("guided-setup-turn-on-monitor-email"),
+    ).not.toBeInTheDocument();
   });
 });

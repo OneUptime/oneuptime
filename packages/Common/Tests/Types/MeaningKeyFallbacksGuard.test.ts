@@ -221,7 +221,6 @@ describe("the front ends and Common", () => {
       "packages/App/FeatureSet/Dashboard/src/Pages/Settings/Invoices.tsx",
       "packages/Common/UI/Components/Filters/RangeEnds.ts",
       "packages/Common/Types/AI/AIReadTableWords.ts",
-      "packages/Common/Server/Utils/AI/Toolbox/DataSecurityTools.ts",
     ]) {
       expect({ file, read: FILES.includes(file) }).toEqual({
         file,

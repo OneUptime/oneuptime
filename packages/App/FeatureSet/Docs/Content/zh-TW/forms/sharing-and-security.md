@@ -45,7 +45,7 @@
 
 ### 關閉表單
 
-要在不刪除表單的情況下停止接受提交，請關閉 **接受提交**。此時連結會顯示 "此表單無法使用。它可能已被關閉，或連結已過期。"，並且 **分享連結** 卡片會提醒您表單已關閉。重新開啟後，同一個連結會再次生效。 表單關閉期間，它的自訂網域也會顯示相同的訊息。
+要在不刪除表單的情況下停止接受提交，請關閉 **接受提交**。此時連結會顯示 "此表單無法使用。它可能已被關閉，或連結已過期。"，並且 **分享連結** 卡片會提醒您表單已關閉。重新開啟後，同一個連結會再次生效。 表單關閉期間，它的自訂網域也會顯示相同的訊息。表單已接受的請求仍然對[追蹤它們的人](/docs/forms/follow-ups)開放。
 
 ### 感謝訊息
 
@@ -162,7 +162,7 @@ sequenceDiagram
 | --- | --- | --- |
 | IPv4 位址 | `203.0.113.7` | |
 | IPv6 位址 | `2001:db8::7` | 無論如何書寫都能比對，大寫或完整寫出零皆可。 |
-| CIDR 表示法的 IPv4 範圍 | `10.0.0.0/8` | 不支援 IPv6 範圍——請將每個 IPv6 位址單獨寫在一行。 |
+| CIDR 表示法的 IPv4 或 IPv6 範圍 | `10.0.0.0/8`, `2001:db8::/32` | `/0` 範圍會被拒絕——請將清單留空以允許所有網路。 |
 
 IPv4 位址必須依 IPv4 的方式書寫：如果依 IPv6 的方式書寫，例如 `::ffff:203.0.113.7`，會被拒絕。每次儲存清單時（無論來自儀表板、API、Terraform 還是工作流程）都會檢查它，永遠無法相符的行會被拒絕，並顯示指明該行的訊息。將清單留空即可允許所有網路。一旦清單中有項目，無法判定地址的請求就會被拒絕。
 
@@ -210,7 +210,7 @@ IPv4 位址必須依 IPv4 的方式書寫：如果依 IPv6 的方式書寫，例
 
 自行託管的安裝可以在儲存每個檔案之前用 ClamAV 掃描惡意軟體：表單的檔案，以及登入後或用 API 金鑰上傳的檔案。將 `CLAMAV_HOST`（和 `CLAMAV_PORT`，預設 `3310`）設為一個 ClamAV 常駐程式。使用 Docker Compose 時，`config.env` 中的 `COMPOSE_PROFILES=clamav` 和 `CLAMAV_HOST=clamav` 會啟動 OneUptime 隨附的 ClamAV；使用 Helm 時，開啟 `clamav.enabled`。ClamAV 標記的檔案會被拒絕，並指出是哪個檔案，提交的內容一概不會儲存。在 ClamAV 沒有回應期間，每個檔案都會被拒絕，提示 "目前無法檢查檔案是否含有病毒，因此檔案未被接受。請幾分鐘後再試。" (503)，因此不會儲存任何未經檢查的檔案。沒有 `CLAMAV_HOST` 時，檔案和以前一樣不會被掃描。
 
-OneUptime 隨附的 ClamAV 在啟動時從 `database.clamav.net` 下載病毒碼並保持更新：這是一個連出你網路的連線。在無法存取網際網路的網路中，請將 `CLAMAV_HOST`（Helm Chart 中為 `clamav.host`）設為你自己的 ClamAV 常駐程式，並用該網路內的鏡像保持其更新：參見 [離線（氣隙）安裝](/docs/installation/air-gapped#仍會向外連線的項目)。 You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+OneUptime 隨附的 ClamAV 在啟動時從 `database.clamav.net` 下載病毒碼並保持更新：這是一個連出你網路的連線。在無法存取網際網路的網路中，請設定 `clamav.privateMirror`（Docker Compose 中為 `CLAMAV_PRIVATE_MIRROR`），從內部的 CVD 病毒碼鏡像取得（使用內部 CA 的 HTTPS 鏡像還需設定 `ssl.trustedCaBundle` 或 `TRUSTED_CA_CERTIFICATES_FILE`）；或設定 `clamav.disableFreshclam: true`（`CLAMAV_DISABLE_FRESHCLAM=true`），並在 `clamav.existingSignaturesPvc` 中放入預先載入的病毒碼；或將 `CLAMAV_HOST`（Helm Chart 中為 `clamav.host`）設為你自己的 ClamAV 常駐程式：參見 [離線（氣隙）安裝](/docs/installation/air-gapped#仍會向外連線的項目)。
 
 ## 疑難排解
 
@@ -265,7 +265,7 @@ OneUptime 隨附的 ClamAV 在啟動時從 `database.clamav.net` 下載病毒碼
 :::
 
 :::details 沒有呼叫任何人
-表單的事件會像其他事件一樣，執行其設定和範本指定的待命策略，以及您的待命規則新增的內容；表單的警示則執行其設定指定的策略，以及您的警示待命規則新增的內容。如果這些都沒有，就不會呼叫任何人。以較後的狀態（例如 **已確認**）開始的警示依設計不會呼叫任何人。請在表單的 **提交時** 頁面上新增待命策略，或撰寫一條比對其事件或警示的待命規則——例如依表單一律新增的標籤比對。
+表單的事件會像其他事件一樣，執行其設定指定的待命策略（設定沒有指定時執行其範本的），以及您的待命規則新增的內容；表單的警示則執行其設定指定的策略，以及您的警示待命規則新增的內容。如果這些都沒有，就不會呼叫任何人。以較後的狀態（例如 **已確認**）開始的警示依設計不會呼叫任何人。請在表單的 **提交時** 頁面上新增待命策略，或撰寫一條比對其事件或警示的待命規則——例如依表單一律新增的標籤比對。
 :::
 
 ## 後續步驟

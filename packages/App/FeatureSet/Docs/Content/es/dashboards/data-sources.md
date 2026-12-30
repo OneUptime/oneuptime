@@ -25,7 +25,7 @@ flowchart TB
 
 - **Un plan que la incluya.** En OneUptime Cloud, crear y cambiar fuentes de datos requiere el plan **Growth**. Eliminar una funciona en todos los planes.
 - **Un permiso para añadirlas.** Los Propietarios del proyecto y Administradores del proyecto pueden añadir fuentes de datos; los demás necesitan `CreateDataSource`, con `EditDataSource` y `DeleteDataSource` para cambiarlas y eliminarlas. Todos los que pueden leer las fuentes de datos del proyecto, miembros y observadores incluidos, ven los datos de sus widgets.
-- **Una cuenta de solo lectura.** Los paneles solo leen. Conecta las bases de datos con una cuenta que solo pueda leer, y las fuentes HTTP con un token que solo pueda consultar.
+- **Una cuenta de solo lectura.** Los paneles solo leen. Conecta las bases de datos con una cuenta que solo pueda leer, y las fuentes HTTP con un token que solo pueda consultar. En ClickHouse, crea el usuario con `readonly = 2`, para que también el servidor respete los [límites](#límites) de abajo. Uno con `readonly = 1` también funciona, pero entonces OneUptime solo puede dejar de esperar una consulta, no terminarla: dale a ese usuario su propio `max_execution_time`.
 - **Un camino de entrada.** El servidor de API de OneUptime se conecta a tu sistema, así que debe poder alcanzarlo: consulta [Seguridad](#seguridad) para ver las direcciones que se rechazan.
 
 ## Sistemas compatibles
@@ -58,7 +58,7 @@ En **Información básica**, dale un **Nombre**, como "Prometheus de producción
 
 ### Indicar dónde está
 
-En **Conexión**, una fuente HTTP recibe la **URL** en la que responde. Una base de datos recibe su **Host de la base de datos**, su **Puerto de la base de datos** (déjalo vacío para 5432, 3306, 1433 u 8123) y su **Nombre de la base de datos**.
+En **Conexión**, una fuente HTTP recibe la **URL** en la que responde. Una base de datos recibe su **Host de la base de datos**, su **Puerto de la base de datos** (déjalo vacío para 5432, 3306, 1433 u 8123) y su **Nombre de la base de datos** (sin él, PostgreSQL lee `postgres`).
 
 ### Indicar cómo iniciar sesión
 
@@ -69,7 +69,7 @@ En **Autenticación**, introduce un **Nombre de usuario** y una **Contraseña** 
 Haz clic en **Crear Fuente de datos** y luego en **Probar** en su fila. OneUptime se conecta con los datos que diste, y dice si ha funcionado o qué ha fallado.
 :::
 
-Para cambiar una fuente de datos más tarde, ábrela desde la lista. **Editar** en **Detalles de la fuente de datos** cambia todo menos sus secretos; **Actualizar credenciales** sustituye la contraseña, el token o los encabezados, y deja como estaban los campos que dejes vacíos; **Probar** vuelve a comprobarla.
+Para cambiar una fuente de datos más tarde, ábrela desde la lista. **Editar** en **Detalles de la fuente de datos** cambia todo menos sus secretos; **Actualizar credenciales** sustituye la contraseña, el token o los encabezados, y deja como estaban los campos que dejes vacíos; **Probar** vuelve a comprobarla. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el tipo, la URL, o el host o el puerto de la base de datos, se vuelve a pedir.
 
 ## Usarla en un widget
 

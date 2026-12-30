@@ -281,7 +281,12 @@ export interface MonitorOverviewPresentationInput {
      */
     isLeftOutOfUptime?: boolean | undefined;
   };
-  probeFlags: { isNoProbeEnabled: boolean; isAllProbesDisconnected: boolean };
+  probeFlags: {
+    isNoProbeEnabled: boolean;
+    isAllProbesDisconnected: boolean;
+    // Why its connected probes cannot check it, such as a missing browser.
+    noProbeCanCheckReason?: string | undefined;
+  };
   // Null when the probes are unknown (forbidden or failed to load).
   probes: MonitorOverviewProbeSummary | null;
   heartbeat: {
@@ -451,6 +456,7 @@ interface MonitorOverviewContext {
   isPaused: boolean;
   isNoProbeEnabled: boolean;
   isAllProbesDisconnected: boolean;
+  noProbeCanCheckReason: string | null;
   isNotChecking: boolean;
   // Null when the input neither says nor implies how the log loaded.
   evaluationStatus: MonitorOverviewEvaluationStatus | null;
@@ -930,7 +936,17 @@ export default class MonitorOverviewPresentationUtil {
         (input.probes !== null &&
           input.probes.enabledCount > 0 &&
           input.probes.disconnectedCount === input.probes.enabledCount));
-    const isNotChecking: boolean = isNoProbeEnabled || isAllProbesDisconnected;
+    // The probe that polls a network device is the device's, not the monitor's.
+    const hasProbe: boolean =
+      family === MonitorOverviewFamily.NetworkDevice ||
+      (isProbeCheck && !isNoProbeEnabled && !isAllProbesDisconnected);
+    const noProbeCanCheckReason: string | null = hasProbe
+      ? input.probeFlags.noProbeCanCheckReason?.trim() || null
+      : null;
+    const isNotChecking: boolean =
+      isNoProbeEnabled ||
+      isAllProbesDisconnected ||
+      noProbeCanCheckReason !== null;
 
     const evaluationStatus: MonitorOverviewEvaluationStatus | null =
       MonitorOverviewPresentationUtil.getEvaluationStatus(input);
@@ -1009,6 +1025,7 @@ export default class MonitorOverviewPresentationUtil {
       isPaused: isPaused,
       isNoProbeEnabled: isNoProbeEnabled,
       isAllProbesDisconnected: isAllProbesDisconnected,
+      noProbeCanCheckReason: noProbeCanCheckReason,
       isNotChecking: isNotChecking,
       evaluationStatus: evaluationStatus,
       evaluationLog: evaluationLog,
@@ -1462,6 +1479,11 @@ export default class MonitorOverviewPresentationUtil {
             text: t.translateTemplate("Probes Disconnected"),
             tone: "danger",
           });
+        } else if (context.noProbeCanCheckReason) {
+          secondaryBadges.push({
+            text: t.translateTemplate("No Probe Can Check"),
+            tone: "danger",
+          });
         }
 
         /*
@@ -1690,6 +1712,31 @@ export default class MonitorOverviewPresentationUtil {
   }): MonitorOverviewHeroParts {
     const t: Translator = data.context.t;
     const probes: MonitorOverviewProbeSummary | null = data.input.probes;
+
+    if (data.context.noProbeCanCheckReason) {
+      return {
+        tone: "danger",
+        badge: {
+          text: t.translateTemplate("No Probe Can Check"),
+          tone: "danger",
+        },
+        secondaryBadges: [],
+        headline: {
+          text: t.translateTemplate("No probe can check this monitor"),
+        },
+        explanation: t.translateTemplate(
+          data.input.monitorType === MonitorType.SyntheticMonitor
+            ? "A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: {{reason}}"
+            : "None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: {{reason}}",
+          { reason: data.context.noProbeCanCheckReason },
+        ),
+        lastKnownStatus: data.lastKnownStatus,
+        callToAction:
+          data.context.family === MonitorOverviewFamily.NetworkDevice
+            ? undefined
+            : { text: t.translateTemplate("Check probes"), linkKey: "probes" },
+      };
+    }
 
     if (!data.context.isNoProbeEnabled) {
       return {

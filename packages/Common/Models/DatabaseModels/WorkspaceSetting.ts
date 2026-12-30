@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -13,7 +11,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 
 export interface Settings {
@@ -34,9 +31,6 @@ export interface SlackSettings extends Settings {
   update: [],
 })
 @CrudApiEndpoint(new Route("/workspace-setting"))
-@Entity({
-  name: "WorkspaceSetting",
-})
 @TableMetadata({
   tableName: "WorkspaceSetting",
   singularName: "Workspace Setting",
@@ -57,18 +51,6 @@ class WorkspaceSetting extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -76,18 +58,12 @@ class WorkspaceSetting extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -103,11 +79,6 @@ class WorkspaceSetting extends BaseModel {
     unique: false,
     type: TableColumnType.JSON,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
   })
   public settings?: SlackSettings = undefined;
 
@@ -125,12 +96,6 @@ class WorkspaceSetting extends BaseModel {
     allowedValues: Object.values(WorkspaceType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   @ColumnAccessControl({
@@ -146,17 +111,6 @@ class WorkspaceSetting extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -169,11 +123,6 @@ class WorkspaceSetting extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

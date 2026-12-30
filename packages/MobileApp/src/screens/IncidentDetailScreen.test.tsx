@@ -1813,7 +1813,7 @@ describe("Escalating the page", () => {
 
     expect(title).toBe("Escalate Incident?");
     expect(message).toBe(
-      `${PASS_ON_PAGE.sentence}\n\nYou will not be paged again for this incident.`,
+      `${PASS_ON_PAGE.sentence}\n\nThis policy will not page you again for this incident.`,
     );
     // Nothing is escalated until they say so.
     expect(passOnMock).not.toHaveBeenCalled();
@@ -1831,7 +1831,7 @@ describe("Escalating the page", () => {
       return expect(lastAlert()[0]).toBe("Incident escalated");
     });
     expect(lastAlert()[1]).toBe(
-      "The policy is now paging Platform leads (Level 2 of 3): Sam Lee.\n\nYou will not be paged again for this incident.",
+      "The policy is now paging Platform leads (Level 2 of 3): Sam Lee.\n\nThis policy will not page you again for this incident.",
     );
     expect(passOnMock).toHaveBeenCalledWith(
       PROJECT_ID,
@@ -2139,7 +2139,7 @@ describe("Paged again, and answering a page from its push", () => {
     await waitFor(() => {
       return expect(alertSpy).toHaveBeenCalledWith(
         "Escalate Incident?",
-        `${PAGE.sentence}\n\nYou will not be paged again for this incident.`,
+        `${PAGE.sentence}\n\nThis policy will not page you again for this incident.`,
         expect.any(Array),
       );
     });

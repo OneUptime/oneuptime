@@ -1140,6 +1140,11 @@ export interface LogsInsightsUrlScope {
    * restores them intact.
    */
   unappliedFilters: Array<TelemetryFilterTuple>;
+  /**
+   * The search the Viewer had applied, as it was typed. It rides along like
+   * those chips. Null when the link named none.
+   */
+  search: string | null;
   /** The saved view the Viewer had selected, for naming and for the trip back. */
   savedViewId: string | null;
 }
@@ -1183,6 +1188,7 @@ export function readLogsInsightsUrlScope(
     timeRange: readTelemetryTimeRangeParams(params),
     scopeValues,
     unappliedFilters: split.unsupported,
+    search: params["search"] ?? null,
     savedViewId: params["savedView"] || null,
   };
 }
@@ -1191,6 +1197,8 @@ export interface LogsInsightsUrlScopeInput {
   timeRange: RangeStartAndEndDateTime;
   scopeValues: Array<string>;
   unappliedFilters: Array<TelemetryFilterTuple>;
+  /** Carried as it came; null when the page holds none. */
+  search?: string | null | undefined;
   savedViewId: string | null;
 }
 
@@ -1218,6 +1226,8 @@ export function buildLogsInsightsUrlParams(
   const params: Dictionary<string | null> = {
     ...buildTelemetryTimeRangeParams(input.timeRange),
     filters: serializeTelemetryFilterTuplesAsLists(tuples),
+    // Null when there is none, for the URL writer to take the param away.
+    search: input.search || null,
     savedView: input.savedViewId || null,
   };
 

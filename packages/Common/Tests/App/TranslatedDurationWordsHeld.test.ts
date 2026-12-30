@@ -1,6 +1,6 @@
 // UX rule: Docs/ux/README.md#numbers-dates-and-plurals
 import { describe, expect, test } from "@jest/globals";
-import { getServerTranslator } from "../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../Helpers/ServerLocales";
 import {
   NARROW_NO_BREAK_SPACE,
   NO_BREAK_SPACE,

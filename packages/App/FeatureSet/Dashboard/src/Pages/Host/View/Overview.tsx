@@ -3,6 +3,7 @@ import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionProtocol from "Common/Types/HostCollection/HostCollectionProtocol";
 import OsVersionDisplay, {
   getOsVersionPrimary,
 } from "Common/UI/Components/OsVersionDisplay/OsVersionDisplay";
@@ -101,10 +102,13 @@ import ResourcePartAlertsCard from "../../../Components/ResourcePart/ResourcePar
 import RecommendationFilterUtil, {
   RECOMMENDATION_SELECTION_QUERY_PARAM,
 } from "../../../Components/Recommendations/RecommendationFilterUtil";
-import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import {
+  MonitorRecommendationContext,
+  MonitorRecommendationResourceType,
+} from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import {
   HostAlertTemplate,
-  getAllHostAlertTemplates,
+  getHostAlertTemplatesFor,
 } from "Common/Types/Monitor/HostAlertTemplates";
 import {
   HOST_DISK_FULL_PERCENT,
@@ -187,12 +191,32 @@ export const HOST_HEALTH_WORDS: ResourceHealthDialogWords = {
   unhealthyTitle: translationKey("Why this host is Unhealthy"),
 };
 
-// Every alert OneUptime recommends for a host, as its Recommendations lists.
-const HOST_ALERT_TEMPLATE_IDS: Array<string> = getAllHostAlertTemplates().map(
-  (template: HostAlertTemplate): string => {
+// Recommendation context of a host, matching HostRecommendationResource.
+export function getHostOverviewAlertRecommendationContext(
+  host: Pick<Host, "osType" | "latestCpuPercent" | "collectionProtocol">,
+): MonitorRecommendationContext {
+  return {
+    hostOsType: typeof host.osType === "string" ? host.osType : null,
+    hostReportsCpu:
+      typeof host.latestCpuPercent === "number" &&
+      Number.isFinite(host.latestCpuPercent),
+    hostIsBareMetalBmc:
+      host.collectionProtocol === HostCollectionProtocol.Redfish,
+  };
+}
+
+// Every alert OneUptime recommends for this host, as its Recommendations lists.
+export function getHostOverviewAlertTemplateIds(
+  context: MonitorRecommendationContext,
+): Array<string> {
+  return getHostAlertTemplatesFor({
+    osType: context.hostOsType,
+    reportsCpu: context.hostReportsCpu,
+    isBareMetalBmc: context.hostIsBareMetalBmc,
+  }).map((template: HostAlertTemplate): string => {
     return template.id;
-  },
-);
+  });
+}
 
 // The five tiles: one a row on a phone, two, three, then five from xl.
 export const HOST_OVERVIEW_TILES_GRID_CLASS_NAME: string =
@@ -456,6 +480,9 @@ const HostOverview: FunctionComponent<
           failedSystemdUnitCount: true,
           failedSystemdUnits: true,
           readingsUpdatedAt: true,
+          collectionMethod: true,
+          collectionProtocol: true,
+          collectionIntervalInMinutes: true,
         },
       });
 
@@ -2512,6 +2539,13 @@ const HostOverview: FunctionComponent<
     return <IpAddressList text={(item.hostIpAddresses as string) || ""} />;
   };
 
+  const hostAlertContext: MonitorRecommendationContext | undefined = host
+    ? getHostOverviewAlertRecommendationContext(host)
+    : undefined;
+  const hostAlertTemplateIds: Array<string> = hostAlertContext
+    ? getHostOverviewAlertTemplateIds(hostAlertContext)
+    : [];
+
   /*
    * Issue #4105: a drag on any chart sets the page's range to the window
    * dragged out, so every chart, tile and the Filesystems table refetch for
@@ -2610,13 +2644,14 @@ const HostOverview: FunctionComponent<
        * filesystems), before its Details, as a Proxmox node's page puts its
        * alerts: ten rows above the charts pushed them a screen down.
        */}
-      {host?.hostIdentifier ? (
+      {host?.hostIdentifier && hostAlertContext ? (
         <ResourcePartAlertsCard
           testId="host-alerts"
           title="Host alerts"
           description="The alerts OneUptime recommends for a host: which watch this one, and one step to turn on the rest."
           resourceType={MonitorRecommendationResourceType.Host}
-          templateIds={HOST_ALERT_TEMPLATE_IDS}
+          templateIds={hostAlertTemplateIds}
+          context={hostAlertContext}
           resourceId={modelId}
           resourceIdentifier={host.hostIdentifier}
           getRecommendationsRoute={(

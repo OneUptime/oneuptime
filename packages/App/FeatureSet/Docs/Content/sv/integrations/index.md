@@ -53,17 +53,17 @@ Börja från toppen av tabellen: ju högre upp ett sätt står, desto mindre fin
 | [Huntress](/docs/integrations/huntress) | Inkommande | Larmar jouren vid incidentrapporter från Huntress och löser incidenten när rapporten stängs. |
 | [Google SecOps](/docs/integrations/google-secops) | Båda | Hämtar detektioner och indikatorer från Google SecOps till Säkerhetshändelser, och skickar dit det OneUptime hittar. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Båda | Hämtar incidenter från Microsoft Sentinel till Säkerhetshändelser, och skickar dit det OneUptime hittar. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Inkommande | Hämtar larm från Microsoft Defender XDR till Säkerhetshändelser. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Inkommande | Hämtar larm från CrowdStrike Falcon till Säkerhetshändelser. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Båda | Hämtar larm från Microsoft Defender XDR till Säkerhetshändelser, och blockerar i Defender domänerna, adresserna och filerna på din blocklista. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Båda | Hämtar larm från CrowdStrike Falcon till Säkerhetshändelser, och blockerar i CrowdStrike filerna på din blocklista. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Båda | Hämtar notable events från Splunk till Säkerhetshändelser, och skickar dit det OneUptime hittar. |
 | [Elastic Security](/docs/integrations/elastic-security) | Båda | Hämtar detektionslarm från Elastic Security till Säkerhetshändelser, och skickar dit det OneUptime hittar. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Inkommande | Hämtar fynd från AWS Security Hub till Säkerhetshändelser. |
-| [Okta System Log](/docs/integrations/okta) | Inkommande | Hämtar inloggningar, kontoändringar och hotdetektioner från Okta till Säkerhetshändelser. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Inkommande | Hämtar inloggningar och katalogändringar från Microsoft Entra ID och Microsoft 365-granskningsloggen till Säkerhetshändelser. |
-| [Google Workspace](/docs/integrations/google-workspace) | Inkommande | Hämtar inloggningar, administratörsändringar och detektioner från Google Workspace till Säkerhetshändelser. |
-| [Cloudflare](/docs/integrations/cloudflare) | Inkommande | Hämtar det som Cloudflares brandvägg blockerade, utmanade och loggade till Säkerhetshändelser, bredvid det som nådde din app. |
-| [CrowdSec](/docs/integrations/crowdsec) | Inkommande | Hämtar larm från CrowdSec till Säkerhetshändelser, och bannlyser i CrowdSec adresserna du blockerar. |
-| [NeuVector](/docs/integrations/neuvector) | Inkommande | Hämtar larm från containerkörning och CVE-skanningsrapporter från NeuVector till Säkerhetshändelser, och sätter komprometterade containrar i karantän från playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Båda | Hämtar inloggningar, kontoändringar och hotdetektioner från Okta till Säkerhetshändelser, och stänger av användare i Okta från playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Båda | Hämtar inloggningar och katalogändringar från Microsoft Entra ID och Microsoft 365-granskningsloggen till Säkerhetshändelser, och stänger av användare i Microsoft Entra ID från playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Båda | Hämtar inloggningar, administratörsändringar och detektioner från Google Workspace till Säkerhetshändelser, och stänger av användare i Google Workspace från playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Båda | Hämtar det som Cloudflares brandvägg blockerade, utmanade och loggade till Säkerhetshändelser, bredvid det som nådde din app, och blockerar i Cloudflare adresserna på din blocklista. |
+| [CrowdSec](/docs/integrations/crowdsec) | Båda | Hämtar larm från CrowdSec till Säkerhetshändelser, och bannlyser i CrowdSec adresserna du blockerar. |
+| [NeuVector](/docs/integrations/neuvector) | Båda | Hämtar larm från containerkörning och CVE-skanningsrapporter från NeuVector till Säkerhetshändelser, och sätter komprometterade containrar i karantän från playbooks. |
 
 ### Ärendehantering och IT-tjänstehantering
 

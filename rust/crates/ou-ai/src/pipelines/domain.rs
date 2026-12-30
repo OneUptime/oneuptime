@@ -1,0 +1,1052 @@
+//! AI pipeline domain services and shared `AiState`.
+
+#[cfg(any(test, feature = "testkit"))]
+use crate::agentic::InMemoryObservabilityExecutor;
+use crate::agentic::{LlmCompletionBackend, ObservabilityToolExecutor};
+use crate::ask_ai::routes::NEEDS_AI_SERVICE;
+use crate::auto_remediation::pull_request_notes::PullRequestOpened;
+use crate::billing::AiBilling;
+use crate::code_fix::pull_request_opener::{self};
+use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_fix::telemetry_scope::TelemetryScope;
+use crate::code_task::RepositoryReaders;
+use crate::external_mcp::check::ExternalMcpSettings;
+use crate::external_mcp::store::ExternalMcpServerStore;
+use crate::external_mcp::toolkit::ExternalMcpAccess;
+use crate::governance::untrusted_line;
+#[cfg(any(test, feature = "testkit"))]
+use crate::llm::LLMClient;
+#[cfg(any(test, feature = "testkit"))]
+use crate::llm::LLMProviderConfig;
+use crate::llm::{DnsLookup, LlmType, SystemDnsLookup};
+#[cfg(any(test, feature = "testkit"))]
+use crate::pipelines::StandInProjectLlm;
+use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
+use crate::service::ProjectLlm;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::InMemoryAiPipelinesStore;
+use crate::store::{AiLogStore, AiPipelineStore, LlmProviderStore, ProjectAiStore};
+use crate::toolbox::{ClickHouseQueryClient, ProjectScopedToolExecutor};
+use crate::AiError;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_base_api::AuthResolver;
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::AtomicCacheBackend;
+use ou_code_host::github::app::GitHubApp;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_security::{ClientIpResolver, WrongComponentKeyLimit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// 1. Domain Services: Confidence, TL;DR, Code-Fix Gates
+// ============================================================================
+
+/// Confidence classification tier assigned to an SRE investigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConfidenceLevel {
+    /// Strong converging evidence across logs/metrics/traces/changes.
+    High,
+    /// Plausible hypothesis with partial supporting evidence.
+    Medium,
+    /// Insufficient evidence to confirm root cause.
+    Low,
+    /// Classifier budget-degraded or failed gracefully without failing the run.
+    ClassificationFailed,
+}
+
+/// Structured confidence signal computed for a completed investigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfidenceSignal {
+    /// Confidence tier.
+    pub level: ConfidenceLevel,
+    /// Concise rationale citing evidence signals.
+    pub rationale: String,
+    /// Number of independent evidence artifacts backing the hypothesis.
+    pub evidence_count: usize,
+}
+
+/// Concise TL;DR summary distilled from an investigation report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestigationTldr {
+    /// One-sentence summary of the likely cause.
+    pub summary: String,
+    /// Immediate recommended operator action.
+    pub next_step: String,
+}
+
+impl InvestigationTldr {
+    /// Distills a TL;DR from an analysis body (returns `None` if analysis is empty).
+    pub fn summarize(analysis: &str) -> Option<Self> {
+        let cleaned = untrusted_line(analysis, 240);
+        if cleaned.is_empty() {
+            return None;
+        }
+        Some(Self {
+            summary: cleaned,
+            next_step: "Verify root cause evidence and apply the suggested mitigation.".to_string(),
+        })
+    }
+}
+
+/// What a repository's open pull request cap decides (`OpenPullRequestCapDecision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPullRequestCapDecision {
+    /// Whether the run may open another AI fix pull request.
+    pub allowed: bool,
+    /// The repository's cap: `None` is no cap, and 0 or less pauses AI fix pull requests.
+    pub limit: Option<i32>,
+    /// The cap pauses AI fix pull requests outright (0 or less).
+    pub paused: bool,
+    /// The repository's open AI fix pull requests (0 when they were not counted).
+    pub open_count: usize,
+}
+
+/// A repository's cap on its open AI fix pull requests (Node's `OpenPullRequestCap`): its own
+/// **Max Open Fix Pull Requests**, decided at the repository-token gate
+/// ([`OpenPullRequestCap::evaluate`]). Unset is no cap, as every AI limit is off until someone
+/// sets it, and 0 pauses AI fix pull requests for the repository.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenPullRequestCap;
+
+impl OpenPullRequestCap {
+    /// What a repository's cap `configured_limit` decides with `open_count` AI fix pull requests
+    /// open (`OpenPullRequestCap.evaluate`): unset is no cap; 0 or less pauses AI fix pull
+    /// requests; a number lets one more open while fewer than it are.
+    pub fn evaluate(
+        configured_limit: Option<i32>,
+        open_count: usize,
+    ) -> OpenPullRequestCapDecision {
+        let Some(limit) = configured_limit else {
+            return OpenPullRequestCapDecision {
+                allowed: true,
+                limit: None,
+                paused: false,
+                open_count,
+            };
+        };
+        if limit <= 0 {
+            return OpenPullRequestCapDecision {
+                allowed: false,
+                limit: Some(limit),
+                paused: true,
+                open_count,
+            };
+        }
+        OpenPullRequestCapDecision {
+            allowed: usize::try_from(limit).is_ok_and(|limit| open_count < limit),
+            limit: Some(limit),
+            paused: false,
+            open_count,
+        }
+    }
+
+    /// What the run is told when `decision` lets no pull request open for the repository
+    /// `repository_name` (`OpenPullRequestCap.describeRejection`): the setting that decides it,
+    /// and what frees a slot.
+    pub fn describe_rejection(
+        decision: &OpenPullRequestCapDecision,
+        repository_name: &str,
+    ) -> String {
+        if decision.paused {
+            return format!(
+                "AI fix pull requests are blocked for repository {repository_name} \u{2014} its \"Max Open Fix Pull Requests\" setting is 0. Raise or unset the setting on the repository's Settings page to allow AI fix pull requests again."
+            );
+        }
+        let limit = decision
+            .limit
+            .map_or_else(|| "null".to_string(), |limit| limit.to_string());
+        format!(
+            "Repository {repository_name} is at its open AI fix pull request cap ({} open of a maximum {limit}). Review and merge or close the open AI pull requests to free a slot, or raise the \"Max Open Fix Pull Requests\" setting on the repository's Settings page, or clear it for no cap.",
+            decision.open_count
+        )
+    }
+}
+
+// ============================================================================
+// 2. Shared Pipeline State (`AiState`)
+// ============================================================================
+
+/// Global LLM catalog entry exposed via `POST /llm-provider/global-llms`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalLlmEntry {
+    /// Provider UUID.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Provider wire type.
+    pub llm_type: LlmType,
+    /// Model identifier.
+    pub model_name: String,
+    /// Whether this is the default global provider.
+    pub is_default: bool,
+}
+
+/// Stored SRE investigation record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestigationRecord {
+    /// Investigation run UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Subject kind (`"incident"` or `"alert"`).
+    pub subject_kind: String,
+    /// Subject UUID.
+    pub subject_id: String,
+    /// Current status (`"Queued"`, `"Running"`, `"Completed"`, `"Cancelled"`).
+    pub status: String,
+    /// Root cause analysis markdown.
+    pub analysis: String,
+    /// Confidence signal.
+    pub confidence: ConfidenceSignal,
+    /// Concise TL;DR.
+    pub tldr: Option<InvestigationTldr>,
+    /// Evidence items collected.
+    pub evidence: Vec<Value>,
+    /// Operator verdict (`"helpful"`, `"not_helpful"`, etc.).
+    pub verdict: Option<String>,
+    /// Created UTC timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Stored Security Case AI triage/response state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityCaseAiRecord {
+    /// Security case UUID.
+    pub case_id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Triage summary.
+    pub triage_summary: String,
+    /// Response plan actions.
+    pub actions: HashMap<String, String>,
+    /// True if a human operator took over from autonomous response.
+    pub taken_over: bool,
+    /// True if on-call was paged via `page-now`.
+    pub paged: bool,
+}
+
+/// Stored AI Code-Fix agent task.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeFixTaskRecord {
+    /// Task UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Task kind (e.g. `FixException`, `FixFromIncident`, `ImproveInstrumentation`).
+    pub task_type: String,
+    /// Current lifecycle state (`"Scheduled"`, `"InProgress"`, `"Completed"`, `"Failed"`).
+    pub status: String,
+    /// Linked exception/incident ID.
+    pub source_id: Option<String>,
+    /// Recorded PR URL once opened.
+    pub pull_request_url: Option<String>,
+}
+
+/// Closed-loop event payload emitted by AI pipelines (insight triage, deploy regression,
+/// code-fix production verification / CI failure) so an attached [`ClosedLoopEventPublisher`]
+/// (e.g. `ou_mcp::McpEventBroadcaster`) can fan it out over SSE and signed agent webhooks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedLoopEventNotification {
+    /// Canonical closed-loop event type (`fix.regressed`, `fix.verified`, `pr.ci_failed`,
+    /// `deploy.regressed`, or `insight.code_fault`).
+    pub event_type: String,
+    /// Owning project ID.
+    pub project_id: String,
+    /// Optional service ID.
+    pub service_id: Option<String>,
+    /// Optional service name.
+    pub service_name: Option<String>,
+    /// Optional code repository ID.
+    pub code_repository_id: Option<String>,
+    /// Optional repository `owner/repo`.
+    pub repository_full_name: Option<String>,
+    /// Optional pull request number.
+    pub pull_request_number: Option<u64>,
+    /// Optional pull request URL.
+    pub pull_request_url: Option<String>,
+    /// Optional severity (`critical`, `high`, `medium`, `low`, `info`).
+    pub severity: Option<String>,
+    /// Human-readable summary.
+    pub summary: String,
+    /// Structured metadata.
+    pub details: Map<String, Value>,
+    /// True if originating record is private and must be redacted before delivery.
+    pub is_private_record: bool,
+}
+
+/// Best-effort publisher hook for closed-loop MCP events emitted by AI pipelines.
+#[async_trait]
+pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
+    /// Publishes one closed-loop event notification. Errors are logged and never abort pipelines.
+    async fn publish(&self, event: ClosedLoopEventNotification);
+}
+
+/// Shared application state for `ou-ai` HTTP pipelines.
+#[derive(Clone)]
+pub struct AiState {
+    /// What a provider's test asks its model through.
+    pub llm_backend: Arc<dyn LlmCompletionBackend>,
+    /// Read-only observability tool executor backing agentic runs and `/api/ai-agent-data/run-telemetry-tool`.
+    pub observability_executor: Arc<dyn ObservabilityToolExecutor>,
+    /// Pluggable persistence backend for AI pipelines (in-memory for tests, PostgreSQL for production).
+    pub pipeline_store: Arc<dyn AiPipelineStore>,
+    /// Caller authentication & RBAC resolver (required in production via `build_app_pipelines_router`).
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// When `true`, every user route requires an authenticated caller from `auth_resolver`
+    /// and every `/api/ai-agent*` route requires valid constant-time AI agent credentials.
+    pub(super) require_auth: bool,
+    /// DNS resolver used for real SSRF validation of external MCP server and LLM provider URLs.
+    pub(super) dns_lookup: Arc<dyn DnsLookup>,
+    /// Optional PostgreSQL-backed live AI billing service wired in production.
+    pub(super) live_billing: Option<AiBilling>,
+    /// Optional PostgreSQL-backed project AI configuration store wired in production.
+    pub(super) project_store: Option<Arc<dyn ProjectAiStore>>,
+    /// Optional explicit `LlmLog` store for persisting pipeline LLM logs.
+    pub(super) log_store: Option<Arc<dyn AiLogStore>>,
+    /// Base dashboard URL for the links into the Dashboard.
+    pub(super) dashboard_url: Option<String>,
+    /// Workspace messaging engine used to refresh kept Slack/Teams remediation messages in place
+    /// when a fix is approved or dismissed (`#15545`).
+    pub(super) workspace_messaging:
+        Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown.
+    pub(super) plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
+    pub(super) closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    /// Relays on-call policy runs created or released by AI routes into the record's feed (`#15932`).
+    pub(super) run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
+    /// Optional read-only ClickHouse query client used by telemetry AI tools.
+    pub(crate) clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
+    /// call of these pipelines goes through it, so it uses the provider set for the project (or
+    /// the server's), the daily limits and lane budgets, AI credits only for OneUptime's own
+    /// provider, and an AI Log row; the server's composition always sets it, and without it no
+    /// model is called.
+    pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The LLM providers with their keys, for `POST /llm-provider/test`.
+    pub(crate) llm_provider_store: Option<Arc<dyn LlmProviderStore>>,
+    /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
+    /// reviews as; without one, both are refused, saying so.
+    pub(super) github_app: Option<Arc<GitHubApp>>,
+    /// The products the server has switched off (Node's `ServerProducts`): Ask AI's routes are
+    /// refused while Ask AI is, and the investigation card's buttons while the incident's or
+    /// alert's product is; without it, every product is on.
+    pub(super) server_products: Option<ServerProducts>,
+    /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
+    /// request there through the repository's connection; none on a server that reaches
+    /// them for nothing.
+    pub(super) code_hosts: Option<pull_request_opener::CodeHosts>,
+    /// Whether global Runners stay out of repositories reached with their connection's own
+    /// token (OneUptime Cloud, or `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
+    pub(super) keeps_connection_tokens_off_global_runners: bool,
+    /// Each run's limits per run, read from its project when it starts (Node's
+    /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
+    /// agentic runner and every investigation (#14466).
+    pub(super) run_limits: Option<Arc<dyn AiRunLimitsSource>>,
+    /// The projects' own MCP servers, read with their secrets, and the Runner jobs a server
+    /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
+    /// server is found.
+    pub(super) external_mcp_store: Option<Arc<dyn ExternalMcpServerStore>>,
+    /// What an AI provider account's API is asked through (`DataSourceHttpFetch`): the guarded
+    /// transport on a server, a fake provider in tests. Without it no connection is tested.
+    pub(super) llm_connector_transport: Option<Arc<dyn ou_security_connectors::ConnectorTransport>>,
+    /// What a connection to a project's MCP server is made with; host names are looked up
+    /// with [`AiState::with_dns_lookup`]'s resolver.
+    pub(super) external_mcp_settings: ExternalMcpSettings,
+    /// What the fix pull request of an investigation is read and queued with: Code's gate,
+    /// repositories and runs. Without it, the card's fix routes say they are not wired here.
+    pub(super) suggested_fixes: Option<SuggestedFixes>,
+    /// What is told when a run's pull request is first recorded: the fix a task was asked from
+    /// links it on its record's feed (`DeclaredCodeChanges.onPullRequestOpened`). Nothing is
+    /// told without it.
+    pub(super) pull_request_opened: Option<Arc<dyn PullRequestOpened>>,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`): testing a
+    /// provider the project added. Nothing where no server composed it.
+    pub(super) trial_gate: Arc<dyn TrialFeatureGate>,
+    /// The different wrong keys each client sent for an AI agent or a Runner on the code-fix
+    /// routes (`WrongComponentKeyLimit`): in the counter every server shares, in production,
+    /// with the Runner routes' count.
+    pub(super) wrong_keys: Arc<WrongComponentKeyLimit>,
+    /// Who a wrong agent key is counted for (`TRUSTED_PROXY_HOPS`).
+    pub(super) agent_client_ip: ClientIpResolver,
+    /// Whether the server handed over the counter every server shares for `wrong_keys`.
+    pub(super) wrong_keys_shared: bool,
+    /// Where the repositories' lessons are kept, told to a coding agent with its task
+    /// (`memoryBrief`); none tells none.
+    pub(super) lesson_store: Option<crate::code_fix::lessons::store::LessonStore>,
+    /// Where each person's reads of an AI fix's round and presses of Try again are counted
+    /// (`AutoRemediationRoundRateLimit`): Valkey, which every server shares, in production; none
+    /// counts nothing.
+    pub(super) round_counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Whose telemetry someone may read (`ou-analytics-api`'s read scopes): what a citation's
+    /// telemetry is held to when it is loaded again for someone who may read only some
+    /// resources' (#14462). Without it, that telemetry is not loaded for them.
+    pub(super) telemetry_read_scopes:
+        Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
+    /// Resolves which services a code-fix run's repository serves and caches per-run telemetry
+    /// offers (`CodeAgentTelemetryScope`, #14464).
+    pub(super) telemetry_scope: Option<Arc<TelemetryScope>>,
+    /// Code tasks state used to start human-triggered deploy regression revert PRs
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466) and Ask AI data-security fixes.
+    pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
+    /// Reads shipped commits and pull/merge requests for `get_change_details` (`#16581`).
+    pub(crate) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    /// Whether private RFC1918/ULA/CGNAT addresses are blocked for tenant-chosen LLM providers
+    /// (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, matching Node's
+    /// `DataSourceEgressGuard`, #16577). Defaults to `true` (fail-closed).
+    pub(super) block_private_addresses: bool,
+    /// Enterprise product branding name source used when refreshing auto-remediation chat cards.
+    pub(super) product_name: Option<Arc<dyn crate::code_webhooks::ProductNameSource>>,
+    /// Enterprise features source used by setup actions (e.g. gating SCIM Push Groups locks).
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// Per-subject distributed lock semaphore used by `POST /api/auto-remediation/try-again`.
+    pub(super) remediation_locks: Semaphore,
+}
+
+impl std::fmt::Debug for AiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiState")
+            .field("pipeline_store", &self.pipeline_store)
+            .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("has_github_app", &self.github_app.is_some())
+            .field("require_auth", &self.require_auth)
+            .field("has_project_llm", &self.project_llm.is_some())
+            .field(
+                "has_closed_loop_publisher",
+                &self.closed_loop_publisher.is_some(),
+            )
+            .field("has_clickhouse_client", &self.clickhouse_client.is_some())
+            .field("server_products", &self.server_products)
+            .field("run_limits", &self.run_limits)
+            .finish()
+    }
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(any(test, feature = "testkit"))]
+pub(super) fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(InMemoryObservabilityExecutor::with_defaults())
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(not(any(test, feature = "testkit")))]
+pub(super) fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(crate::agentic::UnavailableObservabilityExecutor)
+}
+
+/// Where each run's limits per run come from: the projects in `store`'s PostgreSQL, with the
+/// Dashboard at `dashboard_url` for the link to the setting; none without PostgreSQL.
+pub(super) fn run_limits_on(
+    store: &dyn AiPipelineStore,
+    dashboard_url: Option<String>,
+) -> Option<Arc<dyn AiRunLimitsSource>> {
+    store.pg_pool().map(|pool| {
+        Arc::new(PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(dashboard_url))
+            as Arc<dyn AiRunLimitsSource>
+    })
+}
+
+/// The records in `store`'s PostgreSQL: through the server's own service, or, for a store that
+/// holds none, through one with the store's key. None without PostgreSQL.
+pub(super) fn records_of(store: &dyn AiPipelineStore) -> Option<Arc<PgService>> {
+    if let Some(service) = store.pg_service() {
+        return Some(service);
+    }
+    let mut config = PgServiceConfig::without_key();
+    if let Some((secret, previous)) = store.encryption_keys() {
+        config.encryption_secret = secret.to_string();
+        config.previous_encryption_secret = previous.map(str::to_string);
+    }
+    let executor = SqlxPgExecutor::new(store.pg_pool()?.clone(), None);
+    Some(Arc::new(PgService::new(Arc::new(executor), config)))
+}
+
+/// Resolves which services a code-fix run's repository serves on `store`'s PostgreSQL, reading
+/// repository manifests through `github_app` when configured; none without PostgreSQL.
+pub(super) fn build_default_telemetry_scope(
+    store: &dyn AiPipelineStore,
+    github_app: Option<Arc<GitHubApp>>,
+) -> Option<Arc<TelemetryScope>> {
+    let pool = store.pg_pool()?.clone();
+    let db = records_of(store)?;
+    let mut readers = RepositoryReaders::new(Arc::clone(&db));
+    if let Some(app) = github_app {
+        readers = readers.with_github_app(app);
+    }
+    Some(Arc::new(
+        TelemetryScope::new(db, pool).with_readers(readers),
+    ))
+}
+
+impl AiState {
+    /// A state over a store in memory, whose projects have AI on and whose models are asked with
+    /// `default_provider` over HTTP.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn new(default_provider: LLMProviderConfig) -> Self {
+        Self::with_backends(default_provider, Arc::new(LLMClient::new()))
+    }
+
+    /// The same, whose models `llm_backend` answers for.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_backends(
+        default_provider: LLMProviderConfig,
+        llm_backend: Arc<dyn LlmCompletionBackend>,
+    ) -> Self {
+        let store: Arc<dyn AiPipelineStore> = Arc::new(
+            InMemoryAiPipelinesStore::with_default_global_llm(&default_provider),
+        );
+        Self::over_store(default_provider, llm_backend, store)
+    }
+
+    /// The same over `pipeline_store`.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn over_store(
+        default_provider: LLMProviderConfig,
+        llm_backend: Arc<dyn LlmCompletionBackend>,
+        pipeline_store: Arc<dyn AiPipelineStore>,
+    ) -> Self {
+        let ai = StandInProjectLlm::new(default_provider, Arc::clone(&llm_backend));
+        Self::with_pipeline_store(llm_backend, pipeline_store).with_project_llm(Arc::new(ai))
+    }
+
+    /// Creates an `AiState` backed by an explicit [`AiPipelineStore`] (e.g. [`crate::PgAiPipelinesStore`])
+    /// with zero in-memory pipeline state.
+    pub fn with_pipeline_store(
+        llm_backend: Arc<dyn LlmCompletionBackend>,
+        pipeline_store: Arc<dyn AiPipelineStore>,
+    ) -> Self {
+        // On PostgreSQL the tools read the project's real records (and its telemetry once a
+        // ClickHouse client is attached), never a stand-in (#14408).
+        let obs: Arc<dyn ObservabilityToolExecutor> = match pipeline_store.pg_pool() {
+            Some(pool) => Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
+            None => observability_executor_without_postgres(),
+        };
+        let run_limits = run_limits_on(pipeline_store.as_ref(), None);
+        let telemetry_scope = build_default_telemetry_scope(pipeline_store.as_ref(), None);
+        Self {
+            llm_backend,
+            observability_executor: obs,
+            pipeline_store,
+            auth_resolver: None,
+            require_auth: false,
+            dns_lookup: Arc::new(SystemDnsLookup),
+            live_billing: None,
+            project_store: None,
+            log_store: None,
+            dashboard_url: None,
+            workspace_messaging: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            closed_loop_publisher: None,
+            run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
+            clickhouse_client: None,
+            project_llm: None,
+            llm_provider_store: None,
+            github_app: None,
+            server_products: None,
+            code_hosts: None,
+            keeps_connection_tokens_off_global_runners: false,
+            run_limits,
+            external_mcp_store: None,
+            llm_connector_transport: None,
+            external_mcp_settings: ExternalMcpSettings::default(),
+            suggested_fixes: None,
+            pull_request_opened: None,
+            trial_gate: Arc::new(NothingHeldBack),
+            wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
+            agent_client_ip: ClientIpResolver::default(),
+            wrong_keys_shared: false,
+            lesson_store: None,
+            round_counters: None,
+            telemetry_read_scopes: None,
+            telemetry_scope,
+            code_tasks: None,
+            code_commits: None,
+            block_private_addresses: true,
+            product_name: None,
+            enterprise_features: None,
+            remediation_locks: Semaphore::in_process(),
+        }
+    }
+
+    /// Rebuilds the live [`ProjectScopedToolExecutor`] when `self.observability_executor` is
+    /// already the live toolbox on PostgreSQL, keeping ClickHouse, commit history, and
+    /// telemetry read scopes in sync.
+    fn rebuild_live_tool_executor(&mut self) {
+        if !self.observability_executor.is_live_toolbox() {
+            return;
+        }
+        let Some(pool) = self.pipeline_store.pg_pool() else {
+            return;
+        };
+        let mut executor =
+            ProjectScopedToolExecutor::new(pool.clone(), self.clickhouse_client.clone())
+                .with_code_commits(self.code_commits.clone());
+        if let Some(scopes) = &self.telemetry_read_scopes {
+            executor = executor.with_telemetry_read_scopes(Arc::clone(scopes));
+        }
+        self.observability_executor = Arc::new(executor);
+    }
+
+    /// Attaches a commit-history reader so `get_change_details` fetches shipped commits, PRs,
+    /// authors, and touched files from connected repositories (`#16581`).
+    #[must_use]
+    pub fn with_code_commits(
+        mut self,
+        code_commits: Arc<crate::code_host_commits::CodeHostCommits>,
+    ) -> Self {
+        self.code_commits = Some(code_commits);
+        self.rebuild_live_tool_executor();
+        self
+    }
+
+    /// Configures whether private-network addresses are blocked for tenant-chosen LLM providers
+    /// in `POST /llm-provider/test` (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`,
+    /// #16577).
+    #[must_use]
+    pub fn with_block_private_addresses(mut self, block_private_addresses: bool) -> Self {
+        self.block_private_addresses = block_private_addresses;
+        self
+    }
+
+    /// Starts human-triggered deploy regression revert tasks with `code_tasks`
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    #[must_use]
+    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Code tasks state for starting deploy regression revert tasks.
+    pub(crate) fn code_tasks(&self) -> Option<&Arc<crate::code_task::CodeTaskApiState>> {
+        self.code_tasks.as_ref()
+    }
+
+    /// Resolves which services a code-fix run's repository serves (`CodeAgentTelemetryScope`,
+    /// #14464) with `scope`.
+    #[must_use]
+    pub fn with_telemetry_scope(mut self, scope: Arc<TelemetryScope>) -> Self {
+        self.telemetry_scope = Some(scope);
+        self
+    }
+
+    /// Works out whose telemetry someone may read with `scopes`, for a citation's telemetry
+    /// loaded again for someone who may read only some resources' (#14462).
+    #[must_use]
+    pub fn with_telemetry_read_scopes(
+        mut self,
+        scopes: Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>,
+    ) -> Self {
+        self.telemetry_read_scopes = Some(scopes);
+        self.rebuild_live_tool_executor();
+        self
+    }
+
+    /// Whose telemetry someone may read, where the server worked it out.
+    pub(crate) fn telemetry_read_scopes(
+        &self,
+    ) -> Option<&Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>> {
+        self.telemetry_read_scopes.as_ref()
+    }
+
+    /// Counts each person's reads of an AI fix's round and presses of Try again in `counters`
+    /// (`AutoRemediationRoundRateLimit`), the counter Code's Try again counts in too.
+    #[must_use]
+    pub fn with_remediation_round_counters(
+        mut self,
+        counters: Arc<dyn AtomicCacheBackend>,
+    ) -> Self {
+        self.round_counters = Some(counters);
+        self
+    }
+
+    /// Counts the different wrong keys each client sends for an AI agent or a Runner on the
+    /// code-fix routes in `limit` (the counter every server shares, in production), for the
+    /// address `client_ip` attributes the request to.
+    #[must_use]
+    pub fn with_wrong_component_keys(
+        mut self,
+        limit: Arc<WrongComponentKeyLimit>,
+        client_ip: ClientIpResolver,
+    ) -> Self {
+        self.wrong_keys = limit;
+        self.agent_client_ip = client_ip;
+        self.wrong_keys_shared = true;
+        self
+    }
+
+    /// Whether the wrong keys sent for AI agents and Runners on the code-fix routes are counted
+    /// in a counter the server handed over, rather than in this process alone.
+    pub fn counts_wrong_agent_keys_together(&self) -> bool {
+        self.wrong_keys_shared
+    }
+
+    /// Tells a coding agent what OneUptime remembers of the repository it works in, from the
+    /// lessons kept in `store` (`memoryBrief`).
+    #[must_use]
+    pub fn with_lesson_store(
+        mut self,
+        store: crate::code_fix::lessons::store::LessonStore,
+    ) -> Self {
+        self.lesson_store = Some(store);
+        self
+    }
+
+    /// Holds a trial without a card back from testing a provider the project added, as
+    /// `gate` says (`ou_db_pg::trial_features`).
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
+        self
+    }
+
+    /// Asks AI provider accounts' APIs through `transport` (the guarded one on a server).
+    #[must_use]
+    pub fn with_llm_connector_transport(
+        mut self,
+        transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
+    ) -> Self {
+        self.llm_connector_transport = Some(transport);
+        self
+    }
+
+    /// What AI provider accounts' APIs are asked through, when the server set it.
+    pub(crate) fn llm_connector_transport(
+        &self,
+    ) -> Option<Arc<dyn ou_security_connectors::ConnectorTransport>> {
+        self.llm_connector_transport.clone()
+    }
+
+    /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
+    /// Runner) for `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`), connecting
+    /// to them with `settings`.
+    pub fn with_external_mcp_servers(
+        mut self,
+        store: Arc<dyn ExternalMcpServerStore>,
+        settings: ExternalMcpSettings,
+    ) -> Self {
+        self.external_mcp_store = Some(store);
+        self.external_mcp_settings = settings;
+        self
+    }
+
+    /// What the projects' own MCP servers are reached with, when the server was given their
+    /// store; host names are looked up with [`AiState::with_dns_lookup`]'s resolver.
+    pub(crate) fn external_mcp_access(&self) -> Option<ExternalMcpAccess> {
+        let store = self.external_mcp_store.clone()?;
+        let mut settings = self.external_mcp_settings.clone();
+        settings.egress.dns = Arc::clone(&self.dns_lookup);
+        Some(ExternalMcpAccess { store, settings })
+    }
+
+    /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
+    pub fn with_llm_provider_store(mut self, store: Arc<dyn LlmProviderStore>) -> Self {
+        self.llm_provider_store = Some(store);
+        self
+    }
+
+    /// Sends every model call of these pipelines through the project's AI service (Node's
+    /// `AIService.executeWithLogging`): the provider set for the project or the server, Enable
+    /// AI, the daily limits and lane budgets, AI credits only for OneUptime's own provider, and
+    /// an AI Log row for each call (#14462, #14466).
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// Replaces the pipeline persistence store on this `AiState`.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_store(mut self, pipeline_store: Arc<dyn AiPipelineStore>) -> Self {
+        self.pipeline_store = pipeline_store;
+        self.read_run_limits_from_the_store();
+        self
+    }
+
+    /// Reads each run's limits per run from the projects in the pipeline store's PostgreSQL,
+    /// linking the Dashboard when its address is known; none without PostgreSQL.
+    pub(super) fn read_run_limits_from_the_store(&mut self) {
+        self.run_limits = run_limits_on(self.pipeline_store.as_ref(), self.dashboard_url.clone());
+    }
+
+    /// The same, whose tools `executor` runs.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_observability_executor(
+        mut self,
+        executor: Arc<dyn ObservabilityToolExecutor>,
+    ) -> Self {
+        self.observability_executor = executor;
+        self
+    }
+
+    /// Attaches an [`AuthResolver`] and enables strict authentication, tenant isolation,
+    /// RBAC, and constant-time AI agent key enforcement across all pipeline routes.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(resolver);
+        self.require_auth = true;
+        self
+    }
+
+    /// Overrides the DNS resolver used for SSRF validation (production defaults to [`SystemDnsLookup`]).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_dns_lookup(mut self, dns_lookup: Arc<dyn DnsLookup>) -> Self {
+        self.dns_lookup = dns_lookup;
+        self
+    }
+
+    /// Wires live PostgreSQL-backed [`AiBilling`] and [`ProjectAiStore`] for production AI
+    /// gating and billing enforcement.
+    pub fn with_live_billing(
+        mut self,
+        live_billing: AiBilling,
+        project_store: Arc<dyn ProjectAiStore>,
+    ) -> Self {
+        self.live_billing = Some(live_billing);
+        self.project_store = Some(project_store);
+        self
+    }
+
+    /// Attaches an explicit [`AiLogStore`] for persisting pipeline `LlmLog` rows.
+    pub fn with_log_store(mut self, log_store: Arc<dyn AiLogStore>) -> Self {
+        self.log_store = Some(log_store);
+        self
+    }
+
+    /// Sets the base dashboard URL used in the note that a project's limit stopped a run.
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self.read_run_limits_from_the_store();
+        self
+    }
+
+    /// Attaches [`ou_db_pg::workspace_messaging::WorkspaceMessaging`] so approving or dismissing
+    /// a remediation fix refreshes its kept Slack/Teams messages in place (`#15545`).
+    pub fn with_workspace_messaging(
+        mut self,
+        messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = Some(messaging);
+        self
+    }
+
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown:
+    /// pay as you go, and the Free plan's active monitors and status pages
+    /// (`readMonitorPlanRefusal`, `StatusPageService.getCreateRefusal`).
+    pub fn with_plan_limits(
+        mut self,
+        plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    ) -> Self {
+        self.plan_limits = plan_limits;
+        self
+    }
+
+    /// Attaches the Enterprise product branding name source used when refreshing kept
+    /// auto-remediation approval messages in Slack/Teams.
+    #[must_use]
+    pub fn with_product_name(
+        mut self,
+        product_name: Arc<dyn crate::code_webhooks::ProductNameSource>,
+    ) -> Self {
+        self.product_name = Some(product_name);
+        self
+    }
+
+    /// Attaches the server's live [`EnterpriseFeatures`] so setup actions (such as
+    /// `invite_people`'s SCIM Push Groups check) follow active Enterprise license state.
+    #[must_use]
+    pub fn with_enterprise_features(
+        mut self,
+        enterprise_features: Arc<dyn EnterpriseFeatures>,
+    ) -> Self {
+        self.enterprise_features = Some(enterprise_features);
+        self
+    }
+
+    /// Attaches the distributed [`Semaphore`] used to serialize per-subject
+    /// `POST /api/auto-remediation/try-again` evaluations across replicas.
+    #[must_use]
+    pub fn with_remediation_locks(mut self, locks: Semaphore) -> Self {
+        self.remediation_locks = locks;
+        self
+    }
+
+    /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
+    /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
+    pub fn with_closed_loop_publisher(
+        mut self,
+        publisher: Arc<dyn ClosedLoopEventPublisher>,
+    ) -> Self {
+        self.closed_loop_publisher = Some(publisher);
+        self
+    }
+
+    /// Relays on-call policy runs created or released by AI routes into `ou-domain-incidents`'
+    /// record feed (`#15932`).
+    pub fn with_run_feed(
+        mut self,
+        run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
+    ) -> Self {
+        self.run_feed = run_feed;
+        self
+    }
+
+    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse;
+    /// on PostgreSQL the observability tools of agentic runs read it too.
+    pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
+        self.clickhouse_client = Some(client);
+        self.rebuild_live_tool_executor();
+        self
+    }
+
+    /// Opens code fixes' pull requests and posts AI reviews on GitHub as `app`, the
+    /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
+    pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        if let Some(scope) =
+            build_default_telemetry_scope(self.pipeline_store.as_ref(), Some(Arc::clone(&app)))
+        {
+            self.telemetry_scope = Some(scope);
+        }
+        self.github_app = Some(app);
+        self
+    }
+
+    /// Refuses Ask AI's routes while the server has switched Ask AI off, in Node's words
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`), and the investigation card's
+    /// buttons while the incident's or alert's product is off.
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.server_products = Some(products);
+        self
+    }
+
+    /// The products the server has switched off, when it says.
+    pub(crate) fn server_products(&self) -> Option<&ServerProducts> {
+        self.server_products.as_ref()
+    }
+
+    /// The project's AI service, every model call's way to the project's provider.
+    pub(crate) fn project_llm_service(&self) -> Option<Arc<dyn ProjectLlm>> {
+        self.project_llm.clone()
+    }
+
+    /// Whether this server bills for OneUptime (`IsBillingEnabled`).
+    pub(crate) fn is_billing_enabled(&self) -> bool {
+        self.live_billing
+            .as_ref()
+            .is_some_and(AiBilling::is_billing_enabled)
+    }
+
+    /// Where each run's limits per run are read from, when the pipelines are on PostgreSQL.
+    pub(crate) fn run_limits_source(&self) -> Option<Arc<dyn AiRunLimitsSource>> {
+        self.run_limits.clone()
+    }
+
+    /// What Ask AI's actions are made with: the app's service, as the person a turn answers;
+    /// none where the pipelines are not on PostgreSQL, and then no action is offered.
+    pub(crate) fn action_deps(&self) -> Option<crate::ask_ai::turn::ActionDeps> {
+        Some(crate::ask_ai::turn::ActionDeps {
+            service: self.pipeline_store.pg_service()?,
+            pool: self.pipeline_store.pg_pool()?.clone(),
+            billing_enabled: self.is_billing_enabled(),
+            products: self.server_products.clone(),
+            // The Dashboard's address less its path: the server's own.
+            public_origin: self
+                .dashboard_url
+                .as_deref()
+                .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
+            plan_limits: self.plan_limits.clone(),
+            enterprise_features: self.enterprise_features.clone(),
+        })
+    }
+
+    /// Whether the tools read the project's telemetry (ClickHouse).
+    pub(crate) fn reads_telemetry(&self) -> bool {
+        self.clickhouse_client.is_some()
+    }
+
+    /// Opens code fixes' merge and pull requests on GitLab, Forgejo and Gitea through each
+    /// repository's connection, reaching their servers as `code_hosts` does.
+    pub fn with_code_hosts(mut self, code_hosts: pull_request_opener::CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
+        self
+    }
+
+    /// Reads and queues the fix pull request of an incident's or alert's investigation with
+    /// `fixes`.
+    pub fn with_suggested_fixes(mut self, fixes: SuggestedFixes) -> Self {
+        self.suggested_fixes = Some(fixes);
+        self
+    }
+
+    /// Tells `opened` of each pull request a run opened, once it is first recorded.
+    pub fn with_pull_request_opened(mut self, opened: Arc<dyn PullRequestOpened>) -> Self {
+        self.pull_request_opened = Some(opened);
+        self
+    }
+
+    /// What is told of a pull request a run opened, once it is first recorded.
+    pub(crate) fn pull_request_opened(&self) -> Option<&dyn PullRequestOpened> {
+        self.pull_request_opened.as_deref()
+    }
+
+    /// What the fix pull request of an investigation is read and queued with.
+    pub(crate) fn suggested_fixes(&self) -> Option<&SuggestedFixes> {
+        self.suggested_fixes.as_ref()
+    }
+
+    /// Keeps global Runners out of repositories reached with their connection's own token
+    /// (Forgejo, Gitea, Git, and a GitLab one GitLab makes no token for), as OneUptime
+    /// Cloud and `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` do: they run every customer's steps.
+    pub fn with_connection_tokens_kept_off_global_runners(mut self, keeps_off: bool) -> Self {
+        self.keeps_connection_tokens_off_global_runners = keeps_off;
+        self
+    }
+
+    pub(super) fn auth_required(&self) -> bool {
+        self.require_auth || self.auth_resolver.is_some()
+    }
+
+    /// Refuses a project whose AI is off, before any work starts. Its credits, daily limits and
+    /// lane budgets are checked by the AI service at each model call, where it knows the provider
+    /// (credits only for OneUptime's own) and the call's lane (#14466).
+    pub(super) async fn assert_ai_enabled(&self, project_id: &str) -> Result<(), AiError> {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        self.ai_service()?
+            .assert_project_ai_enabled(project_uuid)
+            .await?;
+        Ok(())
+    }
+
+    /// The projects' AI service, or that this server has none.
+    pub(super) fn ai_service(&self) -> Result<&dyn ProjectLlm, AiError> {
+        self.project_llm
+            .as_deref()
+            .ok_or_else(|| AiError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))
+    }
+}
+
+pub(crate) fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+#[path = "domain_tests.rs"]
+mod coverage_tests;

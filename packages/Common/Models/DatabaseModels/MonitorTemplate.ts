@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Label from "./Label";
 import Project from "./Project";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,19 +18,9 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
-import MonitorStepsColumnTransformer from "../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @AccessControlColumn("labels")
@@ -83,14 +70,6 @@ import {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_MONITORTEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "MonitorTemplate",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -134,18 +113,6 @@ export default class MonitorTemplate extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -169,18 +136,12 @@ export default class MonitorTemplate extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -212,7 +173,6 @@ export default class MonitorTemplate extends BaseModel {
       Permission.EditMonitorTemplate,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -220,11 +180,6 @@ export default class MonitorTemplate extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Template Name",
     description: "Name of the Monitor Template",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public templateName?: string = undefined;
 
@@ -269,11 +224,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "What the template is for, shown in the template list. Optional.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public templateDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -297,12 +247,6 @@ export default class MonitorTemplate extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -353,11 +297,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "Default name applied to monitors created from this template. Users can override on creation. Leave it blank to name each monitor after the resource it watches.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public monitorName?: string = undefined;
 
   @ColumnAccessControl({
@@ -395,10 +334,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "Default description applied to monitors created from this template.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public monitorDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -428,11 +363,6 @@ export default class MonitorTemplate extends BaseModel {
     title: "Monitor Type",
     description: "What is the type of monitor created from this template?",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public monitorType?: MonitorType = undefined;
 
@@ -470,12 +400,6 @@ export default class MonitorTemplate extends BaseModel {
     title: "Monitor Steps",
     description:
       "Monitor steps and criteria copied to monitors created from this template.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    // A browser build declares it without the monitor types (issue #8821).
-    transformer: MonitorStepsColumnTransformer,
   })
   public monitorSteps?: MonitorSteps = undefined;
 
@@ -515,11 +439,6 @@ export default class MonitorTemplate extends BaseModel {
       'Default monitoring interval for monitors created from this template. A 5-field cron expression, not a label: "*/5 * * * *" is every five minutes.',
     example: "*/5 * * * *",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public monitoringInterval?: string = undefined;
 
   @ColumnAccessControl({
@@ -558,23 +477,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "Default labels applied to monitors created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorTemplateLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -611,10 +513,6 @@ export default class MonitorTemplate extends BaseModel {
     type: TableColumnType.JSON,
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public customFields?: JSONObject = undefined;
 
@@ -653,10 +551,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "Default minimum number of probes that must agree on a status before the monitor status changes.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public minimumProbeAgreement?: number = undefined;
 
   @ColumnAccessControl({
@@ -688,17 +582,6 @@ export default class MonitorTemplate extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -727,11 +610,6 @@ export default class MonitorTemplate extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

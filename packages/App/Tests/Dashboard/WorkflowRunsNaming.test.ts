@@ -133,7 +133,6 @@ const SWEPT_ROOTS: Array<string> = [
   path.join(PACKAGES, "App", "FeatureSet"),
   path.join(PACKAGES, "Common", "UI"),
   path.join(PACKAGES, "Common", "Types"),
-  path.join(PACKAGES, "Common", "Server"),
   path.join(PACKAGES, "E2E"),
 ];
 

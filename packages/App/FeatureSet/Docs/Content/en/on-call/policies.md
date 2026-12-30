@@ -36,7 +36,7 @@ A policy pages nobody until something runs it. Every incident, alert and episode
 | --- | --- | --- |
 | The record itself | The **On-Call Policy** field when an incident or alert is created, an incident template, or the **On-Call** fold of a monitor's criteria | [Declaring an Incident](/docs/incidents/declaring-incidents) |
 | On-call rules | **Incidents → Rules → On-Call Rules** and **Alerts → Rules → On-Call Rules** add the policies of every rule that matches | [Incident on-call rules](/docs/incidents/settings#incident-on-call-rules) |
-| Grouping rules | A grouping rule runs its policies when it opens an episode | [Alert Episodes & Grouping Rules](/docs/alerts/episodes) |
+| Grouping rules | A grouping rule runs its policies when it opens an episode or opens one again | [Alert Episodes & Grouping Rules](/docs/alerts/episodes) |
 | By hand | **Execute On-Call Policy**, in the **Actions** menu of a feed, or on a Slack or Microsoft Teams message | [The incident feed](/docs/incidents/notes-owners-and-feed#the-incident-feed) |
 | Chat and workflows | `/oneuptime page` in Slack or Microsoft Teams, and a workflow's **Page an On-Call Policy** step | [Paging](/docs/workflows/components#paging) |
 
@@ -93,7 +93,7 @@ An incident's **Incident Roles** say who works on it. A policy can list there th
 
 Everybody the policy then pages about an incident or an incident episode is given that role on it, at every level and each time it pages again, as long as they are a member of the project. Somebody it pages as an observer is not. Someone who holds the role already keeps it as it is, and a role that takes one person, such as **Incident Commander**, goes to the first person paged while nobody holds it. The incident's feed names the policy that added them, and they are sent no separate message about the role: their page has already told them about the incident.
 
-This is how the on-call person of the team that owns a service shows up on its incidents. Create a role such as "Service Owner" under **Incidents → Settings → Incident Roles**, pick it on the policy that pages the payments team, and have the payments monitors run that policy, from their criteria or an on-call rule. Whoever is on call for payments is then listed as the incident's "Service Owner", and whoever changes its state first, by acknowledging it, still becomes its **Incident Commander**, even when a policy gave them another role when it paged them.
+This is how the on-call person of the team that owns a service shows up on its incidents. Create a role such as "Service Owner" under **Incidents → Settings → Fields & Workflow → Incident Roles**, pick it on the policy that pages the payments team, and have the payments monitors run that policy, from their criteria or an on-call rule. Whoever is on call for payments is then listed as the incident's "Service Owner", and whoever changes its state first, by acknowledging it, still becomes its **Incident Commander**, even when a policy gave them another role when it paged them.
 
 The card's **Role of the people it pages** row says which role the policy gives, and **More settings** names it while it is folded. Archiving the role does not stop the policy giving it, and the role's archive dialog counts the policy among what uses it: pick **No role** to stop. Deleting the role sets the policy back to **No role**.
 
@@ -113,7 +113,7 @@ A policy started by hand is one started with **Execute On-Call Policy**, or by a
 
 ## Test a policy
 
-**Test this policy**, on a policy's escalation rules, pages its first level as a test, with no incident behind it: every message says TEST, and no status page, subscriber or channel is told. Turn on **Walk every escalation level** to page each level in turn, at most 2 minutes apart, until someone acknowledges it. Before anything is sent, the dialog lists who the test pages and how, and what it costs on OneUptime Cloud.
+**Test this policy**, on a policy's escalation rules, pages its first level as a test, with no incident behind it: every message says TEST, and no status page, subscriber or channel is told. Turn on **Walk every escalation level** to page each level in turn, at most 2 minutes apart, until someone acknowledges it. Under **Severity**, pick what the test stands in for: an incident, an incident episode, an alert or an alert episode, at one of its severities. It reaches each person as their **How to Reach Me** says for that. Before anything is sent, the dialog lists who the test pages and how, and what it costs on OneUptime Cloud.
 
 **Send test page** stays off while the test would reach nobody: everybody it pages has opted out of the severity, has no rule for it and nothing to fall back to, or has only methods that are not verified or are switched off in the project. One line under the list says why. When only a later level can be reached, the line offers **Walk every escalation level** in one click.
 
@@ -121,7 +121,7 @@ Whoever is paged acknowledges the test from any of its messages: an email's, a t
 
 ### Run a fire drill on a monitor
 
-**Run Fire Drill**, on a monitor's **When this goes down** card, rehearses one of the monitor's failures: an incident or alert one of its criteria opens, or the incident an alert incident rule declares from such an alert. It tests every on-call policy that failure would page, each as **Test this policy** tests it, and nothing public happens: no incident or alert is created, and no status page, subscriber or channel is told. Before anything is sent, the dialog names the failure, each policy and who that policy pages now. For a declared incident, it names the rule too, and how long the alert stays open first: the drill tests the incident's policies at once, without that wait.
+**Run Fire Drill**, on a monitor's **When this goes down** card, rehearses one of the monitor's failures: an incident or alert one of its criteria opens, or the incident an alert incident rule declares from such an alert. It tests every on-call policy that failure would page, each as **Test this policy** tests it, and nothing public happens: no incident or alert is created, and no status page, subscriber or channel is told. When a grouping rule opens an episode for that incident or alert, the episode's policies are tested too. One that only the episode pages goes by what each person's **How to Reach Me** says for episodes, and the dialog says so. Before anything is sent, the dialog names the failure, each policy and who that policy pages now. For a declared incident, it names the rule too, and how long the alert stays open first: the drill tests the incident's policies at once, without that wait.
 
 A drill pages each policy's first level. Under **More fields**, turn on **Walk every escalation level** to page each policy's levels in turn, at most 2 minutes apart, until someone acknowledges it: the dialog then lists every level each policy reaches, and what the walk costs at most. When nobody on the first levels can be reached but a later level can, the line under the list offers **Walk every escalation level** in one click.
 
@@ -152,7 +152,7 @@ flowchart TB
 | **Executing** | The run is paging. OneUptime moves it on every minute. A step that fails for a moment, because the database could not be reached for example, is tried again a minute later, then 2 and 4 minutes later, then every 5 minutes. |
 | **Execution Completed** | Someone acknowledged, the incident or alert was resolved, every rule and repeat was used, or the policy was archived. |
 | **Execution Completed - No One Notified** | The run went through every rule and paged nobody: usually a schedule with nobody on call, or a level with no responders. |
-| **Error** | The run failed: a step failed in a way a retry cannot fix, such as an escalation rule that was deleted, or failed 10 tries in a row, over about 37 minutes. **View Status Message** says why. |
+| **Error** | The run failed: a step failed 10 tries in a row, over about 37 minutes, whatever the reason. **View Status Message** says why. An escalation rule that was deleted does not end the run: the next rule pages. |
 
 You find execution logs in three places:
 
@@ -167,6 +167,8 @@ Each row shows what triggered the run, when, its **Status** and who acknowledged
 Archiving takes a policy out of service and keeps everything: open the policy's **Settings** and click **Archive** on its archive card, or select policies in the list and choose **Archive**.
 
 - An archived policy pages no one. Incidents and alerts that use it skip it, and a run that is still escalating stops at its next step.
+- No one is on call for it. The people it paged get no messages about their shifts for it, **On-Call → Readiness** leaves out anyone no other policy pages, and their [on-call time](/docs/on-call/readiness#user-on-call-time) for it ends. All of this starts again once it is unarchived.
+- Rules, templates, budgets and monitor criteria that have it keep it. It can't be added to others until it is unarchived.
 - It leaves the **On-Call Policies** list for **On-Call → Advanced → Archived Policies**, where **Unarchive** puts it back in service. It keeps its name: a new policy that asks for it is told to unarchive this one instead.
 
 **Delete Policy**, under **Advanced**, deletes the policy with its escalation rules and user overrides. The list's delete asks first, and suggests archiving instead.

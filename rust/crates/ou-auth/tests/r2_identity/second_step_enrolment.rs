@@ -1,0 +1,470 @@
+//! Setting up a second step while signing in is only ever the completion of a
+//! requirement: every enrolment asks first whether the account must have a
+//! second step, has none yet, and is not one whose sign-in single sign-on
+//! manages (Node's `getEnrolmentRefusal` and `assertMayEnrolASecondStep`).
+//! Each refusal is checked by what it leaves behind: no key, no app, no
+//! session, and a sign-in link still unspent.
+
+use crate::client_bodies::SecurityKey;
+use crate::common::{user, App, Idp, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::sign_in_permissions::attached_global_provider;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::{Duration, Utc};
+use ou_auth::account_links::hash_link_token;
+use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, totp_otp_url};
+use ou_auth::passkeys::{is_valid_b64url_32, StoredWebAuthnCredential};
+use ou_auth::router::{
+    GlobalAuthSettings, IdentityStore, InvitationRecord, TotpAuthenticatorRecord, UserRecord,
+};
+use ou_auth::{AuthConfig, HttpProtocol};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+const ADA: &str = "ada@example.com";
+const OTHER_PROJECT: &str = "8a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
+
+const NOT_REQUIRED: &str = "Two factor authentication is not required for this account.";
+const ALREADY_SET_UP: &str = "Two factor authentication is already set up for this account.";
+const SSO_MANAGED: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
+
+const KEY_OPTIONS: &str = "/api/identity/security-key-enrolment-options";
+const KEY_ANSWER: &str = "/api/identity/verify-security-key-enrolment";
+const APP_CODE: &str = "/api/identity/verify-totp-enrolment";
+
+/// The password the accounts here have, made at run time.
+fn password() -> String {
+    ["Correct", "Horse", "Battery", "1"].join("-")
+}
+
+/// How a request proves the account: by its password, or by a sign-in link.
+#[derive(Clone, Copy, Debug)]
+enum Proof {
+    Password,
+    Link,
+}
+
+/// An account that must use two-factor authentication or not, with a live
+/// sign-in link whose token is `link`.
+async fn seed_account(
+    app: &App,
+    email: &str,
+    is_required: bool,
+    link: &str,
+) -> Result<UserRecord, Box<dyn std::error::Error>> {
+    let mut ada = user(email, &password())?;
+    ada.enable_two_factor_auth = is_required;
+    ada.magic_link_token = Some(hash_link_token(link, SECRET));
+    ada.magic_link_expires_at = Some(Utc::now() + Duration::minutes(15));
+    Ok(app.store.upsert_user(ada).await?)
+}
+
+/// An authenticator app of `user`'s, finished or not: its secret.
+async fn seed_app(
+    app: &App,
+    user: &UserRecord,
+    id: &str,
+    is_verified: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let secret = generate_totp_secret();
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: id.to_string(),
+            user_id: user.id.clone(),
+            name: "Phone".to_string(),
+            otp_url: totp_otp_url(&secret, &user.email),
+            secret: secret.clone(),
+            is_verified,
+        })
+        .await?;
+    Ok(secret)
+}
+
+fn credentials(proof: Proof, email: &str, link: &str) -> Value {
+    match proof {
+        Proof::Password => json!({ "email": email, "password": password() }),
+        Proof::Link => json!({ "magicLinkToken": link }),
+    }
+}
+
+fn is_signed_in(headers: &HeaderMap, answer: &Value) -> bool {
+    headers.contains_key(header::SET_COOKIE) || answer["_miscData"]["accessToken"].is_string()
+}
+
+/// Asks each enrolment of `email` as whoever holds `proof` would - a key of
+/// their own for the browser's prompt, and the right code of an app the first
+/// step offered - and checks that each is refused with `message` and leaves
+/// the account as it was.
+async fn assert_every_enrolment_refused(
+    app: &App,
+    email: &str,
+    proof: Proof,
+    link: &str,
+    message: &str,
+) -> TestResult {
+    let account = app.account(email).await?;
+    let id = Uuid::new_v4().to_string();
+    let secret = seed_app(app, &account, &id, false).await?;
+    let keys = app
+        .store
+        .list_webauthn_credentials(&account.id)
+        .await?
+        .len();
+    let apps = app.store.list_totp_authenticators(&account.id).await?;
+    let sessions = app.store.list_user_sessions(&account.id).await?.len();
+    let refused = (StatusCode::BAD_REQUEST, json!({ "message": message }));
+
+    for hand_off in [false, true] {
+        let mut ask = json!({ "data": credentials(proof, email, link) });
+        ask["mobileHandOff"] = json!(hand_off);
+        let (status, headers, answer) = app.post(KEY_OPTIONS, ask).await?;
+        assert!(!is_signed_in(&headers, &answer), "{answer}");
+        assert_eq!((status, answer), refused, "{proof:?} {hand_off}");
+    }
+
+    // A key made by a script, answering any challenge there may be.
+    let mut data = credentials(proof, email, link);
+    data["credential"] = SecurityKey::new()?.register("bm8tY2hhbGxlbmdlLXdhcy1tYWRl");
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!((status, answer), refused, "{proof:?}");
+
+    let mut data = credentials(proof, email, link);
+    data["twoFactorAuthId"] = json!(id);
+    data["code"] = json!(generate_totp_code(
+        &secret,
+        u64::try_from(Utc::now().timestamp())?
+    )?);
+    let (status, headers, answer) = app.post(APP_CODE, json!({ "data": data })).await?;
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!((status, answer), refused, "{proof:?}");
+
+    let after = app.account(email).await?;
+    assert_eq!(after.enable_two_factor_auth, account.enable_two_factor_auth);
+    assert_eq!(after.magic_link_token, account.magic_link_token);
+    let kept = app.store.list_webauthn_credentials(&account.id).await?;
+    assert_eq!(kept.len(), keys);
+    assert_eq!(app.store.list_totp_authenticators(&account.id).await?, apps);
+    let kept = app.store.list_user_sessions(&account.id).await?;
+    assert_eq!(kept.len(), sessions);
+    assert_eq!(app.store.count_unused_backup_codes(&account.id).await?, 0);
+    Ok(())
+}
+
+async fn an_account_with_a_second_step_takes_no_other_while_signing_in() -> TestResult {
+    let app = App::new()?;
+    for proof in [Proof::Password, Proof::Link] {
+        // An authenticator app is set up.
+        let email = format!("app-{proof:?}@example.com").to_ascii_lowercase();
+        let link = Uuid::new_v4().to_string();
+        let with_app = seed_account(&app, &email, true, &link).await?;
+        seed_app(&app, &with_app, &Uuid::new_v4().to_string(), true).await?;
+        assert_every_enrolment_refused(&app, &email, proof, &link, ALREADY_SET_UP).await?;
+
+        // A security key is.
+        let email = format!("key-{proof:?}@example.com").to_ascii_lowercase();
+        let link = Uuid::new_v4().to_string();
+        let with_key = seed_account(&app, &email, true, &link).await?;
+        app.store
+            .save_webauthn_credential(StoredWebAuthnCredential {
+                id: Uuid::new_v4().to_string(),
+                user_id: with_key.id.clone(),
+                credential_id: URL_SAFE_NO_PAD.encode(&email),
+                public_key_cose_b64: "cHVibGljLWtleQ".to_string(),
+                counter: 0,
+                is_passkey: Some(false),
+                name: "Desk key".to_string(),
+                transports: Vec::new(),
+            })
+            .await?;
+        assert_every_enrolment_refused(&app, &email, proof, &link, ALREADY_SET_UP).await?;
+    }
+    Ok(())
+}
+
+async fn an_account_that_needs_no_second_step_is_given_none_while_signing_in() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    seed_account(&app, ADA, false, &link).await?;
+    for proof in [Proof::Password, Proof::Link] {
+        assert_every_enrolment_refused(&app, ADA, proof, &link, NOT_REQUIRED).await?;
+    }
+    Ok(())
+}
+
+/// A master admin whose own two-factor authentication is on is asked for it,
+/// and one the server asks it of with nothing set up may set one up.
+async fn a_master_admin_the_server_requires_it_of_may_set_one_up_once() -> TestResult {
+    let app = App::new()?;
+    app.store.set_global_settings(GlobalAuthSettings {
+        require_two_factor_for_master_admins: true,
+        ..GlobalAuthSettings::default()
+    });
+    let link = Uuid::new_v4().to_string();
+    let mut ada = seed_account(&app, ADA, false, &link).await?;
+    ada.is_master_admin = true;
+    let ada = app.store.upsert_user(ada).await?;
+
+    let ask = || json!({ "data": credentials(Proof::Password, ADA, &link) });
+    let (status, _, answer) = app.post(KEY_OPTIONS, ask()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+    let mut data = credentials(Proof::Password, ADA, &link);
+    data["credential"] = SecurityKey::new()?.register(challenge);
+    data["name"] = json!("A name the request chose");
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    let keys = app.store.list_webauthn_credentials(&ada.id).await?;
+    let names: Vec<&str> = keys.iter().map(|key| key.name.as_str()).collect();
+    assert_eq!(names, ["Security Key"]);
+    assert!(app.account(ADA).await?.enable_two_factor_auth);
+
+    // The key is what signs them in from now on.
+    let refused = json!({ "message": ALREADY_SET_UP });
+    let (status, _, answer) = app.post(KEY_OPTIONS, ask()).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    Ok(())
+}
+
+/// The server requires a second step of every master admin who opens a sign-in link, also of one
+/// whose account single sign-on made: no identity provider has a part in that sign-in. Single
+/// sign-on itself signs them in without one.
+async fn a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    let (sp, acs) = attached_global_provider(&app, &idp);
+    let requires = |is_required: bool, is_unreadable: bool| GlobalAuthSettings {
+        require_two_factor_for_master_admins: is_required,
+        simulate_config_outage: is_unreadable,
+        ..GlobalAuthSettings::default()
+    };
+    let route = "/api/identity/login-with-magic-link";
+    let link = Uuid::new_v4().to_string();
+    let open = || json!({ "data": credentials(Proof::Link, ADA, &link) });
+    let mut ada = seed_account(&app, ADA, false, &link).await?;
+    (ada.is_master_admin, ada.is_password_generated) = (true, true);
+    app.store.upsert_user(ada).await?;
+
+    app.store.set_global_settings(requires(true, false));
+    let response = STANDARD.encode(idp.response(&sp, ADA)?);
+    let (status, headers, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(headers.contains_key(header::SET_COOKIE), "{headers:?}");
+
+    // While nobody can say whether it is required, the link signs nobody in.
+    app.store.set_global_settings(requires(true, true));
+    let (status, headers, answer) = app.post(route, open()).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+
+    // She sets one up first, and the link signs her in with it.
+    app.store.set_global_settings(requires(true, false));
+    let (status, headers, answer) = app.post(route, open()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!(
+        answer["_miscData"]["twoFactorEnrolmentRequired"],
+        json!(true)
+    );
+    let (status, _, answer) = app.post(KEY_OPTIONS, open()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+    let mut data = credentials(Proof::Link, ADA, &link);
+    data["credential"] = SecurityKey::new()?.register(challenge);
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    assert!(app.account(ADA).await?.enable_two_factor_auth);
+
+    // A server that does not require it asks for none.
+    app.store.set_global_settings(requires(false, false));
+    let grace = "grace@example.com";
+    let link = Uuid::new_v4().to_string();
+    let mut account = seed_account(&app, grace, false, &link).await?;
+    (account.is_master_admin, account.is_password_generated) = (true, true);
+    app.store.upsert_user(account).await?;
+    let opened = json!({ "data": credentials(Proof::Link, grace, &link) });
+    let (status, headers, answer) = app.post(route, opened).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    Ok(())
+}
+
+async fn single_sign_on_that_manages_a_sign_in_sets_up_no_second_step() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    let ada = seed_account(&app, ADA, true, &link).await?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    app.store.seed_project_managing_sign_in_with_sso(PROJECT);
+    app.store
+        .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
+        .await?;
+
+    // Not offered one at the first step, and nothing is made for her.
+    let sign_in = || json!({ "data": credentials(Proof::Password, ADA, &link) });
+    let managed = (StatusCode::BAD_REQUEST, json!({ "message": SSO_MANAGED }));
+    let (status, headers, answer) = app.post("/api/identity/login", sign_in()).await?;
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!((status, answer), managed);
+    assert!(app
+        .store
+        .list_totp_authenticators(&ada.id)
+        .await?
+        .is_empty());
+    for proof in [Proof::Password, Proof::Link] {
+        assert_every_enrolment_refused(&app, ADA, proof, &link, SSO_MANAGED).await?;
+    }
+
+    // An invitation to a project that does not manage its people's sign-in
+    // gives her her own settings back at once.
+    let other_team = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(OTHER_PROJECT, vec![other_team.clone()], None);
+    app.store.seed_invitation(InvitationRecord {
+        token: Uuid::new_v4().to_string(),
+        project_id: OTHER_PROJECT.to_string(),
+        team_id: other_team,
+        email: ADA.to_string(),
+        accepted: false,
+    });
+    let (status, _, answer) = app.post("/api/identity/login", sign_in()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["_miscData"]["twoFactorEnrolmentRequired"],
+        json!(true)
+    );
+    let (status, _, answer) = app.post(KEY_OPTIONS, sign_in()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// Only a server reached over HTTPS can run the phone's passkey prompt; a
+/// security key in the browser is another matter (it may be on localhost).
+async fn a_phones_passkey_needs_https() -> TestResult {
+    let app = App::with_config(AuthConfig::new(HOST, HttpProtocol::Http, SECRET))?;
+    let link = Uuid::new_v4().to_string();
+    seed_account(&app, ADA, true, &link).await?;
+    let mut ask = json!({ "data": credentials(Proof::Password, ADA, &link) });
+    ask["mobileHandOff"] = json!(true);
+    let (status, _, answer) = app.post(KEY_OPTIONS, ask.clone()).await?;
+    let message = "This server is not reached over HTTPS, so a passkey cannot be set up for it. Set up an authenticator app instead.";
+    let refused = json!({ "message": message });
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    ask["mobileHandOff"] = json!(false);
+    let (status, _, answer) = app.post(KEY_OPTIONS, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// The page in the phone's browser reads the options kept for `hand_off_id`.
+async fn read_by_the_page(
+    app: &App,
+    hand_off_id: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/mobile-passkey-enrolment-options")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, format!("https://{HOST}"))
+        .body(Body::from(json!({ "handOffId": hand_off_id }).to_string()))?;
+    let (status, _, answer) = app.send(request).await?;
+    Ok((status, serde_json::from_slice(&answer)?))
+}
+
+/// What the mobile app sends for a passkey (`requestPasskeyEnrolment`): `mobileHandOff` beside
+/// `data`. It is answered an id alone, which the page in the phone's browser reads the options
+/// with, and the passkey made there signs its person in (#17226).
+async fn the_mobile_app_sets_up_a_passkey_and_is_signed_in() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    let ada = seed_account(&app, ADA, true, &link).await?;
+    let proof = || credentials(Proof::Password, ADA, &link);
+    let ask = json!({ "mobileHandOff": true, "data": proof() });
+    let (status, headers, answer) = app.post(KEY_OPTIONS, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    let hand_off_id = answer["handOffId"].as_str().ok_or("handOffId")?;
+    assert_eq!(answer, json!({ "handOffId": hand_off_id }));
+    // `HAND_OFF_ID_PATTERN` of the app and of the page: neither goes on with another id.
+    assert!(is_valid_b64url_32(hand_off_id), "{hand_off_id}");
+
+    let gone =
+        "This passkey setup has expired or was already used. Return to the app and start again.";
+    let refused = (StatusCode::BAD_REQUEST, json!({ "error": gone }));
+    assert_eq!(read_by_the_page(&app, &"A".repeat(43)).await?, refused);
+    let (status, read) = read_by_the_page(&app, hand_off_id).await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let options = &read["options"];
+    assert_eq!(
+        options["authenticatorSelection"],
+        json!({ "residentKey": "required", "requireResidentKey": true, "userVerification": "required" })
+    );
+    assert_eq!(options["extensions"], json!({ "credProps": true }));
+    assert_eq!(options["user"]["name"], json!(ADA));
+    assert_eq!(read_by_the_page(&app, hand_off_id).await?, refused);
+
+    let challenge = options["challenge"].as_str().ok_or("challenge")?;
+    let mut data = proof();
+    data["credential"] = SecurityKey::new()?.register_passkey(challenge);
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    let keys = app.store.list_webauthn_credentials(&ada.id).await?;
+    let kept: Vec<_> = keys
+        .iter()
+        .map(|key| (key.name.as_str(), key.is_passkey))
+        .collect();
+    assert_eq!(kept, [("Passkey", Some(true))]);
+    Ok(())
+}
+
+/// The web page asks for a security key. Only the app's own `true` asks for the phone's browser.
+async fn without_the_apps_hand_off_a_security_key_is_asked_for() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    let mut ada = seed_account(&app, ADA, true, &link).await?;
+    ada.name = String::new();
+    app.store.upsert_user(ada).await?;
+    let plain = json!({ "data": credentials(Proof::Password, ADA, &link) });
+    let with = |field: &str, value: Value| {
+        let mut ask = plain.clone();
+        match field {
+            "data" => ask["data"]["mobileHandOff"] = value,
+            _ => ask["mobileHandOff"] = value,
+        }
+        ask
+    };
+    for ask in [
+        plain.clone(),
+        with("top", json!(false)),
+        with("top", json!("true")),
+        with("data", json!(true)),
+    ] {
+        let (status, _, answer) = app.post(KEY_OPTIONS, ask).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer.get("handOffId"), None);
+        let options = &answer["options"];
+        assert_eq!(
+            options["authenticatorSelection"],
+            json!({ "residentKey": "discouraged", "requireResidentKey": false, "userVerification": "preferred" })
+        );
+        // Somebody without a name is shown by their address.
+        assert_eq!(options["user"]["displayName"], json!(ADA));
+    }
+    Ok(())
+}
+
+ou_auth::twin_tests!(
+    an_account_with_a_second_step_takes_no_other_while_signing_in,
+    an_account_that_needs_no_second_step_is_given_none_while_signing_in,
+    a_master_admin_the_server_requires_it_of_may_set_one_up_once,
+    a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step,
+    single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
+    a_phones_passkey_needs_https,
+    the_mobile_app_sets_up_a_passkey_and_is_signed_in,
+    without_the_apps_hand_off_a_security_key_is_asked_for,
+);

@@ -461,8 +461,8 @@ const STATE_CHANGED_WITH_RECORD_NOTES: ReadonlyArray<StatusChangeNote> = [
 
 /*
  * An alert an incident was declared from, or one linked to an incident that
- * moved on (IncidentAlertService). The docs quote these as they are
- * (IncidentLinkedAlertsDocs).
+ * moved on, and an incident resolved with the last of its linked alerts. The
+ * docs quote these as they are (incidents/linked-alerts.md).
  */
 const LINKED_ALERT_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
@@ -506,6 +506,11 @@ const LINKED_ALERT_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
     written: translationKey(
       "Acknowledged because linked Incident was acknowledged.",
+    ),
+  },
+  {
+    written: translationKey(
+      "Resolved automatically because all linked alerts were resolved.",
     ),
   },
 ];
@@ -723,8 +728,12 @@ const DEVICE_MANAGEMENT_CONNECTION_NOTES: ReadonlyArray<StatusChangeNote> = [
 const NETWORK_SITE_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
     written: translationKey(
-      "No device at network site **{{site}}** reports a status any more: the monitors behind its devices have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.",
+      "No device at network site **{{site}}** reports a status any more: their polling is turned off, they have no probe, or the monitors behind them have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.",
     ),
+    // Before devices that nobody polls had no say in it.
+    formerly: [
+      "No device at network site **{{site}}** reports a status any more: the monitors behind its devices have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.",
+    ],
   },
   // The site's status had no name: read before the note that names one.
   {

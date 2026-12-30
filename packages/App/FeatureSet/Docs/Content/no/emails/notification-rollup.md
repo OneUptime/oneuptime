@@ -69,6 +69,9 @@ Aldri forsinket og aldri talt med:
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-post statussiden din sender til dine egne abonnenter |
 | SLA-brudd | En hendelse du eier som overskrider SLA-fristen for respons eller løsning |
+| Sikkerhetssaker | En sak med Kritisk, et steg som venter på din godkjenning, et responsmål som er i ferd med å overskrides, eller er overskredet |
+| Godkjenning av offentlige notater | Et offentlig notat som venter på din godkjenning |
+| Skykostnadsrapporter | Hver rapport som sendes til deg eller til et team du er med i, med filen |
 
 Bare e-post påvirkes. SMS, telefonsamtaler, push-varslinger, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost og webhooks leveres med en gang, akkurat som før — også for varslingene der e-posten ble holdt tilbake.
 
@@ -82,6 +85,8 @@ Bare e-post påvirkes. SMS, telefonsamtaler, push-varslinger, WhatsApp, Telegram
 | Ekstra forsinkelse for en tilbakeholdt varsling | Omtrent seks minutter i verste fall. |
 
 Taket per time håndheves av databasen, ikke av en tidtaker, så det holder også under en storm som varer i timevis.
+
+Når e-postserveren ikke tar imot en oppsummerings-e-post, går ingenting tapt: varslingene i den blir stående i kø og sendes med neste oppsummering, fem minutter senere, sammen med det som er holdt tilbake siden. OneUptime fortsetter å prøve i et døgn, eller i en time når e-postserveren avviser selve e-posten.
 
 ## Slå av oppsummeringen for deg selv
 

@@ -100,17 +100,16 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # Keep in sync with the *-docker-image-build jobs in release.yml. The drift
-# check below fails the build if they diverge, so adding a 16th image without
+# check below fails the build if they diverge, so adding an image without
 # adding it here is caught in CI rather than silently shipping an SBOM set that
 # is missing an image.
 IMAGES=(
+	agent
 	runner
 	app
+	browser-runner
 	docker-agent
 	e2e
-	kubernetes-ai-agent
-	kubernetes-cost-agent
-	kubernetes-log-tailer
 	nginx
 	podman-agent
 	probe
@@ -122,7 +121,7 @@ IMAGES=(
 
 # Images release.yml builds that this script deliberately does not scan. The
 # drift check below requires every built image to appear in exactly one of the
-# two lists, so a sixteenth image still cannot silently skip SBOM coverage — it
+# two lists, so another image still cannot silently skip SBOM coverage — it
 # has to be named here, on purpose.
 #
 # home is the marketing site and documentation hub for oneuptime.com, and it is
@@ -315,6 +314,7 @@ release_docker_lock() {
 	rm -f "${WORK_DIR}/docker.lock"
 }
 
+TASK_IMAGES=()
 TASK_REFS=()
 TASK_PLATFORMS=()
 TASK_OUTS=()
@@ -326,9 +326,12 @@ for target in "${SCAN_TARGETS[@]}"; do
 	tag="${tag_prefix}${SANITIZED_VERSION}"
 	ref="${REGISTRY}/${image}:${tag}"
 	# How a failure is named in the summary: "app", or "app:enterprise".
+	# How the SBOM enrichment scripts name the image: "app", or "app-enterprise".
 	failure_name="${image}"
+	sbom_image="${image}"
 	if [[ -n "$tag_prefix" ]]; then
 		failure_name="${image}:${tag_prefix%-}"
+		sbom_image="${image}-${tag_prefix%-}"
 	fi
 
 	for platform in "${PLATFORM_LIST[@]}"; do
@@ -336,6 +339,7 @@ for target in "${SCAN_TARGETS[@]}"; do
 		[[ -z "$platform" ]] && continue
 
 		platform_slug="${platform//\//-}"
+		TASK_IMAGES+=("$sbom_image")
 		TASK_REFS+=("$ref")
 		TASK_PLATFORMS+=("$platform")
 		TASK_OUTS+=("${OUTPUT_DIR}/${image}-${tag}-${platform_slug}.cdx.json")
@@ -410,6 +414,22 @@ PY
 
 		if [[ "$component_count" -eq 0 ]]; then
 			echo "❌ SBOM for ${ref} (${platform}) contains zero components" >&2
+			rm -f "$out"
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
+		# The OpenSSL compiled into OneUptime's programs is no package syft sees.
+		if ! node "${REPO_ROOT}/Scripts/Security/AddBundledOpenSsl.js" "${TASK_IMAGES[$idx]}" "$out"; then
+			echo "❌ Could not add the bundled OpenSSL to the SBOM for ${ref} (${platform})" >&2
+			rm -f "$out"
+			echo "fail" >"$status_file"
+			return 0
+		fi
+
+		# The Rust crates compiled into OneUptime's programs are not visible to syft.
+		if ! node "${REPO_ROOT}/Scripts/Security/AddRustCrates.js" "${TASK_IMAGES[$idx]}" "$out"; then
+			echo "❌ Could not add the Rust crates to the SBOM for ${ref} (${platform})" >&2
 			rm -f "$out"
 			echo "fail" >"$status_file"
 			return 0

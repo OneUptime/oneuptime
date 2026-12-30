@@ -77,9 +77,11 @@ Klappen Sie **Sicherheit** im Seitenmenü von **Benutzerprofil** auf. Der Abschn
 3. Klicken Sie auf **Passwort aktualisieren**.
 :::
 
-Ein neues Passwort meldet jedes Gerät von Ihrem Konto ab, und jeder bereits gesendete Link zum Zurücksetzen oder Anmeldelink funktioniert nicht mehr.
+Ein neues Passwort meldet jedes Gerät von Ihrem Konto ab, und jeder bereits gesendete Link zum Zurücksetzen oder Anmeldelink funktioniert nicht mehr. Es bricht auch eine Änderung Ihrer Adresse ab, deren Link noch nicht geöffnet wurde: War es Ihre Änderung, nehmen Sie sie erneut vor.
 
 Jede Seite, auf der ein Passwort festgelegt wird, verlangt dasselbe: die Registrierung, der Link zum Zurücksetzen über **Passwort vergessen?**, diese Seite und **Passwort festlegen** eines Serveradministrators. Ein Passwort, das Sie vor dieser Regel festgelegt haben, funktioniert weiter, bis Sie es ändern.
+
+Solange die Adresse eines neuen Kontos nicht bestätigt ist, kann sich niemand mit seinem Passwort anmelden. Melden Sie sich zuerst auf einem anderen Weg an, etwa mit Google, Microsoft, SSO oder einem Anmeldelink, bestätigt das Ihre Adresse und entfernt das Passwort, denn jemand anderes könnte es gewählt haben. OneUptime schreibt Ihnen dann eine E-Mail, und über **Passwort vergessen?** legen Sie ein neues fest.
 
 ### Einen Passkey hinzufügen
 
@@ -159,7 +161,7 @@ Manche Änderungen verlangen zuerst eine Bestätigung, dass Sie es sind, auch we
 - die Zwei-Faktor-Authentifizierung ausschalten;
 - Ihr Konto löschen.
 
-Der Dialog **Bestätigen Sie, dass Sie es sind** fragt nach Ihrem Passwort und, solange die Zwei-Faktor-Authentifizierung eingeschaltet ist, nach Ihrem zweiten Schritt: einem Code aus Ihrer Authenticator-App, Ihrem Sicherheitsschlüssel oder einem Ihrer Backup-Codes. Mit einem Passkey klicken Sie stattdessen auf **Passkey verwenden**. Melden Sie sich nur über Single Sign-On, Google oder Microsoft an, klicken Sie auf **Erneut anmelden**: OneUptime lässt Ihren Identitätsanbieter Sie erneut anmelden und bringt Sie danach zur Seite zurück. Dann wird die Änderung ausgeführt. Wenn Sie sich nur mit Vercel anmelden, das nicht bestätigen kann, dass Sie es sind, wählen Sie stattdessen **Anders anmelden** und melden Sie sich mit einem Link an, den Sie per E-Mail erhalten.
+Der Dialog **Bestätigen Sie, dass Sie es sind** fragt nach Ihrem Passwort und, solange die Zwei-Faktor-Authentifizierung eingeschaltet ist, nach Ihrem zweiten Schritt: einem Code aus Ihrer Authenticator-App, Ihrem Sicherheitsschlüssel oder einem Ihrer Backup-Codes. Jeder Code einer Authenticator-App funktioniert nur einmal: Haben Sie sich gerade erst mit einem angemeldet, warten Sie auf den nächsten. Mit einem Passkey klicken Sie stattdessen auf **Passkey verwenden**. Melden Sie sich nur über Single Sign-On, Google oder Microsoft an, klicken Sie auf **Erneut anmelden**: OneUptime lässt Ihren Identitätsanbieter Sie erneut anmelden und bringt Sie danach zur Seite zurück. Dann wird die Änderung ausgeführt. Wenn Sie sich nur mit Vercel anmelden, das nicht bestätigen kann, dass Sie es sind, wählen Sie stattdessen **Anders anmelden** und melden Sie sich mit einem Link an, den Sie per E-Mail erhalten.
 
 Nachdem Sie bestätigt haben, werden Sie in diesem Browser 10 Minuten lang nicht erneut gefragt. Fünf falsche Versuche melden diesen Browser ab, sperren Ihr Konto aber nie: Melden Sie sich erneut an, und versuchen Sie es noch einmal. OneUptime schickt Ihnen eine E-Mail, wenn das passiert, und jedes Mal, wenn ein Backup-Code bestätigt, dass Sie es sind.
 
@@ -229,8 +231,12 @@ Ihre Adresse ändert sich erst, wenn Sie den Link öffnen, den OneUptime an die 
 OneUptime sendet eine E-Mail an die bisherige Adresse Ihres Kontos, sobald sich die Adresse ändert: wenn Sie den Link an eine neue Adresse öffnen, wenn ein Server-Administrator sie ändert oder wenn der Identitätsanbieter Ihrer Organisation sie ändert. Haben Sie die Änderung vorgenommen, ist nichts weiter zu tun. Wenn nicht, hat jemand, der sich in Ihrem Konto anmelden konnte, es auf eine eigene Adresse umgestellt: Wenden Sie sich von Ihrer bisherigen Adresse aus an Ihren Server-Administrator oder, bei OneUptime Cloud, an support@oneuptime.com, die es zurückstellen können. Die E-Mail zeigt die neue Adresse nur teilweise und enthält keinen Link zum Rückgängigmachen: Ein solcher Link würde für jeden funktionieren, der Ihr altes Postfach liest.
 :::
 
+:::details Ich habe eine E-Mail über eine neue Anmeldung erhalten
+Wenn sich jemand allein mit Ihrem Passwort anmeldet, von einem Gerät oder aus einem Land, von dem aus Ihr Konto in letzter Zeit nicht genutzt wurde, schreibt Ihnen OneUptime, wann, von wo und auf welchem Gerät das war. Waren Sie es selbst, etwa mit einem neuen Telefon oder auf Reisen, ist nichts weiter zu tun. Wenn nicht, kennt jemand anderes Ihr Passwort: Setzen Sie es mit der Schaltfläche in der E-Mail zurück, das meldet alle Geräte von Ihrem Konto ab. Öffnen Sie dann **Sicherheit → Zwei-Faktor-Authentifizierung** und richten Sie einen zweiten Schritt ein, damit Ihr Passwort allein Ihr Konto nicht mehr öffnet. Zu einer Anmeldung, die mehr als Ihr Passwort brauchte, etwa einen zweiten Schritt, einen Passkey, einen Link per E-Mail oder Single Sign-On, kommt keine solche E-Mail.
+:::
+
 :::details Ich habe meine Authenticator-App verloren
-Wählen Sie beim zweiten Schritt der Anmeldung **Keinen Zugriff mehr auf Ihre Authenticator-App?** und geben Sie einen Ihrer Backup-Codes ein. Öffnen Sie dann **Sicherheit → Zwei-Faktor-Authentifizierung** und fügen Sie Ihre neue App hinzu. Ohne Backup-Codes bitten Sie einen Administrator Ihrer OneUptime-Installation, die Zwei-Faktor-Authentifizierung Ihres Kontos zurückzusetzen.
+Wählen Sie beim zweiten Schritt der Anmeldung **Keinen Zugriff mehr auf Ihre Authenticator-App?** und geben Sie einen Ihrer Backup-Codes ein. Öffnen Sie dann **Sicherheit → Zwei-Faktor-Authentifizierung** und fügen Sie Ihre neue App hinzu. Ohne Backup-Codes bitten Sie einen Administrator Ihrer OneUptime-Installation, die Zwei-Faktor-Authentifizierung Ihres Kontos zurückzusetzen. Sind Sie der einzige, siehe [Einen Master-Admin wieder hereinlassen](/docs/self-hosted/hardening#einen-master-admin-wieder-hereinlassen).
 :::
 
 :::details Die Anmeldung lässt mich warten, bevor ich einen weiteren Code eingeben kann

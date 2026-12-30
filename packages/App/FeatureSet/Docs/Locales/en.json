@@ -354,6 +354,7 @@
     "Hosts": "Hosts",
     "Hosts Without an Agent": "Hosts Without an Agent",
     "Host OpenTelemetry Collector": "Host OpenTelemetry Collector",
+    "Active Directory": "Active Directory",
     "Kubernetes Agent": "Kubernetes Agent",
     "Docker Agent": "Docker Agent",
     "IoT Devices": "IoT Devices",

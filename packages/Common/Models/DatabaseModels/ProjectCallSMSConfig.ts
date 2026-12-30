@@ -6,8 +6,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -32,7 +30,6 @@ import {
   CallAndSmsProviderType,
   DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
 } from "../../Types/CallAndSMS/CallAndSmsProviderType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -79,9 +76,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "A project's own Twilio account. The project's default accounts send the SMS and make the calls to its team members instead of OneUptime's own. A status page can name one for the SMS to its subscribers, and an incoming call policy one for its calls.",
 })
-@Entity({
-  name: "ProjectCallSMSConfig",
-})
 export default class ProjectCallSMSConfig extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -109,18 +103,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -141,7 +123,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -149,11 +130,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,11 +161,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     canReadOnRelationQuery: true,
     example: "Production Twilio Config",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -215,11 +186,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "production-twilio-config",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -252,11 +218,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description: "Friendly description that will help you remember",
     example: "Twilio configuration for production SMS and call notifications",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -286,17 +247,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -323,11 +273,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -384,13 +329,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     defaultValue: DEFAULT_TWILIO_CONFIG_USE,
     example: TwilioConfigUse.SmsOnly,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-    default: DEFAULT_TWILIO_CONFIG_USE,
-  })
   public usedFor?: TwilioConfigUse = undefined;
 
   // Twilio config.
@@ -430,12 +368,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
    * UNIQUE here made the second such config fail with a bare 500 (issue #3020),
    * across the tenant boundary as well as within a project.
    */
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public twilioAccountSID?: string = undefined;
 
   /*
@@ -494,11 +426,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
    * names the field; a varchar(500) refused the ciphertext of a token of
    * 352 to 500 characters in an error that named none.
    */
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
-  })
   public twilioAuthToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -529,13 +456,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description: "Primary Phone Number for your Twilio account",
     example: "+15551234567",
   })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    unique: false,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public twilioPrimaryPhoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -565,12 +485,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     title: "Twilio Secondary Phone Numbers",
     description: "Secondary Phone Number for your Twilio account",
     example: "+15551234568,+15551234569",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public twilioSecondaryPhoneNumbers?: string = undefined; // phone numbers separated by comma
 
@@ -619,12 +533,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
       "Comma-separated numbers to send SMS from, for phone numbers that can only make calls. Once set, every SMS goes out from the one in the recipient's country, or else the first. Leave it empty to send SMS from the same numbers as calls.",
     example: PHONE_NUMBER_LIST_EXAMPLE,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public twilioSmsPhoneNumbers?: string = undefined; // phone numbers separated by comma
 
   /*
@@ -668,12 +576,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     allowedValues: CALL_VOICE_VALUES,
     example: "Polly.Joanna-Neural",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public twilioCallVoice?: string = undefined;
 
   @ColumnAccessControl({
@@ -711,12 +613,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
      * the dashboard's create form starts the switch on for it.
      */
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isProjectDefault?: boolean = undefined;
 
@@ -757,12 +653,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
       "Whether the SMS sent to project team members go through this Twilio config: it is the project default for SMS. Set by OneUptime from isProjectDefault and what the config is used for; at most one config of a project is the default for SMS.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isProjectDefaultForSms?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -788,12 +678,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description:
       "Whether the calls made to project team members go through this Twilio config: it is the project default for calls. Set by OneUptime from isProjectDefault and what the config is used for; at most one config of a project is the default for calls.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isProjectDefaultForCalls?: boolean = undefined;
 
@@ -831,13 +715,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     defaultValue: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
     example: CallAndSmsProviderType.Twilio,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-    default: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
-  })
   public providerType?: CallAndSmsProviderType = undefined;
 
   @ColumnAccessControl({
@@ -869,10 +746,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description:
       "Non-secret settings for the selected SMS or voice provider (such as region, host, port, endpoint URL, sender ID, or HTTP template).",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public providerConfig?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -896,11 +769,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     title: "Provider Secrets",
     description:
       "Write-only encrypted JSON credentials for the selected SMS or voice provider (such as API keys, passwords, or private keys). Never returned by API reads.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
   })
   public providerSecrets?: string = undefined;
 
@@ -935,10 +803,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description:
       "How the SMS and calls sent through this Twilio config went: when one last went out, since when they have been failing and what Twilio said. Written by OneUptime, and started again when the account, the auth token, the phone numbers or what the config is used for are saved.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public sendingHealth?: JSONObject = undefined;
 
   /*
@@ -960,11 +824,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
     description:
       "Whether the Project Owners were emailed that this Twilio config stopped sending, since it last worked.",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public failingNoticeSentToOwners?: boolean = undefined;
 }

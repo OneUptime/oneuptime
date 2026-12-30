@@ -19,21 +19,17 @@ import ObjectID from "../../Types/ObjectID";
  * frames joined by "|"), so the frames are stored here, once a project, and
  * a sample row carries the hash alone.
  *
- * Ingest (Server/Utils/Profile/ProfileStackStore.ts) writes a stack here
- * the first time a process sees it, and leaves a sample's frames out only
- * once this table has taken the stack, for at least as long as the sample
- * is kept, and every replica has had time to read it. Until then a sample
- * keeps its frames, as every sample written before #12234 does: the reads
- * take a stack's frames from its samples when they have them, and from
- * here when they do not (ProfileAggregationService, ProfileSampleService).
- * In the release that adds this table every sample keeps its frames, so a
- * rollback to the release before, which reads no stack stored here, loses
- * none: leaving them out waits for the release after (ProfileStackStore,
- * "IN TWO RELEASES"; #12728).
+ * Ingest (rust/crates/ou-telemetry/src/stored_stacks.rs) writes a stack
+ * here the first time a server sees it, and leaves a sample's frames out
+ * only once this table has taken the stack, for at least as long as the
+ * sample is kept, and every replica has had time to read it (#12728). Until
+ * then a sample keeps its frames, as every sample of a release before 18.8
+ * does: the reads take a stack's frames from its samples when they have
+ * them, and from here when they do not.
  *
  * One row per project and hash, kept for as long as the samples it was
  * written for may be on disk, rounded up to the next
- * PROFILE_STACK_RETENTION_STEP boundary (ProfileStackService.getStoredUntil),
+ * PROFILE_STACK_RETENTION_STEP boundary (kept_until in stored_stacks.rs),
  * so the processes that write a stack in the same week write the same row,
  * and the rows fold as they merge. A stack still sampled when its row's
  * retention comes near is written again, with the next boundary. Each

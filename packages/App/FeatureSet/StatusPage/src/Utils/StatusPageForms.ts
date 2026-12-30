@@ -265,6 +265,7 @@ export const loadStatusPageFormsList: (
       ? (data["requests"] as StatusPageFormsListResponse["requests"])
       : [],
     includesSharedRequests: data["includesSharedRequests"] === true,
+    hasOlderRequests: data["hasOlderRequests"] === true,
   };
 };
 

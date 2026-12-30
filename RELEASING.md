@@ -6,30 +6,35 @@ cut from `main`, once `main` has pull requests the last one did not ship.
 
 The other release guides cover one part each:
 [the mobile apps](packages/MobileApp/RELEASING.md),
-[the infrastructure agent's package managers](agents/InfrastructureAgent/RELEASING.md),
-[Slack](packages/Common/Server/Utils/Workspace/Slack/RELEASING.md) and
-[Microsoft Teams](packages/Common/Server/Utils/Workspace/MicrosoftTeams/RELEASING.md),
-[the GitHub Apps](packages/Common/Server/Utils/CodeRepository/GitHub/RELEASING.md),
-[the cloud marketplaces](packages/Common/Server/Utils/Marketplace/RELEASING.md) and
-[self-hosted marketplace editions](packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[the agent package managers](Scripts/PackageManagers/README.md),
+[Slack](Docs/releasing/slack-app.md) and
+[Microsoft Teams](Docs/releasing/microsoft-teams.md),
+[the GitHub Apps](Docs/releasing/github-app.md),
+[the cloud marketplaces](Docs/releasing/cloud-marketplace.md) and
+[self-hosted marketplace editions](Docs/releasing/self-hosted-marketplace.md).
 Release notes are written from pull request titles; AGENTS.md's "Release notes"
 section says how to title a change.
 
 ## What a release is
 
 - `VERSION` holds the version (`14.0.106`). Every internal `package.json` and the
-  `package-lock.json` beside it carry the same version;
+  `package-lock.json` beside it carry the same version, and so do the Rust
+  workspaces (`rust/` and `ee/Rust/`: their `Cargo.toml` files and the local
+  crates of each `Cargo.lock`), whose version the server, the CLI, the Runner
+  and the agent report where `APP_VERSION` is not set;
   `node Scripts/Install/SyncPackageVersions.js` writes them and
   `node Scripts/Install/SyncPackageVersions.js --check` (run by the commit hook
   and by the release run) fails on any drift.
-- Please mention all the PR's you're including in the release in the Release PR. 
+- Please mention all the PR's you're including in the release in the Release PR.
 - A push to the `release` branch starts the release run,
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
 - The run builds and pushes every image (Docker Hub and GHCR), runs the release
   E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
   release before on the database this release migrated
-  (`test-previous-release-on-new-schema`, see "When the release run fails"), checks that
+  (`test-previous-release-on-new-schema`, see "When the release run fails"),
+  updates the release before to this one with the commands people type
+  (`test-update-from-previous-release`, see there too), checks that
   the docs' screenshots still show the pages they picture (`docs-screens`, the
   Docs Screenshots workflow), publishes the npm packages and the Terraform
   provider, then:
@@ -56,7 +61,6 @@ section says how to title a change.
 The example is 14.0.106; use the next patch version after the latest GitHub
 release (`gh release list --limit 1`).
 
-
 ### Decide on the release version
 
 - **Major** - only when the release ships a new product: a new entry in the
@@ -79,6 +83,34 @@ git checkout -b release-14.0.106 origin/main
 Name it `release-<version>`. (`release/<version>` cannot exist beside the
 `release` branch: git keeps `release` as a file where `release/` would be a
 folder.)
+
+A hotfix, for a fix that cannot wait for the rest of `main`, is cut from
+`release` instead (`git checkout -b release-14.0.106 origin/release`) and has
+only that fix. The other steps are the same.
+
+A release cut from `main` has to have what the hotfixes before it fixed. List
+their commits, from the last release that was cut from `main` (14.0.100 here):
+
+```bash
+git fetch origin release
+git log --no-merges --oneline 14.0.100..origin/release
+```
+
+Go through them one by one, and see in `main`'s code, not by a title, that it has
+what each fixed: what it lacks, this release takes from the servers again. (A
+squashed hotfix is one line; its pull request lists its commits.) Bring what is
+missing into `main` first, and cut the branch after that. Only then tell git, on
+the branch, that it has them:
+
+```bash
+git merge -s ours -m "Record the hotfixes since 14.0.100, which main has" origin/release
+```
+
+`-s ours` keeps the branch's files as they are and takes nothing from `release`,
+so it settles conflicts and brings no fix. Without it the pull request of step 3
+conflicts wherever `main` and a hotfix that step 7 did not merge changed the same
+lines: in 209 files for 18.8.0, as `main` had none of 18.7.1 to 18.7.6. git
+answers "Already up to date" when there is nothing to record.
 
 ### 2. Bump the version
 
@@ -110,7 +142,7 @@ gh pr create --base release --head release-14.0.106 --title "Release 14.0.106"
 
 Every workflow that runs on `pull_request` runs on it - Compile, Common Jobs,
 Common Test, App Test (with its Dashboard Offline UI groups), Enterprise Edition
-Test, Postgres Schema Drift, Ops Config Test, the Terraform workflows, Build, the
+Test, Rust Test, Ops Config Test, the Terraform workflows, Build, the
 agents' tests, the OpenStack and eBPF E2E suites and the rest - on the merge of
 the branch into `release`, which is exactly the tree the release run will build.
 Its checks are the release's gate. In the description, say what the release is
@@ -138,10 +170,13 @@ before it ships (Docs/ai/evals.md):
 gh workflow run data-security-ai-eval.yml --ref release-14.0.106
 ```
 
-Its job fails when a feature scores under its threshold
-(`DATA_SECURITY_EVAL_THRESHOLDS`). Fix the prompt in the release branch; when
-the run says the model had an off night rather than a broken prompt, run it
-again with more runs a case (`-f repeat=3`).
+Its Eval job fails when a feature scores under its threshold
+(`DataSecurityAiFeature::threshold` in
+`rust/crates/ou-ai-eval/src/data_security.rs`). Fix the prompt in the release
+branch; when the run says the model had an off night rather than a broken
+prompt, run it again with more runs a case (`-f repeat=3`). A run whose Eval job
+is skipped has measured nothing: the repository secret `AI_EVAL_LLM_API_KEY`,
+the model's key, is not set.
 
 ### 4. Give the release the runners
 
@@ -213,15 +248,39 @@ push restarts the pull request's checks with all fixes so far.
   release branch never takes `main`'s new commits; whatever `main` merges after
   the cut waits for the next release.
 
-### 6. Merge the release pull request when every check is green
+### 6. Squash the release pull request when every check is green
 
 ```bash
 gh pr checks <number>          # every check passed or skipped
-gh pr merge <number> --merge   # --admin if the code-owner review is still missing
+gh pr merge <number> --squash --subject "Release 14.0.106 (#<number>)" --body ""
+                               # --admin if the code-owner review is still missing
 ```
 
-Merge it with a merge commit (not squash, not rebase): the merge's push to
-`release` starts the release run.
+Squash it, for the servers' sake. A server installed as the Docker Compose guide
+says holds one commit of `release`, and git gives its next update everything
+behind the new commit up to that one. Behind a squash is the release before.
+Behind a merge commit of a branch cut from `main` is all of `main`: 25 GB for
+each server, some with a disk of 20 GB (#20761). A branch cut from `release`, as
+a hotfix's, starts at that commit itself, so its pull request may be merged
+either way (`--merge` too).
+
+The push to `release` starts the release run. Its first job, `read-version`,
+fetches the commit as such a server would (`Scripts/Release/CheckReleaseHistory.sh`)
+and refuses it, before anything is published, when more is behind it than what
+is new. (For a new minor or major version it also lists the hotfixes of step 1
+in its log.) When it refuses a merge commit, put `release` back to the commit it was
+at and the branch back on GitHub, and squash it in a pull request of its own,
+whose tree is the one that passed the checks:
+
+```bash
+git fetch origin release
+git push origin 'origin/release^2:refs/heads/release-14.0.106'
+git push --force-with-lease origin 'origin/release^1:refs/heads/release'
+```
+
+Keep the subject "Release <version> (#<number>)": step 7 finds the pull request
+by it. GitHub keeps the pull request's commits, and the release notes list what
+they brought (`Scripts/Release/ReleaseHistory.js`).
 
 ### 7. Merge the release branch into `main` right away
 
@@ -233,15 +292,24 @@ bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
 ```
 
 GitHub deletes the branch when its pull request merges, so the script finds the
-branch's last head where `release` holds it - the second parent of `release`'s
-merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106" - and
-merges that, saying so (#10981). When the branch's name was merged more than
-once, it takes the latest merge. It refuses, and pushes nothing, a branch that
-is neither on GitHub nor merged into `release`: check the name with
-`git ls-remote --heads origin 'release-*'`.
+branch's last head by what `release` holds of it, and merges that, saying so
+(#10981):
 
-After the merges of step 5 this is usually only the last fixes, or nothing. Then
-`main` has the version bump and every fix the release ships, and the next
+- a squash, "Release 14.0.106 (#<n>)": the head GitHub keeps of the pull request;
+- a hotfix merged with a merge commit: the second parent of `release`'s merge
+  commit, "Merge pull request #<n> from OneUptime/release-14.0.106".
+
+When the branch's name was merged more than once, it takes the latest. It
+refuses, and pushes nothing, a branch that is neither on GitHub nor merged into
+`release`: check the name with `git ls-remote --heads origin 'release-*'`.
+
+It also records a squash in `main`, with a commit that has it as its second
+parent ("Record release-14.0.106, squashed into release, in main"). Without that
+git does not know that `main` has what the squash did, and the next release's
+pull request conflicts wherever `main` has changed since. So run it for every
+release, one after another, also when step 5 has merged the branch already.
+
+Then `main` has the version bump and every fix the release ships, and the next
 release branch starts from them.
 
 ### 8. Follow the release run until OneUptime has released
@@ -259,12 +327,14 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
 
 - A job that failed for a transient reason (a registry timeout, a runner lost):
   `gh run rerun <run id> --failed`.
-- A failure in the code, before anything was published: fix it in the release
-  branch, as in step 5 (which merges it into `main` too), and merge the branch
-  into `release` again. The version has no GitHub release yet, so the new run
-  goes ahead. If the first run published the Terraform provider, the new run
-  leaves it as it is: a published provider release is never changed, since the
-  registries keep the checksums of what they first read
+- A failure in the code, before anything was published: fix it in a release
+  branch of the same name, cut from `release` as a hotfix's is
+  (`git checkout -b release-14.0.106 origin/release`), and go through steps 3
+  to 7 with it again. The version has no GitHub release yet, so the new run
+  goes ahead, and its notes list what both pull requests brought. If the first
+  run published the Terraform provider, the new run leaves it as it is: a
+  published provider release is never changed, since the registries keep the
+  checksums of what they first read
   ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
   So it does the Helm charts and the Crossplane package (#11506):
   `helm-chart-deploy` packages only the chart versions `OneUptime/helm-chart`
@@ -313,6 +383,12 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   run's build over the release's files, whose SHA-256s the package managers
   recorded. A run whose `draft-github-release` has the step "Look for this
   version's published release" is safe to re-run.
+- `finalize-github-release` failed with "GitHub refused to create tag": `main`'s
+  `.github/workflows` changed after the release was cut, and GitHub can refuse
+  the run's token a tag at a commit whose workflows differ from `main`'s. It
+  refuses a person none: publish the draft from the Releases page, which makes
+  the tag at the run's commit. Then `gh run rerun <run id> --failed`: the job
+  finds the release published, and the jobs after it go on.
 - `test-previous-release-on-new-schema` failed, and `push-release-tags` waits
   for it. It runs the release before (the newest release tag below `VERSION`)
   as a Helm rollout and a rollback run it: on a new database with its own smoke
@@ -335,6 +411,23 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
     as in step 5.
   - "has none of the smoke specs": `SMOKE_SPECS` in `release.yml` names none
     the release before has. Name some it has.
+- `test-update-from-previous-release` failed, and `push-release-tags` waits for
+  it. It installs the release before on the runner, as the Docker Compose guide
+  says, and makes in it what people have there. Then it releases this commit on
+  the runner alone, and runs `npm run upgrade` while it opens the public status
+  page twice a second. The step that failed says what it is about:
+  - "Release the release before", "Install it" or "Make in it what people have":
+    the release before, its images or the runner, not this release. Re-run the
+    job. When it fails there again, `Scripts/Release/UpdateCheck.js` asks the
+    release before for something it does not have.
+  - "Update, while somebody opens the status page": the upgrade stopped, with
+    the reason, or the page was away for longer than the seconds allowed. The
+    log says from when to when, and what was answered. The ingress is replaced
+    in about two seconds: once in a while a busy runner takes longer, so re-run
+    the job, and take a second failure for this release's.
+  - "Look for what people had": each line `WRONG:` names something an update to
+    this release takes from everybody. That is a failure in the code: fix it in
+    the release branch, as in step 5.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release
@@ -344,7 +437,7 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   elsewhere (a package manager): re-run it once its cause is fixed, or fix it in
   the next release. `Publish the infrastructure agent to winget` depends on
   Microsoft's review of the pull request it opens: see
-  [agents/InfrastructureAgent/RELEASING.md](agents/InfrastructureAgent/RELEASING.md).
+  [Scripts/PackageManagers/README.md](Scripts/PackageManagers/README.md).
 - `publish-android-to-play-store` and `publish-ios-to-app-store` are skipped
   unless the run is dispatched with them turned on:
   [packages/MobileApp/RELEASING.md](packages/MobileApp/RELEASING.md).
@@ -365,12 +458,11 @@ Once OneUptime has released, see whether any pull request has merged into `main`
 since the release was cut:
 
 ```bash
-git fetch origin main release
-git log --oneline --no-merges origin/release..origin/main
+GH_TOKEN=$(gh auth token) node Scripts/Release/GenerateReleaseNotes.js --from 14.0.106 --to main
 ```
 
-These are the commits on `main` that `release` does not have; the merges of the
-release branch into `main` add nothing of their own, so they are not listed.
+These are the notes the next release would have now: what `main` has and
+14.0.106 does not.
 
 - Something listed: go back to step 1 with the next patch version, cut from
   `main` as it is now, and restart `PrioritizeReleaseRuns.sh` with the new
@@ -388,8 +480,9 @@ the Stable Channel") moves it to the newest release that has been out for 7 days
 with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
 picks the release and says why in the run's log. The run then moves the `stable`
 branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
-the app, probe, runner and nginx images, and of the sip-voice-gateway image when
-the release published it, and puts "Stable channel" at the top of the release's
+the app, probe, runner and nginx images, and of the sip-voice-gateway and
+browser-runner images when the release published them, and puts "Stable channel"
+at the top of the release's
 notes on GitHub, which the update check of an install on the stable channel
 looks for. It never touches `release`, and the release loop does not wait for
 it. `PrioritizeReleaseRuns.sh` never cancels it.
@@ -402,11 +495,13 @@ it. `PrioritizeReleaseRuns.sh` never cancels it.
   `gh workflow run stable-channel.yml -f dry_run=true`.
 - A run that failed can be run again: each step moves what it moves to the same
   release.
-- The SIP Voice Gateway is published from 18.5.0 on, so the run first asks GHCR
-  for the release's tag of it (`STABLE_IMAGES_IF_PUBLISHED`). When GHCR answers
-  that tag is not found, the release is older than the image: the run skips the
-  gateway with a notice, and moves the other images. Any other answer fails the
-  run once the other images have moved; run it again once GHCR answers.
+- The SIP Voice Gateway (published from 18.5.0 on) and Browser Runner are
+  optional images that older releases did not publish, so the run first asks
+  GHCR for the release's tag of each (`STABLE_IMAGES_IF_PUBLISHED`). When GHCR
+  answers that tag is not found, the release is older than the image: the run
+  skips that image with a notice, and moves the other images. Any other answer
+  fails the run once the other images have moved; run it again once GHCR
+  answers.
 - A new image that `docker-compose.yml` runs by `APP_TAG` goes in
   `STABLE_IMAGES`, or in `STABLE_IMAGES_IF_PUBLISHED` while a release the
   channel may still promote is older than it, in `stable-channel.yml` and in
@@ -416,9 +511,23 @@ it. `PrioritizeReleaseRuns.sh` never cancels it.
   `git merge --ff-only`. When the push is refused as not a fast-forward,
   `stable` has a commit that `release` does not have. Find out why before you
   move it by hand.
+- The run pushes `stable` with the `STABLE_BRANCH_DEPLOY_KEY` secret: the
+  private key of a deploy key of this repository with write access. Without it
+  the run pushes with its own `GITHUB_TOKEN`, which GitHub refuses whenever the
+  release changed a file under `.github/workflows/` ("without `workflows`
+  permission"), and `stable` stays where it is. To set it up, once:
+
+  ```bash
+  ssh-keygen -t ed25519 -N "" -C "stable channel" -f stable-branch-key
+  gh repo deploy-key add stable-branch-key.pub --allow-write --title "Stable channel"
+  gh secret set STABLE_BRANCH_DEPLOY_KEY < stable-branch-key
+  rm stable-branch-key stable-branch-key.pub
+  gh workflow run stable-channel.yml
+  ```
+
 - The first run creates the `stable` branch. A ruleset or branch protection
-  that stops GitHub Actions from creating or pushing `stable` stops the
-  channel, so allow fast-forward pushes to `stable` from GitHub Actions.
+  that stops GitHub Actions or the deploy key from creating or pushing `stable`
+  stops the channel, so allow fast-forward pushes to `stable` from both.
 
 ## Vulnerabilities found after a release
 

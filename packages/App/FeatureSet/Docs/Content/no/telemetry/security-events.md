@@ -253,7 +253,7 @@ Den lagres som en informativ hendelse, `oneuptime-probe-traffic`, som navngir so
 
 ### Koble til et sikkerhetsprodukt
 
-**Tilkoblinger** henter data fra et sikkerhetsprodukt for deg og importerer de nye postene som sikkerhetshendelser. En tilkobling inneholder produktets innstillinger og en kryptert legitimasjon; en worker henter fra den med intervallet du angir, og hopper over poster den allerede har importert.
+**Tilkoblinger** henter data fra et sikkerhetsprodukt for deg og importerer de nye postene som sikkerhetshendelser. En tilkobling inneholder produktets innstillinger og en kryptert legitimasjon; en worker henter fra den med intervallet du angir, og hopper over poster den allerede har importert. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres serveren, regionen eller tenanten, må den oppgis på nytt.
 
 | Produkt | Importerer | Oppsettveiledning |
 | --- | --- | --- |
@@ -578,7 +578,7 @@ OneUptime kjører den boolske kjernen i Sigma:
 
 - Seleksjoner er feltkart (hvert felt må treffe; en liste med verdier treffer hvilken som helst av dem) eller nøkkelordlister, som treffer hvor som helst i meldingen.
 - Betingelser kombinerer seleksjoner med `and`, `or`, `not` og parenteser, eller med `1 of selection_*`, `all of selection_*`, `any of them` og `all of them`.
-- Feltmodifikatorer: `contains`, `startswith`, `endswith`, `all`, `re`, `cased`, `gt`, `gte`, `lt`, `lte`, `cidr`, `exists`, `windash` og `expand`, som leser en [overvåkingsliste](#overvåkingslister). Tekst sammenlignes uten hensyn til store og små bokstaver, med mindre du legger til `cased`.
+- Feltmodifikatorer: `contains`, `startswith`, `endswith`, `all`, `re`, `cased`, `gt`, `gte`, `lt`, `lte`, `cidr`, `exists`, `windash` og `expand`, som leser en [overvåkingsliste](#overvåkingslister). Tekst sammenlignes uten hensyn til store og små bokstaver, med mindre du legger til `cased`. Et felt med flere verdier, som `observables`, treffer når en av dem gjør det.
 - Et felt er et typet felt (`principalUser`), en vanlig Sigma-skrivemåte av et (`CommandLine`, `src_ip`, `Hostname`), eller hvilken som helst attributtnøkkel, skrevet slik den er i hendelsen (`threat.matched`).
 - `Image` og `CommandLine` leser prosessen hendelsen handler om, ved en prosessoppstart den som startet (`processPath`, `processCommandLine`), og `ParentImage` og `ParentCommandLine` prosessen som startet den (`parentProcessPath`, `parentProcessCommandLine`). `principalProcess` er prosessen som handlet, som ved en oppstart er den overordnede.
 - `level` angir alvorlighetsgraden: `informational`, `low`, `medium`, `high` eller `critical`, og `medium` når den mangler. ATT&CK-ID-er i `tags` (`attack.t1110`, `attack.ta0006`) fyller ut funnets MITRE-felt.
@@ -670,7 +670,8 @@ OneUptime sjekker hvert minutt etter aktiverte regler der intervallet har gått 
 
 - En tellende regel og en korrelasjon teller i vinduer like lange som intervallet, etter hverandre etter klokken: med et intervall på 10 minutter havner feil kl. 09:58 og 10:01 i ulike vinduer og telles hver for seg, så legg inn margin når du velger en terskel.
 - Etter et opphold, for eksempel et worker-avbrudd eller en regel som er slått på igjen, dekker neste kjøring hele oppholdet, opptil de siste 24 timene.
-- En kjøring som mislykkes, for eksempel en som tar for lang tid, lar regelen bli der den var: **Status** sier **Kjøring mislyktes**, og den prøves igjen ved neste intervall, eller innen en time hvis intervallet er lengre. Kjøringen som lykkes, leser alt som har kommet inn siden den siste som lyktes, uansett hvor lenge siden, én dag om gangen. En kjøring som ble stoppet etter at den handlet på treffene sine, gjøres på nytt uten å legge dem til saken to ganger.
+- Mens hendelser som har kommet inn, venter på å bli lagret, for eksempel mens ClickHouse ikke tar imot nye data, leser reglene bare det som kom inn før den eldste av dem, og fortsetter derfra når den er lagret, så ingen går tapt. De venter opptil en time på en server som ligger etter mens en annen lagrer, og opptil et døgn mens ingen gjør det. Deretter fortsetter de, og regelens **Siste feil** sier i et døgn hvilket tidsrom som ikke ble lest helt. Sjekk mot trusseldata, hunts, videresending og sjekk av loggene, trasene og nettverksflyten din venter på samme måte.
+- En kjøring som mislykkes, for eksempel en som tar for lang tid eller ikke kan skrive en sak, et varsel eller en hendelse, lar regelen bli der den var: **Status** sier **Kjøring mislyktes**, og den prøves igjen ved neste intervall, eller innen en time hvis intervallet er lengre. Kjøringen som lykkes, leser alt som har kommet inn siden den siste som lyktes, uansett hvor lenge siden, én dag om gangen. Hvert treff åpner saken, varselet og hendelsen sin én gang, uansett hvor ofte kjøringen gjøres på nytt. Det som fortsatt ikke kan skrives etter tre eller flere kjøringer, gis opp så regelen går videre, og **Siste feil** sier i et døgn hva som mangler.
 - En hendelse som kommer for sent, leses likevel én gang av neste kjøring og telles i vinduet den skjedde i: en gruppe slår til når vinduet når tellingen, og høyst én gang per vindu. En hendelse som kommer mer enn et døgn etter at den skjedde, lagres og er søkbar, men regelens kjøringer leser den ikke; **Kjør på tidligere hendelser** gjør det. Det er med vilje, slik at innlasting av historikk ikke åpner varsler om fortiden: når noen har kommet så sent de siste 7 dagene, sier en melding over reglene hvor mange, fra hvilke kilder og når de skjedde, og åpner **Kjør på tidligere hendelser** over den tiden.
 - Hver gruppe som når terskelen, blir et Detection Finding, opptil 10 000 per kjøring. Varsler, hendelser og saker åpnes for de 100 med høyest telling; resten deler én sak om regelen, og regelens **Siste feil** sier hvor mange grupper som traff.
 
@@ -681,7 +682,7 @@ Enhver regel unntatt en med modifikatoren `re` kan kjøre i sanntid i stedet for
 - En regel som utløses av én hendelse, med en **Terskel for antall treff** på 1 og uten **Felt for unik telling**, åpner saken, varselet og funnet sitt i løpet av sekunder ved hvert treff, og har ikke noe intervall.
 - En tellende regel og en korrelasjon teller i vinduene tidsplanen deres leser: etter hverandre etter klokken, hvert like langt som **Evalueringsintervall (minutter)**. En gruppe slår til i det øyeblikket vinduet når tellingen, også når hendelsen som gjør det kommer for sent, og høyst én gang per vindu, så et utbrudd som fortsetter slår til igjen i det neste. `timespan` for en korrelasjon ruller fortsatt over vinduene.
 - Et prosjekt kjører høyst 50 regler i sanntid, siden hver hendelse sjekkes mot hver av dem.
-- I **Deteksjonsregler** viser **Status** for en sanntidsregel **Sanntid**, og det gjør intervallkolonnen også, etter intervallet for en tellende regel. En sjekk som mislykkes, vises under **Siste feil**, slik som for en kjøring.
+- I **Deteksjonsregler** viser **Status** for en sanntidsregel **Sanntid**, og det gjør intervallkolonnen også, etter intervallet for en tellende regel. En sjekk som mislykkes, eller ikke kan skrive det den fant, vises under **Siste feil**, slik som for en kjøring, og prøves igjen i omtrent 40 minutter.
 - Når den slås på, leser regelen først det som har kommet inn siden forrige kjøring, så ingenting faller mellom tidsplanen og sanntid. Når den slås av, går den tilbake til intervallet sitt, fra to minutter før.
 - Deaktivert og aktivert igjen leser en sanntidsregel først tiden den var av, opptil de siste 24 timene, slik en planlagt regel gjør.
 - Unntak og overvåkingslister gjelder for den som for enhver regel, og **Kjør på tidligere hendelser** leser den som enhver annen.
@@ -776,6 +777,8 @@ level: high
 En monitor for sikkerhetshendelser teller hendelsene som treffer filtrene, over et glidende vindu, og kjører de vanlige monitorkriteriene på tellingen: den endrer monitorens status, åpner varsler eller hendelser (incidents), og varsler vakthavende. Opprett en under **Monitorer → Opprett monitor**, med **Sikkerhetshendelser** som type; den vises der sammen med de andre monitorene dine.
 
 Skjemaet viser **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** og **Hendelsesklasse**. **Filtrer etter tjeneste**, **Filtrer etter attributter** og **Filtrer etter overvåkingslister** venter under **Flere felt**, der overskriften viser hvilke en monitor bruker. **Filtrer etter overvåkingslister** beholder hendelsene der feltet står eller ikke står på en av [overvåkingslistene](#overvåkingslister) dine. Kriteriene sjekker **Antall sikkerhetshendelser**.
+
+En hendelse teller fra den kommer inn, så lenge vinduet varer, også når den skjedde tidligere. En som kommer mer enn et døgn etter at den skjedde, telles ikke. En tilkobling importerer flere minutters hendelser på én gang hver gang den henter: Velg et vindu som er minst like langt som intervallet dens når du vil varsles ved et antall hendelser, eller når ingen kommer inn.
 
 | | Deteksjonsregel | Monitor for sikkerhetshendelser |
 | --- | --- | --- |

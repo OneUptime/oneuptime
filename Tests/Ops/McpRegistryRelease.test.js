@@ -5,7 +5,7 @@
  * (registry.modelcontextprotocol.io) as com.oneuptime/mcp, at each release's
  * version, once the release is published: release.yml's publish-mcp-registry
  * job runs Scripts/MCP/PublishToMcpRegistry.sh on
- * packages/App/FeatureSet/MCP/server.json.
+ * Scripts/MCP/server.json.
  *
  * The script runs here with a fake `curl`, which gives the registry's answers
  * to the lookup, and a fake `mcp-publisher` on PATH: what it publishes, at
@@ -30,7 +30,7 @@ const {
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RELEASE = ".github/workflows/release.yml";
 const SCRIPT = "Scripts/MCP/PublishToMcpRegistry.sh";
-const SERVER_JSON = "packages/App/FeatureSet/MCP/server.json";
+const SERVER_JSON = "Scripts/MCP/server.json";
 const JOB = "publish-mcp-registry";
 const ENVIRONMENT = "mcp-registry-publish";
 

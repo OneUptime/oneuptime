@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import CephCluster from "./CephCluster";
 import CloudResource from "./CloudResource";
 import DatabaseServer from "./DatabaseServer";
@@ -27,8 +26,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -42,15 +39,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import Recurring from "../../Types/Events/Recurring";
 import Timezone from "../../Types/Timezone";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
@@ -111,14 +99,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SCHEDULEDMAINTENANCETEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ScheduledMaintenanceTemplate",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -161,18 +141,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -196,7 +164,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -204,11 +171,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -249,11 +211,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description: "Name of the Scheduled Maintenance Template",
     example: "Database Upgrade Template",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -293,11 +250,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     example:
       "Use this template for scheduled database upgrades and migrations. Includes pre-maintenance notifications, maintenance window updates, and post-maintenance completion notifications.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public templateDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -328,7 +280,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       Permission.EditScheduledMaintenanceTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -336,11 +287,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Title",
     description: "Title of this scheduled event.",
     example: "Scheduled Database Maintenance - PostgreSQL Upgrade",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public title?: string = undefined;
 
@@ -381,10 +327,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     example:
       "## Scheduled Maintenance\n\nWe will be performing a scheduled upgrade of our PostgreSQL database servers.\n\n**Start Time:** 2:00 AM UTC\n**Expected Duration:** 2 hours\n\n**Impact:** Brief service interruptions may occur during the maintenance window.\n\nThank you for your patience.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -409,12 +351,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "database-upgrade-template",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -447,17 +383,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -487,11 +412,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -529,23 +449,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     modelType: Monitor,
     title: "Monitors",
     description: "List of monitors attached to this event",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public monitors?: Array<Monitor> = undefined; // monitors affected by this scheduledMaintenance.
 
@@ -585,23 +488,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of hosts to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return Host;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateHost",
-    inverseJoinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public hosts?: Array<Host> = undefined;
 
   @ColumnAccessControl({
@@ -639,23 +525,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Kubernetes Clusters",
     description:
       "List of Kubernetes clusters to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return KubernetesCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateKubernetesCluster",
-    inverseJoinColumn: {
-      name: "kubernetesClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public kubernetesClusters?: Array<KubernetesCluster> = undefined;
 
@@ -695,23 +564,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of Docker hosts to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return DockerHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateDockerHost",
-    inverseJoinColumn: {
-      name: "dockerHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerHosts?: Array<DockerHost> = undefined;
 
   @ColumnAccessControl({
@@ -749,23 +601,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Podman Hosts",
     description:
       "List of Podman hosts to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return PodmanHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplatePodmanHost",
-    inverseJoinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public podmanHosts?: Array<PodmanHost> = undefined;
 
@@ -805,23 +640,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of Proxmox clusters to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return ProxmoxCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateProxmoxCluster",
-    inverseJoinColumn: {
-      name: "proxmoxClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
 
   @ColumnAccessControl({
@@ -859,23 +677,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "XCP-ng Pools",
     description:
       "List of XCP-ng pools to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return XcpNgPool;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateXcpNgPool",
-    inverseJoinColumn: {
-      name: "xcpNgPoolId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public xcpNgPools?: Array<XcpNgPool> = undefined;
 
@@ -915,23 +716,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of OpenStack clouds to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return OpenStackCloud;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateOpenStackCloud",
-    inverseJoinColumn: {
-      name: "openStackCloudId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public openStackClouds?: Array<OpenStackCloud> = undefined;
 
   @ColumnAccessControl({
@@ -969,23 +753,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "vCenters",
     description:
       "List of vCenters to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return VMwareVCenter;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateVMwareVCenter",
-    inverseJoinColumn: {
-      name: "vmwareVCenterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public vmwareVCenters?: Array<VMwareVCenter> = undefined;
 
@@ -1025,23 +792,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of IoT fleets to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return IoTFleet;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateIoTFleet",
-    inverseJoinColumn: {
-      name: "iotFleetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public iotFleets?: Array<IoTFleet> = undefined;
 
   @ColumnAccessControl({
@@ -1079,23 +829,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Network Sites",
     description:
       "List of network sites to pre-populate on maintenance events created from this template. Their descendants are covered too.",
-  })
-  @ManyToMany(
-    () => {
-      return NetworkSite;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateNetworkSite",
-    inverseJoinColumn: {
-      name: "networkSiteId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public networkSites?: Array<NetworkSite> = undefined;
 
@@ -1135,23 +868,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of Docker Swarm clusters to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return DockerSwarmCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateDockerSwarmCluster",
-    inverseJoinColumn: {
-      name: "dockerSwarmClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerSwarmClusters?: Array<DockerSwarmCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1189,23 +905,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Ceph Clusters",
     description:
       "List of Ceph clusters to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return CephCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateCephCluster",
-    inverseJoinColumn: {
-      name: "cephClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public cephClusters?: Array<CephCluster> = undefined;
 
@@ -1245,23 +944,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of storage arrays to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return StorageArray;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateStorageArray",
-    inverseJoinColumn: {
-      name: "storageArrayId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public storageArrays?: Array<StorageArray> = undefined;
 
   @ColumnAccessControl({
@@ -1299,23 +981,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Databases",
     description:
       "List of databases to pre-populate on maintenance events created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return DatabaseServer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateDatabaseServer",
-    inverseJoinColumn: {
-      name: "databaseServerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public databaseServers?: Array<DatabaseServer> = undefined;
 
@@ -1355,23 +1020,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of cloud resources to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return CloudResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateCloudResource",
-    inverseJoinColumn: {
-      name: "cloudResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public cloudResources?: Array<CloudResource> = undefined;
 
   @ColumnAccessControl({
@@ -1410,23 +1058,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "List of services to pre-populate on maintenance events created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -1464,23 +1095,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Status Pages",
     description: "List of status pages to show this event on",
   })
-  @ManyToMany(
-    () => {
-      return StatusPage;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateStatusPage",
-    inverseJoinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public statusPages?: Array<StatusPage> = undefined; // visible on which status page?
 
   @ColumnAccessControl({
@@ -1517,23 +1131,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenanceTemplateLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "scheduledMaintenanceTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -1578,17 +1175,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "Relation to Monitor Status Object. All monitors connected to this event will be changed to this status when the event is ongoing.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "changeMonitorStatusToId" })
   public changeMonitorStatusTo?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -1619,7 +1205,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       Permission.EditScheduledMaintenanceTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1627,11 +1212,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description:
       "Relation to Monitor Status Object ID. All monitors connected to this incident will be changed to this status when the event is ongoing.",
     example: "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public changeMonitorStatusToId?: ObjectID = undefined;
 
@@ -1672,10 +1252,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       Permission.EditScheduledMaintenanceTemplate,
     ],
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public firstEventScheduledAt?: Date = undefined;
 
   @TableColumn({
@@ -1712,10 +1288,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       Permission.ScheduledMaintenanceMember,
       Permission.EditScheduledMaintenanceTemplate,
     ],
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public firstEventStartsAt?: Date = undefined;
 
@@ -1754,10 +1326,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       Permission.EditScheduledMaintenanceTemplate,
     ],
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public firstEventEndsAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1793,11 +1361,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Recurring Interval",
     description: "How often should this event recur?",
     example: { intervalType: "weeks", intervalCount: 2 },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    transformer: Recurring.getDatabaseTransformer(),
   })
   public recurringInterval?: Recurring = undefined;
 
@@ -1846,13 +1409,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     type: TableColumnType.ShortText,
     example: "Europe/Berlin",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-    default: Timezone.UTC,
-  })
   public timezone?: Timezone = undefined;
 
   @ColumnAccessControl({
@@ -1889,10 +1445,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     title: "Is Recurring Event",
     description: "Is this a recurring event?",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isRecurringEvent?: boolean = undefined;
 
@@ -1934,11 +1486,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description: "When is the next event scheduled?",
     example: "2024-03-29T02:00:00.000Z",
   })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public scheduleNextEventAt?: Date = undefined;
 
   // Recurring Props End.
@@ -1978,10 +1525,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     description: "Should subscribers be notified about this event creation?",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean =
     undefined;
@@ -2023,10 +1566,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean =
     undefined;
 
@@ -2066,10 +1605,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       "Should subscribers be notified about this event event is changed to ended?",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean =
     undefined;
@@ -2114,10 +1649,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       approvalRequired: true,
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -2158,11 +1689,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
       { intervalType: "hours", intervalCount: 24 },
       { intervalType: "hours", intervalCount: 1 },
     ],
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    transformer: Recurring.getDatabaseTransformer(),
   })
   public sendSubscriberNotificationsOnBeforeTheEvent?: Array<Recurring> =
     undefined;

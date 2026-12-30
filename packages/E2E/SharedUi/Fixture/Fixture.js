@@ -139,6 +139,7 @@ import PermissionModePicker from "../../../App/FeatureSet/Dashboard/src/Componen
 import ProviderPicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker";
 import CodePicker from "../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
 import ReplayUserSessionsMenu from "../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu";
+import WorkflowDuplicatePlan from "../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TimeRange from "Common/Types/Time/TimeRange";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
@@ -689,19 +690,9 @@ function Dialogs() {
        * workflows list's route once it is made (navigateToOnSuccess).
        */}
       <DuplicateModel
-        modelType={Workflow}
+        plan={WorkflowDuplicatePlan}
         modelId={new ObjectID(WORKFLOW_ID)}
         navigateToOnSuccess={new Route(`/dashboard/${PROJECT_ID}/workflows`)}
-        fieldsToDuplicate={{ name: true }}
-        fieldsToChange={[
-          {
-            field: { name: true },
-            title: "New Workflow Name",
-            fieldType: FormFieldSchemaType.Text,
-            required: true,
-            placeholder: "Workflow name",
-          },
-        ]}
       />
 
       <ResetObjectID

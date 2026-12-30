@@ -1,7 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import DEFAULT_NETWORK_DEVICE_ROLES, {
   DefaultNetworkDeviceRole,
-} from "../../../Types/NetworkDevice/DefaultNetworkDeviceRole";
+} from "../../Helpers/DefaultNetworkDeviceRole";
 import {
   NetworkTopologyDeviceRole,
   NetworkTopologyNode,

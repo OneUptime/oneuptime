@@ -91,13 +91,13 @@ Wenn Sie in einer Bereitschaftsrichtlinie stehen und Ihre Einrichtung nicht abge
 
 ## Wenn keine Regel passt
 
-Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie keine Regel haben, etwa für einen Schweregrad, der nach Ihrem Beitritt hinzugekommen ist. OneUptime alarmiert Sie trotzdem, über das, was Sie verifiziert haben:
+Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie keine Regel haben, etwa für einen Schweregrad, der nach Ihrem Beitritt hinzugekommen ist. Oder jede Ihrer Regeln dafür geht über einen Kanal, der ausgeschaltet ist, etwa SMS in einem Projekt, in dem SMS ausgeschaltet ist, oder nennt eine Methode, die nicht mehr verwendet werden kann, etwa ein Telefon, das keine Benachrichtigungen mehr empfängt. OneUptime alarmiert Sie trotzdem, über das, was Sie verifiziert haben:
 
 1. Jede kostenlose Methode, die Sie haben: Push-Geräte, E-Mail-Adressen, Slack, Microsoft Teams und Mattermost. Slack und Microsoft Teams werden nur verwendet, solange die Verbindung des Projekts zu ihnen funktioniert.
 2. Wenn Sie keine davon haben, eine kostenpflichtige Methode, in dieser Reihenfolge: SMS, ein Telefonanruf, WhatsApp, Telegram. Es ist die erste, die Sie verifiziert haben, auf einem Kanal, den das Projekt eingeschaltet hat.
 3. Wenn Sie auch davon keine haben, ein Webhook.
 
-Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Projektinhaber, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Wie ich erreichbar bin](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
+Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Projektinhaber, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Das sagt sie auch, samt dem Grund, wenn keine dieser Methoden den Alarm angenommen hat. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Wie ich erreichbar bin](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
 
 ## Die Sprache Ihrer Alarme
 

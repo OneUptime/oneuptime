@@ -151,10 +151,12 @@ export default function AlertEpisodeDetailScreen({
     isError: notesError,
     refetch: refetchNotes,
   } = useAlertEpisodeNotes(projectId, episodeId);
-  const { data: members, refetch: refetchMembers } = useAlertEpisodeMembers(
-    projectId,
-    episodeId,
-  );
+  const {
+    data: members,
+    isError: membersError,
+    error: membersFailure,
+    refetch: refetchMembers,
+  } = useAlertEpisodeMembers(projectId, episodeId);
 
   const { successFeedback, errorFeedback } = useHaptics();
   const [changingState, setChangingState] = useState(false);
@@ -845,6 +847,14 @@ export default function AlertEpisodeDetailScreen({
         <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
+      ) : null}
+      {membersError ? (
+        <QueryErrorNotice
+          message="Could not load the alerts of this episode."
+          retryLabel="Retry alerts"
+          onRetry={refetchMembers}
+          error={membersFailure}
+        />
       ) : null}
       <EpisodeMembersSection
         title="Member Alerts"

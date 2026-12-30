@@ -242,30 +242,30 @@ Que un servicio de correo acepte un correo no significa que el correo llegue: un
 - Cuando rebota el correo de un aviso de guardia, el aviso queda anotado como no entregado: la política de guardia puede entonces avisar de inmediato a su siguiente nivel, y una dirección cuyos últimos avisos rebotaron deja de contar como una forma de localizar a la persona. Consulta [Cómo avisan los niveles a las personas](/docs/on-call/escalation-rules#cómo-avisan-los-niveles-a-las-personas).
 - La tarjeta **Rebotes y quejas de spam** de **Ajustes > Notificaciones > Correos** muestra las tasas de rebotes y de quejas de las últimas 24 horas. Estado de OneUptime avisa cuando la tasa de quejas supera el 0,1 % o la tasa de rebotes llega al 5 % (al menos cinco rebotes), las tasas a las que Amazon SES revisa una cuenta, y dice que hay que corregirlo al 0,5 % y al 10 %, cuando SES puede pausar la cuenta y falla cada correo.
 
-Solo se lee el servicio de correo propio del servidor. Un correo enviado a través del servidor de correo propio de un proyecto, a través de Microsoft Graph o antes de configurar esto se queda en **Éxito**. Un rebote temporal, como el de un buzón lleno, no se lee: el servicio de correo lo vuelve a intentar.
+Solo se lee el servicio de correo propio del servidor. Un correo enviado a través del servidor de correo propio de un proyecto, a través de Microsoft Graph o antes de configurar esto se queda en **Éxito**. Un correo que el servicio de correo no envió, o que dejó de intentar entregar (un buzón lleno, una dirección en su lista de supresión), pasa a **Error**, con el motivo del servicio. Cuenta como no entregado y no como rebote, y su aviso de guardia también queda anotado como no entregado. Mientras el servicio de correo siga intentándolo, nada cambia.
 
 Para configurarlo, copia la dirección del servicio de correo de **URL de eventos** en la tarjeta, como `https://oneuptime.example.com/api/notification/email/events/sendgrid`, y después:
 
 | Servicio de correo | En el servicio de correo | Guardar en **Editar eventos de correo** |
 | --- | --- | --- |
-| Amazon SES | Crea un tema de SNS y envíale las notificaciones de rebotes, quejas y entregas de la identidad o del conjunto de configuración. Guarda primero aquí su ARN y después suscribe la dirección al tema por HTTPS: OneUptime confirma la suscripción. | El ARN del tema, en **ARN de temas de Amazon SNS**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: la dirección como Post URL, con Delivered, Bounced y Spam Reports, y **Signed Event Webhook Requests** activado. | La **Verification Key** que muestra SendGrid. |
+| Amazon SES | Crea un tema de SNS y envíale las notificaciones de rebotes, quejas y entregas de la identidad o del conjunto de configuración. En un conjunto de configuración, elige también **Rejects**. Guarda primero aquí su ARN y después suscribe la dirección al tema por HTTPS: OneUptime confirma la suscripción. | El ARN del tema, en **ARN de temas de Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: la dirección como Post URL, con Delivered, Bounced, Dropped y Spam Reports, y **Signed Event Webhook Requests** activado. | La **Verification Key** que muestra SendGrid. |
 | Mailgun | **Sending > Webhooks**: la dirección para Delivered Messages, Permanent Failure y Spam Complaints. | La **HTTP webhook signing key**. |
 | Postmark | Los **Webhooks** del servidor: la dirección con un nombre de usuario y una contraseña propios dentro, como `https://name:password@oneuptime.example.com/...`, para Delivery, Bounce y Spam Complaint. | El mismo nombre de usuario y la misma contraseña. |
-| Resend | **Webhooks**: la dirección, para `email.delivered`, `email.bounced` y `email.complained`. | El **Signing Secret** del webhook, que empieza por `whsec_`. |
+| Resend | **Webhooks**: la dirección, para `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` y `email.complained`. | El **Signing Secret** del webhook, que empieza por `whsec_`. |
 
 Se rechaza un evento que no está firmado con lo que guardaste, y también todos los eventos de un servicio de correo sin nada guardado: el registro del servidor dice por qué, una vez por minuto. La clave de firma de Mailgun, el secreto de firma de Resend y la contraseña de Postmark se guardan cifrados. La clave de verificación de SendGrid es una clave pública, y el ARN de un tema no es un secreto.
 
 ## Recibir un aviso cuando el correo o las sondas se detienen
 
-Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada) o las réplicas de App dejan de dar a las sondas su trabajo (rechazan la mayoría de sus solicitudes de trabajo durante minutos), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Un servidor cuyas sondas son todas personalizadas también recibe el aviso de las réplicas de App. Elige dónde en la tarjeta **Avisos de caídas** de la misma página:
+Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada) o las réplicas de App dejan de dar a las sondas su trabajo (rechazan la mayoría de sus solicitudes de trabajo durante minutos), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Un servidor cuyas sondas son todas personalizadas también recibe el aviso de las réplicas de App. Elige dónde en la tarjeta **Avisos de caídas**, en **Estado de OneUptime** del Admin Dashboard:
 
 - **Push a los dispositivos de los administradores maestros** envía una notificación push a cada dispositivo en el que un administrador maestro inició sesión en la app de OneUptime. Está activado hasta que lo desactives.
 - **Enviar SMS a este número** envía un SMS con los ajustes de SMS del propio servidor.
 - El **Correo de notificación admin** recibe los avisos de todo salvo del propio correo.
 - Cuando ninguno de estos acepta un mensaje, como en un servidor nuevo cuyo push aún no llega a ningún dispositivo, lo recibe la dirección de correo propia de cada administrador maestro, salvo que trate del correo.
 
-Un mensaje nunca pasa por el canal que se detuvo, así que un mensaje sobre el correo nunca va por correo, y nunca por un canal por el que el servidor no puede enviar en ese momento. Que algo vuelve a funcionar se avisa en la siguiente comprobación de OneUptime, en menos de 5 minutos. Cualquier otro cambio espera hasta que pase una hora desde el último mensaje sobre lo mismo, y algo que sigue sin funcionar se avisa una vez al día, con cuánto tiempo lleva así. Nunca se avisa a los miembros de los proyectos.
+Un mensaje nunca pasa por el canal que se detuvo, así que un mensaje sobre el correo nunca va por correo, y nunca por un canal por el que el servidor no puede enviar en ese momento. Que algo vuelve a funcionar se avisa en la siguiente comprobación de OneUptime, en menos de 5 minutos. Cualquier otro cambio espera hasta que pase una hora desde el último mensaje sobre lo mismo, y algo que sigue sin funcionar se avisa una vez al día, con cuánto tiempo lleva así. A los miembros de un proyecto solo se les avisa cuando su proyecto está añadido en **Destinos de alertas**, más abajo.
 
 Un aviso sobre las réplicas de App las nombra, dice desde hace cuánto rechazan el trabajo de las sondas y a cuántas sondas. Solo se avisa de que vuelven a repartir el trabajo cuando ninguna ha rechazado durante media hora, así que una réplica que se detiene y arranca una y otra vez se avisa una sola vez. Estado de OneUptime en el Panel de administración las muestra en **Reparto de trabajo a las sondas**, con cuándo empezó, en tu zona horaria y con tu formato de hora.
 
@@ -282,6 +282,8 @@ También se avisa cuando la app de Slack o la aplicación de Microsoft Teams del
 También se avisa de una copia de seguridad que falla, o de que no se haya hecho ninguna en una semana, como lo dice **Configuración del servidor** en el Admin Dashboard, y de cualquier otra cosa que Estado de OneUptime encuentre por arreglar: cuando la han visto dos comprobaciones, una vez al día mientras siga y cuando se arregla, con cuánto duró. Cuando las copias de seguridad programadas de la Edición Enterprise se detienen, el mensaje dice por qué, y si un administrador maestro las desactivó, se envía una sola vez, no cada día. Lo que un correo de capacidad ya contó a todos los administradores maestros no se les vuelve a enviar por correo.
 
 Debajo de sus opciones, la tarjeta enumera todo lo que avisa, cuándo lo hizo por última vez y adónde va su siguiente mensaje. Dice a cuántos dispositivos llega el push, y advierte cuando nadie se enteraría de que el correo se detuvo. **Enviar prueba** envía una prueba por cada vía elegida, y dice qué hizo cada una.
+
+Cuando se detiene el propio OneUptime, o su PostgreSQL, no sale ningún aviso de caída. Para enterarte, [haz que envíe un latido](/docs/self-hosted/monitor-oneuptime#antes-de-empezar) a otro OneUptime o a OneUptime Cloud.
 
 ### Un resumen semanal
 
@@ -305,11 +307,15 @@ En **Destinos de alertas**, debajo de la tarjeta **Avisos de caídas**, añade h
 - **Otro OneUptime o OneUptime Cloud**: su URL y una clave de API del proyecto en el que abrir alertas.
 - **Un proyecto de este servidor**.
 
+Un destino recibe lo que hay que arreglar, y cuándo ha terminado. La advertencia de que un límite está cerca, como un disco lleno al 80 %, va solo a los administradores maestros, por correo.
+
 Es preferible otro OneUptime o OneUptime Cloud a un proyecto de este servidor. Cuando este servidor está caído, también lo está un proyecto en él, que avisa a sus guardias a través del correo, los SMS, las llamadas y las notificaciones push de este mismo servidor. Por eso, a un proyecto de este servidor nunca se le envía un mensaje sobre lo que le impediría avisar: el correo, los SMS, las llamadas, las notificaciones push, WhatsApp, Telegram, la aplicación de Microsoft Teams, los canales de notificación personalizados, el trabajo en segundo plano, Valkey o las conexiones de PostgreSQL de este servidor.
 
-Un proyecto de OneUptime recibe una alerta por cada cosa, con la gravedad de alerta más alta del proyecto, etiquetada `oneuptime-server`, para que las reglas de guardia de alertas del proyecto puedan avisar a quien nombren para esa etiqueta. Indica el ID de una política de guardia para avisar también a esa política. La alerta se resuelve cuando la cosa termina.
+Un proyecto de OneUptime recibe una alerta por cada cosa, con la gravedad de alerta más alta del proyecto que no esté archivada, etiquetada `oneuptime-server`, para que las reglas de guardia de alertas del proyecto puedan avisar a quien nombren para esa etiqueta. Indica el ID de una política de guardia para avisar también a esa política. La alerta se resuelve cuando la cosa termina. Si alguien la resuelve antes, el siguiente recordatorio, como mucho un día después, abre otra. La clave de API de un proyecto de otro OneUptime necesita los permisos **Miembro del proyecto** y **Create Label**, el segundo para crear la etiqueta.
 
-Un destino que no acepta un mensaje no impide que los demás lo reciban. Cuando un destino lo aceptó, el correo propio de los administradores maestros no lo recibe. Una resolución que un destino no acepta se vuelve a enviar 5 minutos después. **Enviar prueba** en la fila de un destino le envía una prueba, que se resuelve al instante donde abre un incidente o una alerta, y dice si llegó y, si no, qué respondió el receptor.
+Un destino que no acepta un mensaje no impide que los demás lo reciban. Cuando un destino lo aceptó, el correo propio de los administradores maestros no lo recibe. Una resolución que un destino no acepta se vuelve a enviar 5 minutos después. **Enviar prueba** en la fila de un destino le envía una prueba, que se resuelve al instante donde abre un incidente o una alerta, y dice si llegó y, si no, qué respondió el receptor. También dice cuándo una alerta tuvo que abrirse sin su etiqueta o sin su política de guardia, porque está archivada o ya no existe. Una alerta así puede no avisar a nadie, por lo que el correo propio de los administradores maestros recibe también el mensaje.
+
+Cuando eliminas o desactivas algo que falla, como una sonda global, la cosa también termina: cada destino resuelve lo que tiene abierto sobre ella y dice por qué. A nadie se le dice que vuelve a funcionar.
 
 #### Los eventos de un webhook
 

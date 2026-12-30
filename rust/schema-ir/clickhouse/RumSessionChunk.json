@@ -1,0 +1,1233 @@
+{
+  "className": "RumSessionChunk",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/RumSessionChunk.ts",
+  "tableName": "RumSessionChunkV1",
+  "singularName": "Session Replay Chunk",
+  "pluralName": "Session Replay Chunks",
+  "tableEngine": "ReplacingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMMDD(retentionDate)",
+  "primaryKeys": [
+    "projectId",
+    "sessionId",
+    "tabId",
+    "chunkIndex"
+  ],
+  "sortKeys": [
+    "projectId",
+    "sessionId",
+    "tabId",
+    "chunkIndex"
+  ],
+  "shardingKey": "cityHash64(projectId, sessionId)",
+  "defaultSortColumn": "chunkIndex",
+  "ttlExpression": "retentionDate DELETE",
+  "tableSettings": "index_granularity = 128, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": true,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "CreateRumSessionReplay",
+      "RumAdmin"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "ReadRumSessionReplay",
+      "RumAdmin"
+    ],
+    "update": [],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "DeleteRumSessionReplay",
+      "RumAdmin"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "sessionId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Session ID",
+      "description": "Session this chunk belongs to"
+    },
+    {
+      "key": "tabId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Tab ID",
+      "description": "Per-tab discriminator, so concurrent duplicated tabs do not collide on chunkIndex"
+    },
+    {
+      "key": "chunkIndex",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Chunk Index",
+      "description": "Monotonic frame index within the (session, tab)"
+    },
+    {
+      "key": "version",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Version",
+      "description": "Write version in unix milliseconds. A redelivered chunk collapses at merge rather than double-inserting."
+    },
+    {
+      "key": "rumApplicationId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_chunk_rum_application_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "RUM Application ID",
+      "description": "RUM application this chunk belongs to"
+    },
+    {
+      "key": "primaryEntityId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_chunk_primary_entity_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Primary Entity ID",
+      "description": "Owning resource — always the RUM application id"
+    },
+    {
+      "key": "primaryEntityType",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_chunk_primary_entity_type",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Primary Entity Type",
+      "description": "Always RealUserMonitor"
+    },
+    {
+      "key": "sessionStartTime",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Session Start Time",
+      "description": "Server-clamped session start, identical across every chunk of a session"
+    },
+    {
+      "key": "chunkStartOffsetMs",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Chunk Start Offset (ms)",
+      "description": "Offset of this chunk's first event from session start"
+    },
+    {
+      "key": "chunkEndOffsetMs",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Chunk End Offset (ms)",
+      "description": "Offset of this chunk's last event from session start"
+    },
+    {
+      "key": "chunkStartTime",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Chunk Start Time",
+      "description": "Absolute time of this chunk's first event"
+    },
+    {
+      "key": "chunkEndTime",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Chunk End Time",
+      "description": "Absolute time of this chunk's last event"
+    },
+    {
+      "key": "eventCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Event Count",
+      "description": "Recorded events in this chunk"
+    },
+    {
+      "key": "hasFullSnapshot",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_has_full_snapshot",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Has Full Snapshot",
+      "description": "Chunk opens on a complete DOM snapshot and is therefore a valid seek anchor"
+    },
+    {
+      "key": "isFinal",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Is Final",
+      "description": "Recorder marked this as the last chunk of the session"
+    },
+    {
+      "key": "isPinnedCopy",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Is Pinned Copy",
+      "description": "Written by the pin materializer: a re-insert of this chunk with a far-future retentionDate, landing in its own retention partition so a pinned recording survives while the original partition is TTL-dropped. Same sessionId, so erasure still catches it."
+    },
+    {
+      "key": "snapshotPartIndex",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Snapshot Part Index",
+      "description": "Part index when a full snapshot is split across chunks"
+    },
+    {
+      "key": "snapshotPartTotal",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Snapshot Part Total",
+      "description": "Total parts a split full snapshot was divided into"
+    },
+    {
+      "key": "recorderKind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Recorder Kind",
+      "description": "dom for web, rn-view-tree for mobile"
+    },
+    {
+      "key": "payloadEncoding",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Payload Encoding",
+      "description": "How the stored payload is encoded. Stored decompressed, so this records what arrived on the wire."
+    },
+    {
+      "key": "schemaVersion",
+      "columnType": "UInt8",
+      "clickhouseType": "UInt8",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Schema Version",
+      "description": "Payload schema version, so a player can refuse gracefully instead of rendering a wrong DOM"
+    },
+    {
+      "key": "payload",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Payload",
+      "description": "Serialised recorded event array for this chunk. Reading this is watching a real end user's screen and is gated on its own permission."
+    },
+    {
+      "key": "payloadBytes",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Payload Bytes",
+      "description": "Compressed wire size of this chunk, summed by the finalizer into the header's metering signal"
+    },
+    {
+      "key": "errorCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk errorCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "rageClickCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk rageClickCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "deadClickCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk deadClickCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "errorClickCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk errorClickCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "refreshRageCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk refreshRageCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "routeCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk routeCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "clickCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk clickCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "customEventCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk customEventCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "customSignalCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk customSignalCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "customSignalFrustrationCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "description": "Per-chunk customSignalFrustrationCount, summed into the session header by the finalizer"
+    },
+    {
+      "key": "url",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "URL",
+      "description": "Scrubbed URL the page was on when this chunk was flushed. The session's exit URL is the latest of these."
+    },
+    {
+      "key": "routes",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Routes",
+      "description": "Scrubbed URLs visited while this chunk was open, in the order they were visited, ending on the page it was flushed from. The session's routes[] is the union of these."
+    },
+    {
+      "key": "customSignalNames",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Custom Signal Names",
+      "description": "Names of the application's own signals hit while this chunk was open. The session's customSignalNames is the union of these."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "CreateRumSessionReplay",
+          "RumAdmin"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Retention Date",
+      "description": "TTL date, derived from the clamped session start so every chunk of a session expires on the same day and the partition can be dropped whole"
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

@@ -133,8 +133,8 @@ Se [Tilgang til private nettverk](/docs/self-hosted/private-network-access) for 
 Hva leverandøren mottar, og hva modellen kan gjøre med det:
 
 - **Bare det du legger i blokken.** OneUptime sender en fast sikkerhetsinstruksjon og deretter blokkens **Systeminstruksjoner**, **Prompt** og **Kontekst**, med referansene fylt ut. **Kontekst** kommer sist, etter en markør, og sikkerhetsinstruksjonen forteller modellen at alt etter markøren er upålitelige data, også tekst som ser ut som instruksjoner.
-- **Ingenting annet.** Dataene fra triggeren, historikken til arbeidsflyten, utdata fra andre blokker, prosjektposter, telemetri og hemmeligheter legges aldri ved. De forlater bare OneUptime når du viser til dem i en av de tre innstillingene.
-- **Tekst, og ingen verktøy.** Modellen kan ikke spørre OneUptime, gjøre HTTP-forespørsler eller endre data. Ekstra parametere fra en leverandør slipper bare gjennom en tillatelsesliste med felt som kun justerer genereringen: de kan ikke erstatte meldingene, legge til verktøy, nettsøk eller andre datakilder, be om noe annet enn tekst eller om flere svar, strømme, la leverandøren beholde forespørselen eller heve grensen for utdata i blokken. Felt OneUptime ikke kjenner, forkastes.
+- **Ingenting annet.** Dataene fra triggeren, historikken til arbeidsflyten, utdata fra andre blokker, prosjektposter, telemetri og hemmeligheter legges aldri ved. De forlater bare OneUptime når du viser til dem i en av de tre innstillingene. Er **Bruk observerbarhetsverktøy** på, går det modellen slår opp, for eksempel logger og hendelser, også til leverandøren.
+- **Tekst, og ingen verktøy med mindre du slår dem på.** Modellen kan ikke gjøre HTTP-forespørsler eller endre data. Den kan bare spørre OneUptime når **Bruk observerbarhetsverktøy** er på, og bare lese. Ekstra parametere fra en leverandør slipper bare gjennom en tillatelsesliste med felt som kun justerer genereringen: de kan ikke erstatte meldingene, legge til verktøy, nettsøk eller andre datakilder, be om noe annet enn tekst eller om flere svar, la leverandøren beholde forespørselen eller heve grensen for utdata i blokken. Felt OneUptime ikke kjenner, forkastes.
 - **Modellen er administratorens valg.** Må genereringen holde seg offline, velger du en modell som ikke henter noe på egen hånd hos leverandøren.
 
 Hva som logges:
@@ -214,7 +214,7 @@ Som standard kjører en arbeidsflyt med tillatelsene ovenfor, og de fleste arbei
 
 - Standard: tillatelsene ovenfor.
 - Prosjekteier: det en **Prosjekteier** kan gjøre i dette prosjektet, inkludert å endre hvem som er med i et team og hva et team kan gjøre. Bare en Prosjekteier kan velge det.
-- En egendefinert rolle: nøyaktig det en av prosjektets egendefinerte roller tillater. Bare den som kunne gitt et team den rollen, kan velge den.
+- En egendefinert rolle: nøyaktig det en av prosjektets egendefinerte roller tillater. Bare den som kunne gitt et team den rollen, kan velge den. Et **Kjør runbook**-trinn starter da bare de runbookene den rollen kan kjøre, og et **Foreslå en OpenStack-retting**-trinn krever det samme som å godkjenne en retting: tillatelse til å starte runbook-kjøringer i prosjektet.
 
 Uansett hva arbeidsflyten kjører som, leser et trinn aldri innstillinger som inneholder påloggingsinformasjon, ser aldri private hendelser, varsler eller episoder og endrer aldri API-nøkler, single sign-on eller SCIM-innstillinger. Når det gir et team en tillatelse eller en rolle, kan det bare gi det det selv har, og mangler det noe, nevner loggen til kjøringen tillatelsen.
 
@@ -253,6 +253,8 @@ Vinduet glir: hver kjøring prosjektet registrerer, manuelt eller fra en trigger
 | En **Pause**-blokk                                                | Høyst 30 dager | —                               |
 
 Kjøreren sjekker fristen før og etter hver blokk, og merker en kjøring som har gått over tiden, som **Tidsavbrudd** så snart kontrollen kommer tilbake. Den kan ikke avbryte en blokk midtveis, så blokker som venter på nettverket, har sine egne tidsgrenser: en forespørsel fra Generate Text with AI gir opp etter høyst 60 sekunder, og en OAuth 2.0-tokenforespørsel etter 20. Ventetid ved en **Pause**-blokk teller ikke med i tiden til en kjøring: kjøringen legges til side og får 2 nye minutter når den våkner.
+
+En **Kjør egen JavaScript**-blokk kan bruke opptil 128 MB minne. Et skript som trenger mer enn 2 MB, tar resten av det serveren har til alle skript, 512 MB. Når andre skript bruker det, venter det til de er ferdige. Ventetiden teller ikke med i blokkens 5 sekunder, men den teller med i kjøringens 2 minutter.
 
 ## Grense for å kalle andre arbeidsflyter
 

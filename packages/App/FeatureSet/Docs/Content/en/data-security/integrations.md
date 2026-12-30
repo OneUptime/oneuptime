@@ -5,7 +5,7 @@ Data Security does not run a pager or a security queue of its own. It hands what
 :::cards
 - [Security Operations](#security-operations): A security case for every store with a Critical issue.
 - [Was it a breach?](#was-it-a-breach): Each Critical exposure assessed: how long, who could read it, whose data, and the breach laws that may apply.
-- [Alerts and on-call](#alerts-and-on-call): Page whoever is on call when a Critical issue opens.
+- [Alerts and on-call](#alerts-and-on-call): Page whoever is on call when an issue opens as Critical or becomes Critical.
 - [Incidents](#incidents): Declare an incident for a breach your incident process should run.
 - [Owners](#owners): Who owns each store, set by hand or by rules, and the email they get.
 - [OneUptime AI](#oneuptime-ai): Analyze an issue, open a pull request that fixes it, or ask Ask AI about your data and have it act, with your approval.
@@ -14,9 +14,10 @@ Data Security does not run a pager or a security queue of its own. It hands what
 
 ## How it works
 
-```mermaid title="What follows a new issue"
+```mermaid title="What follows an issue"
 flowchart TB
     issue["An issue opens,<br/>or opens again"] --> critical{"Is it Critical?"}
+    worse["An open issue<br/>becomes Critical"] --> critical
     critical -->|"Yes"| soc["A security case<br/>about the store"]
     critical -->|"Yes, if<br/>alerts are on"| alert["An alert<br/>that pages<br/>whoever is<br/>on call"]
     critical -->|"Yes, if<br/>incidents are on"| incident["An incident your<br/>process runs"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows that<br/>watch issues"]
 ```
 
-Each of these runs when an evaluation opens an issue, or opens one again. Each is best effort: the issue is open and on its timeline already, so an integration that fails is logged and skipped, never retried into a second case or a second page. What each one did is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
+Each of these runs when an evaluation opens an issue, or opens one again, and none waits until the project's other stores are checked. An open issue that becomes Critical, such as that of a public bucket in which a scan then finds card numbers, starts its case, its alert and its incident at that moment. What an issue starts is written together with the issue: when the database does not answer or the server restarts right then, OneUptime tries again for a quarter of an hour. The case, the alert, the incident and the email come once each time the issue opens, and not a second time because somebody resolved or deleted one of them in the meantime, or because the issue was less severe for a while. The alert of an issue that closes is resolved in the same way. What each one did, and what could not be done, is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -46,6 +47,8 @@ Every store is an entity of its own in Security Operations, of the type **Data S
 From there the case is worked like any other: assigned, noted, closed, and answered by the project's playbooks. The store's detections count toward its risk on [Entity Risk](/docs/telemetry/security-entity-risk), as any entity's do. See [Security Cases and Playbooks](/docs/telemetry/security-cases).
 
 Any security case, whatever opened it, shows the data at risk on its **Impact**: the stores with sensitive data the case is about, and every store its users and roles can reach, the most sensitive first, with what each holds, about how many records, how exposed it is and how many identities can reach it. An assumed-role session the case names counts as its role, and an email address as the cloud users it belongs to. It is read with the reader's own permissions, so a role that cannot read Data Security sees that it is left out.
+
+Changes to your most sensitive stores reach Security Operations as [Security Events](/docs/telemetry/security-events). When the activity log of a connected AWS account shows a change of who can reach a store with **Restricted** or **Confidential** data, of its protection or of its snapshots, the change becomes one event: what was done, to which store, how sensitive that is, when and by whom, and whether OneUptime did it itself. Four ready-made rules under **Data security** in the **Rule Library** find the changes to act on: a bucket made public, a database snapshot shared, a database exported, and a bucket's encryption, versioning or access logging turned off.
 
 ## Was it a breach?
 
@@ -81,7 +84,7 @@ Data Security never resolves an incident, even once its issue is resolved: an in
 
 A store's owners are people and teams, on the store's **Owners** page. They are who an issue is for: they get the email, and **Nobody owns this sensitive store** fails on a sensitive store that has none.
 
-With **Notify Owners** on, each evaluation that opens issues on a store sends its owners one email - the people who own it, and the members of the teams that do, up to 50 - titled with how many new issues the store has, such as "Data Security: 2 new issues on orders-db". It lists each new issue's severity and title and the store's sensitivity, and links to the store. It never carries a sample.
+With **Notify Owners** on, each evaluation that opens issues on a store sends its owners one email - the people who own it, and the members of the teams that do, up to 50 - titled with how many new issues the store has, such as "Data Security: 2 new issues on orders-db". It lists each new issue's severity and title and the store's sensitivity, and links to the store. It never carries a sample. The issue's **Timeline** says how many of the owners the email went to.
 
 While OneUptime AI works on new issues on its own, the email waits for its analysis of them, up to 10 minutes, and gives each issue OneUptime AI analyzed two more lines: its verdict and why, and the shortest path to fixed. Each owner gets the lines they may read: an owner who may not read the issue gets none, and a line that rests on something they may not read is left out.
 
@@ -107,6 +110,9 @@ A store with no owners can get them from OneUptime AI. It reads what already poi
 - **Data Security Issue → On Create** runs when an issue opens for the first time. Read its severity in an **If / Else** block, and post Critical ones to a channel or open a ticket in your tracker.
 - **Data Security Issue → On Update**, with **Fields to watch** set to its status, runs when an issue is resolved, accepted or opens again.
 - **Data Store → On Create** runs when discovery finds a store, for example to tell a team about every new bucket.
+- **Data Store → On Update**, with **Exposure** and **Sensitivity** under **Fields to watch**, runs when OneUptime finds that a store is public now, or holds more sensitive data than before. Watch **Archived** to hear that a store is gone from your cloud, or back.
+
+OneUptime looks at each store again and again. What moves with every look starts only a workflow that watches that very field: when the store was last seen, read, scanned or used, when it is scanned next, how much it holds, and when its tables were last collected, how many there were and what was left out. A workflow without **Fields to watch** runs for every other change.
 
 See [Workflow Triggers](/docs/workflows/triggers) for the fields each trigger passes on.
 
@@ -180,35 +186,35 @@ Everything Data Security keeps is a record of the OneUptime API, read with the s
 | Owners, owner rules and label rules | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | What OneUptime AI proposes for an issue, and why it did or did not act on one | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-A few answers are worked out on request rather than stored. Each is a `POST`:
+A few answers are worked out on request rather than stored. Each is a `POST`. An API key gets what its permissions and labels let it read. What takes a person, such as approving a change OneUptime AI proposes, refuses an API key and says so.
 
-| Path | What it does |
-| --- | --- |
-| `/data-security/overview` | The Overview's figures: stores by sensitivity and category, open issues by severity, the riskiest issues and the last 30 days of them |
-| `/data-security/compliance` | Every framework's score and requirements |
-| `/data-security/resource-scope` | The data stores of one resource - a Kubernetes cluster, a Docker or Podman host, a database, a service or a cloud resource - and whose compliance switches they follow |
-| `/data-security/resource-compliance` | One resource's frameworks: their scores for its stores, and what is turned off for it |
-| `/data-security/record-of-processing` | The GDPR record of processing, a row for each store that holds personal data. A store OneUptime keeps for your security has a `declared` object: its own purpose and retention, and who can read it |
-| `/data-store/<id>/declared` | What the record says of a store OneUptime keeps for your security: what it holds, why, for how long and who can read it |
-| `/data-store/<id>/scan-now` | **Scan Now**: samples the store's content now |
-| `/data-store/<id>/check-now` | **Check Now**: reads the store's configuration again and runs its checks |
-| `/data-store-finding/<id>/scrub` | **Scrub It** on a telemetry finding |
-| `/data-store-finding/<id>/drop-metric-impact` | What **Drop This Metric** would drop for a finding in a metric's name: how many metrics, and the monitors, dashboards, SLOs and recording rules that read them |
-| `/data-store-finding/<id>/drop-metric` | **Drop This Metric**: a metric pipeline rule that drops the service's new data points of those metrics for good. It takes `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Explain with AI**: OneUptime AI's analysis of an issue, as **Analyze Issue** writes it. It answers the analysis the issue keeps when nothing it rests on changed, else writes a new one; `{"force": true}` writes a new one, as **Analyze Again** does |
-| `/data-security-issue/<id>/analysis` | The analysis the issue keeps, as you may read it. It never asks OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Fix with AI** on an issue |
-| `/data-store/<id>/response-actions` | Which response actions the store can take now, and why not |
-| `/data-store/<id>/respond` | One response action on the store, such as **Block Public Access** or **Turn On Versioning**, with the issue it was run from |
-| `/data-security-ai-proposal/<id>/approve` | **Approve** on a change OneUptime AI proposes, which makes it with your own permissions. It takes the `expectedPlanFingerprint` of the proposal you were shown, and refuses one that changed since |
-| `/data-security-ai-proposal/<id>/dismiss` | **Dismiss proposal**, with `{"reason": "..."}`, which goes on the issue's timeline |
-| `/data-security-ai-proposal/<id>/undo` | **Undo** on a change OneUptime AI made: it is taken back, and the store is checked again |
-| `/security-case/<id>/exposure-assessment` | A security case's exposure assessment, as you may read it: what plain code works out of the store it is about, and OneUptime AI's write-up |
-| `/security-case/<id>/exposure-assessment/assess` | **Assess This Exposure**: starts the case's assessment, of the store `{"dataStoreId": "..."}` names when the case is about more than one |
-| `/security-case/<id>/exposure-assessment/draft` | **Draft With OneUptime AI**: OneUptime AI writes up every part no person edited. Nothing is sent |
-| `/security-case/<id>/exposure-assessment/edit` | One part in a person's own words, such as `{"part": "regulatorNotice", "markdown": "..."}`, which is never drafted again |
-| `/security-case/<id>/exposure-assessment/people` | Where the people the data is about live, such as `{"places": ["EEA", "GB"]}`; an empty list takes the answer back |
-| `/security-case/<id>/exposure-assessment/held-for` | Whether your organization holds the data for another organization, `{"forAnother": true}` or `false`; `null` takes the answer back |
+| Path | What it does | Who can call it |
+| --- | --- | --- |
+| `/data-security/overview` | The Overview's figures: stores by sensitivity and category, open issues by severity, the riskiest issues and the last 30 days of them | A person or an API key |
+| `/data-security/compliance` | Every framework's score and requirements | A person or an API key |
+| `/data-security/resource-scope` | The data stores of one resource - a Kubernetes cluster, a Docker or Podman host, a database, a service or a cloud resource - and whose compliance switches they follow | A person or an API key |
+| `/data-security/resource-compliance` | One resource's frameworks: their scores for its stores, and what is turned off for it | A person or an API key |
+| `/data-security/record-of-processing` | The GDPR record of processing, a row for each store that holds personal data. A store OneUptime keeps for your security has a `declared` object: its own purpose and retention, and who can read it | A person or an API key |
+| `/data-store/<id>/declared` | What the record says of a store OneUptime keeps for your security: what it holds, why, for how long and who can read it | A person or an API key |
+| `/data-store/<id>/scan-now` | **Scan Now**: samples the store's content now | A person or an API key |
+| `/data-store/<id>/check-now` | **Check Now**: reads the store's configuration again and runs its checks | A person or an API key |
+| `/data-store-finding/<id>/scrub` | **Scrub It** on a telemetry finding | A person |
+| `/data-store-finding/<id>/drop-metric-impact` | What **Drop This Metric** would drop for a finding in a metric's name: how many metrics, and the monitors, dashboards, SLOs and recording rules that read them | A person or an API key |
+| `/data-store-finding/<id>/drop-metric` | **Drop This Metric**: a metric pipeline rule that drops the service's new data points of those metrics for good. It takes `{"confirmDataLoss": true}` | A person |
+| `/data-security-issue/<id>/explain` | **Explain with AI**: OneUptime AI's analysis of an issue, as **Analyze Issue** writes it. It answers the analysis the issue keeps when nothing it rests on changed, else writes a new one; `{"force": true}` writes a new one, as **Analyze Again** does | A person |
+| `/data-security-issue/<id>/analysis` | The analysis the issue keeps, as you may read it. It never asks OneUptime AI | A person or an API key |
+| `/data-security-issue/<id>/fix-with-ai` | **Fix with AI** on an issue | A person |
+| `/data-store/<id>/response-actions` | Which response actions the store can take now, and why not | A person or an API key |
+| `/data-store/<id>/respond` | One response action on the store, such as **Block Public Access** or **Turn On Versioning**, with the issue it was run from | A person |
+| `/data-security-ai-proposal/<id>/approve` | **Approve** on a change OneUptime AI proposes, which makes it with your own permissions. It takes the `expectedPlanFingerprint` of the proposal you were shown, and refuses one that changed since | A person |
+| `/data-security-ai-proposal/<id>/dismiss` | **Dismiss proposal**, with `{"reason": "..."}`, which goes on the issue's timeline | A person |
+| `/data-security-ai-proposal/<id>/undo` | **Undo** on a change OneUptime AI made: it is taken back, and the store is checked again | A person |
+| `/security-case/<id>/exposure-assessment` | A security case's exposure assessment, as you may read it: what plain code works out of the store it is about, and OneUptime AI's write-up | A person or an API key |
+| `/security-case/<id>/exposure-assessment/assess` | **Assess This Exposure**: starts the case's assessment, of the store `{"dataStoreId": "..."}` names when the case is about more than one | A person |
+| `/security-case/<id>/exposure-assessment/draft` | **Draft With OneUptime AI**: OneUptime AI writes up every part no person edited. Nothing is sent | A person |
+| `/security-case/<id>/exposure-assessment/edit` | One part in a person's own words, such as `{"part": "regulatorNotice", "markdown": "..."}`, which is never drafted again | A person |
+| `/security-case/<id>/exposure-assessment/people` | Where the people the data is about live, such as `{"places": ["EEA", "GB"]}`; an empty list takes the answer back | A person |
+| `/security-case/<id>/exposure-assessment/held-for` | Whether your organization holds the data for another organization, `{"forAnother": true}` or `false`; `null` takes the answer back | A person |
 
 The [Terraform provider](/docs/terraform/index) has a resource for each kind of record you create - data stores you add yourself, custom data types, check settings, compliance settings, residency rules, owner and label rules - named after the record, such as `oneuptime_residency_rule`.
 

@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Aucun| Default["Statut par défaut"]
 ```
 
-Chaque minute, OneUptime compte les journaux qui correspondent aux filtres du moniteur et sont arrivés dans sa fenêtre de temps. Il compare ce nombre aux critères du moniteur de haut en bas, et le premier critère qui correspond décide de ce qui se passe. Si aucun ne correspond, le moniteur revient à son statut par défaut.
+Chaque minute, OneUptime compte les journaux qui correspondent aux filtres du moniteur et ont été écrits dans sa fenêtre de temps. Il compare ce nombre aux critères du moniteur de haut en bas, et le premier critère qui correspond décide de ce qui se passe. Si aucun ne correspond, le moniteur revient à son statut par défaut.
 
 ## Avant de commencer
 
@@ -97,7 +97,7 @@ Un journal sans numéro de gravité prend sa gravité dans son texte de gravité
 ## Comment il est évalué
 
 - **Chaque minute.** Un moniteur de journaux n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
-- **Un seul nombre par évaluation.** Le moniteur compte les journaux qui correspondent à chaque filtre et sont arrivés dans la **Fenêtre de temps** précédant l'évaluation. Avec **Dernières 5 minutes**, chaque évaluation remonte cinq minutes en arrière, si bien que les fenêtres d'évaluations successives se chevauchent.
+- **Un seul nombre par évaluation.** Le moniteur compte les journaux qui correspondent à chaque filtre et ont été écrits dans la **Fenêtre de temps** précédant l'évaluation. Avec **Dernières 5 minutes**, chaque évaluation remonte cinq minutes en arrière, si bien que les fenêtres d'évaluations successives se chevauchent.
 - **Aucun journal, c'est un décompte de 0.** Un service qui cesse d'écrire des journaux produit 0, ce que recherche **Les journaux s'arrêtent**.
 - **L'indisponibilité d'OneUptime lui-même n'est pas un silence.** Tant que la fenêtre de temps contient une période où OneUptime lui-même ne recevait pas de données – il redémarrait, était mis à jour ou rattrapait un retard –, la vérification attend : le statut ne change pas, et aucun incident ni aucune alerte n'est ouvert ni résolu. Voir [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Les critères de haut en bas.** Le premier critère qui correspond décide ; placez donc le plus grave en premier. Un moniteur regroupé fonctionne autrement : il vérifie chaque critère pour chaque groupe – voir [L'évaluation des critères diffère](#lévaluation-des-critères-diffère).
@@ -119,7 +119,7 @@ Les critères d'un moniteur de journaux ont un seul **Type de filtre** : **Nombr
 | **Anormalement bas** | en dessous de cette plage |
 | **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 
-Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence ne couvre que les services et les gravités du moniteur : ses filtres de texte et d'attributs n'en font pas partie. Les minutes sans logs comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des logs, et seulement avec au moins 20, 10 ou 5 logs en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premières lignes d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
+Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence compte avec tous les filtres du moniteur, y compris ceux de texte et d'attributs. Un moniteur qui a l'un d'eux a besoin des journaux stockés de plus de deux semaines : là où ils sont conservés moins longtemps, le critère reste en apprentissage et ne se déclenche jamais. Les minutes sans logs comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des logs, et seulement avec au moins 20, 10 ou 5 logs en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premières lignes d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
 
 Un moniteur de journaux créé dans « Créer un moniteur » commence avec la règle correspondant à ce que vous avez choisi sous **De quoi ce moniteur doit-il vous informer ?** :
 
@@ -129,7 +129,7 @@ Un moniteur de journaux créé dans « Créer un moniteur » commence avec la r�
 | **Un message apparaît** | **Plus de** `0` sur **Dernières 5 minutes** | Crée une alerte, qui se résout d'elle-même |
 | **Les journaux s'arrêtent** | **Exactement** `0` sur **Dernières 10 minutes** | Déclare un incident, qui se résout de lui-même |
 
-Un moniteur de journaux créé via l'API ou Terraform sans critères commence avec ces critères :
+Un moniteur de journaux créé via l'API ou Terraform n'a que les critères que vous lui donnez. Sans critère, il n'est jamais évalué et garde le statut avec lequel il a commencé. Ces deux-ci sont un point de départ :
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ La valeur de chaque attribut de Group By est une [variable de modèle](/docs/mon
 - Jusqu'à 10 attributs. Chaque combinaison distincte de leurs valeurs forme un groupe.
 - Un journal qui ne porte pas un attribut de Group By est compté sous une **valeur vide** pour celui-ci ; les journaux sans l'attribut forment donc leur propre groupe, dont l'alerte ne nomme aucune valeur pour lui. Si toutes les alertes arrivent sans valeur de groupe, vérifiez la clé de l'attribut : un pipeline de journaux avec un préfixe cible enregistre `con_name` sous `sophos.con_name`.
 - Les valeurs de groupe de plus de 256 caractères sont tronquées à 256.
-- Au plus **100 groupes** sont évalués par vérification : les 100 qui ont le plus de journaux. Quand davantage correspondent, les autres sont ignorés pour cette vérification et un avertissement est journalisé – resserrez les filtres du moniteur pour les couvrir.
+- **Chaque groupe est évalué à chaque vérification**, jusqu'à 10 000 groupes. Quand davantage correspondent, la vérification prend d'abord les groupes dont une alerte ou un incident est ouvert, puis ceux qui ont le plus de journaux. Pour les autres, rien ne s'ouvre ni ne se résout à cette vérification, et le journal du moniteur indique combien ils sont. Resserrez alors les filtres du moniteur, ou regroupez par des attributs qui ont moins de valeurs.
 
 ### L'évaluation des critères diffère
 
@@ -250,7 +250,7 @@ Les critères sont vérifiés de haut en bas et la première correspondance déc
 :::
 
 :::details Un critère d'anomalie ne se déclenche jamais
-Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique. Sur un moniteur avec **Regrouper par attributs**, les conditions d'anomalie ne correspondent jamais – utilisez-y un seuil.
+Il est encore en apprentissage : les services du moniteur n'ont pas encore deux semaines d'historique, ou le moniteur filtre par texte ou par attribut et ses journaux ne sont pas conservés plus de deux semaines. Sur un moniteur avec **Regrouper par attributs**, les conditions d'anomalie ne correspondent jamais – utilisez-y un seuil.
 :::
 
 :::details Les alertes de groupe arrivent sans valeur de groupe

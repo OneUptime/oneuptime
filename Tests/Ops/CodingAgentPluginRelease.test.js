@@ -4,7 +4,7 @@
  * Each release publishes the coding agent plugin to its own repository, where
  * Cursor's Marketplace and the Claude directory read it: release.yml's
  * publish-coding-agent-plugin job runs Scripts/MCP/PublishCodingAgentPlugin.sh,
- * which builds packages/App/FeatureSet/MCP/CodingAgentPlugin with
+ * which builds Scripts/MCP/CodingAgentPlugin with
  * Scripts/MCP/BuildCodingAgentPlugin.js into a clone of that repository.
  *
  * Both directories look at every commit, so the script pushes one only when
@@ -34,7 +34,7 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RELEASE = ".github/workflows/release.yml";
 const SCRIPT = "Scripts/MCP/PublishCodingAgentPlugin.sh";
 const BUILD = "Scripts/MCP/BuildCodingAgentPlugin.js";
-const PACKAGE_DIRECTORY = "packages/App/FeatureSet/MCP/CodingAgentPlugin";
+const PACKAGE_DIRECTORY = "Scripts/MCP/CodingAgentPlugin";
 const JOB = "publish-coding-agent-plugin";
 const ENVIRONMENT = "coding-agent-plugin-publish";
 const SECRET = "CODING_AGENT_PLUGIN_DEPLOY_KEY";
@@ -679,8 +679,7 @@ describe(`${SCRIPT}`, () => {
     expect(commits()).toEqual([]);
 
     // 18.3.0's list, without the icon's folder: the build could not open it.
-    const icon =
-      "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+    const icon = "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg";
     const withoutIcon = withoutEach.find(({ left }) => {
       return icon.startsWith(`${left}/`);
     });

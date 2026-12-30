@@ -31,15 +31,15 @@ OneUptime skal bruge tre datalagre i produktion. Hvert vokser med noget forskell
 ```mermaid title="Hvad hvert datalager vokser med"
 flowchart TB
     Tel["Logs, metrikker,<br/>traces"] -->|"indtagelseshastighed<br/>× opbevaring"| CH[("ClickHouse")]
-    State["Monitorer,<br/>hændelser,<br/>brugere"] -->|"antal objekter<br/>og historik"| PG[("PostgreSQL")]
-    Work["Køer, cache,<br/>sessioner"] -->|"kødybde"| VK[("Valkey")]
+    State["Monitorer,<br/>hændelser,<br/>brugere,<br/>jobkøer"] -->|"antal objekter,<br/>historik<br/>og job"| PG[("PostgreSQL")]
+    Work["Cache, tællere,<br/>låse"] -->|"aktivitet"| VK[("Valkey")]
 ```
 
 | Datalager | Hvad det gemmer | Hvad der bestemmer størrelsen |
 | --- | --- | --- |
 | **ClickHouse** | Al telemetri – logs, metrikker, traces, exceptions, profiler | Telemetri: **indtagelseshastighed × opbevaring**. Det er ~95 % af dit lager og den største omkostning. |
-| **PostgreSQL** | Konfiguration og tilstand – monitorer, hændelser, advarsler, brugere, teams, projekter, arbejdsgange, statussider, dashboards | **Antal objekter og historik**, ikke telemetrimængden. Vokser langsomt. |
-| **Valkey** | Cache, arbejdskøer og sessioner | **Kødybde og aktive sessioner**. Hukommelsesbundet og beskedent. Ikke en autoritativ datakilde. |
+| **PostgreSQL** | Konfiguration og tilstand – monitorer, hændelser, advarsler, brugere, teams, projekter, arbejdsgange, statussider, dashboards. Baggrundsjobbenes køer | **Antal objekter og historik**, ikke telemetrimængden. Vokser langsomt. Dets skrivninger vokser med jobbene. |
+| **Valkey** | Cache, tællere, låse og liveopdateringer | **Aktivitet**: samtidige anmodninger, logins og åbne sider. Hukommelsesbundet og beskedent. Ikke en autoritativ datakilde. |
 
 OneUptime har aldrig brug for objektlager (S3, MinIO) for at køre. Med Helm-chartet kan ClickHouse opbevare ældre telemetri i en S3-, GCS- eller Azure-bucket, du selv har, som sit kolde lag: se [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Backups til objektlager kræver også en bucket: Barman Cloud-pluginet til CloudNativePG eller [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) til ClickHouse. Chartets egen CloudNativePG-backup (`postgresOperator.cnpg.backup`) tager volumen-snapshots og kræver intet objektlager. CloudNativePG sletter aldrig gamle snapshots: Ryd selv op i dem, ellers bliver de ved med at vokse.
 
@@ -84,17 +84,19 @@ Når serveren kører, viser **Admin Dashboard → OneUptime-tilstand → Kapacit
 
 PostgreSQL gemmer din konfiguration og driftstilstand, ikke telemetri, så det vokser langsomt og forbliver lille ved siden af ClickHouse. Selv store installationer ligger typisk i titalsvis af GB. Standardvolumenet på **25 Gi** er fint til små installationer; planlæg 50–100 GB til større, med plads til historikken for hændelser og advarsler.
 
+Det indeholder også køerne til OneUptimes baggrundsjob: sondernes resultater, vagttilkald, notifikationer, arbejdsgange og de planlagte job. Hvert job er en række, der skrives, når det sættes i kø, ændres, når en worker tager det, og når det slutter, og slettes senere. PostgreSQLs skrivninger vokser derfor med, hvor mange tjek dine monitorer kører: læg det på en SSD. Hver server, der behandler køerne, holder også én forbindelse åben, hvor den hører om nye job. Så længe workerne følger med, fylder køerne kun lidt, da hver kun beholder sine seneste afsluttede job. Når de kommer bagud, eller ingen server behandler en kø, hober dens job sig op på PostgreSQLs disk, indtil de kører: se [Når ingen server behandler køerne](/docs/self-hosted/architecture#når-ingen-server-behandler-køerne).
+
 Løste hændelser og advarsler bliver, indtil hvert projekt vælger, hvor længe de skal beholdes. For at holde alle projekter til en grænse skal du indstille **Behold i højst** under **Admin Dashboard → Indstillinger → Server → Dataopbevaring**: Se [En grænse for hele serveren](/docs/incidents/settings#en-grænse-for-hele-serveren).
 
 Med mange replikaer af app, workers og sonder kan databaseforbindelserne slippe op før lageret. Hver pod åbner som standard op til 50 forbindelser, og det medfølgende PostgreSQL tillader 500. Netop derfor indeholder chartet en valgfri connection pooler, **PgBouncer** (`pgbouncer.enabled`): Slå den til for installationer med mange replikaer.
 
-## Valkey – cache, køer og sessioner
+## Valkey – cache, tællere og låse
 
-Cachelaget kører [Valkey](https://valkey.io), det BSD-licenserede fork af Redis 7.2, som cache, arbejdskø og sessionslager. Enhver server med Redis-protokollen kan træde i stedet, og dimensioneringen nedenfor gælder begge veje. Det er **hukommelsesbundet**, og persistens er **slået fra som standard**: Det er ikke en autoritativ datakilde og kan genopbygges. Dimensionér det efter kødybde og samtidige sessioner; 2–8 GB hukommelse dækker de fleste installationer. Chartet giver det en hukommelsesgrænse på 4 Gi og begrænser dets data til 75 % af den, 3 GiB (`valkey.maxmemory`), hvor det afviser skrivninger. Dets eviction-politik er `noeviction`, så hold øje med hukommelsen, hvis køer hober sig op under vedvarende belastning. Med en `scale`-profil på `medium` eller større kører en ny installation også en anden Valkey kun til køerne (`valkey.queue`), på et volumen, så en genstart bevarer arbejdet i køerne. Den får de samme ressourcer som cachen, medmindre du giver den sine egne, og `valkey.queue.enabled` afgør, om den kører.
+Cachelaget kører [Valkey](https://valkey.io), det BSD-licenserede fork af Redis 7.2, som cache og til tællere som dem for hastighedsgrænserne, låse og liveopdateringer. Enhver server med Redis-protokollen kan træde i stedet, og dimensioneringen nedenfor gælder begge veje. Det er **hukommelsesbundet**, og persistens er **slået fra som standard**: Det er ikke en autoritativ datakilde og kan genopbygges. Baggrundsjob venter i PostgreSQL, så et efterslæb af dem fylder det ikke op; 2–8 GB hukommelse dækker de fleste installationer. Chartet giver det en hukommelsesgrænse på 4 Gi og begrænser dets data til 75 % af den, 3 GiB (`valkey.maxmemory`), hvor det afviser skrivninger. Dets eviction-politik er `noeviction`, så hold øje med hukommelsen: når den er fuld, kan ingen logge ind.
 
 ## Applikationens regnekraft
 
-Ud over datalagrene dimensionerer du de tilstandsløse workloads. Indtil du sætter deres `resources`, kører hver med **små requests og en hukommelsesgrænse**: 4 Gi til appen og hver sonde, 3 Gi til workerne og telemetry writeren og 2 Gi til ingress-gatewayen, uden CPU-grænse. Det, du sætter i en workloads `resources`, erstatter alt dette, så sæt dens requests og dens grænse sammen. Hver kører med én replika, undtagen telemetry writeren, der kører med to.
+Ud over datalagrene dimensionerer du de tilstandsløse workloads. Indtil du sætter deres `resources`, kører hver med **små requests og en hukommelsesgrænse**: 4 Gi til appen, hver sonde og dens `browser-runner`, 3 Gi til workerne og telemetry writeren og 2 Gi til ingress-gatewayen, uden CPU-grænse. Det, du sætter i en workloads `resources`, erstatter alt dette, så sæt dens requests og dens grænse sammen. Hver kører med én replika, undtagen telemetry writeren, der kører med to.
 
 | Workload | Values-nøgle | Vokser med |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ Ud over datalagrene dimensionerer du de tilstandsløse workloads. Indtil du sæt
 | Ingress-gateway | `nginx` | Mængden af forespørgsler |
 | Telemetry writer, når den er slået til | `telemetryWriter` | Ikke med belastningen: Den samler hver telemetri-indsættelse i ClickHouse, så den dimensioneres efter, hvad ClickHouse kan klare |
 
-Hver af dem kører Node.js, som afpasser sin heap efter containerens hukommelsesgrænse (`resources.limits.memory`): 75 % af grænsen, mindst 256 MB og højst 8096 MB. Uden en grænse kan heapen vokse til 8096 MB. Resten af grænsen er til den hukommelse, Node.js bruger uden for sin heap. Vil du selv vælge heapen, så sæt `NODE_OPTIONS` til `--max-old-space-size=` efterfulgt af en størrelse i MB i tjenestens `extraEnv` (med Docker Compose i tjenestens `environment` i en override-fil). Det går forud for den størrelse, grænsen giver.
+Hukommelsesgrænsen for dens container (`resources.limits.memory`) er det meste, hver af dem må bruge: Kubernetes afslutter og genstarter den, der har brug for mere. Hæv grænsen for at give den mere hukommelse. Ingen af dem kører Node.js længere, så der er ingen heap at afpasse, og `NODE_OPTIONS` ændrer intet.
 
 Chartet indeholder **KEDA**, så appen, workers, sonder og den globale Runner kan skalere efter deres køefterslæb. Slå `keda.enabled` til sammen med hver tjenestes egen `keda.enabled` (for eksempel `app.keda.enabled`). Med en `scale`-profil er `keda.enabled` alene nok for de workers, de kritiske workers, den telemetry writer og det indtagelseslag, som profilen kører: deres egen `keda.enabled` er ikke sat fra start, og `false` holder en af dem uden for KEDA. På et cluster, der endnu ikke har KEDA, bringer den samme installation det med: Se chartets [KEDA-vejledning](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md). Tjenester, som KEDA ikke styrer, kan i stedet bruge en autoscaler baseret på CPU eller hukommelse (`autoscaling`).
 
@@ -162,22 +164,22 @@ Find den telemetri, du sender om dagen, og hvor længe du beholder den, og sæt 
 
 | Telemetri om dagen, før komprimering | Beholdes i | `scale` | ClickHouse-volumen | PostgreSQL-volumen | Pods beder om mindst | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Op til 7 GB | 15 dage | `small` | 50Gi, profilens | 25Gi, profilens | 1,9 CPU'er, 3,9 GiB | `docker-compose.yml` |
-| Op til 7 GB | 30 dage | `small` | 100Gi | 25Gi, profilens | 1,9 CPU'er, 3,9 GiB | `docker-compose.yml` |
-| Op til 30 GB | 15 dage | `medium` | 200Gi, profilens | 100Gi, profilens | 10,2 CPU'er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Op til 30 GB | 30 dage | `medium` | 400Gi | 100Gi, profilens | 10,2 CPU'er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Op til 30 GB | 90 dage | `medium` | 1200Gi | 100Gi, profilens | 10,2 CPU'er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Op til 100 GB | 30 dage | `large` | 1Ti på hver af 2 shards, profilens | 500Gi, profilens | 45,3 CPU'er, 147,3 GiB | Ingen |
-| Op til 100 GB | 90 dage | `large` | 2Ti på hver af 2 shards | 500Gi, profilens | 45,3 CPU'er, 147,3 GiB | Ingen |
-| Op til 400 GB | 90 dage | `petabyte` | 4Ti på hver af 4 shards, profilens | 2Ti, profilens | 121,0 CPU'er, 380,0 GiB | Ingen |
+| Op til 7 GB | 15 dage | `small` | 50Gi, profilens | 25Gi, profilens | 2,0 CPU'er, 4,1 GiB | `docker-compose.yml` |
+| Op til 7 GB | 30 dage | `small` | 100Gi | 25Gi, profilens | 2,0 CPU'er, 4,1 GiB | `docker-compose.yml` |
+| Op til 30 GB | 15 dage | `medium` | 200Gi, profilens | 100Gi, profilens | 9,9 CPU'er, 19,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Op til 30 GB | 30 dage | `medium` | 400Gi | 100Gi, profilens | 9,9 CPU'er, 19,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Op til 30 GB | 90 dage | `medium` | 1200Gi | 100Gi, profilens | 9,9 CPU'er, 19,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Op til 100 GB | 30 dage | `large` | 1Ti på hver af 2 shards, profilens | 500Gi, profilens | 44,3 CPU'er, 131,3 GiB | Ingen |
+| Op til 100 GB | 90 dage | `large` | 2Ti på hver af 2 shards | 500Gi, profilens | 44,3 CPU'er, 131,3 GiB | Ingen |
+| Op til 400 GB | 90 dage | `petabyte` | 4Ti på hver af 4 shards, profilens | 2Ti, profilens | 119,0 CPU'er, 348,0 GiB | Ingen |
 
 ClickHouses volumener kommer fra [lagerformlen](#lagerformel), ikke fra en målt installation: hold øje med din egen disk, og justér, som [Mål, før du binder dig](#mål-før-du-binder-dig) siger. Rækkerne `large` og `petabyte` kræver `highAvailability: true` på en ny installation: det kører ClickHouse på Altinity-operatoren med profilens shards og to replikaer af hver. Deres volumener er hver replikas, sat som `clickhouseOperator.altinity.persistence.size`, og PostgreSQLs som `postgresOperator.cnpg.persistence.size`.
 
 Forespørgslerne er det, OneUptimes pods og de indbyggede databaser beder om ved deres færreste pods, før autoskalering tilføjer flere. Med `highAvailability` kører operatorerne databaserne i flere pods, der hver beder om sit eget: tre PostgreSQL-instanser, to replikaer af hver ClickHouse-shard og tre ClickHouse Keeper-noder. Docker Compose kører alt på én server, så det går op til `medium` med de filer, rækken nævner (se [Docker Compose](/docs/installation/docker-compose)).
 
-Det er en ny installations forespørgsler, med kø-Valkey'en (`valkey.queue`) fra `medium` og op. `helm upgrade` til en profil tilføjer ingen til en installation, der kører uden, medmindre `valkey.queue.enabled` siger det, og sådan en installation beder om 9,9 CPU'er, 19,8 GiB på `medium`, 44,3 CPU'er, 131,3 GiB på `large` og 119,0 CPU'er, 348,0 GiB på `petabyte`.
-
 En profil dimensionerer kun nye volumener. For en installation, der har sine volumener, sætter du den større størrelse og kører `helm upgrade`: chartet gør hver volumen større på stedet, hvor dens storage class tillader det.
+
+Hver pod, der tager imod telemetri, skriver den også til en log på sin nodes egen disk, indtil ClickHouse har gemt den. Har noderne små eller langsomme diske, så giv den log et volumen: sæt chartets `telemetryWal.volume` til `claim` med en hurtigere `telemetryWal.storageClass`, eller til `memory`. Chartets [konfigurationsside](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log) sammenligner dem.
 
 Disse niveauer dimensionerer OneUptimes backend. Den agent, du installerer på hvert overvåget cluster, er beskrevet på siden [Kubernetes-agent](/docs/telemetry/kubernetes-agent), som også viser, hvordan du skærer ned på den datamængde, den sender.
 
@@ -189,7 +191,7 @@ Chartets indbyggede datalagre kører som standard som **enkeltinstanser**, under
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` kører det på den medfølgende [CloudNativePG](https://cloudnative-pg.io)-operator (`postgresOperator.cnpg.enabled`) med **3 instanser** (`postgresOperator.cnpg.instances`): en primær og to hot standbys med automatisk failover. |
 | **ClickHouse** | `highAvailability: true` kører det på den medfølgende [Altinity](https://github.com/Altinity/clickhouse-operator)-operator (`clickhouseOperator.altinity.enabled`) med **2 eller flere replikaer pr. shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Dens medfølgende ClickHouse Keeper kører på **3 noder** for quorum. Tilføj shards (`shardsCount`), når én nodes disk eller hukommelse bliver grænsen. |
-| **Valkey** | `highAvailability: true` giver køerne deres egen Valkey på en volumen, men chartet replikerer ikke Valkey: cachen forbliver **én pod**. For en cache med failover skal du pege OneUptime mod en Redis eller Valkey, du selv har, med Sentinel (`externalValkey.sentinel`) eller mod en administreret tjenestes primære endpoint (`externalValkey`), ikke et i cluster-tilstand. |
+| **Valkey** | Chartet replikerer ikke Valkey: cachen forbliver en **enkelt pod**. For en cache med failover skal du pege OneUptime mod en Redis eller Valkey, du selv har, med Sentinel (`externalValkey.sentinel`) eller mod en administreret tjenestes primære endpoint (`externalValkey`), ikke et i cluster-tilstand. |
 
 > [!WARNING]
 > `highAvailability: true` flytter ingen data. På en eksisterende installation bliver enkeltinstansdatabaserne, hvor de er, og installationsnoterne udskriver den opgradering, der flytter hver af dem over på sin operator, som chartets vejledninger beskriver – for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) og for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Slår du selv en af operatorerne til, ville det starte en ny, tom database, så chartet afviser det, indtil dataene er flyttet.
@@ -206,7 +208,7 @@ Fordi opbevaringen ganger ClickHouses lager, skal du beslutte den, før du dimen
 
 Telemetrimængden svinger enormt med applikationslogs' detaljeringsgrad, antallet af namespaces, scrape-intervallet og om DEBUG-logning er slået til et sted. Brug niveauerne ovenfor som udgangspunkter: **indsaml fra dit miljø i mindst fire uger**, mål de faktiske GB om dagen for hvert signal, og dimensionér så opbevaring og lager ud fra rigtige data.
 
-Når OneUptime kører, måler **Admin Dashboard → OneUptime-tilstand → Kapacitet** dette for dig under **Kapacitetsplan**. Den lægger den telemetri sammen, som hver af de seneste 30 dage tog imod, regner ud, hvad ClickHouses disk stabiliserer sig på, og holder begge dele, sammen med kapacitetstjekkene, op mod startniveauerne ovenfor. Den nævner den `scale`-profil, der passer, siger, hvad den målte og over hvilke dage, og skriver ændringen: på Kubernetes en `helm upgrade`, der sætter `scale` og, når ClickHouses volume ikke har plads til halvanden gang så meget, som dens data stabiliserer sig på, volumets størrelse; på Docker Compose de linjer i `config.env`, der skal tilføjes før `npm start`.
+Når OneUptime kører, måler **Admin Dashboard → OneUptime-tilstand → Kapacitet** dette for dig under **Kapacitetsplan**. Den lægger den telemetri sammen, som hver af de seneste 30 dage tog imod, regner ud, hvad ClickHouses disk stabiliserer sig på, og læser kapacitetstjekkene. Niveauerne ovenfor siger, hvor du skal starte, ikke det meste en profil kan tage imod. Planen går kun efter dem, hvor der ikke er valgt en profil; den nævner en større, når noget på serveren er knapt: en grænse er næsten nået, eller telemetri bliver afvist, fordi den kommer hurtigere ind, end ClickHouse gemmer den. Den siger, hvad den målte og over hvilke dage, og skriver ændringen: på Kubernetes en `helm upgrade`, der sætter `scale` og, når ClickHouses volume ikke har plads til halvanden gang så meget, som dens data stabiliserer sig på, volumets størrelse; på Docker Compose de linjer i `config.env`, der skal tilføjes før `npm start`.
 
 ## Næste trin
 

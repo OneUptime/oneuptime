@@ -11,6 +11,7 @@ const { composeEnvOf } = require("./RunningVersion");
 const { daemonProxyFindings } = require("./OutboundProxyPreflight");
 const { imageRegistryFindings } = require("./ImageRegistry");
 const { SKIP_SETTING, isTruthy } = require("./Preflight");
+const { hasRoomToPull } = require("./OldImages");
 
 /*
  * WHY (#13109)
@@ -40,8 +41,10 @@ const { SKIP_SETTING, isTruthy } = require("./Preflight");
  *     is said and the update goes on; an IMAGE_REGISTRY no image's name can
  *     start with stops it with nothing changed, as it would stop npm start.
  *     ONEUPTIME_SKIP_PREFLIGHT, which skips npm start's checks, skips these.
- *   - pullImages, once the checkout and config.env have moved: the pull,
- *     through WithConfig.sh, with Docker's output on the terminal. When it
+ *   - pullImages, once the checkout and config.env have moved: another look
+ *     at the disk, which the backup may have filled since the first
+ *     (OldImages.js), then the pull, through WithConfig.sh, with Docker's
+ *     output on the terminal. When it
  *     fails, a ✗ line says where things stand once Docker has said why
  *     (pullFailedLines), and what to run once Docker can pull: the same
  *     command again; or npm start, where restore.sh has stopped OneUptime
@@ -137,6 +140,30 @@ const checkBeforePull = (options) => {
   return false;
 };
 
+// What runs, and whose files are here, once the checkout has moved and nothing is pulled.
+const standingOf = (options) => {
+  const files =
+    options.isCheckout === false
+      ? "the files in this folder and config.env"
+      : "this checkout and config.env";
+
+  return {
+    runs:
+      options.runs && options.from
+        ? `OneUptime ${options.from} still runs as it was`
+        : "nothing was started or restarted",
+    moved:
+      options.from && options.from === options.to
+        ? ""
+        : `; ${files} are ${options.to || "the new release"}'s now`,
+  };
+};
+
+// A line's first word.
+const capitalized = (text) => {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+};
+
 /*
  * Where things stand when the images of `to` could not be pulled, and what
  * to run once Docker can pull them: the lines npm run update, npm run
@@ -153,16 +180,8 @@ const checkBeforePull = (options) => {
  */
 const pullFailedLines = (options) => {
   const to = String(options.to || "the new release");
-  // The line's first word.
-  const images = `${to.charAt(0).toUpperCase()}${to.slice(1)}'s images`;
-  const files =
-    options.isCheckout === false
-      ? "the files in this folder and config.env"
-      : "this checkout and config.env";
-  const moved =
-    options.from && options.from === options.to
-      ? ""
-      : `; ${files} are ${to}'s now`;
+  const images = `${capitalized(to)}'s images`;
+  const { runs, moved } = standingOf(options);
 
   if (options.restored) {
     return [
@@ -171,10 +190,6 @@ const pullFailedLines = (options) => {
     ];
   }
 
-  const stands =
-    options.runs && options.from
-      ? `OneUptime ${options.from} still runs as it was`
-      : "nothing was started or restarted";
   const next =
     options.canRunAgain === false
       ? `start ${to} with npm start`
@@ -182,7 +197,7 @@ const pullFailedLines = (options) => {
 
   return [
     stop(
-      `${images} could not be pulled, so ${stands}${moved}. Once Docker can pull them (it says why above), ${next}.`,
+      `${images} could not be pulled, so ${runs}${moved}. Once Docker can pull them (it says why above), ${next}.`,
     ),
   ];
 };
@@ -191,9 +206,29 @@ const pullFailedLines = (options) => {
  * Pulls the images config.env and the compose files name, with Docker's
  * output on the terminal. Returns whether it did; when not, says where
  * things stand (pullFailedLines, whose options it takes too). Options:
- * cwd, env, log, and runOnTerminal (spawnSync's signature) for the pull.
+ * cwd, env, log, runOnTerminal (spawnSync's signature) for the pull,
+ * runCommand (the same, its output read) for the look at the disk, which
+ * hasRoomToPull replaces, and isRollback, which goes on without that look:
+ * the older release's images may still be here, and a rollback is no time to
+ * stop on an estimate.
  */
 const pullImages = (options) => {
+  const { runs, moved } = standingOf(options);
+
+  if (
+    !options.isRollback &&
+    !(options.hasRoomToPull || hasRoomToPull)({
+      cwd: options.cwd,
+      env: options.env,
+      log: options.log,
+      runCommand: options.runCommand,
+      command: options.command,
+      stands: `${capitalized(runs)}${moved}.`,
+    })
+  ) {
+    return false;
+  }
+
   const result = (options.runOnTerminal || runOnTerminal)("sh", PULL_COMMAND, {
     cwd: options.cwd,
     env: options.env,

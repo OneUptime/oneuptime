@@ -109,7 +109,7 @@ Verbinden Sie **Erfolg** mit den Bausteinen, die die Antwort verwenden, und **Fe
 
 ## Slack
 
-Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
+Eine Nachricht in einem Slack-Kanal posten, über die Slack-Verbindung Ihres Projekts oder einen Incoming Webhook.
 
 | Einstellung                    | Was sie tut                                                                                                                                                                                                                       |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +119,7 @@ Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
 | **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
 | **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
-**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Diese Bausteine posten über den Webhook in ihren Einstellungen, nicht über die Slack-Verbindung Ihres Projekts.
+**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Ist **Verbundener Slack-Kanal** gesetzt, postet der Baustein über die Slack-Verbindung Ihres Projekts, sonst über den Webhook in seinen Einstellungen.
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Eine Nachricht in einem Microsoft-Teams-Kanal posten. Der Baustein heißt **Nach
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Verbundenes Teams-Team** | Optional. Ein Team aus Ihrem verbundenen Microsoft-Teams-Workspace oder eine Team-ID für die Verwendung mit einem verbundenen Teams-Kanal. |
 | **Verbundener Teams-Kanal** | Optional. Ein Kanal aus Ihrem verbundenen Microsoft-Teams-Workspace oder ein Kanalname bzw. eine ID. Leer lassen, um unten eine Teams-Incoming-Webhook-URL zu verwenden. |
-| **Teams-Webhook-URL für eingehende Nachrichten** | Der Kanal-Webhook, in dem gepostet wird, eine `https`-URL auf `office.com`, `office365.com`, `logic.azure.com` oder `environment.api.powerplatform.com`. Die Anleitung von Microsoft zeigt, wie Sie [einen mit Teams Workflows anlegen](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
+| **Teams-Webhook-URL für eingehende Nachrichten** | Der Kanal-Webhook, in dem gepostet wird, eine `https`-URL auf `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` oder `environment.api.powerplatform.com`. Die Anleitung von Microsoft zeigt, wie Sie [einen mit Teams Workflows anlegen](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Nachrichtentext**               | Der Text, der gesendet wird. Eine Nachricht, die größer ist, als ein Incoming Webhook annimmt (etwa 12.000 Zeichen, gemessen beim Senden), wird abgeschnitten und endet mit "… (truncated — see OneUptime for the full text)".                              |
 | **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
 | **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
@@ -295,7 +295,7 @@ return {
 
 Ein späterer Baustein liest den kurzen Titel als `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Der Code läuft in einer Sandbox mit `args`, `console.log` (ins Protokoll der Ausführung geschrieben), `axios` für HTTP-Anfragen, `crypto` und `sleep`. Er hat kein Dateisystem und keinen Prozess, und seine Anfragen unterliegen denselben Adressregeln wie der API-Baustein. Er hat standardmäßig 5 Sekunden; eine selbst gehostete Installation ändert das mit `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Der Code läuft in einer Sandbox mit `args`, `console.log` (ins Protokoll der Ausführung geschrieben), `axios` für HTTP-Anfragen, `crypto` und `sleep`. Er hat kein Dateisystem und keinen Prozess, und seine Anfragen unterliegen denselben Adressregeln wie der API-Baustein. Er hat standardmäßig 5 Sekunden; eine selbst gehostete Installation ändert das mit `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Die Sprache selbst ist vollständig, bis auf das, was [absichtlich nicht enthalten ist](/docs/monitor/custom-code-monitor#im-skript-verfügbare-module).
 
 **Erfolg** löst mit dem zurückgegebenen **Wert** aus, und **Fehler**, wenn der Code eine Ausnahme wirft oder die Zeit überschreitet, mit der Meldung in **Fehler**. Für umfangreichere Skripte verwenden Sie stattdessen ein [Runbook](/docs/runbooks/index).
 
@@ -725,7 +725,7 @@ Eine Abfrage ist immer auf das Projekt beschränkt, in dem der Workflow läuft. 
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Ein Schlüssel, der keine Spalte ist, wird ignoriert statt abgelehnt – das Protokoll der Ausführung nennt die verworfenen, schauen Sie also dort nach, wenn ein Feld nicht ankommt. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
+Bei den Create-Komponenten wird ein Schlüssel, der keine Spalte ist, weggelassen, und das Protokoll der Ausführung nennt ihn; schauen Sie dort nach, wenn ein Feld nicht ankommt. Ein Update mit einem solchen Schlüssel wird abgelehnt, und das Protokoll der Ausführung nennt den Schlüssel. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
 
 **Benutzerdefinierte Felder** sind eine Spalte, `customFields`, die den Wert jedes benutzerdefinierten Felds unter dem Namen des Felds enthält. Die Update-Komponenten ändern nur die benutzerdefinierten Felder, die Sie nennen, und jedes andere behält seinen Wert:
 

@@ -241,11 +241,12 @@ Pyroscope Java-agenten laster opp profiler i JFR-format, som OneUptime ikke tar 
 
 ## Støttede profiltyper
 
-En pprof kan deklarere flere sampletyper; hver opplastet profil lagres under én av dem: CPU-tid (`cpu` i nanosekunder) hvis den har det, ellers veggklokketid, ellers byte i bruk og deretter allokerte byte, ellers den første typen den deklarerer. Alle typer lagres og kan vises; typene nedenfor får egen gruppering, enheter og etiketter i OneUptime:
+En pprof kan deklarere flere sampletyper; hver opplastet profil lagres under én av dem: CPU-tid (`cpu` i nanosekunder) hvis den har det, ellers veggklokketid, ellers byte i bruk og deretter allokerte byte, ellers typen den angir som standard, ellers den siste typen den deklarerer. Alle typer lagres og kan vises; typene nedenfor får egen gruppering, enheter og etiketter i OneUptime:
 
 | Profiltype | Vises som | Enhet |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-tid | nanosekunder |
+| `cpu` | CPU-tid | nanosekunder |
+| `samples` | CPU-tid | antall |
 | `wall` | Veggklokketid | nanosekunder |
 | `inuse_space`, `alloc_space`, `heap` | Minne (byte) | byte |
 | `inuse_objects`, `alloc_objects` | Minne (antall objekter) | antall |
@@ -312,7 +313,7 @@ Native kode bygget uten symboler når profilereren bare som adresser, for eksemp
 
 Klikk på en funksjon for å åpne panelet: andelen som **Egen**, **Totalt** og **Koden din**, **Hvem kaller den** og **Hva den kaller**, en lenke til filen og linjen i repositoryet ditt når et er koblet til, og **Uthev i flammegrafen**. For en funksjon fra et bibliotek eller kjøretiden nevner panelet funksjonen i din egen kode som kaller den, der en endring kan gjøre den billigere. En lenke under andelene setter opp et varsel om funksjonens andel, over det den tar i dag: se [Profil-monitor](/docs/monitor/profiles-monitor).
 
-Når en funksjon i din egen kode tar minst 5 % av profilens tid eller minne, eller andelen har vokst med 3 poeng eller mer siden tidsvinduet den sammenlignes med, tilbyr panelet **Fiks med AI**: OneUptime AI starter en oppgave i repositoryet som inneholder funksjonen, med profilen som bevis, og åpner en pull request som du går gjennom (se [Code](/docs/ai/ai-agent)). OneUptime AI leser også profiler i svarene og undersøkelsene sine, så du kan spørre hvilke funksjoner som bruker mest CPU-tid.
+Når en funksjon i din egen kode tar minst 5 % av profilens tid eller minne, eller andelen har vokst med 3 poeng eller mer siden tidsvinduet den sammenlignes med, tilbyr panelet **Fiks med AI**: OneUptime AI starter en oppgave i repositoryet som inneholder funksjonen, med profilen som bevis, og åpner en pull request som du går gjennom (se [Code](/docs/ai/ai-agent)). Det krever minst 100 samples i tidsvinduet, 20 av dem fra funksjonen. OneUptime AI leser også profiler i svarene og undersøkelsene sine, så du kan spørre hvilke funksjoner som bruker mest CPU-tid.
 
 ### Én profil
 
@@ -336,22 +337,24 @@ Siden for et spor lenker også til profilereren for sporets tjeneste i de 15 min
 
 ## Finn og rett treg kode med KI
 
-Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som gjør koden lettere når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som gjør koden lettere når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 En funksjon i din egen kode registreres når tjenesten har sendt minst 500 samples den siste timen, funksjonen minst 50 av dem, og:
 
 - den bruker minst 10 % av tjenestens CPU-tid eller veggklokketid den siste timen, eller
 - andelen har økt med 5 poeng eller mer siden samme time dagen før, til minst 5 %.
 
+Hver time leser OneUptime opptil ti tjenester grundig og registrerer høyst to funksjoner fra hver. Har flere tjenester sendt nok samples, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
+
 ### Slå det på
 
 **Produkter → Profiler → KI → Innstillinger** har to brytere: **Finn treg kode**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett treg kode med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
-OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
+OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI all treg kode den finner med en gang, og åpner en pull-forespørsel for hver mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI all treg kode den finner, og åpner en pull-forespørsel for hver mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |
@@ -359,7 +362,7 @@ Uten regler undersøker OneUptime AI all treg kode den finner med en gang, og å
 | **Undersøke** | **Med en gang**, eller **Bare hvis fortsatt funnet etter en ventetid**: treg kode som forsvinner i ventetiden, blir ikke undersøkt. |
 | **Rettelse** | **Ikke rett**, **Spør før retting** eller **Rett uten å spørre**. Å spørre først overlater pull-forespørselen til en person: funnet tilbyr **Fiks med AI**. |
 
-Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør.
+Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør. Regelens **AI-kontekst** er [notater om det den samsvarer med](/docs/ai/ai-context#en-ai-regels-egne-notater), som OneUptime AI leser etter prosjektets.
 
 ### Se hva den gjorde
 

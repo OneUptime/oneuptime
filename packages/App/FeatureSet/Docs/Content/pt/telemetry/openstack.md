@@ -593,7 +593,7 @@ O que isso significa para os números:
 
 ### Preços
 
-Os preços são seus e são opcionais. Sem eles, a página mostra o uso. Em **Preços**, defina uma moeda e um preço por hora para uma vCPU, um GB de memória, um GB de volume, um IP flutuante, um GB de imagem e um GB de snapshot. **Avançado** tem um preço por hora de instância por flavor, que passa a ser o preço inteiro desse flavor, um preço por tipo de volume e uma opção para deixar de fora as instâncias desligadas. Um mês tem cerca de 730 horas.
+Os preços são seus e são opcionais. Sem eles, a página mostra o uso. Em **Preços**, defina uma moeda e um preço por hora para uma vCPU, um GB de memória, um GB de volume, um IP flutuante, um GB de imagem e um GB de snapshot. **Mais campos** tem um preço por hora de instância por flavor, que passa a ser o preço inteiro desse flavor, um preço por tipo de volume e uma opção para deixar de fora as instâncias desligadas. Um mês tem cerca de 730 horas.
 
 Um preço zero significa sem preço, não uma nuvem gratuita. O que não tem preço é dito como sem preço, e um projeto que usou algo sem preço é contado na página, para que um total do que tem preço nunca seja passado como o total de tudo. Os preços de hoje se aplicam a todo período mostrado, inclusive o do mês passado, para que alterar um preço não pareça uma mudança no uso de um projeto. Um preço alterado agora aparece em até 15 minutos.
 
@@ -611,7 +611,7 @@ Se a nuvem executa o [CloudKitty](https://github.com/openstack/cloudkitty), o qu
 
 ### Orçamentos
 
-Um orçamento diz quanto um projeto, ou uma nuvem inteira, pode custar em um mês, na moeda dos seus preços. Como nos [orçamentos de uma nuvem conectada](/docs/telemetry/cloud-costs), ele gera um alerta na primeira vez em um mês que a estimativa passa cada fração dele (80% e 100%, a menos que você diga outra coisa), e um quando manter o que está retido agora o ultrapassaria antes do fim do mês. Um mês novo começa do zero, e os alertas do mês passado são resolvidos. Um orçamento só alerta: não interrompe nada. Sem preços nem CloudKitty não há nada a comparar, então ele fica quieto e a linha dele diz que não foi verificado.
+Um orçamento diz quanto um projeto, ou uma nuvem inteira, pode custar em um mês, na moeda dos seus preços. Como nos [orçamentos de uma nuvem conectada](/docs/telemetry/cloud-costs), ele gera um alerta na primeira vez em um mês que a estimativa passa cada fração dele (80% e 100%, a menos que você diga outra coisa), e um quando manter o que está retido agora o ultrapassaria antes do fim do mês. Um mês novo começa do zero, e os alertas do mês passado são resolvidos. Desativar ou excluir um orçamento também resolve os alertas dele. Se você mudar o valor dele dentro do mês, a próxima leitura segue o novo: um alerta que não vale mais é resolvido, e passar uma fração do novo valor gera um alerta de novo. Um orçamento só alerta: não interrompe nada. Sem preços nem CloudKitty não há nada a comparar, então ele fica quieto e a linha dele diz que não foi verificado.
 
 ### O que poderia ser recuperado
 
@@ -1536,7 +1536,11 @@ Salve a sua chave do [OSProfiler](#rastreie-requisições-pelo-plano-de-controle
 
 #### Desativando
 
-Desative a verificação e nenhuma execução nova começa. Até não restar nada com o nome dela, a sonda continua executando apenas o janitor, e é por isso que a credencial é mantida por esse tempo. Depois o OneUptime esquece a credencial e a chave, e você pode excluir o projeto. Excluir a nuvem no OneUptime as esquece de imediato e não limpa nada, então desative a verificação primeiro e espere a página parar de dizer que está limpando. Se a credencial sumir antes, encontre o que sobrou pelo nome:
+Desative a verificação e nenhuma execução nova começa. Até não restar nada com o nome dela, a sonda continua executando apenas o janitor, e é por isso que a credencial é mantida por esse tempo. Depois o OneUptime esquece a credencial e a chave, e você pode excluir o projeto.
+
+As verificações de API continuam ativas, com a credencial com que uma sonda coleta a nuvem. Uma nuvem que o agente coleta não tem nenhuma em uma sonda, e verificações que vão a um endereço próprio ou passam por uma sonda própria não podem usá-la, então essas mantêm a credencial da verificação de ciclo de vida, e a página diz isso. Quando ela parar de dizer que está limpando, escolha **Editar** em **Verificações de API** e insira outra credencial para elas. Exclua o projeto depois disso, ou **Token Issue Failing** abre para cada região.
+
+Excluir a nuvem no OneUptime esquece a credencial e a chave de imediato e não limpa nada, então desative a verificação primeiro e espere a página parar de dizer que está limpando. Se a credencial sumir antes, encontre o que sobrou pelo nome:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
@@ -1741,7 +1745,7 @@ As imagens são fixadas no `docker-compose.yml`, então o que você espelha é e
 
 | Imagem | De onde vem | Para quê |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | O collector. Sempre, e os perfis de [logs](#logs-de-serviço) e de [traces](#rastreie-requisições-pelo-plano-de-controle) executam o mesmo |
+| `otel/opentelemetry-collector-contrib:0.167.0` | Docker Hub | O collector. Sempre, e os perfis de [logs](#logs-de-serviço) e de [traces](#rastreie-requisições-pelo-plano-de-controle) executam o mesmo |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | O exporter incluído e o que lê as cotas de projeto. Desnecessária se você [executa o seu próprio exporter](#instale-e-inicie-o-agente) |
 | `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | O [agente de IA](#agente-de-ia). Desnecessária se você retirar o serviço dele do `docker-compose.yml`. A tag corresponde à sua versão do OneUptime, então copie a tag da nova versão quando atualizar |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Somente o [caminho do banco de dados](/docs/telemetry/openstack-very-large-clouds#o-caminho-pelo-banco-de-dados) |
@@ -1749,7 +1753,7 @@ As imagens são fixadas no `docker-compose.yml`, então o que você espelha é e
 As duas que nomeiam um digest são copiadas por digest, então um espelho que mantém o digest contém os mesmos bytes. Em uma máquina que alcança a internet e o seu registry, o `crane copy` o mantém (`skopeo copy --all --preserve-digests` também). Ou salve-as em um arquivo com `docker save`, leve-o para o outro lado e use `docker load` na máquina do agente.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
+crane copy otel/opentelemetry-collector-contrib:0.167.0 registry.example.com/otel/opentelemetry-collector-contrib:0.167.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```

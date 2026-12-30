@@ -112,7 +112,7 @@ Saved views belong to the project, so everyone in it sees the same views, and ea
 
 ## Chart your logs
 
-Switch the list to **Analytics** to chart logs instead of reading them. Pick a time series, a top list or a table, and what it measures: every log counted, the unique values of one field, or the sum, average, median, P90, P95, P99, minimum or maximum of a numeric attribute, such as the P95 of `duration_ms`. Group by severity, service, trace, span or any attribute, then by a second field. A top list or a table shows the top 5, 10, 25 or 50 groups.
+Switch the list to **Analytics** to chart logs instead of reading them. Pick a time series, a top list or a table, and what it measures: every log counted, the unique values of one field, or the sum, average, median, P90, P95, P99, minimum or maximum of a numeric attribute, such as the P95 of `duration_ms`. Group by severity, service, trace, span or any attribute. A time series or a table can be grouped by a second field too. A top list or a table shows the top 5, 10, 25 or 50 groups.
 
 A numeric attribute is read only where its value is a number: an integer or a decimal, with or without a sign, in scientific notation or not, such as `42`, `-7`, `3.14` or `1e3`. A log without the attribute, or with anything else in it, such as `12ms` or `n/a`, is left out rather than read as 0. A percentile is worked out from up to 8,192 values per point, so a point of more logs than that has a close estimate rather than the exact value.
 
@@ -137,7 +137,7 @@ Select a top error to see what was happening around it: when it happened, what i
 
 ## Find and fix error, missing and noisy logs with AI
 
-Every hour OneUptime looks through each service's logs from the last hour for errors it logs again and again, failures it does not log, and lines that flood its logs, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's logs from the last hour for errors it logs again and again, failures it does not log, and lines that flood its logs, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 OneUptime files three kinds of finding:
 
@@ -146,6 +146,8 @@ OneUptime files three kinds of finding:
 | **Error Log** | A service logged one message at Error or Fatal 20 or more times in the hour, a message with words of its own and no exception. A message logged with an exception, or with a stack trace in it, is tracked in [Exceptions](/docs/telemetry/exceptions) instead. | Fixes why the error is logged, or logs it at the level it deserves. |
 | **Missing Logging** | At least 20 of an operation's spans failed in the hour, 5% or more of them, while at least 100 of the service's logs carry a trace id, and none of the operation's 20 most recent failed requests wrote a log line. Or a service sent 500 or more logs and 100 or more spans in the hour, and fewer than 1% of its logs carry a trace id. | Logs the failure where it happens, or makes the service's logs carry the trace id. |
 | **Noisy Log** | One message logged below Error is 25% or more of a service's lines in the hour, and some 10,000 lines or more. | Logs the line less: at Debug, once for a batch, or not at all. |
+
+Each hour OneUptime reads up to three services closely for each kind of problem: three with error logs, three with failures, three whose logs carry no trace id, and three with many logs. In each, it looks at the two most frequent errors and the two operations that fail the most. When more services have a problem, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
 
 A finding keeps a message as its pattern: the parts that change from line to line, such as numbers and ids, are masked. The pull request is asked for with that pattern, never with a line as it was logged, and OneUptime AI is told never to log secrets or personal data, or to copy log lines into the pull request.
 
@@ -159,7 +161,7 @@ OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all th
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your logs, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -167,7 +169,7 @@ With no rule, OneUptime AI looks into every problem it finds in your logs right 
 | **Investigate** | **Right away**, or **Only if still found after a wait**: a problem that goes away during the wait is not looked into. |
 | **Fix** | **Don't fix**, **Ask before fixing** or **Fix without asking**. Asking first leaves the pull request to a person: the finding offers **Fix with AI**. |
 
-Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider.
+Under **More fields** a rule picks the code repositories, the MCP servers and the LLM provider OneUptime AI may use for it. With none picked, it may use any of them, and the project's default LLM provider. Its **AI context** holds [notes about what it matches](/docs/ai/ai-context#an-ai-rules-own-notes), which OneUptime AI reads after the project's.
 
 ### See what it did
 

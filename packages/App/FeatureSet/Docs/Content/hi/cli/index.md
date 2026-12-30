@@ -27,6 +27,7 @@ OneUptime API का हर संसाधन एक कमांड है, 45
 ## शुरू करने से पहले
 
 - **Node.js और npm**, कोई मौजूदा LTS रिलीज़, CLI इंस्टॉल करने के लिए।
+- **ऐसा कंप्यूटर जिसके लिए CLI बना है**: x64 या arm64 पर Linux, कोई भी डिस्ट्रीब्यूशन (Alpine, Debian 12 और Ubuntu 22.04 सहित), Intel या Apple silicon पर macOS, या x64 या arm64 पर Windows।
 - **आपके प्रोजेक्ट की एक API कुंजी।** इसे **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में **API कुंजी बनाएँ** से बनाएँ: [एक API कुंजी बनाएँ](/docs/api-reference/api-reference#एक-api-कुंजी-बनाएँ) देखें।
 - **OneUptime Cloud पर, Growth प्लान या उससे ऊपर।** प्रोजेक्ट की API कुंजियाँ केवल उसी पर काम करती हैं: [अपने प्लान से नीचे API कुंजियाँ और SCIM](/docs/api-reference/api-reference#अपने-प्लान-से-नीचे-api-कुंजियाँ-और-scim) देखें।
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+इंस्टॉल होते समय पैकेज आपके कंप्यूटर के लिए बना CLI GitHub पर OneUptime की रिलीज़ से डाउनलोड करता है, और उसे पैकेज में रखे checksum से जाँचता है। प्रॉक्सी के पीछे, यह उस प्रॉक्सी से होकर जाता है जिसे `HTTPS_PROXY` या npm की `https-proxy` सेटिंग बताती है, और `NO_PROXY` में दिए होस्ट तक सीधे पहुँचता है। GitHub तक पहुँच न हो, तो `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` को ऐसे मिरर पर सेट करें जिसमें रिलीज़ की `oneuptime-cli-*` फ़ाइलें हों, या `ONEUPTIME_CLI_BINARY_PATH` को अपने बनाए CLI पर।
 
 CLI, OneUptime के साथ रिलीज़ होता है और उसका संस्करण नंबर भी वही होता है। सेल्फ़-होस्टेड OneUptime पर, अपने OneUptime के संस्करण वाला CLI इंस्टॉल करें, ताकि उसकी कमांड आपके सर्वर के रिकॉर्ड से मेल खाएँ:
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` कुंजी को OneUptime से पूछे बिना सहेजता है। `--check` पूछता है: यह कुंजी का प्रोजेक्ट, आपके OneUptime का संस्करण और CLI का संस्करण दिखाता है, और दोनों अलग हों तो क्या इंस्टॉल करना है। अगर OneUptime कुंजी अस्वीकार करता है, तो [समस्या निवारण](/docs/cli/authentication#समस्या-निवारण) देखें।
+`login` कुंजी को सहेजने से पहले OneUptime से उसकी जाँच करता है। `--check` पूछता है: यह कुंजी का प्रोजेक्ट, आपके OneUptime का संस्करण और CLI का संस्करण दिखाता है, और दोनों अलग हों तो क्या इंस्टॉल करना है। अगर OneUptime कुंजी अस्वीकार करता है, तो [समस्या निवारण](/docs/cli/authentication#समस्या-निवारण) देखें।
 
 ### अपनी घटनाएँ सूचीबद्ध करें
 
@@ -102,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | वह URL और API कुंजी दिखाती है जिनका अगली कमांड उपयोग करेगी, और `--check` के साथ यह भी कि OneUptime कुंजी स्वीकार करता है या नहीं | [प्रमाणीकरण](/docs/cli/authentication#देखें-कि-cli-क्या-उपयोग-करेगा) |
 | `oneuptime doctor` | क्रेडेंशियल, सर्वर उपलब्धता और CLI संस्करण मिलान की जाँच करती है, और मास्टर API कुंजी के साथ यह सूची दिखाती है कि सर्वर की अपनी जाँचों में क्या मिला | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | सेवा, गंभीरता या समय के आधार पर एप्लिकेशन लॉग क्वेरी या लाइव स्ट्रीम करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | `bash`, `zsh` या `fish` के लिए शेल कम्प्लीशन स्क्रिप्ट प्रिंट करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | `bash`, `zsh`, `fish` या `powershell` के लिए शेल कम्प्लीशन स्क्रिप्ट प्रिंट करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | चार्ट और OneUptime AI के लिए एक डिप्लॉय, या कोई दूसरा बदलाव, रिकॉर्ड करती है | [डिप्लॉय और बदलाव](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | प्रोजेक्ट की डेटा जाँचों को आपकी रिपॉज़िटरी की एक फ़ाइल से मिला देती है | [कमांड संदर्भ](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | किसी बिल्ड के बाद किसी dbt प्रोजेक्ट के आर्टिफ़ैक्ट डेटा अवलोकनीयता को भेजती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-dbt-upload) |

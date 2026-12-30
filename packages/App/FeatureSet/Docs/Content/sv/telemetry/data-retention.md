@@ -86,7 +86,7 @@ Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm
 ### När planen eller licensen inte längre omfattar åsidosättningar
 
 - **På en installation i egen drift** slutar åsidosättningar att gälla när Enterprise-provperioden eller respitperioden tar slut utan licens. Ny telemetri sparas enligt projektets standard, korten blir skrivskyddade, och inget av det du har angett tas bort: aktivera en licens så gäller de igen. Se [Enterprise Edition](/docs/self-hosted/enterprise#när-en-licens-löper-ut-eller-saknas).
-- **På OneUptime Cloud** fortsätter en åsidosättning som en provperiod lämnade kvar att gälla under Scale-planen. Dess sida visar den under uppgraderingskortet, med en knapp **Ta bort åsidosättning** som fungerar på alla planer. Att ange en åsidosättning igen kräver Scale-planen.
+- **På OneUptime Cloud** fortsätter en åsidosättning som en provperiod eller en högre plan lämnade kvar att gälla under Scale-planen, och telemetri faktureras för de dagar den anger. Du kan ta bort den på alla planer: klicka på **Ta bort åsidosättning** under uppgraderingskortet. Den för projektet finns under **Fler inställningar** på **Datalagring**, och den för en tjänst eller resurs under **Fler inställningar** på dess sida **Inställningar**. Via API:et sätter du `telemetryRetentionConfig` till `null`, och för en tjänst eller resurs även `retainTelemetryDataForDays`. Att ange en åsidosättning igen, även med färre dagar, kräver Scale-planen.
 
 ## Andra data med egen lagring
 
@@ -114,7 +114,7 @@ Drifttid, statussidor och SLO:er beräknas utifrån varje monitors statusändrin
 
 ## Vad lagring kostar
 
-- **På OneUptime Cloud** faktureras telemetri per intagen GB, och priset per GB inkluderar 15 dagars lagring. Längre lagring kostar proportionellt mer: 30 dagar kostar dubbelt så mycket per GB som 15. Kortare lagring kostar proportionellt mindre, men lagring kortare än 7 dagar faktureras som 7 dagar. **Projektinställningar → Telemetri och APM → Användning** visar dag för dag hur mycket varje tjänst skickade och hur länge det sparas.
+- **På OneUptime Cloud** faktureras telemetri per intagen GB, och priset per GB inkluderar 15 dagars lagring. Längre lagring kostar proportionellt mer: 30 dagar kostar dubbelt så mycket per GB som 15. Kortare lagring kostar proportionellt mindre, men lagring kortare än 7 dagar faktureras som 7 dagar. Varje post faktureras för de dagar den sparas: en typ av telemetri, en loggallvarlighetsgrad, en span-status eller en tjänst som du sparar längre kostar mer än resten, och det du sparar kortare kostar mindre. Ett undantag kostar inte mer när det sparas längre tillsammans med loggposten eller spanet det kom från. En åsidosättning som en provperiod eller en högre plan lämnade kvar räknas också, tills du [tar bort den](#när-planen-eller-licensen-inte-längre-omfattar-åsidosättningar). **Projektinställningar → Telemetri och APM → Användning** visar dag för dag hur mycket varje tjänst skickade och hur länge det sparas.
 - **När du kör själv** finns telemetrin i ClickHouse, och lagringen multiplicerar dess diskutrymme. Se [Dimensionering](/docs/installation/sizing#lagringstid-och-hur-den-påverkar-lagringen).
 
 Telemetri som du inte behöver kostar ingenting om den aldrig lagras: [Drop-filter och scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) kasserar den när den kommer in.

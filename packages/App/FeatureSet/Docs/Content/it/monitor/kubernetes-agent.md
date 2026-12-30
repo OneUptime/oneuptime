@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 Il lettore di log viene quindi eseguito accanto ai collector di nodo, solo per i pod sui nodi Windows. I pod Linux mantengono la lettura dei file, più economica, e i due si dividono i pod in base al sistema operativo del nodo, così nessuna riga di log viene inviata due volte.
 
-- **Versione dell'immagine del lettore.** La suddivisione solo per Windows è integrata nell'immagine `kubernetes-log-tailer`. Un'immagine più vecchia la ignora e segue *ogni* pod, inviando due volte i log di ogni pod Linux. Non fissare `logs.api.image.tag` a una versione più vecchia del rilascio del chart e, se un nodo potrebbe avere in cache una vecchia immagine `release`, aggiungi `--set logs.api.image.pullPolicy=Always` all'aggiornamento.
+- **Versione dell'immagine del lettore.** La suddivisione solo per Windows è integrata nel lettore dei log, che gira dall'immagine `oneuptime/agent`. Il chart rifiuta i valori che nominano ancora l'immagine `kubernetes-log-tailer` che ha sostituito: imposta `logs.api.image.repository` su `oneuptime/agent` o sul tuo mirror di essa. Non fissare `logs.api.image.tag` a una versione più vecchia del rilascio del chart e, se un nodo potrebbe avere in cache una vecchia immagine `release`, aggiungi `--set logs.api.image.pullPolicy=Always` all'aggiornamento.
 - **Filtraggio per severità.** Con `filters.logs.minSeverity` impostato, una riga senza una severità riconoscibile viene scartata nel percorso del collector di nodo ma mantenuta in quello del lettore di log - vedi [Filtraggio per severità dei log](/docs/telemetry/kubernetes-agent#filtraggio-per-severità-dei-log). I pod Windows possono quindi inviare più righe senza livello dei pod Linux.
 
 ## Tracce applicative con eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Attiva l'arricchitore di log di OBI e lo spostamento di `trace_id` nel collector di nodo. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Quali processi tocca l'arricchitore. Ogni voce è un selettore [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) di OBI, con campi come `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` e `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Collega anche le righe di log in testo semplice (non JSON). Cambia la riga che conserva il file di log del container. |
+
+> [!NOTE]
+> Ogni riga che scrive un processo selezionato compare allora due volte nel file di log del container sul nodo, una volta come byte nulli: OBI non può fermare una scrittura, quindi sovrascrive la riga e la riscrive da sé, che sia JSON o no e che ci sia o no una traccia da collegare. Il collector di nodo scarta i byte nulli. Il file si riempie e ruota comunque circa al doppio della velocità, `grep` lo prende per un file binario, e anche un altro collector di log sul nodo deve scartare le righe che corrispondono a `^[\x00\s]*$`. Nessuna versione di OBI fino alla 1.0.1 ha un'opzione per evitarlo, quindi punta `ebpf.logEnricher.services` sui servizi di cui colleghi i log.
 
 #### Agenti APM che vanno in crash con questa funzione
 
@@ -339,7 +342,7 @@ Anche l'[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentele
 
 **La profilazione è disattivata per impostazione predefinita:** costa più CPU e memoria per nodo dell'instrumentazione eBPF. Attivala con `--set profiling.enabled=true`.
 
-Con anche l'instrumentazione eBPF attiva (il comportamento predefinito), ogni campione porta la traccia a cui appartiene, quindi uno span ha il proprio flame graph. Per questo il chart chiede a OBI di tenere disponibile il contesto di traccia in corso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), il che costa un po' alle applicazioni instrumentate a ogni cambio di contesto asincrono. Imposta `profiling.obiProcessContext=false` per avere flame graph senza il collegamento agli span.
+Con anche l'instrumentazione eBPF attiva (disattivata per impostazione predefinita), ogni campione porta la traccia a cui appartiene, quindi uno span ha il proprio flame graph. Per questo il chart chiede a OBI di tenere disponibile il contesto di traccia in corso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), il che costa un po' alle applicazioni instrumentate a ogni cambio di contesto asincrono. Imposta `profiling.obiProcessContext=false` per avere flame graph senza il collegamento agli span.
 
 La profilazione richiede **Linux 5.10** o successivo, e un pod privilegiato con gli ID di processo del nodo: non può essere eseguita su GKE Autopilot né su EKS Fargate, e i loro preset la lasciano disattivata. Su nodi che sono essi stessi container, come kind o k3d, non distingue i processi, e quasi nessun campione si collega a uno span.
 
@@ -487,16 +490,15 @@ Negli stessi pod c'è un agente APM che si carica tramite `LD_PRELOAD`: vedi [Ag
 :::
 
 :::details Un solo lettore di log non basta per il cluster (modalità api)
-Dividi i namespace tra più release, ognuna installata con le proprie regole sui namespace:
+Aumenta il numero di lettori di log. Si dividono i pod tra loro, quindi i log di ogni pod vengono letti, e inviati, da uno solo di loro:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Aumentare `logs.api.replicas` aggiunge lettori, ma ognuno legge ogni namespace consentito, quindi devi comunque dividere i namespace per evitare duplicati.
+Un lettore di log legge qualche migliaio di container. Cambia il numero con questa impostazione, non con `kubectl scale`: ogni lettore è un Deployment a sé, e tutti i pod di uno stesso Deployment leggono le stesse cose.
 :::
 
 ## Passaggi successivi

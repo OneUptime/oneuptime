@@ -1,0 +1,368 @@
+{
+ "esper-apple-device-stopped-checking-in": {
+  "config": {
+   "rollingTime": "Past 2 Hours",
+   "judgeLatestReading": true,
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "minutes_since_check_in",
+       "title": "Minutes since last check-in",
+       "description": "How long since each device last checked in, at the connection's latest read.",
+       "legend": "Minutes since last check-in",
+       "legendUnit": "min"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "oneuptime.managed_device.check_in.age",
+        "attributes": {
+         "oneuptime.managed_device.connection.id": "connection-1",
+         "oneuptime.managed_device.is_host": "false",
+         "oneuptime.managed_device.provider": "esper",
+         "oneuptime.managed_device.platform": {
+          "_type": "Includes",
+          "value": [
+           "ios",
+           "ipados",
+           "tvos",
+           "macos"
+          ]
+         }
+        },
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "oneuptime.managed_device.name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   }
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "3df24229-3327-45fc-a030-48cad54cc966",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 1440
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Esper] Apple device stopped checking in",
+       "description": "An iPhone, iPad or Apple TV Esper manages has not checked in with Esper for more than a day, so it is off, cannot reach Apple's push service, or was taken out of Esper on the device. Check its power and its network first; the Esper console shows its last known battery and network. This resolves on its own once it checks in again.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "6b483713-615f-4db3-b367-5d48d3a1394b",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Esper] Apple device stopped checking in",
+       "description": "An iPhone, iPad or Apple TV Esper manages has not checked in with Esper for more than a day, so it is off, cannot reach Apple's push service, or was taken out of Esper on the device. Check its power and its network first; the Esper console shows its last known battery and network. This resolves on its own once it checks in again.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "3c42a35b-9705-46a4-b274-ab9789d29a80",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "A device stopped checking in",
+     "description": "Triggers when a device's latest reading says it has not checked in with Esper for more than a day, once for each such device."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "584f7878-8482-4895-8ca4-8e66c68a6859",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 1440
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "soti-device-stopped-checking-in": {
+  "config": {
+   "rollingTime": "Past 2 Hours",
+   "judgeLatestReading": true,
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "minutes_since_check_in",
+       "title": "Minutes since last check-in",
+       "description": "How long since each device last checked in, at the connection's latest read.",
+       "legend": "Minutes since last check-in",
+       "legendUnit": "min"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "oneuptime.managed_device.check_in.age",
+        "attributes": {
+         "oneuptime.managed_device.connection.id": "connection-1",
+         "oneuptime.managed_device.is_host": "false",
+         "oneuptime.managed_device.provider": "soti",
+         "oneuptime.managed_device.platform": {
+          "_type": "Includes",
+          "value": [
+           "android",
+           "windows",
+           "linux",
+           "other"
+          ]
+         }
+        },
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "oneuptime.managed_device.name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   }
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "dc1b2a29-fa30-4f95-9fc7-74eee50cc4e5",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 60
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[SOTI] Device stopped checking in",
+       "description": "The MobiControl agent of a device SOTI MobiControl manages has not been connected to its server for more than an hour, so the device is off, has lost its network, or its agent stopped. Check its power and its network first; the MobiControl web console shows when its agent last connected. This resolves on its own once it connects again.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "5b9a3d78-aedf-4fad-a599-aeb3227b00db",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[SOTI] Device stopped checking in",
+       "description": "The MobiControl agent of a device SOTI MobiControl manages has not been connected to its server for more than an hour, so the device is off, has lost its network, or its agent stopped. Check its power and its network first; the MobiControl web console shows when its agent last connected. This resolves on its own once it connects again.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "82178819-f528-4fb8-a3f4-4344b9e67015",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "A device stopped checking in",
+     "description": "Triggers when a device's latest reading says its MobiControl agent has not been connected for more than an hour, once for each such device."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "da8bb643-1f39-471e-ac18-b0eff6f5381d",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 60
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "soti-apple-device-stopped-checking-in": {
+  "config": {
+   "rollingTime": "Past 2 Hours",
+   "judgeLatestReading": true,
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "minutes_since_check_in",
+       "title": "Minutes since last check-in",
+       "description": "How long since each device last checked in, at the connection's latest read.",
+       "legend": "Minutes since last check-in",
+       "legendUnit": "min"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "oneuptime.managed_device.check_in.age",
+        "attributes": {
+         "oneuptime.managed_device.connection.id": "connection-1",
+         "oneuptime.managed_device.is_host": "false",
+         "oneuptime.managed_device.provider": "soti",
+         "oneuptime.managed_device.platform": {
+          "_type": "Includes",
+          "value": [
+           "ios",
+           "ipados",
+           "tvos",
+           "macos"
+          ]
+         }
+        },
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "oneuptime.managed_device.name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   }
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "3036bff8-a277-4989-a81e-39a0682a5329",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 1440
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[SOTI] Apple device stopped checking in",
+       "description": "An iPhone, iPad or Mac SOTI MobiControl manages has not checked in with MobiControl for more than a day, so it is off, cannot reach Apple's push service, or was taken out of management on the device. Check its power and its network first; the MobiControl web console shows when it last checked in. This resolves on its own once it checks in again.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "305da21c-c831-4498-9b00-1a7652294e32",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[SOTI] Apple device stopped checking in",
+       "description": "An iPhone, iPad or Mac SOTI MobiControl manages has not checked in with MobiControl for more than a day, so it is off, cannot reach Apple's push service, or was taken out of management on the device. Check its power and its network first; the MobiControl web console shows when it last checked in. This resolves on its own once it checks in again.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "e5ffe5cc-bcdf-47b5-93f2-d2eecb4e3ad3",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "A device stopped checking in",
+     "description": "Triggers when a device's latest reading says it has not checked in with MobiControl for more than a day, once for each such device."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "abe61368-b19d-4510-a8f4-63262741e4d4",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "Any Value",
+        "metricAlias": "minutes_since_check_in"
+       },
+       "value": 1440
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ }
+}

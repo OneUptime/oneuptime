@@ -1391,7 +1391,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -3450,7 +3451,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "legacyServiceAlias": {
                     "type": [
@@ -3486,7 +3488,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A dedicated Valkey for the queues and the payloads queued jobs read, with persistence on by default; rendered as <release>-valkey-queue. Unset keys take the cache Valkey's settings.",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so the chart runs no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "enabled": {
                             "type": [
@@ -3723,7 +3725,7 @@
                 }
             },
             "additionalProperties": false,
-            "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
+            "description": "The in-cluster cache (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
         "chartDefaultsVersion": {
             "type": "string",
@@ -3762,7 +3764,7 @@
                 },
                 "overrides": {
                     "type": "object",
-                    "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl): a full reference, or {registry, repository, tag | digest}.",
+                    "description": "Image references that replace the ones this chart builds, by image (app, nginx, probe, browser-runner, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl): a full reference, or {registry, repository, tag | digest}.",
                     "additionalProperties": {
                         "oneOf": [
                             {
@@ -4110,30 +4112,31 @@
                     "properties": {
                         "averageSpanRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageLogRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageMetricRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageExceptionRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageProfileRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageProfileSampleRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
@@ -4203,7 +4206,6 @@
                         },
                         "existingSecret": {
                             "type": "object",
-                            "description": "A Secret of yours that holds the Measurement Protocol API secret, in place of measurementProtocolApiSecret (#12865).",
                             "properties": {
                                 "name": {
                                     "type": [
@@ -4215,8 +4217,7 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ],
-                                    "description": "The key that holds it. Empty: measurementProtocolApiSecret."
+                                    ]
                                 }
                             },
                             "additionalProperties": false
@@ -4861,9 +4862,12 @@
                     "type": "boolean"
                 },
                 "projectQueueLimit": {
-                    "type": "integer",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
                     "minimum": 0,
-                    "description": "Batches of one signal a project may have waiting in the telemetry queue before more of that signal are answered 429 with a Retry-After. 0 turns it off."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#17625)."
                 },
                 "valkeyMemoryLimitPercent": {
                     "type": "integer",
@@ -4906,13 +4910,11 @@
                 },
                 "inlineStagingMaxBytes": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "workerConcurrency": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
@@ -5438,6 +5440,35 @@
                         "syntheticMonitorChromiumSandboxEnabled": {
                             "type": "boolean"
                         },
+                        "browserRunner": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "port": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 65535
+                                },
+                                "resources": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ]
+                                },
+                                "containerSecurityContext": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
                         "customCodeMonitorScriptTimeoutInMs": {
                             "type": "integer"
                         },
@@ -5823,7 +5854,8 @@
                             "type": "array"
                         },
                         "enableProfiling": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "dnsPolicy": {
                             "type": [
@@ -5907,7 +5939,8 @@
                                 "integer",
                                 "null"
                             ],
-                            "minimum": 1
+                            "minimum": 1,
+                            "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                         }
                     },
                     "additionalProperties": false
@@ -5925,7 +5958,8 @@
                     "type": "boolean"
                 },
                 "disableTelemetryCollection": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"
@@ -6114,7 +6148,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "extraEnv": {
                     "type": [
@@ -6412,6 +6447,35 @@
         },
         "telemetryWaitForAsyncInsert": {
             "type": "boolean"
+        },
+        "telemetryWal": {
+            "type": "object",
+            "description": "The volume of telemetry's write-ahead log, on every pod that takes telemetry: app, ingest, worker, critical worker and telemetry writer (#18363).",
+            "properties": {
+                "volume": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "disk",
+                        "memory",
+                        "claim"
+                    ],
+                    "description": "disk (default): on the node's disk, for as long as the pod lives. memory: in the node's memory, within the pod's memory limit. claim: a volume of storageClass for each pod. Empty keeps the log in the container, where a restart loses unflushed telemetry."
+                },
+                "size": {
+                    "type": "string",
+                    "pattern": "^[0-9]+(?:Ti|Gi|Mi|Ki|T|G|M|k)?$",
+                    "description": "The size of the volume. The log takes up to four times the service's telemetryFanInMaxPendingBytes, and 96 MiB beside it."
+                },
+                "storageClass": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The StorageClass of a claim. Empty: global.storageClass, or the cluster's default. \"-\": none."
+                }
+            },
+            "additionalProperties": false
         },
         "logLevel": {
             "type": "string",
@@ -6734,6 +6798,27 @@
                     },
                     "additionalProperties": false
                 },
+                "direct": {
+                    "type": "object",
+                    "properties": {
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "PostgreSQL's own address, when host is a pooler that hands out its connections by transaction."
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ],
+                            "description": "Its port. Empty: 5432."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "maxConnections": {
                     "type": [
                         "integer",
@@ -6965,7 +7050,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "existingSecret": {
                     "type": "object",
@@ -7114,7 +7200,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A separate Valkey/Redis of your own for the queues and the payloads queued jobs read (VALKEY_QUEUE_*).",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "host": {
                             "type": [
@@ -7750,7 +7836,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "extraEnv": {
                     "type": [
@@ -7789,7 +7876,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -8078,7 +8166,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -8090,7 +8178,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -8102,7 +8190,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -8330,7 +8418,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "keda": {
                     "type": "object",
@@ -8560,7 +8649,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -8657,7 +8747,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -8669,7 +8759,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -8681,7 +8771,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -8909,7 +8999,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "keda": {
                     "type": "object",
@@ -9116,7 +9207,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9166,7 +9258,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"
@@ -9349,7 +9442,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": "object"
@@ -9657,7 +9751,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -9669,7 +9763,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -9681,7 +9775,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -9709,7 +9803,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "autoscaling": {
                     "type": "object",
@@ -10141,7 +10236,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -10787,7 +10883,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "domain": {
                     "type": [
@@ -11014,7 +11111,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "key": {
                     "type": [
@@ -11268,7 +11366,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "podDisruptionBudget": {
                     "type": "object",
@@ -11732,6 +11831,13 @@
                         "object",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 },
                 "nodeSelector": {
                     "type": "object"
@@ -12306,7 +12412,7 @@
         },
         "highAvailability": {
             "type": "boolean",
-            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
@@ -12382,7 +12488,8 @@
                     "type": "boolean"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"
@@ -12606,7 +12713,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": [

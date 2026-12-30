@@ -37,9 +37,11 @@ import {
   CLOSED_LOOP_OVERVIEW_SUMMARY_PATH,
   ClosedLoopAutonomyAdjustmentResponse,
   ClosedLoopAutonomyLaneSummary,
+  ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
   ClosedLoopSandboxMode,
+  parseClosedLoopAutonomyLane,
   parseClosedLoopOverviewData,
 } from "../../../Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
@@ -109,26 +111,22 @@ function makeLane(
   return {
     taskType: CodeFixTaskType.ImproveLogging,
     label: "Logging Hygiene",
-    earnedLevel: AutonomyTrustLevel.AutoMergeCanary,
-    earnedLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
+    earnedLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
     activeLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
-    activeLevelLabel: "Level 2: Auto-PR + CI Self-Repair",
+    heldLevel: null,
     verifiedStreak: 22,
     sampleCount: 22,
     verifiedCount: 22,
     regressedCount: 0,
     verifiedRatePercent: 100,
     acceptanceRatePercent: 100,
-    isAllowlisted: true,
-    isOptedIn: false,
     isDemoted: false,
     demotionReason: null,
     nextLevel: null,
-    nextLevelLabel: null,
     nextLevelSummary: null,
     requirementsMet: 1,
     requirementsTotal: 1,
-    canLoosen: true,
+    canLoosen: false,
     canTighten: true,
     ...overrides,
   };
@@ -160,31 +158,25 @@ function makeOverviewData(
         taskType: CodeFixTaskType.FixException,
         label: "Exception Fixes",
         earnedLevel: AutonomyTrustLevel.Manual,
-        earnedLevelLabel: "Level 0: Manual",
         activeLevel: AutonomyTrustLevel.Manual,
-        activeLevelLabel: "Level 0: Manual",
         verifiedStreak: 1,
         sampleCount: 2,
         verifiedCount: 1,
         regressedCount: 0,
         verifiedRatePercent: 100,
         acceptanceRatePercent: 100,
-        isOptedIn: false,
         isDemoted: false,
         nextLevel: AutonomyTrustLevel.AutoPullRequest,
-        nextLevelLabel: "Level 1: Auto-PR",
         nextLevelSummary:
           "Need at least 3 decided pull requests for Level 1 (currently 2/3).",
         requirementsMet: 2,
         requirementsTotal: 3,
         canLoosen: false,
-        canTighten: false,
+        canTighten: true,
       }),
     ],
     advancedSettings: {
       projectAiEnabled: true,
-      projectAutoMergeOptIn: false,
-      optedInTaskTypes: [],
       sloDeploymentsAllowed: true,
       frozenSloCount: 0,
       evaluatedSloCount: 4,
@@ -198,6 +190,42 @@ function makeOverviewData(
     degradedSources: [],
     ...overrides,
   };
+}
+
+/*
+ * A kind of fix as the server words it once it earned Level 3, at which
+ * OneUptime would merge its pull requests, and may or may not be set to it.
+ */
+function makeLevel3Answer(isSetToMerge: boolean): JSONObject {
+  return {
+    ...makeLane(),
+    earnedLevel: AutonomyTrustLevel.AutoMergeCanary,
+    earnedLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
+    activeLevel: isSetToMerge
+      ? AutonomyTrustLevel.AutoMergeCanary
+      : AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+    activeLevelLabel: isSetToMerge
+      ? "Level 3: Policy-Gated Auto-Merge into Canary"
+      : "Level 2: Auto-PR + CI Self-Repair",
+    isAllowlisted: true,
+    isOptedIn: isSetToMerge,
+    canLoosen: !isSetToMerge,
+  } as unknown as JSONObject;
+}
+
+/*
+ * A kind of fix as the server words it at Level 2, on its way to Level 3.
+ */
+function makeOnTheWayToLevel3Answer(): JSONObject {
+  return {
+    ...makeLane(),
+    nextLevel: AutonomyTrustLevel.AutoMergeCanary,
+    nextLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
+    nextLevelSummary:
+      "Need at least 20 decided pull requests for Level 3 (currently 12/20).",
+    requirementsMet: 6,
+    requirementsTotal: 8,
+  } as unknown as JSONObject;
 }
 
 describe("ClosedLoopOverviewView", () => {
@@ -220,7 +248,7 @@ describe("ClosedLoopOverviewView", () => {
     const onAdjust: Mock<
       (
         lane: ClosedLoopAutonomyLaneSummary,
-        targetLevel: AutonomyTrustLevel,
+        targetLevel: ClosedLoopAutonomyLevel,
       ) => void
     > = jest.fn();
     const onDecide: Mock<
@@ -253,7 +281,7 @@ describe("ClosedLoopOverviewView", () => {
     const onAdjust: Mock<
       (
         lane: ClosedLoopAutonomyLaneSummary,
-        targetLevel: AutonomyTrustLevel,
+        targetLevel: ClosedLoopAutonomyLevel,
       ) => void
     > = jest.fn();
     const onDecide: Mock<
@@ -335,7 +363,7 @@ describe("ClosedLoopOverviewView", () => {
     const onAdjust: Mock<
       (
         lane: ClosedLoopAutonomyLaneSummary,
-        targetLevel: AutonomyTrustLevel,
+        targetLevel: ClosedLoopAutonomyLevel,
       ) => void
     > = jest.fn();
     const onDecide: Mock<
@@ -421,7 +449,7 @@ describe("ClosedLoopOverviewView", () => {
     const onAdjust: Mock<
       (
         lane: ClosedLoopAutonomyLaneSummary,
-        targetLevel: AutonomyTrustLevel,
+        targetLevel: ClosedLoopAutonomyLevel,
       ) => void
     > = jest.fn();
     const onDecide: Mock<
@@ -431,7 +459,11 @@ describe("ClosedLoopOverviewView", () => {
       ) => void
     > = jest.fn();
 
-    const earnedLane: ClosedLoopAutonomyLaneSummary = makeLane();
+    const earnedLane: ClosedLoopAutonomyLaneSummary = makeLane({
+      activeLevel: AutonomyTrustLevel.AutoPullRequest,
+      heldLevel: AutonomyTrustLevel.AutoPullRequest,
+      canLoosen: true,
+    });
     const demotedLane: ClosedLoopAutonomyLaneSummary = makeLane({
       taskType: CodeFixTaskType.ImproveTracing,
       label: "Tracing Hygiene",
@@ -456,7 +488,7 @@ describe("ClosedLoopOverviewView", () => {
       requirementsMet: 1,
       requirementsTotal: 3,
       canLoosen: false,
-      canTighten: false,
+      canTighten: true,
     });
 
     render(
@@ -476,24 +508,15 @@ describe("ClosedLoopOverviewView", () => {
       CLOSED_LOOP_AUTONOMY_LANES_TEST_ID,
     );
 
-    // Earned Level 3 lane: toggle Auto-merge on -> Level 3, Tighten -> Level 1, Loosen -> Level 3.
-    const autoMergeToggle: HTMLElement = within(lanesSection).getByTestId(
-      `closed-loop-auto-merge-toggle-${CodeFixTaskType.ImproveLogging}`,
-    );
-    fireEvent.click(autoMergeToggle);
-    expect(onAdjust).toHaveBeenCalledWith(
-      earnedLane,
-      AutonomyTrustLevel.AutoMergeCanary,
-    );
-
+    // Earned Level 2, held at Level 1: Tighten -> Level 0, Loosen -> Level 2.
     fireEvent.click(
       within(lanesSection).getByTestId(
         `closed-loop-tighten-${CodeFixTaskType.ImproveLogging}`,
       ),
     );
-    expect(onAdjust).toHaveBeenCalledWith(
+    expect(onAdjust).toHaveBeenLastCalledWith(
       earnedLane,
-      AutonomyTrustLevel.AutoPullRequest,
+      AutonomyTrustLevel.Manual,
     );
 
     fireEvent.click(
@@ -501,9 +524,9 @@ describe("ClosedLoopOverviewView", () => {
         `closed-loop-loosen-${CodeFixTaskType.ImproveLogging}`,
       ),
     );
-    expect(onAdjust).toHaveBeenCalledWith(
+    expect(onAdjust).toHaveBeenLastCalledWith(
       earnedLane,
-      AutonomyTrustLevel.AutoMergeCanary,
+      AutonomyTrustLevel.AutoPullRequestWithCiRepair,
     );
 
     // Demoted lane shows Demoted pill and disables Loosen.
@@ -523,12 +546,24 @@ describe("ClosedLoopOverviewView", () => {
       ),
     ).toBeDisabled();
 
-    // Level 0 unearned lane disables both Tighten and Loosen.
+    /*
+     * Nobody holds the lane that earned no level: Tighten holds it at Level
+     * 0, and there is nothing to loosen.
+     */
     expect(
+      within(lanesSection).getByTestId(
+        `closed-loop-lane-level-${CodeFixTaskType.FixException}`,
+      ),
+    ).toHaveTextContent(/^Level 0: Manual$/);
+    fireEvent.click(
       within(lanesSection).getByTestId(
         `closed-loop-tighten-${CodeFixTaskType.FixException}`,
       ),
-    ).toBeDisabled();
+    );
+    expect(onAdjust).toHaveBeenLastCalledWith(
+      manualLane,
+      AutonomyTrustLevel.Manual,
+    );
     expect(
       within(lanesSection).getByTestId(
         `closed-loop-loosen-${CodeFixTaskType.FixException}`,
@@ -536,11 +571,143 @@ describe("ClosedLoopOverviewView", () => {
     ).toBeDisabled();
   });
 
+  /*
+   * People let go of what they hold whatever it earned, and also after a
+   * regression: a held kind of fix gets few pull requests, so it soon has no
+   * level left to be raised to (#19537).
+   */
+  test.each([
+    [AutonomyTrustLevel.Manual, "Held at Level 0: Manual", false],
+    [AutonomyTrustLevel.AutoPullRequest, "Held at Level 1: Auto-PR", true],
+  ] as Array<[ClosedLoopAutonomyLevel, string, boolean]>)(
+    "held at Level %s without a level of its own: it says so, and Loosen lets go of it",
+    (
+      heldLevel: ClosedLoopAutonomyLevel,
+      words: string,
+      canTighten: boolean,
+    ) => {
+      const onAdjust: Mock<
+        (
+          lane: ClosedLoopAutonomyLaneSummary,
+          targetLevel: ClosedLoopAutonomyLevel,
+        ) => void
+      > = jest.fn();
+      const held: ClosedLoopAutonomyLaneSummary = makeLane({
+        earnedLevel: AutonomyTrustLevel.Manual,
+        activeLevel: AutonomyTrustLevel.Manual,
+        heldLevel,
+        nextLevel: AutonomyTrustLevel.AutoPullRequest,
+        isDemoted: true,
+        demotionReason: "Instantly demoted after regression on PR #404.",
+        canLoosen: true,
+        canTighten,
+      });
+
+      render(
+        <MemoryRouter>
+          <ClosedLoopOverviewView
+            data={makeOverviewData({ autonomyLanes: [held] })}
+            routes={TEST_ROUTES}
+            onAdjustAutonomy={onAdjust}
+            onDecideApproval={jest.fn()}
+          />
+        </MemoryRouter>,
+      );
+
+      const lane: HTMLElement = screen.getByTestId(
+        `closed-loop-lane-${held.taskType}`,
+      );
+      expect(
+        within(lane).getByTestId(`closed-loop-lane-level-${held.taskType}`)
+          .textContent,
+      ).toBe(words);
+      expect(
+        within(lane)
+          .getByTestId(`closed-loop-tighten-${held.taskType}`)
+          .hasAttribute("disabled"),
+      ).toBe(!canTighten);
+
+      fireEvent.click(
+        within(lane).getByTestId(`closed-loop-loosen-${held.taskType}`),
+      );
+      expect(onAdjust).toHaveBeenLastCalledWith(held, heldLevel + 1);
+    },
+  );
+
+  /*
+   * No part of OneUptime merges a pull request, so the page offers no level,
+   * switch or state that says it does (#19539).
+   */
+  test("Level 2 is the highest level: nothing on the page says that OneUptime merges", () => {
+    const answers: Array<[CodeFixTaskType, JSONObject]> = [
+      [CodeFixTaskType.ImproveLogging, makeLevel3Answer(false)],
+      [CodeFixTaskType.ImproveTracing, makeLevel3Answer(true)],
+      [CodeFixTaskType.FixException, makeOnTheWayToLevel3Answer()],
+    ];
+    const data: ClosedLoopOverviewData | null = parseClosedLoopOverviewData({
+      ...makeOverviewData(),
+      autonomyLanes: answers.map(
+        ([taskType, answer]: [CodeFixTaskType, JSONObject]): JSONObject => {
+          return { ...answer, taskType };
+        },
+      ),
+      advancedSettings: {
+        ...makeOverviewData().advancedSettings,
+        projectAutoMergeOptIn: true,
+        optedInTaskTypes: [CodeFixTaskType.ImproveTracing],
+      },
+    });
+    expect(data).not.toBeNull();
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverviewView
+          data={data!}
+          routes={TEST_ROUTES}
+          onAdjustAutonomy={jest.fn()}
+          onDecideApproval={jest.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    for (const [taskType] of answers) {
+      const lane: HTMLElement = screen.getByTestId(
+        `closed-loop-lane-${taskType}`,
+      );
+      expect(
+        within(lane).getByTestId(`closed-loop-lane-level-${taskType}`),
+      ).toHaveTextContent(/^Level 2: Auto-PR \+ CI Self-Repair$/);
+      expect(
+        within(lane).getByText("Top earned level reached."),
+      ).toBeInTheDocument();
+      expect(
+        within(lane).getByTestId(`closed-loop-tighten-${taskType}`),
+      ).toBeEnabled();
+      expect(
+        within(lane).getByTestId(`closed-loop-loosen-${taskType}`),
+      ).toBeDisabled();
+    }
+
+    const moreSettings: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    fireEvent.click(
+      within(moreSettings).getByRole("button", { name: /More settings/i }),
+    );
+    expect(
+      within(moreSettings).getByTestId("closed-loop-slo-gate-pill"),
+    ).toBeInTheDocument();
+
+    const view: HTMLElement = screen.getByTestId("closed-loop-overview-view");
+    expect(within(view).queryAllByRole("switch")).toHaveLength(0);
+    expect(view).not.toHaveTextContent(/auto-merge|level 3/i);
+  });
+
   test("keeps More settings collapsed by default, expands on click, and opens automatically at #safety-guards anchor", () => {
     const onAdjust: Mock<
       (
         lane: ClosedLoopAutonomyLaneSummary,
-        targetLevel: AutonomyTrustLevel,
+        targetLevel: ClosedLoopAutonomyLevel,
       ) => void
     > = jest.fn();
     const onDecide: Mock<
@@ -556,8 +723,6 @@ describe("ClosedLoopOverviewView", () => {
           data={makeOverviewData({
             advancedSettings: {
               projectAiEnabled: true,
-              projectAutoMergeOptIn: false,
-              optedInTaskTypes: [],
               sloDeploymentsAllowed: false,
               frozenSloCount: 2,
               evaluatedSloCount: 5,
@@ -890,6 +1055,115 @@ describe("the overview's answer, read", () => {
   });
 });
 
+describe("a kind of fix, read", () => {
+  const ANSWERS: Array<[string, JSONObject]> = [
+    ["earned Level 3", makeLevel3Answer(false)],
+    ["earned Level 3 and set to it", makeLevel3Answer(true)],
+    ["at Level 2, on its way to Level 3", makeOnTheWayToLevel3Answer()],
+  ];
+
+  test.each(ANSWERS)(
+    "%s: at Level 2, with no level above it",
+    (_name: string, answer: JSONObject) => {
+      expect(parseClosedLoopAutonomyLane(answer)).toMatchObject({
+        earnedLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+        activeLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+        nextLevel: null,
+        nextLevelSummary: null,
+        canLoosen: false,
+        canTighten: true,
+      });
+    },
+  );
+
+  test("below Level 2 it is what the server said", () => {
+    const summary: string =
+      "Need at least 10 decided pull requests for Level 2 (currently 4/10).";
+
+    expect(
+      parseClosedLoopAutonomyLane({
+        ...makeLane(),
+        earnedLevel: AutonomyTrustLevel.AutoPullRequest,
+        activeLevel: AutonomyTrustLevel.Manual,
+        nextLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+        nextLevelSummary: summary,
+        canLoosen: true,
+        canTighten: false,
+      }),
+    ).toMatchObject({
+      earnedLevel: AutonomyTrustLevel.AutoPullRequest,
+      activeLevel: AutonomyTrustLevel.Manual,
+      nextLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      nextLevelSummary: summary,
+      canLoosen: true,
+      canTighten: false,
+    });
+  });
+
+  test("it says at which level people hold it, also before it earned one", () => {
+    const unearned: ClosedLoopAutonomyLaneSummary = makeLane({
+      earnedLevel: AutonomyTrustLevel.Manual,
+      activeLevel: AutonomyTrustLevel.Manual,
+      nextLevel: AutonomyTrustLevel.AutoPullRequest,
+    });
+
+    for (const lane of [
+      {
+        heldLevel: AutonomyTrustLevel.Manual,
+        canLoosen: true,
+        canTighten: false,
+      },
+      { heldLevel: null, canLoosen: false, canTighten: true },
+    ]) {
+      expect(
+        parseClosedLoopAutonomyLane({ ...unearned, ...lane }),
+      ).toMatchObject(lane);
+    }
+  });
+
+  test("a hold at Level 2, the highest there is, holds nothing back", () => {
+    expect(
+      parseClosedLoopAutonomyLane({
+        ...makeLevel3Answer(false),
+        heldLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      }),
+    ).toMatchObject({
+      activeLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      heldLevel: null,
+      canLoosen: false,
+      canTighten: true,
+    });
+  });
+
+  test("a server that does not say what is held holds what is below its level", () => {
+    const lane: Record<string, unknown> = {
+      ...makeLane({
+        activeLevel: AutonomyTrustLevel.AutoPullRequest,
+        canLoosen: true,
+      }),
+    };
+    delete lane["heldLevel"];
+
+    expect(parseClosedLoopAutonomyLane(lane)).toMatchObject({
+      heldLevel: AutonomyTrustLevel.AutoPullRequest,
+      canLoosen: true,
+    });
+  });
+
+  test("held at Level 1 after it earned Level 3, it can go up to Level 2", () => {
+    expect(
+      parseClosedLoopAutonomyLane({
+        ...makeLevel3Answer(false),
+        activeLevel: AutonomyTrustLevel.AutoPullRequest,
+      }),
+    ).toMatchObject({
+      earnedLevel: AutonomyTrustLevel.AutoPullRequestWithCiRepair,
+      activeLevel: AutonomyTrustLevel.AutoPullRequest,
+      canLoosen: true,
+    });
+  });
+});
+
 describe("ClosedLoopOverview page integration", () => {
   beforeEach(() => {
     goTo(`/dashboard/${PROJECT_ID}/ai/insights/autonomy`);
@@ -914,14 +1188,11 @@ describe("ClosedLoopOverview page integration", () => {
     });
     const updatedResponse: ClosedLoopAutonomyAdjustmentResponse = {
       lane: makeLane({
-        activeLevel: AutonomyTrustLevel.AutoMergeCanary,
-        activeLevelLabel: "Level 3: Policy-Gated Auto-Merge into Canary",
-        isOptedIn: true,
-        canLoosen: false,
+        activeLevel: AutonomyTrustLevel.AutoPullRequest,
+        heldLevel: AutonomyTrustLevel.AutoPullRequest,
+        canLoosen: true,
         canTighten: true,
       }),
-      projectAutoMergeOptIn: true,
-      optedInTaskTypes: [CodeFixTaskType.ImproveLogging],
     };
 
     const apiPostSpy: ReturnType<typeof jest.spyOn> = jest
@@ -972,28 +1243,31 @@ describe("ClosedLoopOverview page integration", () => {
       ).toBeInTheDocument();
     });
 
-    const toggle: HTMLElement = screen.getByTestId(
-      `closed-loop-auto-merge-toggle-${CodeFixTaskType.ImproveLogging}`,
+    fireEvent.click(
+      screen.getByTestId(
+        `closed-loop-tighten-${CodeFixTaskType.ImproveLogging}`,
+      ),
     );
-    fireEvent.click(toggle);
 
     await waitFor(() => {
       expect(
         screen.getByTestId(
           `closed-loop-lane-level-${CodeFixTaskType.ImproveLogging}`,
         ),
-      ).toHaveTextContent("Level 3: Policy-Gated Auto-Merge");
+      ).toHaveTextContent("Held at Level 1: Auto-PR");
     });
 
     expect(apiPostSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         data: {
           taskType: CodeFixTaskType.ImproveLogging,
-          targetLevel: AutonomyTrustLevel.AutoMergeCanary,
+          targetLevel: AutonomyTrustLevel.AutoPullRequest,
         },
       }),
     );
-    expect(Toast.getToasts().length).toBeGreaterThan(0);
+    expect(Toast.getToasts()[0]?.title).toBe(
+      "Logging Hygiene updated to Level 1: Auto-PR",
+    );
 
     // Approve pending item from strip.
     fireEvent.click(
@@ -1017,6 +1291,68 @@ describe("ClosedLoopOverview page integration", () => {
         ),
       ).not.toBeDisabled();
     });
+  });
+
+  test("letting go of a kind of fix says that nobody holds it any more", async () => {
+    const held: ClosedLoopAutonomyLaneSummary = makeLane({
+      earnedLevel: AutonomyTrustLevel.Manual,
+      activeLevel: AutonomyTrustLevel.Manual,
+      heldLevel: AutonomyTrustLevel.Manual,
+      nextLevel: AutonomyTrustLevel.AutoPullRequest,
+      canLoosen: true,
+      canTighten: false,
+    });
+    const letGoOf: ClosedLoopAutonomyLaneSummary = {
+      ...held,
+      heldLevel: null,
+      canLoosen: false,
+      canTighten: true,
+    };
+    const apiPostSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(API, "post")
+      .mockImplementation((async (args: {
+        url: { toString: () => string };
+      }): Promise<HTTPResponse<JSONObject>> => {
+        const answer: unknown = args.url
+          .toString()
+          .endsWith(CLOSED_LOOP_OVERVIEW_AUTONOMY_PATH)
+          ? { lane: letGoOf }
+          : makeOverviewData({ autonomyLanes: [held] });
+
+        return new HTTPResponse<JSONObject>(200, answer as JSONObject, {});
+      }) as unknown as typeof API.post);
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverview
+          pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(
+      await screen.findByTestId(`closed-loop-loosen-${held.taskType}`),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`closed-loop-lane-level-${held.taskType}`)
+          .textContent,
+      ).toBe("Level 0: Manual");
+    });
+    expect(apiPostSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          taskType: held.taskType,
+          targetLevel: AutonomyTrustLevel.AutoPullRequest,
+        },
+      }),
+    );
+    expect(Toast.getToasts()[0]?.title).toBe(
+      "Logging Hygiene is no longer held",
+    );
   });
 
   test("a project AI switch the server could not read is shown as unknown, never as Enabled", async () => {

@@ -1,6 +1,6 @@
 # OneUptime 이전
 
-자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. 명령은 OneUptime 18.4와 그 스크립트, Helm 차트를 기준으로 합니다.
+자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [이전하기 전에](#이전하기-전에): 모든 이전이 지키는 순서와 그 이유.
@@ -23,7 +23,7 @@
 6. **시작하고 확인하세요.** OneUptime은 `ENCRYPTION_SECRET`이 데이터를 암호화한 키일 때만 시작됩니다. 로그인해 모니터를 찾고, Admin Dashboard에서 **OneUptime 상태**를 여세요. 고쳐야 할 것이 하나도 나오지 않아야 합니다.
 7. **DNS를 바꾸고, 프로브가 새 설치를 가리키게 하세요.** 기존 설치는 멈춘 채로 두세요. 같은 데이터를 가진 두 설치가 모두 팀을 호출하게 됩니다.
 
-Valkey에는 캐시와 큐만 들어 있으므로, 그 안의 어떤 것도 옮기지 않습니다. 새 설치가 며칠 동안 예상대로 실행될 때까지 기존 설치와 그 볼륨, 백업을 남겨 두세요.
+Kubernetes처럼 Valkey가 실행되는 곳에서는 Valkey에 캐시, 카운터, 잠금이 들어 있으며, 그 안의 어떤 것도 옮기지 않습니다. 새 설치가 며칠 동안 예상대로 실행될 때까지 기존 설치와 그 볼륨, 백업을 남겨 두세요.
 
 엔터프라이즈 에디션에서는 Admin Dashboard가 만드는 백업이 Docker Compose든 Kubernetes든 새 설치에 복원되므로, 이 백업으로 설치를 Docker Compose에서 Helm 차트로 옮길 수도 있습니다. [새 서버로 이전](/docs/installation/backups#새-서버로-이전)을 참고하세요. 그곳의 첫 단계도 이 페이지의 첫 단계, 곧 키입니다.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### 새 서버의 데이터베이스 시작하기
 
-새 서버에서 PostgreSQL, ClickHouse, Valkey만 시작하세요. PostgreSQL은 `config.env`의 비밀번호로 데이터베이스를 만들며, 이 데이터베이스는 비어 있습니다:
+새 서버에서 PostgreSQL과 ClickHouse만 시작하세요. PostgreSQL은 `config.env`의 비밀번호로 데이터베이스를 만들며, 이 데이터베이스는 비어 있습니다:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### 새 서버에서 ClickHouse 복원하기
@@ -104,7 +104,7 @@ ClickHouse의 백업을 볼륨에 복사하고, 소유자를 ClickHouse로 바�
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Docker Compose 서버가 실행하는 버전을 찾은 다음, 그 버전의 차
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ ClickHouse의 백업을 파드에 복사하고, 소유자를 ClickHouse로 바�
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### 새 클러스터에 같은 버전 설치하기
 
-기존 클러스터에서 `helm list -n $NAMESPACE`를 실행하면 릴리스가 실행하는 차트가 `oneuptime-18.4.0`처럼 나옵니다. 새 클러스터에 그 버전을 OneUptime 자체 파드는 일단 끈 채로 설치하세요:
+기존 클러스터에서 `helm list -n $NAMESPACE`를 실행하면 릴리스가 실행하는 차트가 `oneuptime-19.0.0`처럼 나옵니다. 새 클러스터에 그 버전을 OneUptime 자체 파드는 일단 끈 채로 설치하세요:
 
 ```bash
-VERSION=18.4.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -353,7 +353,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-Docker Compose에서는 PostgreSQL 15를 쓰세요. `npm run backup`은 PostgreSQL 15의 `pg_dump`로 덤프하는데, 이것은 더 새로운 서버를 덤프할 수 없습니다.
+Docker Compose에서는 설치가 실행하는 메이저 버전, 즉 `config.env`의 `POSTGRES_VERSION`(새 설치에서는 17, 설정하지 않으면 15)을 쓰세요. `npm run backup`은 그 버전의 `pg_dump`로 덤프하는데, 이것은 더 새로운 서버를 덤프할 수 없습니다.
 
 ### OneUptime을 멈추고 PostgreSQL 백업하기
 
@@ -361,7 +361,7 @@ Docker Compose에서는 PostgreSQL 15를 쓰세요. `npm run backup`은 PostgreS
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

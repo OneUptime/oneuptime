@@ -33,7 +33,7 @@ flowchart TB
 | **收集器設定** 中第一個適用於它的設定 | 設定是針對主機的系統，且若設定指定了標籤，主機具有其中之一時，該設定即適用。 |
 | 其系統的 OneUptime 預設設定 | 沒有適用的設定。 |
 
-OneUptime 預設設定在任何系統上都會讀取 CPU、記憶體、磁碟、檔案系統、網路與處理程序；在 Linux 上，若主機有 journal 與 systemd 單元，也會讀取它們；在 Windows 上讀取 System、Application 與 Security 事件記錄、主機上有的 Sysmon、Microsoft Defender 與 PowerShell 記錄以及 Windows 服務；在 macOS 上讀取 `/var/log` 中的安裝記錄與 Wi-Fi 記錄。它會排除在設計上就是滿的檔案系統，例如 snap 套件和 macOS 的 `/dev`，因此它們永遠不會讓 High Filesystem Usage 範本一直觸發。它會隨 OneUptime 的發行版本更新，因此使用預設設定的主機會獲得 OneUptime 對它的改進。
+OneUptime 預設設定在任何系統上都會讀取 CPU、記憶體、磁碟、檔案系統、網路與處理程序；在 Linux 上，若主機有 journal 與 systemd 單元，也會讀取它們；在 Windows 上讀取 System、Application 與 Security 事件記錄、主機上有的 Sysmon、Microsoft Defender 與 PowerShell 記錄以及 Windows 服務；在 macOS 上讀取 `/var/log` 中的安裝記錄與 Wi-Fi 記錄。在網域控制站上，它還會讀取目錄的事件記錄和數值。它會排除在設計上就是滿的檔案系統，例如 snap 套件和 macOS 的 `/dev`，因此它們永遠不會讓 High Filesystem Usage 範本一直觸發。它會隨 OneUptime 的發行版本更新，因此使用預設設定的主機會獲得 OneUptime 對它的改進。
 
 ## 開始之前
 
@@ -100,7 +100,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 | **健康** | 主機正在回報，且沒有需要查看的內容。 |
 | **效能下降** | 有需要查看的內容：檔案系統或其 inode 使用超過 85%、記憶體使用超過 90%、交換空間使用超過 80%、15 分鐘平均負載超過核心數的兩倍、有失敗的 systemd 單元，或有未能啟動的收集器設定。 |
 | **不健康** | 有嚴重問題：檔案系統或其 inode 使用超過 95%，或記憶體使用超過 95%。 |
-| **未回報** | 15 分鐘內沒有收到它的任何資料。它最後的讀數已不再可信，所以這一列不顯示數字，而是顯示上次回報的時間。 |
+| **未回報** | 15 分鐘內沒有收到它的任何資料；如果探測器讀取它的間隔超過 5 分鐘，則是連續缺少兩次讀取。它最後的讀數已不再可信，所以這一列不顯示數字，而是顯示上次回報的時間。 |
 | **正在啟動** | 它的收集器在最近十分鐘內註冊，第一批指標正在路上。此後仍未傳送任何資料的主機顯示 **尚無資料**。 |
 | **回報中** | 它在回報，但沒有傳送這些規則所判斷的讀數，例如收集器設定中沒有 `hostmetrics` 的主機。 |
 
@@ -149,7 +149,9 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 主機會執行清單中第一個適用於它的設定：在 **收集器設定** 中拖曳列即可變更順序。把範圍最窄的設定放在前面，例如針對 `env:production` Web 伺服器的設定，把範圍寬的設定放在後面，例如針對所有 Linux 主機的設定。每一列都會顯示有多少台主機執行該設定，以及它在其中多少台主機上失敗。清單下方的 **OneUptime 預設設定** 卡片會顯示沒有適用設定時主機執行的內容，以及有多少台主機正在執行它。若要為某個系統變更它，請在其預設設定上選擇 **檢視設定**，然後選擇 **以此為基礎建立設定**。
 
-OneUptime 的 Windows 預設設定只從 Security 事件記錄讀取[安全性事件](/docs/telemetry/security-events)讀取的事件：登入、啟動的處理程序、對帳戶、群組、服務、排程工作和稽核原則的變更，以及記錄被清除。網路登入和服務登入、登出以及 Kerberos 票證佔網域控制站或檔案伺服器記錄的大部分，它們會留在主機上。若要傳送整個記錄，請從 Windows 預設設定建立一個設定，並在其 `windows_event_log/security` 接收器中用 `channel: Security` 取代 `query`：接收器只接受其中之一，不能兩者都設。
+OneUptime 的 Windows 預設設定只從 Security 事件記錄讀取[安全性事件](/docs/telemetry/security-events)讀取的事件：登入和登出、啟動的處理程序、對帳戶、群組、服務、排程工作和稽核原則的變更，以及記錄被清除。對於網域控制站，它還會讀取對群組原則、信任關係和密碼原則的變更、網域密碼雜湊的複製，以及可被破解的 RC4 Kerberos 票證。網路登入、服務登入以及其他所有 Kerberos 票證佔網域控制站或檔案伺服器記錄的大部分，它們會留在主機上。若要傳送整個記錄，請從 Windows 預設設定建立一個設定，並在其 `windows_event_log/security` 接收器中用 `channel: Security` 取代 `query` 和 `operators`：接收器只接受通道或查詢之一，不能兩者都設。
+
+對於網域控制站，OneUptime 的 Windows 預設設定還會傳送 Directory Service、DFS Replication 和 DNS Server 事件記錄中的錯誤和警告，每筆的記錄和事件識別碼位於屬性 `winlog.channel` 和 `winlog.event_id` 中；還會傳送目錄的五個數值：LDAP 工作階段數、每秒繫結數和搜尋數、最近一次成功繫結所花的時間，以及等待中的複寫作業數。其他 Windows 主機會傳送這三個記錄中自己有的記錄，例如 DNS 伺服器的記錄。一個都沒有的主機不會多傳送任何內容，其收集器的記錄會在啟動時指出缺少哪些。自行建立的收集器設定保持不變：若要把它們加進去，請從 Windows 預設設定的 **檢視設定** 中複製這四個接收器，並在設定的管線中寫上它們的名稱。[Active Directory](/docs/telemetry/active-directory) 指南會把它們變成儀表板、警示和安全性規則。
 
 ### 版本與還原
 
@@ -215,9 +217,10 @@ Restart-Service oneuptime-collector
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | OneUptime 的位址。 |
 | `--key KEY` | `-Key KEY` | 你專案的遙測擷取金鑰。 |
+| `--host-name NAME` | `-HostName NAME` | 這台機器是 OneUptime 中的哪台主機，用該主機的 **主機名稱 (host.name)** 指定，與機器自己的名稱無關。主機自己的 **收集器** 頁面上的命令已帶有此選項。 |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | 為主機加上標籤。多個標籤請重複此選項；在 Windows 上以逗號列出。 |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | 為讀取 `${env:NAME}` 的設定提供收集器一個環境變數。 |
-| `--version VERSION` | `-Version VERSION` | 要安裝的收集器發行版本，預設為 0.166.0。 |
+| `--version VERSION` | `-Version VERSION` | 要安裝的收集器發行版本，預設為 0.167.0。 |
 | `--download-url URL` | `-DownloadUrl URL` | 從與 GitHub 資料夾結構相同的鏡像下載發行版本。 |
 | `--proxy URL` | `-Proxy URL` | 讓下載與收集器的所有流量都透過 HTTP 代理伺服器。 |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | 收集器最多可使用的記憶體，單位為 MiB：預設 1024，至少 512，設為 0 則不限制。在 Linux 上，收集器超出它時會被重新啟動。 |
@@ -270,7 +273,7 @@ OneUptime 已超過 15 分鐘沒有收到主機監督程式的訊息。請檢查
 :::
 
 :::details 主機的 CPU、記憶體或磁碟顯示一條短橫線
-OneUptime 寧可不顯示數字，也不顯示舊數字：主機已 15 分鐘沒有回報，或者它的收集器沒有傳送 `hostmetrics`。你自己設定的收集器需要帶有 `cpu`、`memory` 和 `filesystem` 擷取器的 `hostmetrics` 接收器，如 [主機 OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 所示。
+OneUptime 寧可不顯示數字，也不顯示舊數字：主機處於 **未回報** 狀態，或者它的收集器沒有傳送 `hostmetrics`。你自己設定的收集器需要帶有 `cpu`、`memory` 和 `filesystem` 擷取器的 `hostmetrics` 接收器，如 [主機 OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 所示。
 :::
 
 ## 後續步驟

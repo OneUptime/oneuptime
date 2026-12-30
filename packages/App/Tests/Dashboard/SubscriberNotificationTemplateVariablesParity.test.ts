@@ -228,7 +228,9 @@ describe("subscriber template variables agree across the list, the reference and
       usedByStarters(
         StatusPageSubscriberNotificationEventType.SubscriberIncidentNoteCreated,
       ),
-    ).toEqual(expect.arrayContaining(["incidentState", "postedAt", "note"]));
+    ).toEqual(
+      expect.arrayContaining(["incidentTitle", "statusPageName", "note"]),
+    );
   });
 
   test("the report reference still covers every top-level report variable the list offers", () => {

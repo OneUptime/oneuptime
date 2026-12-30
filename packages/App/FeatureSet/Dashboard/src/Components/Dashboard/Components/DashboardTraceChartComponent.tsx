@@ -39,6 +39,7 @@ import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEnd
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardResourceList from "../Utils/DashboardResourceList";
+import useTraceServiceLabels from "../Utils/UseTraceServiceLabels";
 import { HistogramRangeSelectionState } from "Common/UI/Components/Charts/Utils/useHistogramRangeSelection";
 import DashboardWidgetTimeRangeZoom, {
   DashboardHistogramWindow,
@@ -184,6 +185,13 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
     return pivotTimeseries(rows, metric);
   }, [rows, metric]);
 
+  // The lines of a chart by service are their IDs, and read as their names.
+  const serviceLabels: Map<string, string> = useTraceServiceLabels({
+    groupByAttribute,
+    values: seriesKeys,
+    translator,
+  });
+
   /*
    * Drag-to-zoom retimes the whole board, the gesture every time-series
    * panel on it answers to: the window goes up to the dashboard shell and
@@ -223,6 +231,12 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
   const labelForSeries: (seriesKey: string) => string = (
     seriesKey: string,
   ): string => {
+    const serviceLabel: string | undefined = serviceLabels.get(seriesKey);
+
+    if (serviceLabel) {
+      return serviceLabel;
+    }
+
     return formatTraceSeriesLabel(seriesKey, groupByAttribute, translator);
   };
 

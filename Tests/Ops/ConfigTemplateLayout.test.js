@@ -41,6 +41,7 @@ const {
 } = require("../../Scripts/Install/MergeEnvTemplate");
 const {
   knownSettingNames,
+  notReadSettingOf,
   settingNameFindings,
   settingsComposeReads,
 } = require("../../Scripts/Install/ConfigSettings");
@@ -116,10 +117,6 @@ const SCRIPT_READERS = [
  */
 const READ_ELSEWHERE = {
   COMPOSE_PROJECT_NAME: "Docker Compose itself, as the name of the stack",
-  DATABASE_MIGRATIONS_HOST:
-    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
-  DATABASE_MIGRATIONS_PORT:
-    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
   /*
    * Merged with #12848 and #12842, which added these two to the template
    * beside this test: npm start and the npm scripts read them outside the
@@ -404,7 +401,7 @@ describe("every setting of config.example.env is read by something (#12877)", ()
     expect(keysOf(TEMPLATE).length).toBeGreaterThan(300);
     expect(unreadSettings(TEMPLATE)).toEqual([]);
     // And config.cloud.example.env's, which Cloud's tooling adds to config.env (#12851).
-    expect(keysOf(CLOUD_TEMPLATE).length).toBeGreaterThan(50);
+    expect(keysOf(CLOUD_TEMPLATE).length).toBeGreaterThan(30);
     expect(unreadSettings(CLOUD_TEMPLATE)).toEqual([]);
   });
 
@@ -441,10 +438,9 @@ describe("every setting of config.example.env is read by something (#12877)", ()
       expect.arrayContaining([
         "SESSION_REPLAY_INGEST_ENABLED",
         "SESSION_REPLAY_ENABLED_BY_DEFAULT",
-        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
       ]),
     );
-    expect(replay.length).toBeGreaterThanOrEqual(9);
+    expect(replay.length).toBeGreaterThanOrEqual(6);
 
     for (const key of replay) {
       expect({ key, inApp: key in appEnvironment }).toEqual({
@@ -497,18 +493,59 @@ describe("a config.env made from an older copy keeps working", () => {
         inTemplate: false,
       });
     }
+    // Scripts/Settings/Config/NoLongerRead.ts: the fixture's settings nothing reads any more (#14400).
     expect(
       mergeEnvTemplate(TEMPLATE, FIXTURE).noLongerRead.map((entry) => {
         return entry.name;
       }),
-    ).toEqual(["FLUENT_LOGS_CONCURRENCY"]);
+    ).toEqual([
+      "AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES",
+      "AVERAGE_LOG_ROW_SIZE_IN_BYTES",
+      "AVERAGE_METRIC_ROW_SIZE_IN_BYTES",
+      "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
+      "DATABASE_MIGRATIONS_HOST",
+      "DATABASE_MIGRATIONS_PORT",
+      "DISABLE_TELEMETRY_FOR_TEST_SERVER",
+      "ENABLE_PROFILING_FOR_APP",
+      "ENABLE_PROFILING_FOR_PROBE",
+      "ENABLE_PROFILING_FOR_RUNNER",
+      "ENABLE_PROFILING_FOR_TEST_SERVER",
+      "FLUENT_LOGS_CONCURRENCY",
+      "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+      "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      "INBOUND_EMAIL_PROVIDER",
+      "SESSION_REPLAY_INLINE_STAGING_MAX_BYTES",
+      "SESSION_REPLAY_WORKER_CONCURRENCY",
+      "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      "TELEMETRY_FANIN_MAX_PENDING_ROWS",
+      "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
+      "VALKEY_IP_FAMILY",
+    ]);
   });
 
   test("over the fixture and the template itself, npm start and npm run doctor find no name OneUptime does not read", () => {
     const known = knownSettingNames(REPO_ROOT, new Map());
 
     expect(known).not.toBeNull();
-    expect(settingNameFindings(readSettings(FIXTURE), known)).toEqual([]);
+    /*
+     * The older copy sets settings nothing reads any more (#14400): those
+     * are named as such, and nothing else is.
+     */
+    expect(
+      settingNameFindings(readSettings(FIXTURE), known).filter((entry) => {
+        return entry.id !== "setting-no-longer-read";
+      }),
+    ).toEqual([]);
+    expect(
+      settingNameFindings(readSettings(FIXTURE), known)
+        .map((entry) => {
+          return entry.name;
+        })
+        .every((name) => {
+          return notReadSettingOf(name) !== null;
+        }),
+    ).toBe(true);
+    // The template ships each setting nothing reads empty or at its shipped value: nobody set it.
     expect(settingNameFindings(readSettings(TEMPLATE), known)).toEqual([]);
   });
 
@@ -662,7 +699,10 @@ describe("a config.env made from an older copy keeps working", () => {
       const shipped = readSettings(TEMPLATE);
       const result = readSettings(merged);
 
-      for (const entry of CHANGED_DEFAULTS) {
+      // 14.0.108 had no setting under its older name (NpmUpdate.test.js).
+      for (const entry of CHANGED_DEFAULTS.filter((changed) => {
+        return !changed.renamedTo;
+      })) {
         const ships = shipped.get(entry.key) === entry.newDefault;
         const said = lines.some((line) => {
           return line.indexOf(entry.key) !== -1;

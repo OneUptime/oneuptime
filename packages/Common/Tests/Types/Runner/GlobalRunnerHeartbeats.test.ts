@@ -3,15 +3,13 @@ import { BUNDLED_GLOBAL_RUNNER_ID } from "../../../Types/Runner/BundledGlobalRun
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnerHeartbeat,
   GlobalRunnerHeartbeats,
-  GlobalRunnersOutage,
 } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { RUNNER_ALIVE_WINDOW_IN_MINUTES } from "../../../Types/Runner/RunnerLiveStatus";
 
 /*
  * Whether the global Runners heartbeat, as the master admins are told
- * (#12963): which are silent now (OneUptime Health), whether one heartbeats
- * (the setup checklist), and which are marked offline (the Outage
- * Notifications).
+ * (#12963): which are silent now (OneUptime Health), and whether one
+ * heartbeats (the setup checklist).
  */
 
 const NOW: Date = new Date("2026-12-04T12:00:00.000Z");
@@ -27,18 +25,15 @@ const runner: (data: {
   id?: string;
   name?: string;
   lastAlive: string | null;
-  markedOfflineAt?: string | null;
 }) => GlobalRunnerHeartbeat = (data: {
   id?: string;
   name?: string;
   lastAlive: string | null;
-  markedOfflineAt?: string | null;
 }): GlobalRunnerHeartbeat => {
   return {
     id: data.id || "runner-1",
     name: data.name === undefined ? "Runner One" : data.name,
     lastAlive: data.lastAlive,
-    markedOfflineAt: data.markedOfflineAt ?? null,
   };
 };
 
@@ -171,7 +166,7 @@ describe("GlobalRunnerHeartbeatsUtil.isAnyHeartbeating", () => {
   });
 });
 
-describe("GlobalRunnerHeartbeatsUtil.isBundled, getName and getLabel", () => {
+describe("GlobalRunnerHeartbeatsUtil.isBundled and getName", () => {
   test("the install's own global Runner is told apart by its fixed ID", () => {
     expect(
       GlobalRunnerHeartbeatsUtil.isBundled({ id: BUNDLED_GLOBAL_RUNNER_ID }),
@@ -192,200 +187,5 @@ describe("GlobalRunnerHeartbeatsUtil.isBundled, getName and getLabel", () => {
         runner({ id: "runner-7", name: "  ", lastAlive: null }),
       ),
     ).toBe("runner-7");
-  });
-
-  /*
-   * The install's own is called "Global Runner": an Outage Notification
-   * never says "Global Runner Global Runner".
-   */
-  test("an Outage Notification says Global Runner once", () => {
-    expect(
-      GlobalRunnerHeartbeatsUtil.getLabel(
-        runner({ name: "eu-west", lastAlive: null }),
-      ),
-    ).toBe("Global Runner eu-west");
-    expect(
-      GlobalRunnerHeartbeatsUtil.getLabel(
-        runner({ name: "Global Runner", lastAlive: null }),
-      ),
-    ).toBe("Global Runner");
-    expect(
-      GlobalRunnerHeartbeatsUtil.getLabel(
-        runner({ name: "EU runner", lastAlive: null }),
-      ),
-    ).toBe("EU runner");
-  });
-});
-
-describe("GlobalRunnerHeartbeatsUtil.getOutage", () => {
-  test("working while no global Runner is marked offline", () => {
-    expect(
-      GlobalRunnerHeartbeatsUtil.getOutage([
-        runner({ lastAlive: minutesAgo(1) }),
-      ]),
-    ).toEqual({ isFailing: false, offline: [], total: 1 });
-  });
-
-  test("failing while one is marked offline, and the others are counted", () => {
-    const marked: GlobalRunnerHeartbeat = runner({
-      id: "marked",
-      lastAlive: minutesAgo(7),
-      markedOfflineAt: minutesAgo(1),
-    });
-    const outage: GlobalRunnersOutage | null =
-      GlobalRunnerHeartbeatsUtil.getOutage([
-        marked,
-        runner({ id: "alive", lastAlive: minutesAgo(1) }),
-      ]);
-
-    expect(outage).toEqual({ isFailing: true, offline: [marked], total: 2 });
-  });
-
-  /*
-   * The mark is the signal, not the heartbeat: Runner:UpdateLiveStatus
-   * makes none in the grace after OneUptime's own downtime, and keeps it
-   * until the Runner is back for minutes, so the Outage Notifications
-   * neither cry wolf nor flap.
-   */
-  test("a silent Runner that is not marked yet is not an outage yet", () => {
-    expect(
-      GlobalRunnerHeartbeatsUtil.getOutage([
-        runner({ lastAlive: minutesAgo(30), markedOfflineAt: null }),
-      ])?.isFailing,
-    ).toBe(false);
-  });
-
-  test("nothing to say while no global Runner ever heartbeated, or none was read", () => {
-    expect(
-      GlobalRunnerHeartbeatsUtil.getOutage([runner({ lastAlive: null })]),
-    ).toBeNull();
-    expect(GlobalRunnerHeartbeatsUtil.getOutage([])).toBeNull();
-    expect(GlobalRunnerHeartbeatsUtil.getOutage(null)).toBeNull();
-  });
-
-  test("the ones marked offline are listed silent longest first", () => {
-    const outage: GlobalRunnersOutage | null =
-      GlobalRunnerHeartbeatsUtil.getOutage([
-        runner({
-          id: "recent",
-          lastAlive: minutesAgo(8),
-          markedOfflineAt: minutesAgo(2),
-        }),
-        runner({
-          id: "longest",
-          lastAlive: minutesAgo(120),
-          markedOfflineAt: minutesAgo(114),
-        }),
-      ]);
-
-    expect(
-      outage?.offline.map((one: GlobalRunnerHeartbeat): string => {
-        return one.id;
-      }),
-    ).toEqual(["longest", "recent"]);
-  });
-});
-
-describe("GlobalRunnerHeartbeatsUtil.getOutageText", () => {
-  const SERVER: string = "oneuptime.acme.io";
-
-  const offline: (
-    runners: Array<GlobalRunnerHeartbeat>,
-    total?: number,
-  ) => GlobalRunnersOutage = (
-    runners: Array<GlobalRunnerHeartbeat>,
-    total?: number,
-  ): GlobalRunnersOutage => {
-    return {
-      isFailing: true,
-      offline: runners,
-      total: total ?? runners.length,
-    };
-  };
-
-  const textOf: (
-    outage: GlobalRunnersOutage,
-    isFailing?: boolean,
-  ) => { title: string; body: string } = (
-    outage: GlobalRunnersOutage,
-    isFailing?: boolean,
-  ): { title: string; body: string } => {
-    return GlobalRunnerHeartbeatsUtil.getOutageText({
-      isFailing: isFailing ?? true,
-      server: SERVER,
-      outage: outage,
-    });
-  };
-
-  test("the install's own, the only one, offline: the steps wait and then fail", () => {
-    const text: { title: string; body: string } = textOf(
-      offline([
-        runner({
-          id: BUNDLED_GLOBAL_RUNNER_ID,
-          name: "Global Runner",
-          lastAlive: minutesAgo(12),
-        }),
-      ]),
-    );
-
-    expect(text.title).toBe("Global Runner of oneuptime.acme.io is offline");
-    expect(text.body).toBe(
-      "Global Runner of oneuptime.acme.io is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard.",
-    );
-  });
-
-  test("one offline while others heartbeat: the steps run on those", () => {
-    const text: { title: string; body: string } = textOf(
-      offline([runner({ name: "eu-west", lastAlive: minutesAgo(180) })], 3),
-    );
-
-    expect(text.title).toBe(
-      "Global Runner eu-west of oneuptime.acme.io is offline",
-    );
-    expect(text.body).toBe(
-      "Global Runner eu-west of oneuptime.acme.io is offline: runbook steps run on the other global Runners. See OneUptime Health in the Admin Dashboard.",
-    );
-  });
-
-  test("several offline are counted; OneUptime Health names each", () => {
-    const text: { title: string; body: string } = textOf(
-      offline([
-        runner({ id: "a", name: "A", lastAlive: minutesAgo(60) }),
-        runner({ id: "b", name: "B", lastAlive: minutesAgo(30) }),
-      ]),
-    );
-
-    expect(text.title).toBe(
-      "2 global Runners of oneuptime.acme.io are offline",
-    );
-    expect(text.body).toBe(
-      "2 global Runners of oneuptime.acme.io are offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard.",
-    );
-  });
-
-  test("the recovery notice says none is offline", () => {
-    expect(textOf({ isFailing: false, offline: [], total: 1 }, false)).toEqual({
-      title: "Global Runners of oneuptime.acme.io heartbeat again",
-      body: "Global Runners of oneuptime.acme.io heartbeat again: none is offline.",
-    });
-  });
-
-  test("each fits in one SMS", () => {
-    const texts: Array<{ title: string; body: string }> = [
-      textOf(offline([runner({ name: "Global Runner", lastAlive: null })])),
-      textOf(offline([runner({ name: "eu-west-1", lastAlive: null })], 4)),
-      textOf(
-        offline([
-          runner({ id: "a", lastAlive: null }),
-          runner({ id: "b", lastAlive: null }),
-          runner({ id: "c", lastAlive: null }),
-        ]),
-      ),
-      textOf({ isFailing: false, offline: [], total: 1 }, false),
-    ];
-
-    for (const text of texts) {
-      expect(text.body.length).toBeLessThanOrEqual(160);
-    }
   });
 });

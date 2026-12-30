@@ -38,7 +38,7 @@ import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import LlmIssueBadge from "./LlmIssueBadge";
 import LlmReplayBar from "./LlmReplayBar";
-import LlmTranscriptStepView from "./LlmTranscriptStepView";
+import LlmTranscriptStepView, { CutOffNote } from "./LlmTranscriptStepView";
 import LlmLogEventsNote from "./LlmLogEventsNote";
 import {
   LlmConversationView as LlmConversationViewData,
@@ -681,6 +681,7 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
           <div className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700 ring-1 ring-inset ring-gray-200">
             {truncateLlmText(transcript.instructions, 50_000)}
           </div>
+          <CutOffNote isCutOff={transcript.instructionsCutOff} />
         </details>
       ) : (
         <></>

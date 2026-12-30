@@ -41,18 +41,26 @@ flowchart TB
 
 Klicken Sie unter den Fakten in das Postmortem und tippen Sie los. Wählen Sie Wörter aus, um sie zu formatieren: Ein Menü darüber, auf einem Touchscreen darunter, bietet **Fett**, **Kursiv**, **Durchgestrichen**, **Code** und **Link** an. Überschriften, Listen, Aufgabenlisten, Tabellen und Zitate sind Blöcke. Geben Sie `/` ein, um einen Block hinzuzufügen: **Zeitachse des Vorfalls** fügt die Statusänderungen und Notizen des Vorfalls als Tabelle ein, die ältesten zuerst, und **Postmortem-Abschnitte** die Abschnitte, die ein Postmortem beantwortet, von der Zusammenfassung bis zu den gewonnenen Erkenntnissen, jeweils mit einer Zeile, die sagt, was dorthin gehört. Solange das Postmortem leer ist, bietet **Beginnen mit** darunter dasselbe an, dazu eine Vorlage oder einen Entwurf von OneUptime AI: siehe [Mit einer Vorlage oder einem KI-Entwurf beginnen](#mit-einer-vorlage-oder-einem-ki-entwurf-beginnen).
 
+Um einem Link zu folgen, klicken Sie ihn an: Eine Karte darunter zeigt, wohin er führt, und ein Klick auf die Adresse öffnet ihn in einem neuen Tab. Neben der Adresse ändert **Link bearbeiten**, wohin er führt, und **Link entfernen** lässt seine Wörter als einfachen Text stehen. Ctrl+Klick (⌘+Klick auf einem Mac) oder ein Klick mit der mittleren Maustaste öffnet einen Link sofort, ebenso Alt+Enter (⌥↵ auf einem Mac), wenn der Cursor darin steht. Wer das Postmortem nur lesen kann, öffnet einen Link mit einem Klick.
+
 ### Gemeinsam schreiben
 
 Alle, die das Postmortem geöffnet haben, können gleichzeitig daran schreiben: Jede Änderung erscheint bei den anderen, während sie getippt wird, mit dem Cursor und dem Namen der Person, die schreibt. Die Kopfzeile der Karte zeigt, wer es noch geöffnet hat und ob Ihre Änderungen gespeichert werden: **Wird gespeichert…**, dann **Gespeichert**.
 
+### Bilder hinzufügen
+
+Fügen Sie einen Screenshot dort ein, wo er hingehört, oder ziehen Sie Bilder von Ihrem Computer dorthin. Sie können auch `/` eingeben und **Bild hochladen** wählen. Ein Bild darf bis zu 10 MB groß sein. Die anderen sehen es wenige Sekunden, nachdem es hochgeladen ist. Klicken Sie auf ein Bild, um seine Größe zu ändern oder es zu entfernen.
+
+Alle, die das Postmortem lesen können, sehen seine Bilder: Ihr Team und, sobald das Postmortem dort veröffentlicht ist, die Besucher Ihrer Statusseite.
+
 ### Dateien anhängen
 
-Screenshots, Berichte und Zeitleisten gehören auf die Karte **Veröffentlichung** unter dem Postmortem: Klicken Sie auf **Veröffentlichung bearbeiten**, fügen Sie sie unter **Postmortem-Anhänge** hinzu und klicken Sie auf **Änderungen speichern**.
+Berichte, Zeitleisten und andere Dateien gehören auf die Karte **Veröffentlichung** unter dem Postmortem: Klicken Sie auf **Veröffentlichung bearbeiten**, fügen Sie sie unter **Postmortem-Anhänge** hinzu und klicken Sie auf **Änderungen speichern**.
 :::
 
 Es gibt keine Schaltfläche zum Speichern: Jede Änderung bleibt erhalten, sobald sie getippt ist. Die Postmortem-Notiz des Vorfalls folgt drei Sekunden nach einer Tipppause und spätestens alle 20 Sekunden, solange weitergetippt wird, sodass die Statusseite, OneUptime AI und die API lesen, was Ihr Team geschrieben hat. Die ersten Wörter setzen den Status des Postmortems von **Nicht gestartet** auf **Entwurf**: siehe [Wie sich ein Postmortem bewegt](#wie-sich-ein-postmortem-bewegt).
 
-Eine Bearbeitungssitzung endet, sobald zwei Minuten lang niemand das Postmortem bearbeitet hat. Eine Sitzung, die es geändert hat, wird einmal im Feed des Vorfalls festgehalten, mit dem Postmortem in seinem damaligen Stand, und im Slack- oder Microsoft Teams-Kanal des Vorfalls gepostet, wenn er einen hat. Sie wird außerdem als Version aufbewahrt: siehe [Versionsverlauf](#versionsverlauf). Solange das Postmortem nicht veröffentlicht ist, erfährt kein Abonnent der Statusseite davon.
+Eine Bearbeitungssitzung endet, sobald zwei Minuten lang niemand das Postmortem bearbeitet hat. Eine Sitzung, die es geändert hat, wird einmal im Feed des Vorfalls festgehalten, mit dem Postmortem in seinem damaligen Stand, und im Slack- oder Microsoft Teams-Kanal des Vorfalls gepostet, wenn er einen hat. Sie wird außerdem als Version aufbewahrt: siehe [Versionsverlauf](#versionsverlauf). Solange das Postmortem nicht veröffentlicht ist, erfährt kein Abonnent der Statusseite davon. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 Ein Postmortem schreiben können die Rollen Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident. Wer den Vorfall lesen kann, kann auch sein Postmortem lesen. Wer es nicht schreiben kann, sieht in der Kopfzeile der Karte **Nur ansehen** und das Postmortem so, wie es geschrieben ist.
 
@@ -70,7 +78,7 @@ Diskutieren Sie das Postmortem dort, wo es geschrieben wird. **Kommentare**, auf
 Um jemanden zu erwähnen, geben Sie `@` und einen Teil des Namens ein, im Postmortem oder in einem Kommentar, und wählen Sie die Person unter den Personen des Projekts aus. Sie wird per E-Mail und Push benachrichtigt, mit den Wörtern rund um die Erwähnung und einem Link zum Postmortem, sofern sie nicht ihre Einstellung **In einem Postmortem erwähnt** unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Vorfälle** ändert.
 
 - Ein Kommentar benachrichtigt die Personen, die er erwähnt, innerhalb einer Minute, jede nur einmal, auch wenn er später bearbeitet wird.
-- Das Postmortem benachrichtigt sie, sobald seine Bearbeitungssitzung endet: Ein Name, der getippt und wieder gelöscht wird, benachrichtigt also niemanden, und wer schon früher darin erwähnt wurde, wird nicht erneut benachrichtigt.
+- Das Postmortem benachrichtigt sie, sobald seine Bearbeitungssitzung endet: Ein Name, der getippt und wieder gelöscht wird, benachrichtigt also niemanden, und wer schon früher darin erwähnt wurde, wird nicht erneut benachrichtigt. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Benachrichtigt werden nur Mitglieder des Projekts, die den Vorfall lesen können, nie die Person, die sie erwähnt hat.
 
 Kommentieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Kommentare: Create Postmortem Comment zum Kommentieren und Antworten, Edit Postmortem Comment zum Bearbeiten Ihrer eigenen Kommentare und zum Beheben oder Wiedereröffnen von Threads und Delete Postmortem Comment zum Löschen Ihrer eigenen. Kommentare zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Die Kommentare eines privaten Vorfalls sind wie der Vorfall selbst nur für seine Eigentümer-Benutzer, die Mitglieder seiner Eigentümer-Teams, Projektadministratoren und Projektinhaber sichtbar.
@@ -95,7 +103,7 @@ Eine Version zu speichern erfordert die Rolle Projektinhaber, Projektadministrat
 
 ### Eine Vorlage anwenden
 
-**Vorlage anwenden** erscheint, sobald das Projekt eine Postmortem-Vorlage hat. Vorlagen legen Sie unter **Vorfälle → Einstellungen → Postmortem-Vorlagen** an: siehe [Postmortem-Vorlagen](/docs/incidents/settings#postmortem-vorlagen). In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
+**Vorlage anwenden** erscheint, sobald das Projekt eine Postmortem-Vorlage hat. Vorlagen legen Sie unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Vorlagen** an: siehe [Postmortem-Vorlagen](/docs/incidents/settings#postmortem-vorlagen). In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
 
 Klicken Sie auf **Vorlage anwenden**, wählen Sie im Dialog **Postmortem-Vorlage anwenden** unter **Vorlage auswählen** eine aus und klicken Sie auf **Vorlage anwenden**. Hat das Projekt nur eine Vorlage, ist sie bereits ausgewählt.
 
@@ -105,7 +113,7 @@ Klicken Sie auf **Mit KI generieren**. Der Dialog **Postmortem mit KI generieren
 
 Klicken Sie unten im Dialog auf **Mit KI generieren**. OneUptime AI liest den Vorfall (seine Beschreibung, Ursache und Behebung, seine Status-Zeitachse, seine öffentlichen und privaten Notizen, die Nachrichten in seinem Slack- oder Microsoft Teams-Kanal und was in [seinen Anrufen](/docs/workspace-connections/video-calls#anruf-transkripte) gesagt wurde) und schreibt das Postmortem in Ihrer Gliederung. Es wird wie eine Vorlage eingefügt.
 
-Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Andere Rollen können das Postmortem schreiben, aber nicht generieren.
+Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Wer das Postmortem schreiben kann, kann es auch generieren.
 
 ### OneUptime AI den Entwurf schreiben lassen, wenn ein Vorfall behoben wird
 
@@ -113,6 +121,7 @@ Ist **Postmortem entwerfen, wenn ein Vorfall gelöst wird** eingeschaltet, entwi
 
 - Er ersetzt nie eine Notiz, die schon geschrieben ist.
 - Er schreibt nie in ein Postmortem, das schon veröffentlicht ist, wo der Entwurf ungeprüft auf die Statusseite käme.
+- Schreibt oder veröffentlicht Ihr Team das Postmortem, während der Entwurf entsteht, bleibt das Postmortem, wie es ist. Der Entwurf wird als **Draft by OneUptime AI** in seinem [Versionsverlauf](#versionsverlauf) aufbewahrt, wo Sie ihn lesen oder wiederherstellen können, und der Feed des Vorfalls sagt das.
 - Er erfordert, dass KI für das Projekt eingeschaltet ist, und hält für den Tag an, sobald das Projekt seine täglichen KI-Limits erreicht. Siehe [Auto-Postmortem](/docs/ai/ai-sre#automatisches-postmortem).
 - Ist das Transkript des Anrufs zum Vorfall noch unterwegs, wenn der Vorfall behoben wird, wartet er, bis OneUptime AI es gelesen hat, damit der Entwurf berücksichtigt, was im Anruf gesagt wurde: bis zu sechs Stunden, während der Anbieter das Transkript vorbereitet. Siehe [Jeden Anruf aufzeichnen und transkribieren](/docs/workspace-connections/video-calls#jeden-anruf-aufzeichnen-und-transkribieren).
 
@@ -187,7 +196,7 @@ Klicken Sie auf den Status, auf der Seite **Postmortem** des Vorfalls oder in se
 
 ### Eigene Status anlegen
 
-Hat Ihr Prozess einen eigenen Schritt, etwa eine Prüfung, legen Sie einen Status dafür an. Öffnen Sie **Vorfälle → Einstellungen → Postmortem-Status**, klicken Sie auf **Postmortem-Status erstellen** und geben Sie ihm einen Namen, etwa **In Prüfung**, eine Farbe und eine Beschreibung. Ein neuer Status kommt direkt über **Abgeschlossen**; ziehen Sie einen Status, um seine Position zu ändern.
+Hat Ihr Prozess einen eigenen Schritt, etwa eine Prüfung, legen Sie einen Status dafür an. Öffnen Sie **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Status**, klicken Sie auf **Postmortem-Status erstellen** und geben Sie ihm einen Namen, etwa **In Prüfung**, eine Farbe und eine Beschreibung. Ein neuer Status kommt direkt über **Abgeschlossen**; ziehen Sie einen Status, um seine Position zu ändern. In OneUptime Cloud braucht das Hinzufügen oder Ändern eines Status den Plan **Growth** oder höher.
 
 Die Position eines Status bestimmt, als was er zählt, angezeigt unter **Zählt als**: über **Entwurf** als **Nicht gestartet**, ab **Entwurf** abwärts als **Läuft gerade**, ab **Abgeschlossen** abwärts als **Fertig**, und dann steht er nicht mehr aus. **In Prüfung**, dazwischen, steht noch aus; **Nicht erforderlich**, unter **Abgeschlossen**, nicht.
 
@@ -250,7 +259,7 @@ Maßnahmen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Sie hinzuzufü
 
 Eine Vorfallepisode hat ebenfalls eine Seite **Postmortem**, unter **Untersuchung**: eine Aufarbeitung für jeden Vorfall der Episode. Klicken Sie auf **Postmortem bearbeiten**, um sie zu schreiben, und auf **Änderungen speichern**, um sie zu speichern: Das Postmortem einer Episode wird in einem Dialog geschrieben, nicht gemeinsam, und hat keine Kommentare und keinen Versionsverlauf. **Vorlage anwenden** und **Mit KI generieren** auf seiner Karte öffnen diesen Dialog mit ausgefülltem Postmortem, das Sie vor dem Speichern lesen und ändern können, und die KI liest die Episode und ihre zugehörigen Vorfälle.
 
-Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
+Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
 
 Warnungen und Wartungsereignisse haben kein Postmortem.
 
@@ -281,11 +290,11 @@ Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-p
 :::
 
 :::details Vorlage anwenden fehlt auf der Karte
-Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht lesen. Legen Sie eine unter **Vorfälle → Einstellungen → Postmortem-Vorlagen** an. In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
+Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht lesen. Legen Sie eine unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Vorlagen** an. In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
 :::
 
 :::details Mit KI generieren meldet, dass KI aus ist oder Ihnen die Berechtigung fehlt
-Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident, auch für jemanden, der das Postmortem bearbeiten kann.
+Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident.
 :::
 
 :::details Das Postmortem steht nicht auf der Statusseite

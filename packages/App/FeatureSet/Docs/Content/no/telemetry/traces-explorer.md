@@ -97,7 +97,7 @@ Et stort spor laster 500 spans om gangen. Klikk på knappen nederst i sporet for
 
 Diagrammet over listen viser antall spans over tid, fordelt på status. Velg et annet mål i diagrammets topp for i stedet å vise gjennomsnittlig, median (P50) eller P95-svartid.
 
-For mer bytter du listen fra **Spans** til **Analyser**. Velg en tidsserie, en toppliste eller en tabell; mål antall forespørsler, antall feil eller svartider (gjennomsnitt, P50, P90, P95, P99, minimum eller maksimum); og grupper etter span-navn, tjeneste, status, span-type eller et hvilket som helst attributt, deretter etter et felt til. En toppliste eller en tabell viser fra 5 til 100 grupper.
+For mer bytter du listen fra **Spans** til **Analyser**. Velg en tidsserie, en toppliste eller en tabell; mål antall forespørsler, antall feil eller svartider (gjennomsnitt, P50, P90, P95, P99, minimum eller maksimum); og grupper etter span-navn, tjeneste, status, span-type eller et hvilket som helst attributt. En tidsserie eller en tabell kan også grupperes etter et felt til. En toppliste eller en tabell viser fra 5 til 100 grupper.
 
 ## Følg, lagre og del
 
@@ -113,11 +113,11 @@ Fanen **Innsikt** oppsummerer forespørslene i et tidsintervall:
 - en helsetabell over tjenestene dine, sortert etter feilrate, slik at tjenestene som trenger oppmerksomhet, kommer først;
 - de siste mislykkede forespørslene, og de tregeste.
 
-Begrens den til bestemte tjenester med nedtrekkslisten ved siden av tidsvelgeren.
+Begrens den til bestemte tjenester med nedtrekkslisten ved siden av tidsvelgeren. Når et tidsintervall inneholder for mye til å telles på én gang, beskriver fanen den nyeste delen og oppgir når den begynner.
 
 ## Finn og rett trege og feilende operasjoner med KI
 
-Hver time går OneUptime gjennom sporene fra siste time til hver tjeneste etter operasjoner som er trege, som feiler, eller der sporene ikke kan si hvorfor, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom sporene fra siste time til hver tjeneste etter operasjoner som er trege, som feiler, eller der sporene ikke kan si hvorfor, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 En operasjon er en tjenestes spans med samme navn, for eksempel `GET /orders`. OneUptime leser en tjeneste så snart den har sendt minst 100 spans i siste time, og registrerer tre typer funn:
 
@@ -127,17 +127,19 @@ En operasjon er en tjenestes spans med samme navn, for eksempel `GET /orders`. O
 | **Feilende operasjon** | Minst 20 av operasjonens spans feilet, 5 % eller flere av dem, og de siste feilene sier hvorfor, med et unntak eller en feilmelding. | Retter årsaken til at den feiler. |
 | **Manglende sporing** | Sporene kan ikke si hvorfor: hver av en tjenestes 500 eller flere spans var roten i sporet sitt, uten noe span fra tjenesten under seg, en treg forespørsel brukte 60 % eller mer av tiden sin (og 500 ms eller mer) i ett span uten noe sporet under seg, eller en operasjons feil registrerte verken en feilmelding eller et unntak. | Legger til sporingen som mangler. |
 
+Hver time leser OneUptime opptil tre tjenester grundig for hver type problem: tre med trege operasjoner, tre med feilende operasjoner og tre uten spans inne i forespørslene sine. I hver ser den på de to tregeste operasjonene og de to som feiler mest. Har flere tjenester et problem, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
+
 OneUptime AI åpner bare selv pull-forespørselen for en feilende operasjon når den finner koden som har skylden. En feil som kommer fra et annet sted, for eksempel en avhengighet som er nede, får ingen pull-forespørsel med mindre noen ber om en med **Fiks med AI**.
 
 ### Slå det på
 
 **Spor → KI → Innstillinger** har to brytere: **Finn trege og feilende operasjoner**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett trege og feilende operasjoner med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir trege og feilende operasjoner fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
-OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
+OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem i sporene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i sporene dine, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |
@@ -145,7 +147,7 @@ Uten regler undersøker OneUptime AI hvert problem i sporene dine med en gang, o
 | **Undersøke** | **Med en gang**, eller **Bare hvis fortsatt funnet etter en ventetid**: et problem som forsvinner i ventetiden, blir ikke undersøkt. |
 | **Rettelse** | **Ikke rett**, **Spør før retting** eller **Rett uten å spørre**. Å spørre først overlater pull-forespørselen til en person: funnet tilbyr **Fiks med AI**. |
 
-Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør.
+Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør. Regelens **AI-kontekst** er [notater om det den samsvarer med](/docs/ai/ai-context#en-ai-regels-egne-notater), som OneUptime AI leser etter prosjektets.
 
 ### Se hva den gjorde
 

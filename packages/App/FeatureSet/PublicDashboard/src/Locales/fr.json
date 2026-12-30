@@ -155,5 +155,18 @@
   "Unable to play video.": "Impossible de lire la vidéo.",
   "Open video": "Ouvrir la vidéo",
   "[video: {{alt}}]": "[vidéo : {{alt}}]",
-  "[video]": "[vidéo]"
+  "[video]": "[vidéo]",
+  "All": "Tous",
+  "All arrays": "Toutes les baies",
+  "All clouds": "Tous les clouds",
+  "All clusters": "Tous les clusters",
+  "All hosts": "Tous les hôtes",
+  "All pools": "Tous les pools",
+  "All vCenters": "Tous les vCenter",
+  "Loading…": "Chargement…",
+  "No matches found": "Aucune correspondance trouvée",
+  "No options available": "Aucune option disponible",
+  "Search values": "Rechercher des valeurs",
+  "{{count}} selected": "{{count}} sélectionnés",
+  "{{count}} selected_one": "{{count}} sélectionné"
 }

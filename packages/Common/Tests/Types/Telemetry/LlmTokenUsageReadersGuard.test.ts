@@ -128,9 +128,8 @@ describe("a call's tokens are read in one place", () => {
     );
   });
 
-  test("the ingest extractor and the span panel read tokens through it", () => {
+  test("the span panel reads tokens through it", () => {
     for (const reader of [
-      "packages/Common/Server/Utils/Telemetry/LlmSpan.ts",
       "packages/App/FeatureSet/Dashboard/src/Utils/LlmSpanDisplay.ts",
     ]) {
       const text: string = fs.readFileSync(

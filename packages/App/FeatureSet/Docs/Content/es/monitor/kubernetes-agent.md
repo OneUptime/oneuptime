@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 El lector de registros se ejecuta entonces junto a los colectores de nodo, solo para los pods de nodos Windows. Los pods Linux conservan la lectura de archivos, más barata, y los dos se reparten los pods según el sistema operativo del nodo, así que ninguna línea de registro se envía dos veces.
 
-- **Versión de la imagen del lector.** El reparto solo para Windows está integrado en la imagen `kubernetes-log-tailer`. Una imagen más antigua lo ignora y sigue *todos* los pods, enviando dos veces los registros de cada pod Linux. No fije `logs.api.image.tag` en una versión anterior a la publicación del chart y, si un nodo pudiera tener en caché una imagen `release` antigua, añada `--set logs.api.image.pullPolicy=Always` a la actualización.
+- **Versión de la imagen del lector.** El reparto solo para Windows está integrado en el lector de registros, que se ejecuta desde la imagen `oneuptime/agent`. El chart rechaza los valores que aún nombran la imagen `kubernetes-log-tailer`, a la que sustituyó: ponga `logs.api.image.repository` en `oneuptime/agent` o en su réplica de ella. No fije `logs.api.image.tag` en una versión anterior a la publicación del chart y, si un nodo pudiera tener en caché una imagen `release` antigua, añada `--set logs.api.image.pullPolicy=Always` a la actualización.
 - **Filtrado por severidad.** Con `filters.logs.minSeverity` establecido, una línea sin severidad reconocible se descarta en el camino del colector de nodo pero se conserva en el del lector de registros - consulte [Filtrado por severidad de logs](/docs/telemetry/kubernetes-agent#filtrado-por-severidad-de-logs). Así, los pods Windows pueden enviar más líneas sin nivel que los pods Linux.
 
 ## Trazas de aplicación con eBPF
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | Activa el enriquecedor de registros de OBI y el traslado de `trace_id` del colector de nodo. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Qué procesos toca el enriquecedor. Cada entrada es un selector [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) de OBI, con campos como `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` y `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Enlaza también las líneas de registro en texto sin formato (que no son JSON). Cambia la línea que conserva el archivo de registro del contenedor. |
+
+> [!NOTE]
+> Cada línea que escribe un proceso seleccionado aparece entonces dos veces en el archivo de registro del contenedor en el nodo, una de ellas como bytes nulos: OBI no puede detener una escritura, así que sobrescribe la línea y la vuelve a escribir él mismo, sea JSON o no y haya o no una traza que enlazar. El colector de nodo descarta los bytes nulos. Aun así, el archivo se llena y rota más o menos el doble de rápido, `grep` lo toma por un archivo binario y cualquier otro colector de registros del nodo también tiene que descartar las líneas que coinciden con `^[\x00\s]*$`. Ninguna versión de OBI hasta la 1.0.1 tiene una opción para evitarlo, así que apunta `ebpf.logEnricher.services` a los servicios cuyos registros enlazas.
 
 #### Agentes APM que fallan con él
 
@@ -339,7 +342,7 @@ El [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry
 
 **El perfilado está desactivado por defecto:** cuesta más CPU y memoria por nodo que la instrumentación eBPF. Actívelo con `--set profiling.enabled=true`.
 
-Con la instrumentación eBPF también activada (lo predeterminado), cada muestra lleva la traza a la que pertenece, así que un span tiene su propio flame graph. Para ello, el chart pide a OBI que mantenga disponible el contexto de traza en curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), lo que cuesta un poco a las aplicaciones instrumentadas en cada cambio de contexto asíncrono. Establezca `profiling.obiProcessContext=false` para tener flame graphs sin el enlace a los spans.
+Con la instrumentación eBPF también activada (desactivada por defecto), cada muestra lleva la traza a la que pertenece, así que un span tiene su propio flame graph. Para ello, el chart pide a OBI que mantenga disponible el contexto de traza en curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), lo que cuesta un poco a las aplicaciones instrumentadas en cada cambio de contexto asíncrono. Establezca `profiling.obiProcessContext=false` para tener flame graphs sin el enlace a los spans.
 
 El perfilado necesita **Linux 5.10** o posterior, y un pod privilegiado con los ID de proceso del nodo: no puede ejecutarse en GKE Autopilot ni en EKS Fargate, y sus presets lo dejan desactivado. En nodos que son a su vez contenedores, como kind o k3d, no distingue los procesos, y casi ninguna muestra se enlaza a un span.
 
@@ -487,16 +490,15 @@ Un agente APM que se carga mediante `LD_PRELOAD` está en los mismos pods: consu
 :::
 
 :::details Un solo lector de registros no basta para el clúster (modo api)
-Reparta los namespaces entre varias releases, cada una instalada con sus propias reglas de namespaces:
+Aumente el número de lectores de registros. Se reparten los pods entre ellos, así que uno solo de ellos lee y envía los registros de cada pod:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Aumentar `logs.api.replicas` añade lectores, pero cada uno lee todos los namespaces permitidos, así que igualmente tiene que repartir los namespaces para evitar duplicados.
+Un lector de registros lee unos pocos miles de contenedores. Cambie el número con este ajuste, no con `kubectl scale`: cada lector es un Deployment propio, y todos los pods de un mismo Deployment leen lo mismo.
 :::
 
 ## Próximos pasos

@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 스냅샷은 알려 주지 않는 한 OneUptime이 볼 수 없습니다. 백업이 끝날 때마다 백업 도구가 이 명령을 실행하게 하고, 실패한 백업이라면 `succeeded` 대신 `failed`를 넣으세요:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 이 명령은 클러스터 키를 가진 OneUptime app 파드에서 실행되며, 방금 백업이 끝났다고 OneUptime에 알립니다. `kubectl`이 클러스터에 연결되는 곳이면 어디서든 실행하세요.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 백업에서 이 명령을 실행할 수 없다면 대신 백업 항목에서 **이 서버는 백업되고 있습니다**를 클릭하세요. 그러면 OneUptime이 그 말을 믿습니다.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** 파드가 요청하는 CPU나 메모리를 가진 노드가 없거나, 볼륨 클레임이 바인딩되지 않았습니다. 어느 쪽인지는 `kubectl describe pod`가 알려 줍니다.
-- **Running이지만 준비되지 않음:** app, worker, 텔레메트리 기록기, ingest의 각 파드는 시작할 때 PostgreSQL, Valkey, ClickHouse가 응답할 때까지 기다리므로 Kubernetes가 파드를 다시 시작하지 않습니다. 파드의 로그에 무엇을 왜 기다리는지(예: 데이터베이스가 거부하는 비밀번호) 나옵니다. 그 줄이 가리키는 것을 Helm 값에서 고친 다음 `helm upgrade`를 실행하세요. 업그레이드 후에는 새 파드가 릴리스의 마이그레이션도 기다립니다. [migrate Job이 실패함](#migrate-job이-실패함)을 참고하세요.
+- **Running이지만 준비되지 않음:** app, worker, 텔레메트리 기록기, ingest의 각 파드는 시작할 때 PostgreSQL이 응답할 때까지 기다리므로 Kubernetes가 파드를 다시 시작하지 않습니다. 파드의 로그에 왜 기다리는지(예: 데이터베이스가 거부하는 비밀번호) 나옵니다. 그 줄이 가리키는 것을 Helm 값에서 고친 다음 `helm upgrade`를 실행하세요. ClickHouse나 Valkey를 기다리는 파드는 없습니다. 둘 중 하나가 응답하지 않으면 파드의 로그와 **OneUptime Health**가 알려 줍니다. 업그레이드 후에는 새 파드가 릴리스의 마이그레이션도 기다립니다. [migrate Job이 실패함](#migrate-job이-실패함)을 참고하세요.
 - **CrashLoopBackOff:** 마지막 재시작 전 실행의 로그에 멈춘 이유가 나오며, `diagnose.sh`는 컨테이너, 마지막 실행이 어떻게 끝났는지, 그 실행 로그의 첫 오류 줄을 알려 줍니다. `kubectl describe pod`의 `OOMKilled`는 메모리가 더 필요하다는 뜻입니다. Helm 값의 해당 섹션에서 `resources.limits.memory`를 높인 다음 `helm upgrade`를 실행하세요.
 - **ImagePullBackOff:** 클러스터가 이미지를 가져올 수 없습니다. 노드가 레지스트리에 연결되는지 확인하세요.
 

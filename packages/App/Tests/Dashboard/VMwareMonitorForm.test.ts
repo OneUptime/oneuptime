@@ -499,7 +499,7 @@ describe("MonitorStep.tsx switches on MonitorType.VMware", () => {
       "monitorStepVMwareMonitor={ monitorStep.data?.vmwareMonitor || MonitorStepVMwareMonitorUtil.getDefault() }",
     );
     expect(monitorStepSource).toContain(
-      "onChange={(value: MonitorStepVMwareMonitor) => { monitorStep.setVMwareMonitor(value); props.onChange?.(MonitorStep.clone(monitorStep)); }}",
+      "onChange={(value: MonitorStepVMwareMonitor) => { changeMetricQueries(() => { monitorStep.setVMwareMonitor(value); }); }}",
     );
   });
 

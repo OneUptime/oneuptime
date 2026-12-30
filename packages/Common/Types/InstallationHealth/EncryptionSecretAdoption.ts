@@ -23,7 +23,8 @@ import { InstallKindWords, getInstallKindWords } from "./InstallKindWords";
  *   npm run adopt-encryption-secret -- --apply    Docker Compose
  *   Adopt ENCRYPTION_SECRET, on OneUptime Health  any install, Kubernetes too
  *
- * Both run Server/Utils/EncryptionSecretRotation/EncryptionSecretAdoption.
+ * Both run the adoption of `oneuptime adopt-encryption-secret
+ * --database-only` (rust/crates/ou-ops/src/encryption_secret.rs).
  * Never while ENCRYPTION_SECRET_PREVIOUS is set: a rotation is under way,
  * and it marks the database as the new key's itself.
  *
@@ -74,7 +75,7 @@ export interface EncryptionSecretAdoptionAnswer {
 /*
  * What the Health page's button says once it ran, in words the Admin
  * Dashboard's locales hold. A terminal says the same in English
- * (App/AdoptEncryptionSecret.ts).
+ * (oneuptime adopt-encryption-secret).
  */
 export const ENCRYPTION_SECRET_ADOPTION_WORDS: {
   adopted: string;
@@ -95,7 +96,7 @@ export const ENCRYPTION_SECRET_ADOPTION_WORDS: {
     "These stored values do not decrypt with it, so OneUptime reads them as empty: enter each again, or make a new one.",
   ),
   incomplete: translationKey(
-    "OneUptime stopped reading after {{seconds}} seconds, so there may be more. To list them all, run npm run adopt-encryption-secret on Docker Compose, or node AdoptEncryptionSecret.js in an app pod on Kubernetes: neither changes anything.",
+    "OneUptime stopped reading after {{seconds}} seconds, so there may be more. To list them all, run npm run adopt-encryption-secret on Docker Compose, or oneuptime adopt-encryption-secret --database-only in an app pod on Kubernetes: neither changes anything.",
   ),
   hashedOnly: translationKey(
     "Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash made with the key, so none of them is listed: those made before ENCRYPTION_SECRET changed no longer match. Users whose password is refused reset it, and you make new keys, tokens and feed secrets.",
@@ -108,10 +109,11 @@ export const ENCRYPTION_SECRET_ADOPTION_WORDS: {
  * config.env, npm run adopt-encryption-secret or app pod. Its settings are
  * in the .env beside compose.quickstart.yml, which
  * docker compose -f compose.quickstart.yml up -d applies. Its app reads
- * ENCRYPTION_SECRET and DATABASE_PASSWORD from the server-secrets volume
- * as it starts, so a command run in it names their files
- * (ENCRYPTION_SECRET_FILE, DATABASE_PASSWORD_FILE). Every other install
- * reads the words for both (InstallKindWords).
+ * ENCRYPTION_SECRET and DATABASE_PASSWORD from the server-secrets volume,
+ * whose files its environment names (ENCRYPTION_SECRET_FILE,
+ * DATABASE_PASSWORD_FILE), so a command run in it with docker compose exec
+ * reads them too. Every other install reads the words for both
+ * (InstallKindWords).
  */
 export const ENCRYPTION_SECRET_ADOPTION_WORDS_ON: {
   adopted: InstallKindWords;
@@ -124,7 +126,7 @@ export const ENCRYPTION_SECRET_ADOPTION_WORDS_ON: {
   },
   incomplete: {
     [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-      "OneUptime stopped reading after {{seconds}} seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec -e ENCRYPTION_SECRET_FILE=/run/oneuptime-secrets/ENCRYPTION_SECRET -e DATABASE_PASSWORD_FILE=/run/oneuptime-secrets/DATABASE_PASSWORD app node AdoptEncryptionSecret.js beside compose.quickstart.yml: it changes nothing.",
+      "OneUptime stopped reading after {{seconds}} seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec app oneuptime adopt-encryption-secret --database-only beside compose.quickstart.yml: it changes nothing.",
     ),
   },
 };

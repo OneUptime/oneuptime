@@ -1,0 +1,2997 @@
+{
+ "changes": [
+  {
+   "name": "Accept Risk",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: it stops an issue counting.",
+   "records": [
+    {
+     "tableName": "DataSecurityIssue",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "status"
+     ],
+     "comparesWith": [],
+     "written": "an update that sets status to \"Accepted\"",
+     "page": "DataSecurityIssue"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops an issue counting. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops an issue counting. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "Not an Issue",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: it stops an issue counting for good.",
+   "records": [
+    {
+     "tableName": "DataSecurityIssue",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "status"
+     ],
+     "comparesWith": [],
+     "written": "an update that sets status to \"Not an issue\"",
+     "page": "DataSecurityIssue"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops an issue counting for good. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops an issue counting for good. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "Not Sensitive",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: it stops a finding counting.",
+   "records": [
+    {
+     "tableName": "DataStoreFinding",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "isSuppressed"
+     ],
+     "comparesWith": [],
+     "written": "an update that turns isSuppressed on",
+     "page": "DataStoreFindings"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops a finding counting. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it stops a finding counting. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "Confirm, in a project that pages someone for a Critical issue",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": "CriticalIssuesPage",
+   "asksBecause": "Asks first in every mode: this project pages someone for a Critical issue, and confirming a finding can open one.",
+   "records": [
+    {
+     "tableName": "DataStoreFinding",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "isConfirmed"
+     ],
+     "comparesWith": [],
+     "written": "an update that turns isConfirmed on, where the project's Data Security raises an alert or declares an incident for a Critical issue",
+     "page": "DataStoreFindings"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: this project pages someone for a Critical issue, and confirming a finding can open one. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: this project pages someone for a Critical issue, and confirming a finding can open one. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A store's owners",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: it changes who is told about the store's issues.",
+   "records": [
+    {
+     "tableName": "DataStoreOwnerUser",
+     "writes": [
+      "create",
+      "update",
+      "delete"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "any create, update or delete",
+     "page": "DataStoreOwners"
+    },
+    {
+     "tableName": "DataStoreOwnerTeam",
+     "writes": [
+      "create",
+      "update",
+      "delete"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "any create, update or delete",
+     "page": "DataStoreOwners"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it changes who is told about the store's issues. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it changes who is told about the store's issues. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A rule saved",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: you see what your words became before anything is saved.",
+   "records": [
+    {
+     "tableName": "DataSecurityResidencyRule",
+     "writes": [
+      "create"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "a create",
+     "page": "ResidencyRules"
+    },
+    {
+     "tableName": "DataSecurityResidencyRule",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "dataCategories",
+      "subjectCountries",
+      "allowedRegions",
+      "isEnabled"
+     ],
+     "comparesWith": [],
+     "written": "an update of dataCategories, subjectCountries or allowedRegions, or one that turns isEnabled on",
+     "page": "ResidencyRules"
+    },
+    {
+     "tableName": "DataStoreOwnerRule",
+     "writes": [
+      "create"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "a create",
+     "page": "OwnerRules"
+    },
+    {
+     "tableName": "DataStoreOwnerRule",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "matchLabels",
+      "nameRegexPattern",
+      "descriptionRegexPattern",
+      "cloudTagPattern",
+      "ownerUsers",
+      "ownerTeams",
+      "notifyOwners",
+      "isEnabled"
+     ],
+     "comparesWith": [],
+     "written": "an update of the stores it matches, its owners or notifyOwners, or one that turns isEnabled on",
+     "page": "OwnerRules"
+    },
+    {
+     "tableName": "DataStoreLabelRule",
+     "writes": [
+      "create"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "a create",
+     "page": "LabelRules"
+    },
+    {
+     "tableName": "DataStoreLabelRule",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "matchLabels",
+      "nameRegexPattern",
+      "descriptionRegexPattern",
+      "cloudTagPattern",
+      "labelsToAdd",
+      "isEnabled"
+     ],
+     "comparesWith": [],
+     "written": "an update of the stores it matches or labelsToAdd, or one that turns isEnabled on",
+     "page": "LabelRules"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: you see what your words became before anything is saved. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: you see what your words became before anything is saved. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A proposal decided",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: OneUptime AI proposed it, and a person decides.",
+   "records": [
+    {
+     "tableName": "DataSecurityAiProposal",
+     "writes": [
+      "create",
+      "update",
+      "delete"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "any create, update or delete",
+     "page": "DataSecurityAi"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: OneUptime AI proposed it, and a person decides. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: OneUptime AI proposed it, and a person decides. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A data type turned off",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: a scan that stops looking for a data type misses the real data that comes later.",
+   "records": [
+    {
+     "tableName": "DataSecuritySetting",
+     "writes": [
+      "create",
+      "update"
+     ],
+     "columns": [
+      "disabledDataTypeIds"
+     ],
+     "comparesWith": [
+      "disabledDataTypeIds"
+     ],
+     "written": "a write of disabledDataTypeIds that adds a data type the setting does not turn off yet",
+     "page": "DataTypes"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a scan that stops looking for a data type misses the real data that comes later. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a scan that stops looking for a data type misses the real data that comes later. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A place left out of a store's scans",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: a scan that leaves a place out misses the real data that comes later.",
+   "records": [
+    {
+     "tableName": "DataStore",
+     "writes": [
+      "create",
+      "update"
+     ],
+     "columns": [
+      "scanExclusions"
+     ],
+     "comparesWith": [
+      "scanExclusions"
+     ],
+     "written": "a write of scanExclusions that adds a place the store's scans do not leave out yet",
+     "page": "DataStoreSettings"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a scan that leaves a place out misses the real data that comes later. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a scan that leaves a place out misses the real data that comes later. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A scrub something reads",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": "SomethingReadsWhatItHides",
+   "asksBecause": "Asks first in every mode: something reads what it hides.",
+   "records": [
+    {
+     "tableName": "LogScrubRule",
+     "writes": [
+      "create",
+      "update"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "a create or an update, since what reads what it hides is not checked here",
+     "page": "DataStoreFindings"
+    },
+    {
+     "tableName": "TraceScrubRule",
+     "writes": [
+      "create",
+      "update"
+     ],
+     "columns": [],
+     "comparesWith": [],
+     "written": "a create or an update, since what reads what it hides is not checked here",
+     "page": "DataStoreFindings"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: something reads what it hides. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: something reads what it hides. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A response on a store",
+   "product": "Data Security",
+   "byAskAi": true,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: it changes the store in its cloud, and what reads it may stop working.",
+   "records": [],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it changes the store in its cloud, and what reads it may stop working. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Data Security's own button or with Ask AI, which shows the change on a card for the person to approve.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: it changes the store in its cloud, and what reads it may stop working. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own button or with Ask AI there, which shows the change on a card for the person to approve."
+   ]
+  },
+  {
+   "name": "A playbook's containment or store response run with nobody's approval",
+   "product": "Security Events",
+   "byAskAi": false,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: a containment step, or a response on a data store, waits for a person's approval in the playbook's run unless a person turns that off in OneUptime.",
+   "records": [
+    {
+     "tableName": "SecurityPlaybook",
+     "writes": [
+      "create",
+      "update"
+     ],
+     "columns": [
+      "steps",
+      "trigger",
+      "minimumSecurityCasePriority",
+      "minimumSecurityCasePriorityId",
+      "detectionSource",
+      "detectionRuleIds",
+      "isEnabled"
+     ],
+     "comparesWith": [
+      "steps"
+     ],
+     "written": "a write of steps that saves a containment step, or a response on a data store, without requiresApproval where the playbook did not hold it so, or a change of trigger, minimum priority, detection source or rules, or turning isEnabled on, for a playbook with such a step",
+     "page": "SecurityPlaybook"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a containment step, or a response on a data store, waits for a person's approval in the playbook's run unless a person turns that off in OneUptime. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Security Events' own controls: the person makes it there.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a containment step, or a response on a data store, waits for a person's approval in the playbook's run unless a person turns that off in OneUptime. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own controls: the person makes it there."
+   ]
+  },
+  {
+   "name": "A label that says production renamed or deleted",
+   "product": "Project Settings",
+   "byAskAi": false,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: a label whose name says production holds the cloud resources it is on back from off-hours schedules and from AI rules that act without asking.",
+   "records": [
+    {
+     "tableName": "Label",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "name"
+     ],
+     "comparesWith": [
+      "name"
+     ],
+     "written": "an update of name, of a label whose name says production (such as \"Production\", \"prod\" or \"env: live\"), to a name that does not",
+     "page": "Labels"
+    },
+    {
+     "tableName": "Label",
+     "writes": [
+      "delete"
+     ],
+     "columns": [
+      "name"
+     ],
+     "comparesWith": [
+      "name"
+     ],
+     "written": "a delete of a label whose name says production",
+     "page": "Labels"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a label whose name says production holds the cloud resources it is on back from off-hours schedules and from AI rules that act without asking. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Project Settings' own controls: the person makes it there.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: a label whose name says production holds the cloud resources it is on back from off-hours schedules and from AI rules that act without asking. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own controls: the person makes it there."
+   ]
+  },
+  {
+   "name": "A host's AI remediation mode raised or allowlist widened",
+   "product": "Hosts",
+   "byAskAi": false,
+   "onlyWhen": null,
+   "asksBecause": "Asks first in every mode: raising a host's AI remediation mode or adding commands to its allowlist lets OneUptime AI run changes on that host with less human approval.",
+   "records": [
+    {
+     "tableName": "Host",
+     "writes": [
+      "update"
+     ],
+     "columns": [
+      "aiRemediationMode",
+      "aiCommandAllowlist"
+     ],
+     "comparesWith": [
+      "aiRemediationMode",
+      "aiCommandAllowlist"
+     ],
+     "written": "an update of aiRemediationMode that raises the mode (from Disabled, or to Automatic or BypassApproval), or of aiCommandAllowlist that adds a command pattern the host does not already allow",
+     "page": "HostAiAgent"
+    }
+   ],
+   "refusals": [
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: raising a host's AI remediation mode or adding commands to its allowlist lets OneUptime AI run changes on that host with less human approval. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, with Hosts' own controls: the person makes it there.",
+    "Not done: OneUptime asks a person before this, in every mode. Asks first in every mode: raising a host's AI remediation mode or adding commands to its allowlist lets OneUptime AI run changes on that host with less human approval. An MCP client shows no card OneUptime can wait on, so update_record is not run here. Do it in OneUptime, on https://oneuptime.test/dashboard/page, with the page's own controls: the person makes it there."
+   ]
+  }
+ ],
+ "answers": [
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": "Accepted"
+   },
+   "stored": null,
+   "found": [
+    "Accept Risk"
+   ]
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": " accepted "
+   },
+   "stored": null,
+   "found": [
+    "Accept Risk"
+   ]
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": "Not an issue"
+   },
+   "stored": null,
+   "found": [
+    "Not an Issue"
+   ]
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": "Open"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": "Resolved"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "status": 3
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {
+    "assignedToUserId": "550e8400-e29b-41d4-a716-446655440000"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "update",
+   "data": {},
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "create",
+   "data": {
+    "status": "Accepted"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityIssue",
+   "write": "delete",
+   "data": null,
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": true
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "true"
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": " YES "
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "tr"
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "on"
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "o"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "1"
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": 1
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "false"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": "off"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": 0
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": 2
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": ""
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": " true"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isSuppressed": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isConfirmed": true
+   },
+   "stored": null,
+   "found": [
+    "Confirm, in a project that pages someone for a Critical issue"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isConfirmed": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "isConfirmed": true,
+    "isSuppressed": true
+   },
+   "stored": null,
+   "found": [
+    "Not Sensitive",
+    "Confirm, in a project that pages someone for a Critical issue"
+   ]
+  },
+  {
+   "tableName": "DataStoreFinding",
+   "write": "update",
+   "data": {
+    "note": "looked at"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerUser",
+   "write": "create",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerUser",
+   "write": "update",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerUser",
+   "write": "delete",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerTeam",
+   "write": "create",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerTeam",
+   "write": "update",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerTeam",
+   "write": "delete",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A store's owners"
+   ]
+  },
+  {
+   "tableName": "DataSecurityAiProposal",
+   "write": "create",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A proposal decided"
+   ]
+  },
+  {
+   "tableName": "DataSecurityAiProposal",
+   "write": "update",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A proposal decided"
+   ]
+  },
+  {
+   "tableName": "DataSecurityAiProposal",
+   "write": "delete",
+   "data": {},
+   "stored": null,
+   "found": [
+    "A proposal decided"
+   ]
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "create",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "isEnabled": "true"
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "allowedRegions": []
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "dataCategories": null
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "matchLabels": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "ownerTeams": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "notifyOwners": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "update",
+   "data": {
+    "labelsToAdd": [
+     "550e8400-e29b-41d4-a716-446655440000"
+    ]
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecurityResidencyRule",
+   "write": "delete",
+   "data": null,
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "create",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "isEnabled": "true"
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "allowedRegions": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "dataCategories": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "matchLabels": []
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "ownerTeams": []
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "notifyOwners": false
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "update",
+   "data": {
+    "labelsToAdd": [
+     "550e8400-e29b-41d4-a716-446655440000"
+    ]
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreOwnerRule",
+   "write": "delete",
+   "data": null,
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "create",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "isEnabled": "true"
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "allowedRegions": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "dataCategories": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "matchLabels": []
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "ownerTeams": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "notifyOwners": false
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "update",
+   "data": {
+    "labelsToAdd": [
+     "550e8400-e29b-41d4-a716-446655440000"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A rule saved"
+   ]
+  },
+  {
+   "tableName": "DataStoreLabelRule",
+   "write": "delete",
+   "data": null,
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "create",
+   "data": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "create",
+   "data": {
+    "disabledDataTypeIds": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "create",
+   "data": {
+    "name": "Store"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": []
+   },
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     " email "
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "Email"
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "email",
+     "phone"
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     "email",
+     "phone"
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": "email"
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     "email"
+    ]
+   },
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "disabledDataTypeIds": [
+     3
+    ]
+   },
+   "stored": {
+    "disabledDataTypeIds": [
+     3
+    ]
+   },
+   "found": [
+    "A data type turned off"
+   ]
+  },
+  {
+   "tableName": "DataSecuritySetting",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "create",
+   "data": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "create",
+   "data": {
+    "scanExclusions": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "create",
+   "data": {
+    "name": "Store"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "stored": {
+    "scanExclusions": []
+   },
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "stored": {
+    "scanExclusions": [
+     " email "
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "Email"
+    ]
+   },
+   "stored": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "email",
+     "phone"
+    ]
+   },
+   "stored": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "stored": {
+    "scanExclusions": [
+     "email",
+     "phone"
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": []
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": "email"
+   },
+   "stored": {
+    "scanExclusions": [
+     "email"
+    ]
+   },
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "scanExclusions": [
+     3
+    ]
+   },
+   "stored": {
+    "scanExclusions": [
+     3
+    ]
+   },
+   "found": [
+    "A place left out of a store's scans"
+   ]
+  },
+  {
+   "tableName": "DataStore",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "LogScrubRule",
+   "write": "create",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": [
+    "A scrub something reads"
+   ]
+  },
+  {
+   "tableName": "LogScrubRule",
+   "write": "update",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": [
+    "A scrub something reads"
+   ]
+  },
+  {
+   "tableName": "LogScrubRule",
+   "write": "delete",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "TraceScrubRule",
+   "write": "create",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": [
+    "A scrub something reads"
+   ]
+  },
+  {
+   "tableName": "TraceScrubRule",
+   "write": "update",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": [
+    "A scrub something reads"
+   ]
+  },
+  {
+   "tableName": "TraceScrubRule",
+   "write": "delete",
+   "data": {
+    "name": "Emails"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      }
+     }
+    ]
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": true
+     }
+    ]
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": "[{\"id\":\"suspend\",\"action\":\"Suspend Okta User\",\"config\":{\"connectionId\":\"550e8400-e29b-41d4-a716-446655440000\"},\"requiresApproval\":false}]"
+   },
+   "stored": null,
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [
+     {
+      "id": "close",
+      "action": "Block Data Store Public Access",
+      "config": {}
+     }
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [
+     {
+      "id": "close",
+      "action": "Block Data Store Public Access",
+      "config": {},
+      "requiresApproval": true
+     }
+    ]
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "steps": [],
+    "isEnabled": true,
+    "trigger": "Manual"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "create",
+   "data": {
+    "name": "Contain"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": {
+    "steps": []
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      }
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "another",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "650e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": "not json"
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": {
+     "id": "suspend"
+    }
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "action": "Dance"
+     }
+    ]
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "name": "Renamed"
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "isEnabled": true
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "isEnabled": false
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "isEnabled": true
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      }
+     }
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "isEnabled": true
+   },
+   "stored": null,
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "trigger": "Case Opened"
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "detectionRuleIds": []
+   },
+   "stored": {
+    "steps": []
+   },
+   "found": []
+  },
+  {
+   "tableName": "SecurityPlaybook",
+   "write": "update",
+   "data": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ],
+    "isEnabled": true
+   },
+   "stored": {
+    "steps": [
+     {
+      "id": "suspend",
+      "action": "Suspend Okta User",
+      "config": {
+       "connectionId": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "requiresApproval": false
+     }
+    ]
+   },
+   "found": [
+    "A playbook's containment or store response run with nobody's approval"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "Production"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "Production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "Production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "prod"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "PRD"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "PRD"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "PRD"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "env: live"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "env: live"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "env: live"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "Environment=Customer Production"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "Environment=Customer Production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "Environment=Customer Production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "app-env: prod-eu"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "app-env: prod-eu"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "app-env: prod-eu"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "my production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "my production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "my production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "live-traffic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "live-traffic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "live-traffic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "pre-prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "pre-prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "pre-prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": "dev"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": "dev"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": "dev"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": ""
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": ""
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": ""
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": {
+    "name": null
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "prod"
+   },
+   "stored": {
+    "name": null
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "color": "#000000"
+   },
+   "stored": {
+    "name": null
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "Production"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "prod"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "PRD"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "env: live"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "Environment=Customer Production"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "app-env: prod-eu"
+   },
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "my production"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "live-traffic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "pre-prod"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": "dev"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": ""
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": {
+    "name": null
+   },
+   "found": []
+  },
+  {
+   "tableName": "Label",
+   "write": "delete",
+   "data": null,
+   "stored": null,
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "dev"
+   },
+   "stored": null,
+   "found": [
+    "A label that says production renamed or deleted"
+   ]
+  },
+  {
+   "tableName": "Label",
+   "write": "update",
+   "data": {
+    "name": "live"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Disabled"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Disabled"
+   },
+   "stored": {
+    "aiRemediationMode": "Disabled"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Disabled"
+   },
+   "stored": {
+    "aiRemediationMode": "Automatic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Disabled"
+   },
+   "stored": {
+    "aiRemediationMode": null
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "RequireApproval"
+   },
+   "stored": null,
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "RequireApproval"
+   },
+   "stored": {
+    "aiRemediationMode": "Disabled"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "RequireApproval"
+   },
+   "stored": {
+    "aiRemediationMode": "Automatic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "RequireApproval"
+   },
+   "stored": {
+    "aiRemediationMode": null
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Automatic"
+   },
+   "stored": null,
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Automatic"
+   },
+   "stored": {
+    "aiRemediationMode": "Disabled"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Automatic"
+   },
+   "stored": {
+    "aiRemediationMode": "Automatic"
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Automatic"
+   },
+   "stored": {
+    "aiRemediationMode": null
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "BypassApproval"
+   },
+   "stored": null,
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "BypassApproval"
+   },
+   "stored": {
+    "aiRemediationMode": "Disabled"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "BypassApproval"
+   },
+   "stored": {
+    "aiRemediationMode": "Automatic"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "BypassApproval"
+   },
+   "stored": {
+    "aiRemediationMode": null
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Odd"
+   },
+   "stored": null,
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Odd"
+   },
+   "stored": {
+    "aiRemediationMode": "Disabled"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Odd"
+   },
+   "stored": {
+    "aiRemediationMode": "Automatic"
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": "Odd"
+   },
+   "stored": {
+    "aiRemediationMode": null
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiRemediationMode": null
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiCommandAllowlist": [
+     "ls *"
+    ]
+   },
+   "stored": null,
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiCommandAllowlist": [
+     "ls *"
+    ]
+   },
+   "stored": {
+    "aiCommandAllowlist": [
+     " ls * "
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiCommandAllowlist": [
+     "LS *"
+    ]
+   },
+   "stored": {
+    "aiCommandAllowlist": [
+     "ls *"
+    ]
+   },
+   "found": [
+    "A host's AI remediation mode raised or allowlist widened"
+   ]
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "aiCommandAllowlist": []
+   },
+   "stored": {
+    "aiCommandAllowlist": [
+     "ls *"
+    ]
+   },
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "update",
+   "data": {
+    "name": "db-1"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "Host",
+   "write": "create",
+   "data": {
+    "aiRemediationMode": "BypassApproval"
+   },
+   "stored": null,
+   "found": []
+  },
+  {
+   "tableName": "Monitor",
+   "write": "update",
+   "data": {
+    "status": "Accepted",
+    "isSuppressed": true
+   },
+   "stored": null,
+   "found": []
+  }
+ ]
+}

@@ -208,7 +208,7 @@ oneuptime whoami --check
 در OneUptime Cloud، پروژه پایین‌تر از طرح **Growth** است، پس کلیدهای API آن دیگر کار نمی‌کنند. پروژه را ارتقا دهید تا همان کلید دوباره کار کند: در CLI چیزی برای تغییر نیست.
 :::
 
-:::details پیام «API error (422): You do not have permissions»
+:::details پیام «API error (422): You do not have permission to read incidents»
 مجوزهای کلید به آنچه دستور می‌خواهد نمی‌رسند. در صفحهٔ کلید در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** یک نقش یا یک مجوز به آن بدهید: پیام، مجوزهایی را که درخواست را راه می‌دهند نام می‌برد.
 :::
 
@@ -222,6 +222,14 @@ oneuptime whoami --check
 
 :::details درخواست به آن نشانی ناموفق بود
 `Error: Request failed to https://...` یعنی CLI نتوانست در آن نشانی به OneUptime برسد. URL را با `oneuptime whoami` بررسی کنید: همان نشانی‌ای است که OneUptime را در آن باز می‌کنید، با `https://`، مانند `https://oneuptime.com`.
+:::
+
+:::details آدرس پاسخ داد، اما نه آن‌گونه که OneUptime پاسخ می‌دهد
+پیام `Error: https://... answered with a web page, not as OneUptime does.` یعنی چیز دیگری به دستور پاسخ داده است: وب‌سایتی دیگر، یا پراکسی‌ای جلوی OneUptime که اول ورود می‌خواهد. OneUptime هرگز دستور را ندید، پس چیزی ذخیره، تغییر یا حذف نشد و کد خروج `1` است. نشانی را با `oneuptime whoami` بررسی کنید. اگر پراکسی ورود می‌خواهد، بگذارید درخواست‌های CLI بدون آن عبور کنند: کلیدِ درون آن‌ها می‌گوید چه کسی فرستاده است. اگر پیش از نشانی `API error (502)`، `(503)` یا `(504)` آمده باشد، پراکسیِ جلوی OneUptime از آن پاسخی نگرفته است: شاید OneUptime در حال راه‌اندازی یا متوقف باشد. یک دقیقهٔ دیگر دوباره امتحان کنید.
+:::
+
+:::details گواهی سرور پذیرفته نشد
+`Error: Request failed to https://... The server's certificate was not accepted` یعنی CLI به گواهی‌ای که سرور نشان داد اعتماد ندارد: اغلب گواهی‌ای که مرجع صدور گواهی خود شرکت شما امضا کرده، یا گواهی‌ای که یک پراکسیِ بازرسی‌کنندهٔ TLS نشان می‌دهد. گواهی مرجع را در یک فایل PEM بگذارید و `NODE_EXTRA_CA_CERTS` را برابر مسیر آن قرار دهید: CLI در کنار گواهی‌های سیستم به آن اعتماد می‌کند. `NODE_TLS_REJECT_UNAUTHORIZED=0` این بررسی را خاموش می‌کند، که فقط برای آزمودن چیزی باید این کار را بکنید. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## گام‌های بعدی

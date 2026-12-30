@@ -19,7 +19,7 @@ import ServerAlertDestinationsCard, {
   SERVER_ALERT_DESTINATION_ROW_TEST_ID,
   SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID,
   toServerAlertDestinationInput,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard";
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
@@ -216,6 +216,25 @@ describe("the card", () => {
     expect(row.getAttribute("data-kind")).toBe("webhook");
   });
 
+  /*
+   * An operator could not see that a critical disk already goes to their
+   * Teams channel, and that one at 80% does not (#18511).
+   */
+  test("says what a destination is told, and what only master admins are", async () => {
+    await renderCard();
+
+    const card: HTMLElement = screen.getByTestId(
+      SERVER_ALERT_DESTINATIONS_CARD_TEST_ID,
+    );
+
+    expect(card).toHaveTextContent(
+      "Each destination here, such as Slack, Microsoft Teams or PagerDuty, is told what needs fixing and when it is over.",
+    );
+    expect(card).toHaveTextContent(
+      "A limit that is only near, such as a disk 80% full, is emailed to master admins alone.",
+    );
+  });
+
   test("with none, says outage notifications go to master admins alone", async () => {
     rows = [];
     await renderCard();
@@ -251,6 +270,27 @@ describe("the card", () => {
 
     expect(result).toHaveTextContent("Not sent: The receiver answered 401.");
     expect(result.getAttribute("data-took")).toBe("false");
+  });
+
+  test("a test that arrived says what the alert had to be opened without", async () => {
+    testResult = {
+      took: true,
+      said: "The alert was opened without its on-call policy, which is archived or no longer in the project.",
+    };
+    await renderCard();
+
+    fireEvent.click(within(rowNamed("Ops webhook")).getByText(C.sendTest));
+    await settle();
+
+    const result: HTMLElement = screen.getByTestId(
+      SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID,
+    );
+
+    expect(result).toHaveTextContent(
+      "Test sent to Ops webhook. The alert was opened without its on-call policy, which is archived or no longer in the project.",
+    );
+    expect(result.getAttribute("data-took")).toBe("true");
+    expect(result).toHaveClass("text-amber-700");
   });
 
   test("Remove asks first, then removes it", async () => {

@@ -13,7 +13,7 @@ Det finns ingen DISA STIG för OneUptime. Den här guiden följer det som STIG- 
 
 ## Kör containrarna med minsta behörighet
 
-Appen, arbetaren och telemetriskrivaren körs som avbildningens användare `node`, UID 1000. Tala om det för Kubernetes, och ta bort det som de aldrig använder:
+Appen, arbetaren och telemetriskrivaren körs som UID 1000, och sonden som UID 65532. Tala om det för Kubernetes, och ta bort det som de aldrig använder:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Ange samma sak under `worker` och `telemetryWriter` när du kör dem. Varje tjänst tar sin egen `podSecurityContext` och `containerSecurityContext`; de på toppnivå gäller varje tjänst som inte anger några. Prova inställningarna på ett testkluster först, med dina egna admission-policyer.
 
-Två containrar startar som root, med avsikt:
+En container startar som root, med avsikt:
 
 | Container | Varför | Vad som begränsar den |
 | --- | --- | --- |
-| Sond | Den kör varje syntetisk webbläsarkontroll som en annan användare med låg behörighet, och bara root kan byta till en sådan. | `probeContainerSecurityContext` som standard: ingen eskalering av behörighet, alla capabilities borttagna utom de sex den behöver, och seccomp-profilen `RuntimeDefault`. |
 | Ingressgateway (nginx) | Den är den enda ingångspunkten som betjänar installationen. | Dina nätverkspolicyer och den Kubernetes Pod Security-nivå som du tillämpar på dess namnrymd. |
 
 ## Håll trafiken innanför din säkerhetsgräns
@@ -65,11 +64,32 @@ En statussida får flest besökare medan något ligger nere, när appen har som 
 - **Kräv det.** Slå på **Kräv SSO för inloggning** för hela servern under **Admin Dashboard > Inställningar > Enkel inloggning**: varje projekt kräver då SSO av alla utom huvudadministratörer, och inloggningssidan erbjuder bara SSO.
 - **Inloggningslänkar.** Inloggningssidan erbjuder att mejla personer en länk som loggar in dem utan lösenord; tvåfaktorsautentisering gäller fortfarande. Stäng av **Låt personer logga in med en länk via e-post** under **Admin Dashboard > Inställningar > Autentisering** för att ta bort erbjudandet från sidan och stoppa länkar som redan har skickats. Se [Logga in med en länk via e-post](/docs/introduction/your-account#logga-in-med-en-länk-via-e-post).
 - **Två faktorer.** Personer som loggar in med lösenord kan lägga till en autentiseringsapp eller en säkerhetsnyckel som andra faktor.
-- **Två faktorer för huvudadministratörer.** Slå på **Kräv tvåfaktorsautentisering av alla huvudadministratörer** under **Admin Dashboard > Inställningar > Autentisering**, så måste varje huvudadministratör som loggar in med ett lösenord eller en länk via e-post också gå igenom ett andra steg, även den som blir huvudadministratör senare. När den slås på loggas huvudadministratörer utan en andra faktor ut, utom i sessionen som slog på den, och var och en av dem konfigurerar en autentiseringsapp eller en säkerhetsnyckel nästa gång de loggar in. Så länge den är på kan ingen huvudadministratör stänga av sin egen. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn.
+- **Två faktorer för huvudadministratörer.** Slå på **Kräv tvåfaktorsautentisering av alla huvudadministratörer** under **Admin Dashboard > Inställningar > Autentisering**, så måste varje huvudadministratör som loggar in med ett lösenord eller en länk via e-post också gå igenom ett andra steg, även den som blir huvudadministratör senare. När den slås på loggas huvudadministratörer utan en andra faktor ut, utom i sessionen som slog på den, och var och en av dem konfigurerar en autentiseringsapp eller en säkerhetsnyckel nästa gång de loggar in. Så länge den är på kan ingen huvudadministratör stänga av sin egen. Huvudadministratörer vars konton skapades av enkel inloggning utelämnas: deras identitetsleverantör ber om den andra faktorn. Bara när de loggar in med en länk via e-post går även de igenom ett andra steg.
 - **Konton.** Skapa och ta bort konton från din identitetsleverantör med [SCIM](/docs/identity/scim) (Enterprise Edition), så att den som slutar förlorar åtkomsten när kontot försvinner.
 - **Förslag vid inbjudan.** När personer skriver en adress för att bjuda in föreslår OneUptime folk från deras eget projekt, och erbjuder varje konto på servern bara för huvudadministratörer. Låt **Föreslå alla konton på den här servern** vara av under **Admin Dashboard > Inställningar > Autentisering** om servern har mer än en organisation: påslaget visar det namnet och e-postadressen för varje konto på servern för alla som får bjuda in personer till ett projekt.
 - **Sessioner.** Begränsa hur länge en inloggning varar, och hur länge den får vara oanvänd, med [Sessionslängd](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Minsta behörighet.** Ge varje person, team och API-nyckel bara de behörigheter som behövs, och varje API-nyckel ett utgångsdatum. Se [Behörigheter](/docs/permissions/index).
+
+### Släpp in en huvudadministratör igen
+
+En huvudadministratör som har förlorat sitt andra steg eller sitt lösenord ber en annan huvudadministratör att återställa det. Den enda släpps in igen därifrån OneUptime körs, med ett kommando:
+
+:::tabs
+@tab Docker Compose
+Från mappen som OneUptime installerades i:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+Kommandot tar bort kontots autentiseringsappar, passnycklar, säkerhetsnycklar och reservkoder, avslutar dess sessioner och skriver ut en länk för att välja ett nytt lösenord. Länken fungerar en gång, inom ett dygn, för den som har den. Om ett andra steg krävdes tidigare krävs det fortfarande: kontot konfigurerar ett nytt vid nästa inloggning. Kommandot fungerar bara för huvudadministratörer och registreras i [granskningsloggen](/docs/configuration/audit-logs) (Enterprise Edition) för deras projekt.
+
+På den fristående snabbstarten kör du `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
 
 ## Registrera vad som händer
 
@@ -86,7 +106,7 @@ Ge diagrammet de lösenord och nycklar det behöver som Secret-objekt i Kubernet
 Var och en av de här inställningarna kan i stället komma från en fil. Sätt `NAME_FILE` till filens sökväg, till exempel `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, så läser OneUptime `NAME` från filen, utan blanksteg och radbrytningar runt värdet:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` och `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, och Valkeys lösenord: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` och `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, och Valkeys lösenord: `VALKEY_PASSWORD` och `VALKEY_SENTINEL_PASSWORD`
 - Serverns e-posthemligheter: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` och `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` och `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, som tidigare
@@ -211,7 +231,7 @@ Med HashiCorp Vault använder du dess CSI-provider. Vault Agent Injector behöve
 
 ## Skydda data i vila
 
-OneUptime har konfigurationen i PostgreSQL, telemetrin i ClickHouse, och cachen och köerna i Valkey. Kryptera volymerna som de använder med din lagringsplattform. Säkerhetskopiera dem och testa återställningar: Enterprise Edition säkerhetskopierar PostgreSQL och ClickHouse till S3-kompatibel lagring som du kör, som [Säkerhetskopior](/docs/installation/backups) beskriver.
+OneUptime har konfigurationen och jobbköerna i PostgreSQL, telemetrin i ClickHouse, och cachen i Valkey. Kryptera volymerna som de använder med din lagringsplattform. Säkerhetskopiera dem och testa återställningar: Enterprise Edition säkerhetskopierar PostgreSQL och ClickHouse till S3-kompatibel lagring som du kör, som [Säkerhetskopior](/docs/installation/backups) beskriver.
 
 ClickHouse för också egna register. Det skriver varje fråga som det kör till `system.query_log`, med dess värden ifyllda, och på loggnivåerna `debug` och `trace` skriver det villkoren som det planerar till sin serverlogg och `system.text_log`. Säkerhetsskanningarna skickar orden som de letar efter så att inget av de här registren innehåller dem, på någon loggnivå. Läsningarna som jämför en persons värden skickar dem på samma sätt, och i ett kluster hålls de också utanför frågan som varje shard får och skriver ned: en adress som någon söker efter bredvid den token som en scrub-regel döljer den bakom, ett säkerhetsärendes e-postadresser, adresser, URL:er och hashar, värdena som slås upp i hotinformation, en bevakningslistas poster, adresserna vars nätverkstrafik läses, ett mätvärdesnamn som innehåller ett värde, och en datatyps mönster, dina egna inräknade. Om du ställer in ClickHouse på dess äldre analysator (`enable_analyzer = 0`) kan `trace`-raderna i vissa versioner, bland dem 24.8, fortfarande visa ett värde som en av de här läsningarna slår upp via ett index. Andra läsningar skickar sina värden som de är, till exempel texten i en loggsökning eller en adress som skrivs in i ett filter. OneUptimes egen ClickHouse loggar på `warning` och behåller sina systemloggar under en begränsad tid. Om du kör en egen ClickHouse gör du likadant: ange `<logger><level>warning</level></logger>`, och en TTL på `system.query_log` och `system.text_log`, som filerna i [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) gör.
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## Kryptografi och FIPS 140
 
-OneUptimes avbildningar är inte FIPS 140-validerade byggen. Dess tjänster körs på Node.js, vars kryptografi kommer från den OpenSSL som det byggs med: Node.js använder en FIPS 140-validerad modul bara när det byggs mot en sådan och startas i FIPS-läge, och OneUptimes avbildningar byggs inte så. PostgreSQL, ClickHouse och Valkey använder sina egna kryptografiska bibliotek. Att köra dina noder i FIPS-läge ändrar inte vad som körs i containrarna.
+OneUptimes avbildningar är inte FIPS 140-validerade byggen. Dess tjänster byggs med de kryptografiska bibliotek som de använder, till exempel OpenSSL och AWS-LC, och inget av dem är en FIPS 140-validerad modul. PostgreSQL, ClickHouse och Valkey använder sina egna kryptografiska bibliotek. Att köra dina noder i FIPS-läge ändrar inte vad som körs i containrarna.
 
 Där FIPS 140-validerad kryptografi krävs:
 
@@ -287,7 +307,7 @@ Där FIPS 140-validerad kryptografi krävs:
 När OneUptimes nginx-ingress terminerar TLS (för statussidor på egna domäner eller för din installations adress med `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`) används `TLSv1.2 TLSv1.3` som standard, och postkvantum-hybrida ML-KEM-nyckelutbytesgrupper prioriteras framför klassisk ECDHE-reserv:
 
 - **Standardgrupper för hybrid:** `X25519MLKEM768`, `SecP256r1MLKEM768` och `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM kombinerat med klassisk X25519 / NIST P-256 / P-384), med automatisk återgång till `X25519`, `prime256v1`, `secp384r1` och `secp521r1` för klienter som inte annonserar hybrida grupper.
-- **Strikt TLS 1.3 eller anpassade grupper:** Ange `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) för att stänga av TLS 1.2, eller åsidosätt `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) för att anpassa OpenSSL-grupplistan. Föråldrade protokoll (`TLSv1`, `TLSv1.1`, `SSLv3`) accepteras aldrig.
+- **Strikt TLS 1.3 eller anpassade grupper:** Ange `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) för att stänga av TLS 1.2, eller åsidosätt `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) för att anpassa OpenSSL-grupplistan. Föråldrade protokoll (`TLSv1`, `TLSv1.1`, `SSLv3`) accepteras aldrig. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **Observerbarhet och verifiering:** Varje HTTPS-rad i ingressens åtkomstlogg registrerar `tls_proto`, `tls_cipher` och `tls_group` (`$ssl_curve`), så att du kan granska hur stor del av trafiken som förhandlar hybrid ML-KEM jämfört med klassisk ECDHE. Du kan även testa en aktiv slutpunkt med OpenSSL 3.5+:
 
 ```bash

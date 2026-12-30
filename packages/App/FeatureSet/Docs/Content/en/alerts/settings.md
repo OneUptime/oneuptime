@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["What it carries"]
         direction LR
-        label["Label rules"] --> oncall["On-call rules"]
+        label["Label rules"] --> oncall["On-call rules"] --> grouping["Grouping rules"]
     end
     subgraph page["What it starts"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Afterwards"]
         direction LR
-        grouping["Grouping rules"] --> reminder["Reminder rules"]
+        reminder["Reminder rules"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ The rules differ in how several matches resolve:
 
 **On-Call Rules**, **Owner Rules**, **Label Rules** and **Privacy Rules** have two tabs: **Alert Rules**, for alerts, and **Episode Rules**, which act the same way on each new alert episode. A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or grey **Disabled** for each rule.
 
-Most rules act on alerts and episodes created after you save them. To apply an owner, label or privacy rule to the ones you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). Reminder rules are the exception: saving one matches every open alert again.
+Most rules act on alerts and episodes created after you save them. To apply an owner, label or privacy rule to the ones you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). Reminder rules are the exception: saving one matches every open alert again. Changing only its name or description leaves the next reminders as they are.
 
 ### Conditions
 
@@ -153,21 +153,21 @@ Owners get each reminder as **Alert reminder**, which is on by email by default.
 
 ### Note templates
 
-**Alerts → Settings → Note Templates** holds ready-made text for private notes. The **Private Note Templates for Alerts** card lists them; **Create Alert Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a private note on an alert or an episode, and when they acknowledge or resolve one, and its text can be edited before it is posted. Alert note templates are plain text: unlike incident note templates, they fill in no variables.
+**Alerts → Settings → Templates & Fields → Note Templates** holds ready-made text for private notes. The **Private Note Templates for Alerts** card lists them; **Create Alert Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a private note on an alert or an episode, and when they acknowledge or resolve one, and its text can be edited before it is posted. Alert note templates are plain text: unlike incident note templates, they fill in no variables.
 
 ### Custom fields
 
-**Alerts → Settings → Custom Fields** adds your own fields to every alert, such as a customer tier or a ticket reference. Fill them in on an alert's **Custom Fields** page, or through the API as `customFields`. A field can copy its value from a monitor custom field instead of being typed in: see [Fields copied from a monitor](/docs/incidents/settings#fields-copied-from-a-monitor), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Custom Fields** adds your own fields to every alert, such as a customer tier or a ticket reference. Fill them in on an alert's **Custom Fields** page, or through the API as `customFields`. A field can copy its value from a monitor custom field instead of being typed in: see [Fields copied from a monitor](/docs/incidents/settings#fields-copied-from-a-monitor), which works the same way for alerts.
 
 ### Measurements
 
-**Alerts → Settings → Measurements** times how long things take on every alert. Pick **Time to acknowledge** or **Time to resolve**, or two moments of your own, such as when **The alert is created** and when it enters a state you pick. Each measurement is shown on the alert's page and charted as `oneuptime.alert.measurement.<key>`. See [Measurements](/docs/incidents/settings#measurements), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Measurements** times how long things take on every alert. Pick **Time to acknowledge** or **Time to resolve**, or two moments of your own, such as when **The alert is created** and when it enters a state you pick. Each measurement is shown on the alert's page and charted as `oneuptime.alert.measurement.<key>`. See [Measurements](/docs/incidents/settings#measurements), which works the same way for alerts.
 
 **Time to acknowledge after paging** counts from when **Someone is first paged**, the first time an on-call policy or a direct page notified someone about the alert, rather than from when it was created: an alert raised at night and paged in the morning is not charged for the night. An alert nobody was paged about has no value. See [Time to acknowledge after paging](/docs/incidents/settings#time-to-acknowledge-after-paging).
 
 ### Episode membership
 
-**Alerts → Settings → Episode Membership** decides whether an alert can be in more than one episode. Turn on **An alert can be in only one episode**, and an alert that is in an episode is not added to another one, from the dashboard, the API, a workflow or a grouping rule, until it is removed from that episode. It is off until you turn it on, and only Project Owners and Project Admins can change it. Turning it on takes no alert out of an episode. See [One episode per incident](/docs/incidents/episodes#one-episode-per-incident), which works the same way for alerts.
+**Alerts → Settings → Templates & Fields → Episode Membership** decides whether an alert can be in more than one episode. Turn on **An alert can be in only one episode**, and an alert that is in an episode is not added to another one, from the dashboard, the API, a workflow or a grouping rule, until it is removed from that episode. It is off until you turn it on, and only Project Owners and Project Admins can change it. Turning it on takes no alert out of an episode. See [One episode per incident](/docs/incidents/episodes#one-episode-per-incident), which works the same way for alerts.
 
 ### Numbering
 

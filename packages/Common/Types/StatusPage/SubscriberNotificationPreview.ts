@@ -112,12 +112,15 @@ export interface SubscriberNotificationPreviewResult {
 
 /*
  * The fields of the Declare Incident form that reach the 'incident created'
- * email. The email shows no state, so the state is not asked for.
+ * email. The email names the state of an incident that is declared when it is
+ * over, and says so.
  */
 export interface SubscriberNotificationPreviewIncidentDraft {
   title: string;
   description: string;
   incidentSeverityId: string | null;
+  // The state it starts in; null for the one the project starts them in.
+  currentIncidentStateId: string | null;
   monitorIds: Array<string>;
   statusPageIds: Array<string>;
   labelIds: Array<string>;
@@ -307,6 +310,7 @@ export default class SubscriberNotificationPreview {
         title: request.incident.title,
         description: request.incident.description,
         incidentSeverityId: request.incident.incidentSeverityId,
+        currentIncidentStateId: request.incident.currentIncidentStateId,
         monitorIds: [...request.incident.monitorIds],
         statusPageIds: [...request.incident.statusPageIds],
         labelIds: [...request.incident.labelIds],

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
+import { isKubernetesServiceDnsHost } from "../../../Types/DatabaseServer/DatabaseEndpoint";
 import {
   DATABASE_SERVER_ADDRESS_DESCRIPTION,
   DATABASE_SERVER_SERVICE_NAME_CLUSTER_REQUIRED,
@@ -217,18 +216,14 @@ describe("getDatabaseServerAddressHint", () => {
     }
   });
 
-  test("says 'required' on exactly the test the server's refusal applies", () => {
-    // DatabaseServerService refuses when both of these hold (and clusters exist).
-    const service: string = fs.readFileSync(
-      path.join(__dirname, "../../../Server/Services/DatabaseServerService.ts"),
-      "utf8",
+  test("says 'required' on exactly the Kubernetes service DNS hosts isKubernetesServiceDnsHost identifies", () => {
+    expect(isKubernetesServiceDnsHost("postgres.prod.svc.cluster.local")).toBe(
+      true,
     );
-    const refusal: string = service.substring(
-      service.indexOf("private async refuseUnqualifiedKubernetesServiceName"),
-    );
-
-    expect(refusal).toContain("!data.manual.clusterQualifierHint");
-    expect(refusal).toContain("!isKubernetesServiceDnsHost(endpoint.host)");
+    expect(isKubernetesServiceDnsHost("pg.shop.svc")).toBe(true);
+    expect(isKubernetesServiceDnsHost("10.0.0.5")).toBe(false);
+    expect(isKubernetesServiceDnsHost("db.internal")).toBe(false);
+    expect(isKubernetesServiceDnsHost("db.example.com")).toBe(false);
   });
 
   test("a private IP or private-zone name is only advised, never told it is required", () => {

@@ -1,0 +1,637 @@
+[
+ {
+  "field": "ann@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com",
+  "toHeader": "To: ann@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "ann@example.com, bob@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "bob@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com, bob@example.com",
+  "toHeader": "To: ann@example.com, bob@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "bob@example.com"
+  ]
+ },
+ {
+  "field": "ann@example.com;bob@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "bob@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com, bob@example.com",
+  "toHeader": "To: ann@example.com, bob@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "bob@example.com"
+  ]
+ },
+ {
+  "field": "Dora <dora@example.com>",
+  "entries": [
+   {
+    "name": "Dora",
+    "address": "dora@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Dora <dora@example.com>",
+  "toHeader": "To: Dora <dora@example.com>",
+  "envelopeFrom": "dora@example.com",
+  "envelopeTo": [
+   "dora@example.com"
+  ]
+ },
+ {
+  "field": "Ops Team <alerts@example.com>",
+  "entries": [
+   {
+    "name": "Ops Team",
+    "address": "alerts@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ops Team <alerts@example.com>",
+  "toHeader": "To: Ops Team <alerts@example.com>",
+  "envelopeFrom": "alerts@example.com",
+  "envelopeTo": [
+   "alerts@example.com"
+  ]
+ },
+ {
+  "field": "\"Ops, Team\" <a@example.com>",
+  "entries": [
+   {
+    "name": "Ops, Team",
+    "address": "a@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"Ops, Team\" <a@example.com>",
+  "toHeader": "To: \"Ops, Team\" <a@example.com>",
+  "envelopeFrom": "a@example.com",
+  "envelopeTo": [
+   "a@example.com"
+  ]
+ },
+ {
+  "field": "Jürgen <a@example.com>",
+  "entries": [
+   {
+    "name": "Jürgen",
+    "address": "a@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: =?UTF-8?Q?J=C3=BCrgen?= <a@example.com>",
+  "toHeader": "To: =?UTF-8?Q?J=C3=BCrgen?= <a@example.com>",
+  "envelopeFrom": "a@example.com",
+  "envelopeTo": [
+   "a@example.com"
+  ]
+ },
+ {
+  "field": "  ann@example.com ,, ; bob@example.com ;  carl@example.com ,",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "bob@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "carl@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com, bob@example.com, carl@example.com",
+  "toHeader": "To: ann@example.com, bob@example.com, carl@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "bob@example.com",
+   "carl@example.com"
+  ]
+ },
+ {
+  "field": "ann@example.com, ann@example.com, ANN@EXAMPLE.COM, ann@Example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "ANN@EXAMPLE.COM",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "ann@Example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com, ann@example.com, ANN@example.com, ann@example.com",
+  "toHeader": "To: ann@example.com, ann@example.com, ANN@example.com, ann@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "ANN@example.com"
+  ]
+ },
+ {
+  "field": "Ann <ann@example.com>; Bob Fox <bob@example.com>, carl@example.com",
+  "entries": [
+   {
+    "name": "Ann",
+    "address": "ann@example.com",
+    "group": null
+   },
+   {
+    "name": "Bob Fox",
+    "address": "bob@example.com",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "carl@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ann <ann@example.com>, Bob Fox <bob@example.com>, carl@example.com",
+  "toHeader": "To: Ann <ann@example.com>, Bob Fox <bob@example.com>, carl@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "bob@example.com",
+   "carl@example.com"
+  ]
+ },
+ {
+  "field": "On call: Ann <ann@example.com>, bob@example.com;, carl@example.com",
+  "entries": [
+   {
+    "name": "On call",
+    "address": "",
+    "group": [
+     {
+      "name": "Ann",
+      "address": "ann@example.com",
+      "group": null
+     },
+     {
+      "name": "",
+      "address": "bob@example.com",
+      "group": null
+     }
+    ]
+   },
+   {
+    "name": "",
+    "address": "carl@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: On call:Ann <ann@example.com>, bob@example.com;, carl@example.com",
+  "toHeader": "To: On call:Ann <ann@example.com>, bob@example.com;, carl@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com",
+   "bob@example.com",
+   "carl@example.com"
+  ]
+ },
+ {
+  "field": "Joe Foo, PhD <joe@example.com>",
+  "entries": [
+   {
+    "name": "Joe Foo, PhD",
+    "address": "joe@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"Joe Foo, PhD\" <joe@example.com>",
+  "toHeader": "To: \"Joe Foo, PhD\" <joe@example.com>",
+  "envelopeFrom": "joe@example.com",
+  "envelopeTo": [
+   "joe@example.com"
+  ]
+ },
+ {
+  "field": "ann@example.com (Ann Lee)",
+  "entries": [
+   {
+    "name": "Ann Lee",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ann Lee <ann@example.com>",
+  "toHeader": "To: Ann Lee <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "(the first one) Ann <ann@example.com>",
+  "entries": [
+   {
+    "name": "Ann",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ann <ann@example.com>",
+  "toHeader": "To: Ann <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "Ann Lee ann@example.com",
+  "entries": [
+   {
+    "name": "Ann Lee",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ann Lee <ann@example.com>",
+  "toHeader": "To: Ann Lee <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "<ann@example.com>",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com",
+  "toHeader": "To: ann@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "\"ann lee\"@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "\"ann lee\"@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: <\"ann lee\"@example.com>",
+  "toHeader": "To: <\"ann lee\"@example.com>",
+  "envelopeFrom": "\"ann lee\"@example.com",
+  "envelopeTo": [
+   "\"ann lee\"@example.com"
+  ]
+ },
+ {
+  "field": "\"ann@elsewhere.example\"@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "\"ann@elsewhere.example\"@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: <\"ann@elsewhere.example\"@example.com>",
+  "toHeader": "To: <\"ann@elsewhere.example\"@example.com>",
+  "envelopeFrom": "\"ann@elsewhere.example\"@example.com",
+  "envelopeTo": [
+   "\"ann@elsewhere.example\"@example.com"
+  ]
+ },
+ {
+  "field": "\"ann@elsewhere.example\" <bob@example.com>",
+  "entries": [
+   {
+    "name": "ann@elsewhere.example",
+    "address": "bob@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"ann@elsewhere.example\" <bob@example.com>",
+  "toHeader": "To: \"ann@elsewhere.example\" <bob@example.com>",
+  "envelopeFrom": "bob@example.com",
+  "envelopeTo": [
+   "bob@example.com"
+  ]
+ },
+ {
+  "field": "Ann \"the \\\"boss\\\"\" Lee <ann@example.com>",
+  "entries": [
+   {
+    "name": "Ann the \"boss\" Lee",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"Ann the \\\"boss\\\" Lee\" <ann@example.com>",
+  "toHeader": "To: \"Ann the \\\"boss\\\" Lee\" <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "O'Brien <o'brien@example.com>",
+  "entries": [
+   {
+    "name": "O'Brien",
+    "address": "o'brien@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"O'Brien\" <o'brien@example.com>",
+  "toHeader": "To: \"O'Brien\" <o'brien@example.com>",
+  "envelopeFrom": "o'brien@example.com",
+  "envelopeTo": [
+   "o'brien@example.com"
+  ]
+ },
+ {
+  "field": "ann+alerts@example.com\nbob@example.com",
+  "entries": [
+   {
+    "name": "bob@example.com",
+    "address": "ann+alerts@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"bob@example.com\" <ann+alerts@example.com>",
+  "toHeader": "To: \"bob@example.com\" <ann+alerts@example.com>",
+  "envelopeFrom": "ann+alerts@example.com",
+  "envelopeTo": [
+   "ann+alerts@example.com"
+  ]
+ },
+ {
+  "field": "ann@example.com bob@example.com",
+  "entries": [
+   {
+    "name": "bob@example.com",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"bob@example.com\" <ann@example.com>",
+  "toHeader": "To: \"bob@example.com\" <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "Ann <ann@example.com bob@example.com>",
+  "entries": [
+   {
+    "name": "Ann bob@example.com",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: \"Ann bob@example.com\" <ann@example.com>",
+  "toHeader": "To: \"Ann bob@example.com\" <ann@example.com>",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "ann @ example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com",
+  "toHeader": "To: ann@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "ops@[192.0.2.1]",
+  "entries": [
+   {
+    "name": "",
+    "address": "ops@[192.0.2.1]",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: <ops@[192.0.2.1]>",
+  "toHeader": "To: <ops@[192.0.2.1]>",
+  "envelopeFrom": "ops@[192.0.2.1]",
+  "envelopeTo": [
+   "ops@[192.0.2.1]"
+  ]
+ },
+ {
+  "field": "ops@[IPv6:2001:db8::1], ann@example.com",
+  "entries": [
+   {
+    "name": "",
+    "address": "ops@[IPv6:2001:db8::1]",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: <ops@[ipv6:2001:db8::1]>, ann@example.com",
+  "toHeader": "To: <ops@[ipv6:2001:db8::1]>, ann@example.com",
+  "envelopeFrom": "ops@[ipv6:2001:db8::1]",
+  "envelopeTo": [
+   "ops@[ipv6:2001:db8::1]",
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "小林 <kobayashi@example.com>",
+  "entries": [
+   {
+    "name": "小林",
+    "address": "kobayashi@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: =?UTF-8?B?5bCP5p6X?= <kobayashi@example.com>",
+  "toHeader": "To: =?UTF-8?B?5bCP5p6X?= <kobayashi@example.com>",
+  "envelopeFrom": "kobayashi@example.com",
+  "envelopeTo": [
+   "kobayashi@example.com"
+  ]
+ },
+ {
+  "field": "jürgen@bücher.example",
+  "entries": [
+   {
+    "name": "",
+    "address": "jürgen@bücher.example",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: jürgen@bücher.example",
+  "toHeader": "To: jürgen@bücher.example",
+  "envelopeFrom": "jürgen@bücher.example",
+  "envelopeTo": [
+   "jürgen@bücher.example"
+  ]
+ },
+ {
+  "field": "Ann <root>",
+  "entries": [
+   {
+    "name": "Ann",
+    "address": "root",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: Ann <root>",
+  "toHeader": "To: Ann <root>",
+  "envelopeFrom": "root",
+  "envelopeTo": [
+   "root"
+  ]
+ },
+ {
+  "field": "bob",
+  "entries": [
+   {
+    "name": "bob",
+    "address": "",
+    "group": null
+   }
+  ],
+  "fromHeader": null,
+  "toHeader": null,
+  "envelopeFrom": "",
+  "envelopeTo": []
+ },
+ {
+  "field": "bob, ann@example.com",
+  "entries": [
+   {
+    "name": "bob",
+    "address": "",
+    "group": null
+   },
+   {
+    "name": "",
+    "address": "ann@example.com",
+    "group": null
+   }
+  ],
+  "fromHeader": "From: ann@example.com",
+  "toHeader": "To: ann@example.com",
+  "envelopeFrom": "ann@example.com",
+  "envelopeTo": [
+   "ann@example.com"
+  ]
+ },
+ {
+  "field": "nobody <>",
+  "entries": [
+   {
+    "name": "nobody",
+    "address": "",
+    "group": null
+   }
+  ],
+  "fromHeader": null,
+  "toHeader": null,
+  "envelopeFrom": "",
+  "envelopeTo": []
+ },
+ {
+  "field": "Alerts:;",
+  "entries": [
+   {
+    "name": "Alerts",
+    "address": "",
+    "group": []
+   }
+  ],
+  "fromHeader": "From: Alerts:;",
+  "toHeader": "To: Alerts:;",
+  "envelopeFrom": "",
+  "envelopeTo": []
+ },
+ {
+  "field": ",;",
+  "entries": [],
+  "fromHeader": null,
+  "toHeader": null,
+  "envelopeFrom": "",
+  "envelopeTo": []
+ },
+ {
+  "field": "",
+  "entries": [],
+  "fromHeader": null,
+  "toHeader": null,
+  "envelopeFrom": "",
+  "envelopeTo": []
+ }
+]

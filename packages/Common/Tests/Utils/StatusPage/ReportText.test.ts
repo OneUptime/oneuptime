@@ -1,6 +1,6 @@
 import StatusPageGroup from "../../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageResource from "../../../Models/DatabaseModels/StatusPageResource";
-import { writeInLanguage } from "../../../Server/Utils/ServerTranslation";
+import { writeInLanguage } from "../../Helpers/ServerTranslationTestHelper";
 import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
 import EventInterval from "../../../Types/Events/EventInterval";

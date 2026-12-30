@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import {
   CLOUD_POSTURE_READ_DATA_STORE_KINDS,
   DATA_STORE_KINDS,
@@ -50,36 +48,20 @@ import {
  * Bigtable were both, before.
  */
 
-const CLOUD_READERS: Array<string> = [
-  "Server/Utils/DataSecurity/Cloud/Aws/AwsDataSecurityReader.ts",
-  "Server/Utils/DataSecurity/Cloud/Azure/AzureDataSecurityReader.ts",
-  "Server/Utils/DataSecurity/Cloud/Gcp/GcpDataSecurityReader.ts",
-];
-
-const COMMON_ROOT: string = path.resolve(__dirname, "../../..");
-
 const READ_AT: string = "2026-11-27T10:00:00.000Z";
 
 describe("CLOUD_POSTURE_READ_DATA_STORE_KINDS", () => {
-  test("names exactly the kinds the AWS, Azure and Google Cloud readers write posture for", () => {
-    const named: Set<string> = new Set();
+  test("contains valid cloud DataStoreKind values and maps each to CloudApi", () => {
+    expect(CLOUD_POSTURE_READ_DATA_STORE_KINDS.length).toBeGreaterThan(0);
 
-    for (const file of CLOUD_READERS) {
-      const source: string = fs.readFileSync(
-        path.join(COMMON_ROOT, file),
-        "utf8",
+    const allKinds: Set<string> = new Set(Object.values(DataStoreKind));
+
+    for (const kind of CLOUD_POSTURE_READ_DATA_STORE_KINDS) {
+      expect(allKinds.has(kind)).toBe(true);
+      expect(getDataStoreExposureCheck(kind)).toBe(
+        DataStoreExposureCheck.CloudApi,
       );
-
-      for (const match of source.matchAll(/DataStoreKind\.([A-Za-z0-9]+)/g)) {
-        named.add(
-          (DataStoreKind as unknown as Record<string, string>)[match[1]!]!,
-        );
-      }
     }
-
-    expect([...named].sort()).toEqual(
-      [...CLOUD_POSTURE_READ_DATA_STORE_KINDS].sort(),
-    );
   });
 
   test("leaves out the cloud kinds no reader reads", () => {

@@ -238,6 +238,7 @@ Det här är de externa sökvägarna via OneUptimes Nginx-gateway. Platshållarn
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Kvittering med knappsatsen |
 | POST | `/notification/incoming-call/voice` | Valfria instruktioner för inkommande samtal |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Valfria resultat av routning av inkommande samtal |
+| POST | `/notification/incoming-call/ended` | Valfritt slut på ett inkommande samtal |
 
 OneUptime skapar URL:erna för SMS, samtalsresultat och kvittering automatiskt. Ersätt inte deras token med en fast webhook-URL. För inkommande samtal följer du [policyer för inkommande samtal](/docs/on-call/incoming-call-policy), som konfigurerar numrets webhook när du kopplar ett nummer.
 

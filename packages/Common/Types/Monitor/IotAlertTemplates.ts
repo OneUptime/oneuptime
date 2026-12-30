@@ -395,6 +395,14 @@ const deviceOfflineTemplate: IoTAlertTemplate = {
         filterType: FilterType.GreaterThanOrEqualTo,
         value: 1,
         /*
+         * Must match the latest-reading mode: `judgeLatestReading: true`
+         * trims each reporting device down to its single newest reading inside
+         * the 30-minute window. Under the default AllValues, MetricWindowCoverage
+         * sees one recent reading at the right edge of a 30-minute window,
+         * classifies it as StartsLate, and blocks Online recovery forever.
+         */
+        metricAggregationType: EvaluateOverTimeType.AnyValue,
+        /*
          * `iot_device_up` is strictly 0 or 1, so the shared 10% recovery dead band
          * would put this at `>= 1.1` — unreachable, leaving the monitor
          * permanently unable to report healthy.

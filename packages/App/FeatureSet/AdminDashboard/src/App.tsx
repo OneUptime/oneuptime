@@ -67,6 +67,10 @@ const HealthHistory: LazyPage = lazy(() => {
   return import("./Pages/Health/History");
 });
 
+const HealthOutageNotifications: LazyPage = lazy(() => {
+  return import("./Pages/Health/OutageNotifications");
+});
+
 const HealthCapacity: LazyPage = lazy(() => {
   return import("./Pages/Health/Capacity");
 });
@@ -364,6 +368,13 @@ const App: () => JSX.Element = () => {
           <PageRoute
             path={RouteMap[PageMap.HEALTH_HISTORY]?.toString() || ""}
             element={<HealthHistory />}
+          />
+
+          <PageRoute
+            path={
+              RouteMap[PageMap.HEALTH_OUTAGE_NOTIFICATIONS]?.toString() || ""
+            }
+            element={<HealthOutageNotifications />}
           />
 
           <PageRoute

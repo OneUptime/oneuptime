@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -100,9 +98,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Links subscriber notification templates to specific status pages. This allows you to use different notification templates for different status pages.",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageSubscriberNotificationTemplateStatusPage",
-})
 export default class StatusPageSubscriberNotificationTemplateStatusPage extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -132,18 +127,6 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,18 +150,12 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -210,18 +187,6 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     title: "Status Page",
     description: "Status Page this template is linked to",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -245,18 +210,12 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Status Page ID",
     description: "ID of the Status Page this template is linked to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -295,18 +254,6 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     title: "Notification Template",
     description: "The notification template to use for this status page",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageSubscriberNotificationTemplate;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageSubscriberNotificationTemplateId" })
   public statusPageSubscriberNotificationTemplate?: StatusPageSubscriberNotificationTemplate =
     undefined;
 
@@ -338,18 +285,12 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
       Permission.EditStatusPageSubscriberNotificationTemplateStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Notification Template ID",
     description: "ID of the notification template linked to this status page",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageSubscriberNotificationTemplateId?: ObjectID = undefined;
 
@@ -375,17 +316,6 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -407,11 +337,6 @@ export default class StatusPageSubscriberNotificationTemplateStatusPage extends 
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -145,7 +145,7 @@ tests:
           path: data["findings.txt"]
           pattern: '(^|\n)fix\|gateway-second-way-in\|ou-nginx is a second way in to OneUptime, around your ingress controller: [^|\n]*\|First point everything that still uses that address at your ingress controller: [^|\n]*Then run helm upgrade with nginx\.service\.type=ClusterIP'
 
-  - it: names each Node.js service without a memory limit, as NOTES.txt does
+  - it: names each service without a memory limit, as NOTES.txt does
     templates:
       - templates/chart-findings.yaml
       - templates/NOTES.txt
@@ -157,11 +157,11 @@ tests:
     asserts:
       - template: templates/NOTES.txt
         matchRegexRaw:
-          pattern: '\nWARNING: some Node\.js services run without a memory limit:\n  - app: set app\.resources\.limits\.memory\n'
+          pattern: '\nWARNING: some services run without a memory limit:\n  - app: set app\.resources\.limits\.memory\n'
       - template: templates/chart-findings.yaml
         matchRegex:
           path: data["findings.txt"]
-          pattern: '(^|\n)warn\|node-memory-unlimited\|Some Node\.js services run without a memory limit, [^|\n]*: app: set app\.resources\.limits\.memory\.\|'
+          pattern: '(^|\n)warn\|node-memory-unlimited\|Some services run without a memory limit, [^|\n]*: app: set app\.resources\.limits\.memory\.\|'
 
   - it: has the app pod read them from the ConfigMap, mounted whole so a helm upgrade reaches a running pod
     template: templates/app.yaml

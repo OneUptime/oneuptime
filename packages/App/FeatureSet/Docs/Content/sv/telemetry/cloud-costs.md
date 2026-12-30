@@ -192,7 +192,7 @@ En organisations hanteringskonto listar varje kontos på AWS. Utgiftsbaserade ra
 - **Larma vid användning under**: till att börja med 80 %, av ett åtagandes senaste 7 dagar, när det har körts en vecka. Larmet löses när användningen kommer tillbaka.
 - **Larma vid täckning under**: till att börja med 60 %, av de utgifter ett kontos åtaganden av en typ skulle kunna täcka, efter att ha täckt mer. Det löses när täckningen kommer tillbaka. Tomt skapar täckning inget larm.
 
-**Larma om åtaganden** stänger av dem alla, och **Larmallvar**, **Jourpolicyer** och **Ägare** säger hur allvarliga de är, vem som kallas och vem som äger dem. Varje larm säger vad åtagandet täcker och vad det betalade för, och pekar på dess förnyelseplan. Ett larm löses av sig självt när dess åtagande upphör, förnyas eller inte längre listas.
+**Larma om åtaganden** stänger av dem alla, och **Larmallvar**, **Jourpolicyer** och **Ägare** säger hur allvarliga de är, vem som kallas och vem som äger dem. Varje larm säger vad åtagandet täcker och vad det betalade för, och pekar på dess förnyelseplan. Ett larm löses av sig självt när dess åtagande upphör, förnyas eller inte längre listas. Att ta bort ett molnkonto löser också larmen om dess åtaganden och dess täckning, inom en timme. När de slås på igen larmar ett åtagande som har nått någon av de dagarna på nytt, och det gör även ett konto vars täckning fortfarande är under.
 
 ## Genomför besparingar
 
@@ -205,7 +205,7 @@ Under **Moln → Utgifter → Besparingar** väljer du **Tillämpa** på en besp
 
 ### En ägare godkänner den
 
-En person som är angiven som ägare av resursen, eller en medlem i ett team som äger den, och som också får redigera den, godkänner ändringen. En resurs utan ägare godkänns av en Projektägare eller Projektadministratör. När du själv får godkänna den genomför **Tillämpa** den direkt, som dig. Annars väntar den under **Väntar på godkännande** tills en ägare väljer **Godkänn**, eller **Dölj** med en orsak. Medan den väntar räknar sidomenyn den bredvid **Besparingar**, tillsammans med alla andra ändringar som väntar på godkännande.
+En person som är angiven som ägare av resursen, eller en medlem i ett team som äger den, och som också får redigera den, godkänner ändringen. En resurs utan ägare godkänns av en Projektägare, Projektadministratör eller Molnadministratör. När du själv får godkänna den genomför **Tillämpa** den direkt, som dig. Annars väntar den under **Väntar på godkännande** tills en ägare väljer **Godkänn**, eller **Dölj** med en orsak. Medan den väntar räknar sidomenyn den bredvid **Besparingar**, tillsammans med alla andra ändringar som väntar på godkännande.
 
 ### OneUptime genomför den
 
@@ -236,12 +236,14 @@ Välj arbetsdagarna, tiden de startar och tiden de stoppas, i 24-timmarsformat, 
 
 När arbetstiden slutar stoppar ett schema via sitt kontos anslutning varje resurs som körs, som dess tagg väljer och som är känd för att inte vara produktion, och när den börjar startar det bara det som det själv stoppade: En resurs som någon stoppade för hand förblir stoppad. **Visa resurser** listar vad ett schema väljer nu och varför det låter några köras. Det stoppar EC2-instanser och RDS-databaser på AWS, virtuella maskiner på Azure och Compute Engine-instanser på Google Cloud. AWS startar själv en databas som varit stoppad i sju dagar igen.
 
+En start kan misslyckas: molnet kanske saknar plats för instansen just då, eller svarar inte. Så länge arbetstiden pågår försöker schemat igen var femte minut, och **Moln → Utgifter → Scheman** säger hur många som inte startade. Resursens ägare får ett mejl med den senaste orsaken när den fortfarande inte körs efter tre försök, och genast när bare en människa kan rätta till det, till exempel för att anslutningens roll saknar behörigheten. De får ett till när den körs igen. En resurs som är borta försöker schemat inte starta igen. Det som en gång har startats förblir som du lämnar det: stoppa det för hand under arbetstiden, så förblir det stoppat.
+
 Ett schema stoppar aldrig produktion, och aldrig en resurs vars miljö inget säger. En resurs är känd för att inte vara produktion när:
 
 - en av dess taggar säger det, under en nyckel som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med ett ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;
 - eller dess konto är markerat som **Icke-produktion** under **Miljö** i kontots **Inställningar**.
 
-En OneUptime-etikett gör aldrig en resurs till icke-produktion för ett schema. Att byta namn på en etikett ändrar varje resurs som bär den på en gång, så en etikett som `Staging` eller `env: dev` läses bara där en person godkänner ändringen, som vid **Tillämpa**. Produktion vinner: En tagg som säger `prod`, `production` eller `live`, ett konto markerat som **Produktion**, eller en etikett som `Production` eller `env: prod` håller en resurs igång oavsett vad annat säger. En resurs namn läses aldrig för det. Varje stopp läser resursen igen precis innan det görs. Stänger du av ett schema stoppar det inget mer och startar det som det stoppade när dess arbetstid börjar; tar du bort det startas det som det stoppade direkt.
+En OneUptime-etikett gör aldrig en resurs till icke-produktion för ett schema. Att byta namn på en etikett ändrar varje resurs som bär den på en gång, så en etikett som `Staging` eller `env: dev` läses bara där en person godkänner ändringen, som vid **Tillämpa**. Produktion vinner: En tagg som säger `prod`, `production` eller `live`, ett konto markerat som **Produktion**, eller en etikett som `Production` eller `env: prod` håller en resurs igång oavsett vad annat säger. En resurs namn läses aldrig för det. Varje stopp läser resursen igen precis innan det görs. Stänger du av ett schema stoppar det inget mer och startar det som det stoppade när dess arbetstid börjar; tar du bort det startas det som det stoppade direkt. Slår du på det igen utanför arbetstid, eller ger du det en annan tagg, ett annat konto eller en annan sorts resurs att stoppa, stoppar det inom fem minuter det som det väljer, som ett nytt schema gör. Annars körs en resurs som någon startar för hand utanför arbetstid tills arbetstiden slutar nästa gång.
 
 ## AI-regler för besparingar
 
@@ -269,7 +271,7 @@ Dess **Tidsperiod** är en månad, ett kvartal eller ett år, och dess **Belopp*
 Personerna och teamen under **Avisera** meddelas via e-post och chatt när utgifterna passerar en andel under 100 %, utan larm, så att ingen larmas för utgifter inom budgeten. **Meddela kostnadsgruppens team** meddelar också teamet som kostnadsgruppen hör till. Från 100 % skapas ett larm, de äger det, och **Jourpolicyer** larmas. En budget utan någon att meddela skapar ett larm vid varje andel.
 :::
 
-En budget kontrolleras efter varje läsning av kostnaderna och varje timme. När periodens utgifter passerar en andel meddelas personerna som ska aviseras, eller från 100 % skapas ett larm, ett för den högsta när en läsning passerar flera på en gång, och en ny period löser föregående periods larm. Ett år uppdelat per månad kontrolleras en månad i taget, mot den månadens andel. En budget räknar de konton som faktureras i dess valuta, och en budget i amerikanska dollar även dem vars moln räknade om deras kostnader, på dess bas: en amorterad budget utlöses inte av ett åtagande som köpts i förväg, som en fakturerad budget räknar den dag det köptes.
+En budget kontrolleras efter varje läsning av kostnaderna och varje timme. När periodens utgifter passerar en andel meddelas personerna som ska aviseras, eller från 100 % skapas ett larm, ett för den högsta när en läsning passerar flera på en gång, och en ny period löser föregående periods larm. Att stänga av eller ta bort en budget löser också dess larm, och det gör även att ta bort kostnadsgruppen som den räknar. En budget som ändras under sin period, till ett annat belopp eller andra kostnader, följer det som gäller nu: ett larm som inte längre stämmer löses, och personerna meddelas på nytt när utgifterna passerar varje andel av det nya beloppet. Ett år uppdelat per månad kontrolleras en månad i taget, mot den månadens andel. En budget räknar de konton som faktureras i dess valuta, och en budget i amerikanska dollar även dem vars moln räknade om deras kostnader, på dess bas: en amorterad budget utlöses inte av ett åtagande som köpts i förväg, som en fakturerad budget räknar den dag det köptes.
 
 En period är på väg att överskrida budgeten när det den har kostat hittills, resten av den här månaden i den senaste hela veckans takt och ett kvartals eller ett års senare månader enligt [prognosen](#prognoser) tillsammans blir mer än budgeten.
 
@@ -335,7 +337,7 @@ Utgifter är bara så väl fördelade som taggarna de har. Under **Moln → Utgi
 :::steps
 ### Kräv en tagg
 
-Välj **Kräv en tagg** och ange dess **Taggnyckel**. Under **Tillåtna värden** listar du värdena den får ha, separerade med kommatecken, eller lämnar fältet tomt för att tillåta alla värden. Välj ett **Konto** för att kräva taggen bara i det kontot. En **Beskrivning** under **Fler fält** säger i e-postmeddelandena vad taggen är till för.
+Välj **Kräv en tagg** och ange dess **Taggnyckel**. Under **Tillåtna värden** listar du upp till 100 värden den får ha, separerade med kommatecken, eller lämnar fältet tomt för att tillåta alla värden. Välj ett **Konto** för att kräva taggen bara i det kontot. En **Beskrivning** under **Fler fält** säger i e-postmeddelandena vad taggen är till för.
 
 ### Läs täckningen
 
@@ -387,17 +389,19 @@ Kommandot sätter taggen i ett steg, från ditt molns eget skal: `aws resourcegr
 - **Kostnadsbas**: fakturerad, amorterad eller netto. Tom är det projektets, som Kostnader öppnas med. Rapporten säger alltid vilken bas den använder.
 - **Schema**: varje vecka eller varje månad, en dag och en tid i en tidszon, enligt samma regler som sammanfattningarna i Slack och Microsoft Teams. En ny veckorapport skickas nästa måndag kl. 09:00 i din tidszon, en månadsrapport den 1:a, och senare rapporter behåller den dagen och tiden hela året.
 
-E-postmeddelandet säger vad perioden kostade mot perioden innan, de budgetar den räknas mot (varje månad hittills, på budgetens egen bas), tjänsterna som ökade och minskade mest, grupperna i en kostnadsvy och det som ingen grupp tar, de ovanliga dagarna, de största väntande besparingarna och hur mycket av utgifterna åtaganden täcker. Siffrorna är bifogade som CSV. **Öppna Kostnader** öppnar **Kostnader** på exakt rapportens dagar, bas och vy, så att rapportens siffror och sidans är desamma. Siffrorna är i samma valuta som sidorna: den nämner de konton den räknar i amerikanska dollar, så som deras moln räknade om dem, och dem den utelämnar.
+E-postmeddelandet säger vad perioden kostade mot perioden innan, budgetarna för det rapporten omfattar (var och en över sin egen period hittills), tjänsterna som ökade och minskade mest, grupperna i en kostnadsvy och det som ingen grupp tar, de ovanliga dagarna, de största väntande besparingarna och hur mycket av utgifterna åtaganden täcker. Siffrorna är bifogade som CSV. **Öppna Kostnader** öppnar **Kostnader** på exakt rapportens dagar, bas och vy, så att rapportens siffror och sidans är desamma. Siffrorna är i samma valuta som sidorna: den nämner de konton den räknar i amerikanska dollar, så som deras moln räknade om dem, och dem den utelämnar.
+
+En rapport över alla konton nämner budgetarna för alla konton, en rapport över ett konto eller en kostnadsgrupp nämner sina egna, och en rapport över en kostnadsvy nämner dem för alla konton och dem för vyns grupper. Varje budget står så som dess egen sida visar den på rapportens sista dag: dess månad, kvartal eller år hittills eller, för ett år fördelat på månader, den månaden mot sin andel, på budgetens egen bas. Budgeten för ett filter står inte i någon rapport.
 
 En Slack- eller Microsoft Teams-kanal får ett kort meddelande: summan och dess förändring, budgeten, de första raderna i rapportens listor och **Öppna Kostnader**.
 
 ### Vem som får en rapport
 
 - Projektets personer och team får den via e-post, genom sina aviseringsinställningar, där var och en kan stänga av molnkostnadsrapporter. Var och en får de siffror de får läsa: den vars åtkomst begränsas av etiketter får bara sina konton, och den som inte längre får läsa projektets molnkostnader utelämnas.
-- **E-postadresser** utanför projektet, till exempel din revisors, och Slack- och Microsoft Teams-kanaler kräver behörigheten Molnadministratör, eller Projektadministratör eller Projektägare, eftersom OneUptime inte kan veta vem som läser dem. De får rapporten så som personen som lade till dem får läsa den, och slutar få den om personen förlorar behörigheten. En API-nyckel kan inte ange dem.
+- **E-postadresser** utanför projektet, till exempel din revisors, och Slack- och Microsoft Teams-kanaler kräver behörigheten Molnadministratör, eller Projektadministratör eller Projektägare, eftersom OneUptime inte kan veta vem som läser dem. De får rapporten så som personen som lade till dem får läsa den, och slutar få den om personen förlorar behörigheten. En API-nyckel kan inte ange dem. Utan behörigheten kan du ändå ändra resten av rapporten och ta bort adresser och kanaler. Om personen som lade till dem förlorar behörigheten kan någon som har den spara dem igen.
 - Den som får skapa de andra Moln-posterna, från Molnmedlem och uppåt, kan skapa, ändra och ta bort rapporter. Den som har Moln på nivån Tittare kan läsa dem.
 
-En rapport går till högst 200 personer, 25 adresser och 10 kanaler av varje slag. **Senaste utskick** säger när den senast skickades, och vem den utelämnade och varför.
+En rapport går till högst 200 personer, 25 adresser och 10 kanaler av varje slag. **Senaste utskick** säger när den senast skickades, och vem den utelämnade och varför. En rapport som inte kan läsas när den ska skickas, eller som inte har nått alla, försöks igen varje minut tills nästa ska skickas, och ingen får den två gånger. **Senaste utskick** visar **Inte skickad** så länge den inte har nått någon, och **Förhandsgranskning** visar vad som gick fel.
 
 ### Ett avsnitt för varje team
 

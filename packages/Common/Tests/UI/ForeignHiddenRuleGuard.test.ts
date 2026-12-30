@@ -62,7 +62,7 @@ import path from "path";
  * browser module (packages/App/FeatureSet/<name>/src, Common/UI and, when the
  * checkout has it, ee/Dashboard and ee/AdminDashboard) through the TypeScript
  * AST, and every server-rendered view that loads the same Play CDN (the Docs,
- * the API Reference, the website in packages/Home/Views, Common's server
+ * the API Reference, the website in rust/crates/ou-home/templates, Common's server
  * views and the frontends' index.ejs shells), and names the file, the line,
  * the string and what to write instead. It also holds the `sr-only` analogue:
  * the same stylesheets ship `.sr-only`, which collapses a
@@ -161,9 +161,10 @@ const API_REFERENCE_PAGE_VIEW: string =
   "packages/App/FeatureSet/APIReference/views/pages/index.ejs";
 const API_REFERENCE_CODE_TABS_VIEW: string =
   "packages/App/FeatureSet/APIReference/views/partials/code-tabs.ejs";
-const HOME_NAV_VIEW: string = "packages/Home/Views/nav.ejs";
+const HOME_NAV_VIEW: string = "rust/crates/ou-home/templates/nav.html.j2";
 // Its critical CSS comment names `max-md:hidden md:flex`: text, not a class attribute.
-const HOME_CRITICAL_CSS_VIEW: string = "packages/Home/Views/head-basic.ejs";
+const HOME_CRITICAL_CSS_VIEW: string =
+  "rust/crates/ou-home/templates/head-basic.html.j2";
 const DASHBOARD_OFFLINE_PAGE: string =
   "packages/App/FeatureSet/Dashboard/public/offline.html";
 
@@ -1239,7 +1240,9 @@ describe("ForeignHiddenRuleGuard view extractor", () => {
   });
 
   test("views and HTML pages are read as markup; modules as code", () => {
-    expect(isMarkupFile("packages/Home/Views/nav.ejs")).toBe(true);
+    expect(isMarkupFile("rust/crates/ou-home/templates/nav.html.j2")).toBe(
+      true,
+    );
     expect(isMarkupFile(DASHBOARD_OFFLINE_PAGE)).toBe(true);
     expect(isMarkupFile(NAVBAR_FILE)).toBe(false);
 
@@ -1640,13 +1643,17 @@ describe("ForeignHiddenRuleGuard file walk", () => {
     );
     writeFixture(
       root,
-      "packages/Common/Server/Views/ViewMessage.ejs",
+      "packages/Common/Views/ViewMessage.ejs",
       '<p class="text-sm"><%= message %></p>',
     );
-    writeFixture(root, "packages/Home/Views/nav.ejs", offendingView);
     writeFixture(
       root,
-      "packages/Home/Views/node_modules/x/index.ejs",
+      "rust/crates/ou-home/templates/nav.html.j2",
+      offendingView,
+    );
+    writeFixture(
+      root,
+      "rust/crates/ou-home/templates/node_modules/x/index.html.j2",
       offendingView,
     );
     writeFixture(root, "packages/Home/Static/page.html", offendingView);
@@ -1665,8 +1672,8 @@ describe("ForeignHiddenRuleGuard file walk", () => {
       "packages/App/FeatureSet/Dashboard/views",
       "packages/App/FeatureSet/Dashboard/public",
       "packages/App/FeatureSet/Docs/Views",
-      "packages/Common/Server/Views",
-      "packages/Home/Views",
+      "packages/Common/Views",
+      "rust/crates/ou-home/templates",
     ]);
 
     const scan: ForeignHiddenRuleScan = scanFiles(
@@ -1679,8 +1686,8 @@ describe("ForeignHiddenRuleGuard file walk", () => {
       "packages/App/FeatureSet/Dashboard/public/offline.html",
       "packages/App/FeatureSet/Dashboard/views/index.ejs",
       "packages/App/FeatureSet/Docs/Views/Partials/Header.ejs",
-      "packages/Common/Server/Views/ViewMessage.ejs",
-      "packages/Home/Views/nav.ejs",
+      "packages/Common/Views/ViewMessage.ejs",
+      "rust/crates/ou-home/templates/nav.html.j2",
     ]);
     expect(
       scan.findings
@@ -1692,7 +1699,7 @@ describe("ForeignHiddenRuleGuard file walk", () => {
       "packages/App/FeatureSet/APIReference/views/partials/nav.ejs:1 max-md:hidden md:flex",
       "packages/App/FeatureSet/Dashboard/public/offline.html:1 max-md:hidden md:flex",
       "packages/App/FeatureSet/Docs/Views/Partials/Header.ejs:1 max-md:hidden md:flex",
-      "packages/Home/Views/nav.ejs:1 max-md:hidden md:flex",
+      "rust/crates/ou-home/templates/nav.html.j2:1 max-md:hidden md:flex",
     ]);
   });
 });
@@ -1773,9 +1780,8 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
         "packages/App/FeatureSet/APIReference/views",
         "packages/App/FeatureSet/Dashboard/views",
         "packages/App/FeatureSet/Dashboard/public",
-        "packages/App/FeatureSet/Identity/Views",
-        "packages/Common/Server/Views",
-        "packages/Home/Views",
+        "packages/Common/Views",
+        "rust/crates/ou-home/templates",
       ]),
     );
 
@@ -1802,7 +1808,6 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
       API_REFERENCE_PAGE_VIEW,
       HOME_NAV_VIEW,
       DASHBOARD_OFFLINE_PAGE,
-      "packages/Common/Server/Views/ViewMessage.ejs",
     ]) {
       expect(scan.files).toContain(view);
     }
@@ -1977,7 +1982,7 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
     for (const viewRoot of [
       "packages/App/FeatureSet/Docs/Views/",
       "packages/App/FeatureSet/APIReference/views/",
-      "packages/Home/Views/",
+      "rust/crates/ou-home/templates/",
     ]) {
       expect(
         `${viewRoot}: ${failingViews.some((view: string): boolean => {

@@ -354,6 +354,7 @@
     "Hosts": "میزبان‌ها",
     "Hosts Without an Agent": "میزبان‌ها بدون عامل",
     "Host OpenTelemetry Collector": "کالکتور OpenTelemetry روی میزبان",
+    "Active Directory": "Active Directory",
     "Kubernetes Agent": "عامل Kubernetes",
     "Docker Agent": "عامل Docker",
     "IoT Devices": "دستگاه‌های اینترنت اشیا",

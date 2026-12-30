@@ -50,7 +50,7 @@ Hvert nyt projekt starter med fire vedligeholdelsestilstande, i denne rækkeføl
 | **Afsluttet** | `3`     | `isEndedState`     | `#4a4a4a` | Vinduet er ovre, og kontrollerne genoptages.                   |
 | **Fuldført**  | `4`     | `isResolvedState`  | `#2ab57d` | Nogen har godkendt arbejdet, og påmindelserne til ejerne stopper. |
 
-De fire markerede tilstande bærer mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem en anden farve og trække i dem, men de beholder deres rækkefølge og kan ikke slettes: deres **Slet** forbliver låst og siger hvorfor.
+De fire markerede tilstande bærer mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem en anden farve og trække i dem, men de beholder deres rækkefølge og kan ikke slettes: deres **Slet** forbliver låst og siger hvorfor. De beholder også deres flag: En ændring sendt gennem API'et, Terraform eller en arbejdsgang, der ville fjerne et flag eller give det til endnu en tilstand, afvises med en begrundelse.
 
 **Afsluttet** og **Fuldført** er begge overstået. Forskellen er, hvem der flytter begivenheden: OneUptime flytter den til **Afsluttet** ved dens **Slutter den**, og en person, en chatknap eller API'et flytter den til **Fuldført**, når arbejdet er kontrolleret.
 
@@ -144,7 +144,7 @@ Arkiver en status, du selv har oprettet, som dit team ikke længere skal bruge, 
 
 Begivenhedens side **Tilstandstidslinje** er registreringen af hver tilstand, den har været i. Dens kort tegner dem som en tidslinje: et bånd med hver tilstand så lang, som den varede, og nedenunder hvert skift, det nyeste først. **Tabel**, i kortets header, viser dem i stedet som rækker, med **Status for planlagt vedligeholdelse**, **Begynder den**, **Slutter den**, **Varighed**, om abonnenterne skulle have besked, og hvordan deres notifikation gik.
 
-I dashboardet kan rækker tilføjes og slettes, men ikke redigeres, og en begivenhed beholder altid mindst én. Via API'et kan en rækkes `startsAt` rettes, og hver måling, der er beregnet ud fra tidslinjen, følger med. Sletter du den nyeste række, går begivenheden tilbage til tilstanden i rækken før.
+I dashboardet kan rækker tilføjes og slettes, men ikke redigeres, og en begivenhed beholder altid mindst én. Via API'et kan en rækkes `startsAt` rettes, og hver måling, der er beregnet ud fra tidslinjen, følger med. Rækken før slutter så på det nye tidspunkt, som skal ligge mellem begyndelsen af rækken før og rækken efter. Sletter du den nyeste række, går begivenheden tilbage til tilstanden i rækken før.
 
 > [!WARNING]
 > At slette en række omskriver begivenhedens historik og hver måling, der er beregnet ud fra den. Brug det til at rette en fejl, ikke til at rydde op.

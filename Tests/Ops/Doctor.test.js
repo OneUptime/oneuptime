@@ -31,6 +31,7 @@ const {
   applySafeConfigFixes,
   sslConfigFindings,
   day2ConfigFindings,
+  composeEnvFileFindings,
   reminder,
   configFindings,
   containersOf,
@@ -44,7 +45,6 @@ const {
   waitingServicesOf,
   withWaitingServices,
   LOG_LINES,
-  heapOutOfMemoryHint,
   ENCRYPTION_SECRET_MISMATCH_LINE,
   encryptionSecretMismatchFindings,
   recentErrorsOf,
@@ -70,6 +70,9 @@ const {
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
 const { DATA_DISK_URL } = require("../../Scripts/Install/DataDisk");
+// What the server prints of a request that failed, in both formats: its own tests hold it to
+// this file (rust/crates/ou-runtime/src/log_lines.rs).
+const PRINTED_BY_THE_SERVER = require("../../rust/crates/ou-runtime/tests/fixtures/printed_lines.json");
 const {
   APP_ANSWER_MARK,
   POSTGRES_MARK,
@@ -86,8 +89,9 @@ const {
   installModulesRequiredBy,
   copyInstallModule,
 } = require("./Utils/InstallModules");
-const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
+// The capacity plans the server answers, as its own tests write them down.
+const CAPACITY_PLANS = require("../../rust/crates/ou-admin/tests/fixtures/capacity_plans.json");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -1431,18 +1435,13 @@ describe("the scale overlay's tiers", () => {
 
   /*
    * The config.env lines OneUptime Health > Capacity > Plan prints to move
-   * a stock install to the medium profile (#12915,
-   * packages/Common/Types/Capacity/CapacityPlanChange.ts): once npm start
-   * runs the tiers they hand work to, the doctor has nothing to say.
+   * a stock install that is short to the medium profile (#12915, as the
+   * server's own tests write them down): once npm start runs the tiers they
+   * hand work to, the doctor has nothing to say.
    */
   test("the lines OneUptime Health > Capacity > Plan prints for medium look right once npm start runs their tiers (#12915)", async () => {
-    const { getComposeLines, STOCK_COMPOSE_INSTALL } = loadCommonModule(
-      "Types/Capacity/CapacityPlanChange.ts",
-    );
-    const lines = getComposeLines({
-      compose: STOCK_COMPOSE_INSTALL,
-      profile: "medium",
-    });
+    const lines =
+      CAPACITY_PLANS.plans["compose-short"].changes[0].code.split("\n");
     const services = SERVICES.concat([
       "worker",
       "critical-worker",
@@ -1610,10 +1609,10 @@ describe("a crash's error line, and the services that wait for one that fails (#
       postgres: [],
       valkey: [],
       clickhouse: [],
-      app: ["postgres", "valkey", "clickhouse"],
-      "probe-1": ["postgres", "valkey", "clickhouse", "app", "ingress"],
-      "global-runner": ["postgres", "valkey", "clickhouse", "app"],
-      ingress: ["postgres", "valkey", "clickhouse", "app"],
+      app: ["postgres", "clickhouse"],
+      "probe-1": ["app", "ingress"],
+      "global-runner": ["app"],
+      ingress: ["postgres", "app"],
     });
     expect(
       dependsOnOf(JSON.stringify({ services: { a: { depends_on: ["b"] } } })),
@@ -1976,6 +1975,43 @@ describe("--logs: each error's time, a window, and the lines of a reference (#12
     expect(result.output).not.toContain("Errors in the last");
   });
 
+  // Only the lines' level says that they are errors, and none names its reference in its words.
+  test.each(["text", "json"])(
+    "an error as the server prints it is shown, and found by its reference: LOG_FORMAT=%s",
+    async (format) => {
+      const docker = {
+        allLogs: PRINTED_BY_THE_SERVER[format]
+          .map((line) => {
+            return `app-1  | 2026-12-24T03:12:09.120456789Z ${line}`;
+          })
+          .join("\n"),
+      };
+      const shown = ["  app"]
+        .concat(
+          PRINTED_BY_THE_SERVER.text.map((line) => {
+            return `    ${line}`;
+          }),
+          [""],
+        )
+        .join("\n");
+
+      const errors = await runDoctor({ argv: ["--logs"], docker: docker });
+
+      expect(errors.output).toContain(
+        `Errors in the last hour, the last 5 of each service:\n${shown}`,
+      );
+
+      const named = await runDoctor({
+        argv: ["--logs", "--reference", "1a2b3c4d"],
+        docker: docker,
+      });
+
+      expect(named.output).toContain(
+        `Lines that name reference 1a2b3c4d, in the last 24 hours:\n${shown}`,
+      );
+    },
+  );
+
   test("--reference alone reads the logs as --logs does, and an upper-case reference is the same", async () => {
     const result = await runDoctor({
       argv: ["--reference=ABC123"],
@@ -2252,83 +2288,31 @@ describe("OneUptime at the ingress", () => {
    * methods builds, as the migrate Job's wait's is (#13078), is read in
    * that method's own returns.
    */
-  test("every answer BootStatus gives /status/ready says why in a field the doctor reads", () => {
-    const file = path.join(
-      REPO_ROOT,
-      "packages/Common/Server/Utils/BootStatus.ts",
-    );
-    const source = ts.createSourceFile(
-      file,
-      fs.readFileSync(file, "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const methods = new Map();
+  test("every not-ready answer /status/ready gives says why in a field the doctor reads", () => {
+    const file = path.join(REPO_ROOT, "rust/crates/ou-runtime/src/lib.rs");
+    const source = fs.readFileSync(file, "utf8");
+    const start = source.indexOf("async fn status_ready(");
 
-    const findMethods = (node) => {
-      if (ts.isMethodDeclaration(node)) {
-        methods.set(node.name.getText(source), node);
-      }
+    expect(start).toBeGreaterThan(-1);
 
-      ts.forEachChild(node, findMethods);
-    };
+    const end = source.indexOf("\nasync fn ", start + 1);
+    const body = end === -1 ? source.slice(start) : source.slice(start, end);
+    const notReadyBlocks = body
+      .split("StatusCode::SERVICE_UNAVAILABLE")
+      .slice(1);
 
-    findMethods(source);
-    expect(methods.has("getNotReadyAnswer")).toBe(true);
+    // GateState::Starting, GateState::ShuttingDown, and ready_check Err(reason).
+    expect(notReadyBlocks.length).toBeGreaterThanOrEqual(3);
 
-    // BootStatus.name(...) or this.name(...): the method of that name.
-    const builderOf = (expression) => {
-      if (
-        ts.isCallExpression(expression) &&
-        ts.isPropertyAccessExpression(expression.expression) &&
-        ["BootStatus", "this"].includes(
-          expression.expression.expression.getText(source),
-        )
-      ) {
-        return methods.get(expression.expression.name.getText(source)) || null;
-      }
-
-      return null;
-    };
-
-    const answers = [];
-    const read = new Set();
-
-    const readAnswersOf = (method) => {
-      read.add(method);
-
-      const findReturns = (node) => {
-        if (ts.isReturnStatement(node) && node.expression) {
-          const builder = builderOf(node.expression);
-
-          if (builder && !read.has(builder)) {
-            readAnswersOf(builder);
-          } else if (!builder) {
-            answers.push(node.expression);
-          }
-        }
-
-        ts.forEachChild(node, findReturns);
-      };
-
-      findReturns(method.body);
-    };
-
-    readAnswersOf(methods.get("getNotReadyAnswer"));
-    expect(answers.length).toBeGreaterThanOrEqual(4);
-
-    for (const answer of answers) {
-      const fields = ts.isObjectLiteralExpression(answer)
-        ? answer.properties.map((property) => {
-            return property.name ? property.name.getText(source) : "";
-          })
-        : [];
+    for (const block of notReadyBlocks) {
+      const snippet = block.slice(0, 220);
 
       expect({
-        answer: answer.getText(source).slice(0, 60),
-        readable: fields.includes("error") || fields.includes("message"),
+        snippet: snippet.slice(0, 60),
+        readable:
+          snippet.includes('"error":') || snippet.includes('"message":'),
       }).toEqual({
-        answer: answer.getText(source).slice(0, 60),
+        snippet: snippet.slice(0, 60),
         readable: true,
       });
     }
@@ -2433,8 +2417,8 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
       ].join("\n"),
     );
     expect(execsIn(result, "app")).toHaveLength(1);
-    expect(execsIn(result, "app")[0]).toContain(
-      "docker compose exec -T app node -e ",
+    expect(execsIn(result, "app")[0]).toBe(
+      "docker compose exec -T app oneuptime in-container doctor",
     );
     expect(
       result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
@@ -2618,9 +2602,7 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     });
 
     expect(asked).toHaveLength(1);
-    expect(asked[0].args[0]).toBe("node");
-    // The script reads the key the container runs with.
-    expect(asked[0].args[2]).toContain("process.env.ONEUPTIME_SECRET");
+    expect(asked[0].args).toEqual(["oneuptime", "in-container", "doctor"]);
     expect(asked[0].input).toBeUndefined();
     for (const call of result.docker.calls) {
       expect(call).not.toContain(SECRET);
@@ -2789,9 +2771,9 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
         return call.indexOf("docker compose exec ") === 0;
       }),
     ).toEqual([
-      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
-      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
-      "docker compose exec -T valkey df -Pk /data",
+      "docker compose exec -T postgres df -Pk -- /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk -- /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk -- /data",
     ]);
   });
 
@@ -2826,6 +2808,20 @@ describe("what the server says of itself", () => {
         "OneUptime 14.0.108, the latest release.",
       ),
     ]);
+  });
+
+  test("a healthy server that runs without Valkey is not said to have one that answers", () => {
+    const without = { valkey: { configured: false, reachable: false } };
+
+    expect(
+      serverFindings(ok([], without), "https://oneuptime.example.com")[0],
+    ).toEqual(
+      finding(
+        "server-healthy",
+        "ok",
+        "PostgreSQL and ClickHouse answer, migrations are complete, the queues are moving and the server is set up.",
+      ),
+    );
   });
 
   /*
@@ -3646,8 +3642,9 @@ describe("the products switched off on the server", () => {
   });
 });
 
-describe("a Node.js service out of heap, from the first line to the last", () => {
-  test("npm run doctor names the setting of its heap, with config.env's value", async () => {
+// OneUptime's services run no Node.js any more (#14756).
+describe("a service that printed a Node.js heap out of memory, from the first line to the last", () => {
+  test("npm run doctor names no heap to raise, whatever heap config.env still sets", async () => {
     const result = await runDoctor({
       config: healthyConfig(["GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384"]),
       docker: {
@@ -3668,8 +3665,9 @@ describe("a Node.js service out of heap, from the first line to the last", () =>
       "The global-runner service keeps restarting, so it never stays up.",
     );
     expect(result.output).toContain(
-      "raise GLOBAL_RUNNER_NODE_MAX_HEAP_MB in config.env (GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384 now), then run npm start.",
+      "Fix: Read the lines above. For more, run npm run logs -- global-runner.",
     );
+    expect(result.output).not.toContain("GLOBAL_RUNNER_NODE_MAX_HEAP_MB");
   });
 });
 
@@ -5913,13 +5911,13 @@ describe("after npm start", () => {
   test("npm start ends with the doctor's quiet run, after the status check", () => {
     const steps = ROOT_PACKAGE.scripts.start.split(" && ");
 
-    expect(steps[steps.length - 1]).toBe(
-      "node ./Scripts/Install/Doctor.js --after-start",
-    );
-    // Its full run when the check fails (#12806).
-    expect(steps[steps.length - 2]).toBe(
+    expect(steps.slice(-3)).toEqual([
+      // Its full run when the check fails (#12806).
       "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
-    );
+      // The bundled Valkey goes once OneUptime runs without it (#18704).
+      "node ./Scripts/Install/StopTurnedOffServices.js --after-start",
+      "node ./Scripts/Install/Doctor.js --after-start",
+    ]);
     expect(ROOT_PACKAGE.scripts.doctor).toBe(
       "node ./Scripts/Install/Doctor.js",
     );
@@ -6009,7 +6007,7 @@ describe("when a step of npm start fails (#12806)", () => {
           return step.slice(WRAPPER.length);
         }),
     ).toEqual([
-      "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
+      "sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up --remove-orphans -d $npm_config_services",
       "npm run status-check",
     ]);
     // The quiet run still ends a start that worked.
@@ -6100,6 +6098,19 @@ describe("when a step of npm start fails (#12806)", () => {
       expect(result.output).toContain("doctor --after-failure");
     },
   );
+
+  test("a step that said why it failed, while OneUptime goes on answering, has the last word", () => {
+    const result = wrapperRun([
+      "sh",
+      "-c",
+      "echo 'The release that ran before goes on serving.'; exit 75",
+    ]);
+
+    expect(result.status).toBe(75);
+    expect(result.output).toBe(
+      "The release that ran before goes on serving.\n",
+    );
+  });
 
   test("a step a signal stopped gets no doctor: the person stopped it", () => {
     const result = wrapperRun(["sh", "-c", "exit 130"]);
@@ -8121,63 +8132,8 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
   ];
 
-  test("a Node.js service whose heap ran out names the setting of its heap, with what config.env has in it", () => {
-    expect(
-      heapOutOfMemoryHint(
-        "app",
-        HEAP_OUT_OF_MEMORY,
-        settingsOf(["APP_NODE_MAX_HEAP_MB=1920"]),
-      ),
-    ).toBe(
-      " Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
-    );
-    expect(
-      heapOutOfMemoryHint(
-        "probe-1",
-        [
-          "FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory",
-        ],
-        settingsOf(["GLOBAL_PROBE_1_NODE_MAX_HEAP_MB="]),
-      ),
-    ).toBe(
-      " Its Node.js heap ran out of memory: raise GLOBAL_PROBE_1_NODE_MAX_HEAP_MB in config.env (empty now: 8096 MB), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever GLOBAL_PROBE_1_NODE_MAX_HEAP_MB says.",
-    );
-  });
-
-  test.each([
-    ["app", "APP_NODE_MAX_HEAP_MB"],
-    ["worker", "WORKER_NODE_MAX_HEAP_MB"],
-    ["critical-worker", "CRITICAL_WORKER_NODE_MAX_HEAP_MB"],
-    ["telemetry-writer", "TELEMETRY_WRITER_NODE_MAX_HEAP_MB"],
-    ["probe-1", "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB"],
-    ["probe-2", "GLOBAL_PROBE_2_NODE_MAX_HEAP_MB"],
-    ["global-runner", "GLOBAL_RUNNER_NODE_MAX_HEAP_MB"],
-    ["ingress", "INGRESS_NODE_MAX_HEAP_MB"],
-  ])(
-    "%s's heap is %s, a setting config.example.env has",
-    (service, setting) => {
-      expect(heapOutOfMemoryHint(service, HEAP_OUT_OF_MEMORY)).toContain(
-        `raise ${setting} in config.env (empty now: 8096 MB)`,
-      );
-      expect(readSettings(TEMPLATE).has(setting)).toBe(true);
-    },
-  );
-
-  test("no hint for a service that is not Node.js, or whose heap did not run out", () => {
-    expect(
-      heapOutOfMemoryHint("clickhouse", HEAP_OUT_OF_MEMORY, settingsOf([])),
-    ).toBe("");
-    expect(
-      heapOutOfMemoryHint(
-        "app",
-        ["Error: connect ECONNREFUSED 10.0.0.5:5432"],
-        settingsOf([]),
-      ),
-    ).toBe("");
-    expect(heapOutOfMemoryHint("app", [], undefined)).toBe("");
-  });
-
-  test("serviceFindings: a service that keeps restarting, or stopped, on a full heap says which setting to raise", () => {
+  // OneUptime's services run no Node.js any more (#14756): a full heap's last lines name no heap to raise.
+  test("serviceFindings: a service that keeps restarting, or stopped, on a Node.js heap out of memory names no heap to raise", () => {
     const logsOf = () => {
       return HEAP_OUT_OF_MEMORY;
     };
@@ -8199,25 +8155,15 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       "The app service keeps restarting, so it never stays up. Its last lines:",
     );
     expect(restarting[0].fix).toBe(
-      "Read the lines above. For more, run npm run logs -- app. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
+      "Read the lines above. For more, run npm run logs -- app.",
     );
     expect(restarting[0].details).toEqual(HEAP_OUT_OF_MEMORY);
     expect(stopped[0].message).toBe(
       "The app service stopped (exit code 134). Its last lines:",
     );
-    expect(stopped[0].fix).toContain(
-      "Then run npm start to start it again. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB",
+    expect(stopped[0].fix).toBe(
+      "Read the lines above. For more, run npm run logs -- app. Then run npm start to start it again.",
     );
-
-    // Killed by the kernel instead: the container's memory, not the heap.
-    const killed = serviceFindings(
-      ["app"],
-      [running("app", { State: "exited", ExitCode: 137, OOMKilled: true })],
-      logsOf,
-      settings,
-    );
-
-    expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
   test("applySafeConfigFixes repairs placeholders, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET, ONEUPTIME_SECRET and an empty ACME key untouched", () => {
@@ -8520,27 +8466,46 @@ describe("day2ConfigFindings", () => {
   test("warns on non-integer numeric timeouts and pool limits (for example 30s)", () => {
     const findings = day2ConfigFindings(
       settingsOf([
-        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
-        "DATABASE_LOCK_TIMEOUT_MS=5000ms",
+        "DATABASE_CONNECTION_TIMEOUT_MS=30s",
+        "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=5000ms",
         "DATABASE_MAX_OPEN_CONNECTIONS=abc",
         "WORKFLOW_TIMEOUT_IN_MS=2m",
         "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
-        "CLICKHOUSE_REQUEST_TIMEOUT_MS=60000",
-        "VALKEY_CONNECT_TIMEOUT_MS=",
+        "VALKEY_PORT=6379",
       ]),
     );
 
     expect(findings.length).toBe(1);
     expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain("DATABASE_STATEMENT_TIMEOUT_MS=30s");
-    expect(findings[0].message).toContain("DATABASE_LOCK_TIMEOUT_MS=5000ms");
+    expect(findings[0].message).toContain("DATABASE_CONNECTION_TIMEOUT_MS=30s");
+    expect(findings[0].message).toContain(
+      "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=5000ms",
+    );
     expect(findings[0].message).toContain("DATABASE_MAX_OPEN_CONNECTIONS=abc");
     expect(findings[0].message).toContain("WORKFLOW_TIMEOUT_IN_MS=2m");
     expect(findings[0].message).toContain(
       "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
     );
-    expect(findings[0].message).not.toContain("CLICKHOUSE_REQUEST_TIMEOUT_MS");
-    expect(findings[0].message).not.toContain("VALKEY_CONNECT_TIMEOUT_MS");
+    expect(findings[0].message).not.toContain("VALKEY_PORT");
+  });
+
+  test("leaves a setting nothing reads to the finding that says so (#14400)", () => {
+    // Unread settings: ConfigSettings.js names them, and their values are nothing to check.
+    const {
+      notReadSettingOf,
+    } = require("../../Scripts/Install/ConfigSettings");
+    const notRead = [
+      "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
+      "FLUENT_LOGS_CONCURRENCY",
+    ].filter((name) => {
+      return notReadSettingOf(name);
+    });
+
+    expect(notRead).toHaveLength(2);
+
+    for (const name of notRead) {
+      expect(day2ConfigFindings(settingsOf([`${name}=30s`]))).toEqual([]);
+    }
   });
 
   test("configFindings surfaces day2ConfigFindings automatically", () => {
@@ -8549,7 +8514,7 @@ describe("day2ConfigFindings", () => {
         "HOST=oneuptime.example.com",
         "HTTP_PROTOCOL=https",
         "NODE_TLS_REJECT_UNAUTHORIZED=0",
-        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
+        "DATABASE_CONNECTION_TIMEOUT_MS=30s",
       ]),
       {},
     );
@@ -8561,7 +8526,7 @@ describe("day2ConfigFindings", () => {
     ).toBe(true);
     expect(
       findings.some((entry) => {
-        return entry.message.includes("DATABASE_STATEMENT_TIMEOUT_MS=30s");
+        return entry.message.includes("DATABASE_CONNECTION_TIMEOUT_MS=30s");
       }),
     ).toBe(true);
   });
@@ -8634,7 +8599,7 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         }),
       }).toEqual({
         key: entry.key,
-        named: template.get(entry.key) === entry.newDefault,
+        named: template.get(entry.renamedTo || entry.key) === entry.newDefault,
       });
     }
 
@@ -8863,7 +8828,7 @@ describe("npm run doctor, of a service that restarted", () => {
       "        Processing the telemetry of 40000 spans",
     );
     expect(result.output).toContain(
-      "      Fix: The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
+      "      Fix: The server ran out of memory: give it more.",
     );
     // It runs now, as the line of every service says.
     expect(result.output).toContain("✓ Every service is running");
@@ -9732,6 +9697,98 @@ describe("npm run doctor -- --json and --quiet (#12821)", () => {
 
       expect(idsOf(report)).not.toContain("unidentified");
       expect(idsOf(report)).toEqual(expect.arrayContaining(run.ids));
+    }
+  });
+});
+
+describe("config.env lines Docker Compose reads differently when .env links to it (#14015)", () => {
+  test("config.example.env has no lines Compose reads differently", () => {
+    const template = fs.readFileSync(
+      path.join(REPO_ROOT, "config.example.env"),
+      "utf8",
+    );
+
+    expect(composeEnvFileFindings(template)).toEqual([]);
+  });
+
+  test("flags // comments, inner single quotes, unclosed quotes, $, inline comments, escapes, and inner quote spaces without echoing values", () => {
+    const raw = [
+      "# safe comment",
+      "// c-style note",
+      "A='it''s'",
+      "B='pa'ss'",
+      "C='unclosed",
+      "D=a${b",
+      "E=${A:?}",
+      'F="secret$var"',
+      "G=value # trailing",
+      'H="line1\\nline2"',
+      "I=' padded '",
+      "J='safe $value with # hash'",
+      "not-a-setting",
+    ].join("\n");
+
+    const findings = composeEnvFileFindings(raw);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0].id).toBe("config-compose-env-differs");
+    expect(findings[0].level).toBe("warn");
+    expect(findings[0].details).toHaveLength(11);
+    expect(findings[0].details.join("\n")).toContain(
+      'line 2: starts with "//"',
+    );
+    expect(findings[0].details.join("\n")).toContain("line 3 (A):");
+    expect(findings[0].details.join("\n")).toContain("line 4 (B):");
+    expect(findings[0].details.join("\n")).toContain(
+      "line 5 (C): quote is not closed",
+    );
+    expect(findings[0].details.join("\n")).toContain("line 6 (D):");
+    expect(findings[0].details.join("\n")).toContain("line 7 (E):");
+    expect(findings[0].details.join("\n")).toContain("line 8 (F):");
+    expect(findings[0].details.join("\n")).toContain("line 9 (G):");
+    expect(findings[0].details.join("\n")).toContain("line 10 (H):");
+    expect(findings[0].details.join("\n")).toContain("line 11 (I):");
+    expect(findings[0].details.join("\n")).not.toContain("line 12 (J)");
+    expect(findings[0].details.join("\n")).toContain("line 13: has no");
+    // Secret values themselves must never be echoed.
+    expect(findings[0].details.join("\n")).not.toContain("secret$var");
+    expect(findings[0].details.join("\n")).not.toContain("pa'ss");
+  });
+
+  test("only emitted during a doctor run when .env symlinks to config.env", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-doc-14015-"));
+
+    try {
+      const config = healthyConfig(["// compose-incompatible comment"]);
+
+      fs.writeFileSync(path.join(dir, "config.env"), config, { mode: 0o600 });
+
+      const runIn = async () => {
+        const lines = [];
+        const docker = fakeDocker();
+        const network = fakeNetwork();
+        await run({
+          cwd: dir,
+          env: {},
+          argv: ["--json"],
+          runCommand: docker.runCommand,
+          request: network.request,
+          log: (line) => {
+            lines.push(line);
+          },
+        });
+        return JSON.parse(lines.join("\n")).findings.map((f) => {
+          return f.id;
+        });
+      };
+
+      expect(await runIn()).not.toContain("config-compose-env-differs");
+
+      fs.symlinkSync("config.env", path.join(dir, ".env"));
+
+      expect(await runIn()).toContain("config-compose-env-differs");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

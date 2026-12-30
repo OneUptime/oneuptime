@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Wat ze meekrijgt"]
         direction LR
-        label["Labelregels"] --> oncall["Bereikbaarheidsregels"]
+        label["Labelregels"] --> oncall["Bereikbaarheidsregels"] --> grouping["Groeperingsregels"]
     end
     subgraph page["Wat ze start"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Daarna"]
         direction LR
-        grouping["Groeperingsregels"] --> reminder["Herinneringsregels"]
+        reminder["Herinneringsregels"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ De regels verschillen in hoe meerdere overeenkomsten worden afgehandeld:
 
 **Bereikbaarheidsregels**, **Eigenaarsregels**, **Labelregels** en **Privacyregels** hebben twee tabbladen: **Waarschuwingsregels**, voor waarschuwingen, en **Episoderegels**, die op dezelfde manier op elke nieuwe waarschuwingsepisode werken. Een nieuwe regel begint ingeschakeld; zet **Ingeschakeld** uit in haar bewerkformulier om haar te pauzeren, en de lijst toont per regel een groen **Ingeschakeld** of een grijs **Uitgeschakeld**.
 
-De meeste regels werken op waarschuwingen en episodes die na het opslaan worden aangemaakt. Om een eigenaars-, label- of privacyregel toe te passen op wat je al hebt, gebruik je **Nu uitvoeren**: zie [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now). Herinneringsregels zijn de uitzondering: als je er een opslaat, wordt elke open waarschuwing opnieuw gematcht.
+De meeste regels werken op waarschuwingen en episodes die na het opslaan worden aangemaakt. Om een eigenaars-, label- of privacyregel toe te passen op wat je al hebt, gebruik je **Nu uitvoeren**: zie [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now). Herinneringsregels zijn de uitzondering: als je er een opslaat, wordt elke open waarschuwing opnieuw gematcht. Wijzig je alleen de naam of beschrijving, dan blijven de volgende herinneringen zoals ze zijn.
 
 ### Voorwaarden
 
@@ -153,21 +153,21 @@ Eigenaren krijgen elke herinnering als **Waarschuwingsherinnering**, dat standaa
 
 ### Notitie-sjablonen
 
-**Waarschuwingen → Instellingen → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Notitiesjabloon voor waarschuwingen aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Notitiesjabloon voor waarschuwingen aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
 
 ### Aangepaste velden
 
-**Waarschuwingen → Instellingen → Aangepaste velden** voegt je eigen velden toe aan elke waarschuwing, zoals een klantniveau of een ticketverwijzing. Vul ze in op de pagina **Aangepaste velden** van een waarschuwing, of via de API als `customFields`. Een veld kan zijn waarde kopiëren uit een aangepast veld van de monitor in plaats van te worden ingetypt: zie [Velden die uit een monitor worden gekopieerd](/docs/incidents/settings#velden-die-uit-een-monitor-worden-gekopieerd), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Aangepaste velden** voegt je eigen velden toe aan elke waarschuwing, zoals een klantniveau of een ticketverwijzing. Vul ze in op de pagina **Aangepaste velden** van een waarschuwing, of via de API als `customFields`. Een veld kan zijn waarde kopiëren uit een aangepast veld van de monitor in plaats van te worden ingetypt: zie [Velden die uit een monitor worden gekopieerd](/docs/incidents/settings#velden-die-uit-een-monitor-worden-gekopieerd), wat voor waarschuwingen op dezelfde manier werkt.
 
 ### Metingen
 
-**Waarschuwingen → Instellingen → Metingen** meet hoe lang dingen duren bij elke waarschuwing. Kies **Tijd tot bevestiging** of **Tijd tot oplossing**, of twee eigen momenten, zoals wanneer **De waarschuwing wordt aangemaakt** en wanneer ze een status binnengaat die je kiest. Elke meting wordt op de pagina van de waarschuwing getoond en in grafieken weergegeven als `oneuptime.alert.measurement.<key>`. Zie [Metingen](/docs/incidents/settings#metingen), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Metingen** meet hoe lang dingen duren bij elke waarschuwing. Kies **Tijd tot bevestiging** of **Tijd tot oplossing**, of twee eigen momenten, zoals wanneer **De waarschuwing wordt aangemaakt** en wanneer ze een status binnengaat die je kiest. Elke meting wordt op de pagina van de waarschuwing getoond en in grafieken weergegeven als `oneuptime.alert.measurement.<key>`. Zie [Metingen](/docs/incidents/settings#metingen), wat voor waarschuwingen op dezelfde manier werkt.
 
 **Tijd tot bevestiging na de oproep** telt vanaf **Iemand wordt voor het eerst opgeroepen**, wanneer een bereikbaarheidsbeleid of een directe oproep voor het eerst iemand over de waarschuwing op de hoogte bracht, in plaats van vanaf het moment dat ze werd aangemaakt: een waarschuwing die 's nachts ontstaat en waarvoor pas 's ochtends wordt opgeroepen, krijgt de nacht niet aangerekend. Een waarschuwing waarvoor niemand werd opgeroepen, heeft geen waarde. Zie [Tijd tot bevestiging na de oproep](/docs/incidents/settings#tijd-tot-bevestiging-na-de-oproep).
 
 ### Lidmaatschap van episodes
 
-**Waarschuwingen → Instellingen → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Sjablonen en velden → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
 
 ### Nummering
 

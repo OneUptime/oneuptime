@@ -51,13 +51,16 @@ export interface StatusPageFormRequestSummary extends PublicFormRequestSummary {
 }
 
 export interface StatusPageFormsListResponse {
+  // The attached forms that take submissions.
   forms: Array<StatusPageAttachedFormSummary>;
   // Present only when signed in as an individual StatusPagePrivateUser.
   signedInAs?: string | undefined;
-  // Requests across attached forms with follow-ups enabled (when signedInAs is present).
+  // Requests across attached forms with follow-ups enabled, also those that take no more (when signedInAs is present).
   requests: Array<StatusPageFormRequestSummary>;
   // True when at least one attached form shares all requests with signed-in visitors.
   includesSharedRequests?: boolean | undefined;
+  // True when a form has older requests, which the list leaves out.
+  hasOlderRequests?: boolean | undefined;
 }
 
 export type StatusPageFormRouteBuilder = (statusPageId: string) => string;

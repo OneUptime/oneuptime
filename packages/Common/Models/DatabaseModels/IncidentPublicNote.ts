@@ -10,7 +10,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -25,15 +24,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { PublicNoteApprovalStatus } from "../../Types/StatusPage/PublicNoteApproval";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @EnableMCP()
@@ -89,12 +79,6 @@ import {
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "IncidentPublicNote",
-})
 @TableMetadata({
   tableName: "IncidentPublicNote",
   singularName: "Incident Public Note",
@@ -131,18 +115,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -166,7 +138,6 @@ export default class IncidentPublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -174,11 +145,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -210,18 +176,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Incident",
     description: "Relation to Incident in which this resource belongs",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -245,18 +199,12 @@ export default class IncidentPublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Incident ID",
     description: "Relation to Incident ID in which this resource belongs",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -289,17 +237,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -329,11 +266,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -372,11 +304,6 @@ export default class IncidentPublicNote extends BaseModel {
     example:
       "## Update - Incident Resolved\n\nWe have identified and resolved the issue causing intermittent API failures. Our team has deployed a fix and all services are now operating normally.\n\nWe sincerely apologize for any inconvenience this may have caused. If you continue to experience any issues, please don't hesitate to contact our support team.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -413,25 +340,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Attachments",
     description: "Files attached to this note",
     required: false,
-  })
-  @ManyToMany(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-    },
-  )
-  @JoinTable({
-    name: "IncidentPublicNoteFile",
-    joinColumn: {
-      name: "incidentPublicNoteId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
   })
   public attachments?: Array<File> = undefined;
 
@@ -475,11 +383,6 @@ export default class IncidentPublicNote extends BaseModel {
     description: "Status of notification sent to subscribers about this note",
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatusOnNoteCreated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -512,10 +415,6 @@ export default class IncidentPublicNote extends BaseModel {
       "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
     required: false,
     example: "Successfully notified 1,234 subscribers via email and SMS",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public subscriberNotificationStatusMessage?: string = undefined;
 
@@ -550,11 +449,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "Status of the notification sent to subscribers when this note was last updated. Empty until an update notification is requested.",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public subscriberNotificationStatusOnNoteUpdated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -587,10 +481,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Notification Status Message on Note Updated",
     description:
       "Status message for the notification sent to subscribers when this note was last updated - includes success messages, failure reasons, or skip reasons",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public subscriberNotificationStatusMessageOnNoteUpdated?: string = undefined;
 
@@ -629,10 +519,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "Should subscribers be notified about this note? If left out, this follows the incident: true when subscribers were notified that the incident was declared, false when it was declared without notifying them.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean =
     undefined;
 
@@ -659,11 +545,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -700,11 +581,6 @@ export default class IncidentPublicNote extends BaseModel {
     description: "Date and time when the note was posted",
     type: TableColumnType.Date,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -728,7 +604,6 @@ export default class IncidentPublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     title: "Posted from Slack Message ID",
@@ -737,10 +612,6 @@ export default class IncidentPublicNote extends BaseModel {
     required: false,
     example: "C1234567890:1234567890.123456",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public postedFromSlackMessageId?: string = undefined;
 
@@ -777,18 +648,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "The state the incident moved to when this note was posted with that state change. Subscribers are told this state with the note. Empty for a note posted on its own.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "postedWithIncidentStateId" })
   public postedWithIncidentState?: IncidentState = undefined;
 
   @ColumnAccessControl({
@@ -813,11 +672,6 @@ export default class IncidentPublicNote extends BaseModel {
     title: "Posted With State Change To ID",
     description:
       "The state the incident moved to when this note was posted with that state change. Subscribers are told this state with the note. Empty for a note posted on its own.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public postedWithIncidentStateId?: ObjectID = undefined;
 
@@ -847,10 +701,6 @@ export default class IncidentPublicNote extends BaseModel {
       authorUserId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 
@@ -886,11 +736,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "Whether this note is published: shown on status pages and sent to subscribers. False while it waits for approval, or after it was rejected, when the project asks for public notes to be approved.",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isPublished?: boolean = undefined;
 
@@ -932,10 +777,6 @@ export default class IncidentPublicNote extends BaseModel {
     description:
       "Where this note stands in the project's public note approval: WaitingForApproval, Approved or Rejected. Empty for a note that needed no approval. On a published note, WaitingForApproval or Rejected is about an edit of it (pendingNote).",
     example: "WaitingForApproval",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
   })
   public approvalStatus?: PublicNoteApprovalStatus = undefined;
 
@@ -985,10 +826,6 @@ export default class IncidentPublicNote extends BaseModel {
       ],
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public approval?: JSONObject = undefined;
 
   /*
@@ -1028,10 +865,6 @@ export default class IncidentPublicNote extends BaseModel {
       "An edit of this published note that waits for approval, in markdown. Status pages show the note as it was approved until the edit is approved. Empty when no edit waits.",
     example:
       "## Update - Fix Deployed\n\nWe have deployed a fix and are watching the results.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public pendingNote?: string = undefined;
 }

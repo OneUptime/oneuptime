@@ -108,6 +108,18 @@ describe("test.android-agent.yaml", () => {
     expect(run).toContain("api-level");
   });
 
+  test("reads libraries from the Maven Central mirror, and runs each build once: a second try would hide a test that fails now and then", () => {
+    for (const jobName of ["test", "on-device"]) {
+      const builds = commands(workflow.jobs[jobName]).match(/\.\/gradlew .*/g);
+
+      expect({ jobName, builds }).toEqual({
+        jobName,
+        builds: [expect.stringContaining(" -PuseMavenCentralMirror=true ")],
+      });
+      expect(builds[0]).not.toContain("||");
+    }
+  });
+
   test("isolates its Gradle home cache from other Gradle projects in the monorepo", () => {
     for (const jobName of ["test", "on-device"]) {
       const setupGradle = workflow.jobs[jobName].steps.find((step) => {

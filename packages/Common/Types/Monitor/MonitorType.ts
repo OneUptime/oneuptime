@@ -299,8 +299,8 @@ export class MonitorTypeHelper {
    * CriteriaFilterUtil.isMetricOnlyMonitorType. They used to keep copies,
    * and two of them left IoT Device out: its incidents kept {{metricName}}
    * as written, and the editor never offered {{device.id}}. A type added
-   * here gets all of the above at once. MetricBackedMonitorTypes.test.ts
-   * refuses a new copy anywhere in the code.
+   * here gets all of the above at once. The server's own list
+   * (rust/crates/ou-monitor-text/src/monitor_types.rs) is held to this one.
    */
   public static getMetricBackedMonitorTypes(): Array<MonitorType> {
     return [...METRIC_BACKED_MONITOR_TYPES];
@@ -715,7 +715,20 @@ export class MonitorTypeHelper {
         title: "Port",
         description: "Whether a TCP or UDP port accepts connections.",
         icon: IconProp.Terminal,
-        keywords: ["tcp", "udp", "socket", "telnet", "open port", "connection"],
+        keywords: [
+          "tcp",
+          "udp",
+          "socket",
+          "telnet",
+          "open port",
+          "connection",
+          // It can require an answer of the directory behind the port (#14359).
+          "ldap",
+          "ldaps",
+          "active directory",
+          "openldap",
+          "freeipa",
+        ],
       },
       {
         monitorType: MonitorType.Server,

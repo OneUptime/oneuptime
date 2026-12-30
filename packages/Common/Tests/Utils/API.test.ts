@@ -11,11 +11,7 @@ import APIException from "../../Types/Exception/ApiException";
 import BadDataException from "../../Types/Exception/BadDataException";
 import GenericObject from "../../Types/GenericObject";
 import { JSONObject } from "../../Types/JSON";
-import RequestFailedDetails, {
-  RequestFailedPhase,
-} from "../../Types/Probe/RequestFailedDetails";
 import API from "../../Utils/API";
-import RequestFailedDetailsUtil from "../../Utils/RequestFailedDetailsUtil";
 import { HTTPResponseBodyBudget } from "../../Utils/HTTPResponseBodyReader";
 import { expect, jest } from "@jest/globals";
 import axios, {
@@ -499,48 +495,6 @@ describe("API.getFriendlyErrorMessage", () => {
     expect(typeof message).toBe("string");
     expect(message.length).toBeGreaterThan(0);
   });
-});
-
-describe("RequestFailedDetailsUtil.getRequestFailedDetails", () => {
-  test.each([
-    { code: "ETIMEDOUT", failedPhase: RequestFailedPhase.RequestTimeout },
-    { code: "ESOCKETTIMEDOUT", failedPhase: RequestFailedPhase.RequestTimeout },
-    { code: "ECONNABORTED", failedPhase: RequestFailedPhase.RequestAborted },
-  ])(
-    "classifies native $code errors without relying on message text",
-    (scenario: { code: string; failedPhase: RequestFailedPhase }) => {
-      const error: NodeJS.ErrnoException = new Error("The operation failed.");
-      error.code = scenario.code;
-
-      const details: RequestFailedDetails =
-        RequestFailedDetailsUtil.getRequestFailedDetails(error);
-
-      expect(details.errorCode).toBe(scenario.code);
-      expect(details.failedPhase).toBe(scenario.failedPhase);
-      expect(details.rawErrorMessage).toBe(error.message);
-    },
-  );
-
-  test.each([
-    { code: 408 },
-    { code: null },
-    { code: {} },
-    { code: ["ETIMEDOUT"] },
-  ])(
-    "ignores a non-string native error code: $code",
-    (scenario: { code: unknown }) => {
-      const error: Error & { code: unknown } = Object.assign(
-        new Error("The operation failed."),
-        { code: scenario.code },
-      );
-
-      const details: RequestFailedDetails =
-        RequestFailedDetailsUtil.getRequestFailedDetails(error);
-
-      expect(details.errorCode).toBeUndefined();
-      expect(details.failedPhase).toBe(RequestFailedPhase.Unknown);
-    },
-  );
 });
 
 describe("API instance properties", () => {

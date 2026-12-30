@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 तब लॉग टेलर नोड कलेक्टर के साथ चलता है, केवल Windows नोड पर मौजूद पॉड के लिए। Linux पॉड सस्ती फ़ाइल टेलिंग रखते हैं, और दोनों नोड OS के आधार पर पॉड बाँट लेते हैं, इसलिए कोई लॉग पंक्ति दो बार नहीं भेजी जाती।
 
-- **टेलर इमेज का संस्करण।** केवल-Windows वाला बँटवारा `kubernetes-log-tailer` इमेज में बना है। पुरानी इमेज इसे अनदेखा करती है और *हर* पॉड को टेल करती है, जिससे हर Linux पॉड के लॉग दो बार भेजे जाते हैं। `logs.api.image.tag` को चार्ट रिलीज़ से पुराने संस्करण पर पिन न करें, और अगर किसी नोड ने पुरानी `release` इमेज कैश की हो सकती है, तो अपग्रेड में `--set logs.api.image.pullPolicy=Always` जोड़ें।
+- **टेलर इमेज का संस्करण।** केवल-Windows वाला बँटवारा लॉग टेलर में बना है, जो `oneuptime/agent` इमेज से चलता है। चार्ट उन वैल्यू को अस्वीकार करता है जो अब भी उसकी जगह ली गई `kubernetes-log-tailer` इमेज का नाम लेती हैं: `logs.api.image.repository` को `oneuptime/agent` या उसके अपने मिरर पर सेट करें। `logs.api.image.tag` को चार्ट रिलीज़ से पुराने संस्करण पर पिन न करें, और अगर किसी नोड ने पुरानी `release` इमेज कैश की हो सकती है, तो अपग्रेड में `--set logs.api.image.pullPolicy=Always` जोड़ें।
 - **गंभीरता के आधार पर फ़िल्टरिंग।** `filters.logs.minSeverity` सेट होने पर, बिना पहचानने योग्य गंभीरता वाली पंक्ति नोड कलेक्टर के रास्ते पर हटा दी जाती है पर लॉग टेलर के रास्ते पर रखी जाती है - देखें [लॉग गंभीरता द्वारा फ़िल्टरिंग](/docs/telemetry/kubernetes-agent#लॉग-गंभीरता-द्वारा-फ़िल्टरिंग)। तब Windows पॉड Linux पॉड से ज़्यादा बिना स्तर वाली पंक्तियाँ भेज सकते हैं।
 
 ## eBPF के साथ एप्लिकेशन ट्रेस
@@ -269,6 +269,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logToTraceCorrelation` | `false` | OBI का लॉग एनरिचर और नोड कलेक्टर का `trace_id` उठाना चालू करता है। |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | एनरिचर किन प्रोसेस को छूता है। हर प्रविष्टि एक OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) सिलेक्टर है, `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` और `cmd_args` जैसे फ़ील्ड के साथ। |
 | `ebpf.logEnricher.plainText` | `false` | सादे टेक्स्ट (गैर-JSON) लॉग पंक्तियों को भी लिंक करता है। कंटेनर की लॉग फ़ाइल जो पंक्ति रखती है, उसे बदल देता है। |
+
+> [!NOTE]
+> तब चुने गए प्रोसेस की लिखी हर पंक्ति नोड पर कंटेनर की लॉग फ़ाइल में दो बार आती है, एक बार शून्य बाइट के रूप में: OBI किसी लेखन को रोक नहीं सकता, इसलिए वह पंक्ति पर शून्य बाइट लिख देता है और फिर उसे खुद दोबारा लिखता है, चाहे वह JSON हो या न हो और चाहे लिंक करने के लिए कोई ट्रेस हो या न हो। नोड कलेक्टर शून्य बाइट हटा देता है। फिर भी फ़ाइल लगभग दोगुनी तेज़ी से भरती और रोटेट होती है, `grep` उसे बाइनरी फ़ाइल समझता है, और नोड पर किसी दूसरे लॉग कलेक्टर को भी `^[\x00\s]*$` से मेल खाने वाली पंक्तियाँ हटानी पड़ती हैं। 1.0.1 तक OBI की किसी रिलीज़ में इससे बचने का विकल्प नहीं है, इसलिए `ebpf.logEnricher.services` में वही सेवाएँ चुनें जिनके लॉग आप लिंक करते हैं।
 
 #### इसके साथ क्रैश होने वाले APM एजेंट
 
@@ -339,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **प्रोफ़ाइलिंग डिफ़ॉल्ट रूप से बंद है:** इसमें प्रति नोड eBPF इंस्ट्रूमेंटेशन से ज़्यादा CPU और मेमोरी लगती है। इसे `--set profiling.enabled=true` से चालू करें।
 
-eBPF इंस्ट्रूमेंटेशन भी चालू होने पर (डिफ़ॉल्ट), हर सैंपल में वह ट्रेस होता है जिससे वह जुड़ा है, इसलिए किसी स्पैन का अपना फ़्लेम ग्राफ़ होता है। इसके लिए, चार्ट OBI से चल रहे ट्रेस कॉन्टेक्स्ट को उपलब्ध रखने को कहता है (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), जिससे इंस्ट्रूमेंट किए गए ऐप को हर async कॉन्टेक्स्ट स्विच पर थोड़ी लागत आती है। स्पैन से लिंक के बिना फ़्लेम ग्राफ़ के लिए `profiling.obiProcessContext=false` सेट करें।
+eBPF इंस्ट्रूमेंटेशन भी चालू होने पर (डिफ़ॉल्ट रूप से बंद), हर सैंपल में वह ट्रेस होता है जिससे वह जुड़ा है, इसलिए किसी स्पैन का अपना फ़्लेम ग्राफ़ होता है। इसके लिए, चार्ट OBI से चल रहे ट्रेस कॉन्टेक्स्ट को उपलब्ध रखने को कहता है (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), जिससे इंस्ट्रूमेंट किए गए ऐप को हर async कॉन्टेक्स्ट स्विच पर थोड़ी लागत आती है। स्पैन से लिंक के बिना फ़्लेम ग्राफ़ के लिए `profiling.obiProcessContext=false` सेट करें।
 
 प्रोफ़ाइलिंग के लिए **Linux 5.10** या बाद का संस्करण, और नोड की प्रोसेस ID वाला विशेषाधिकार वाला पॉड चाहिए: यह GKE Autopilot या EKS Fargate पर नहीं चल सकती, और उनके प्रीसेट इसे बंद रखते हैं। जो नोड खुद कंटेनर हैं, जैसे kind या k3d, उन पर यह प्रोसेस को अलग नहीं कर पाती, और लगभग कोई सैंपल किसी स्पैन से नहीं जुड़ता।
 
@@ -358,7 +361,7 @@ eBPF इंस्ट्रूमेंटेशन भी चालू होन
 | --- | --- | --- |
 | `hostMetrics.enabled` | बंद | `/proc` और `/sys` से हर नोड के OS मेट्रिक्स: डिस्क I/O क्यू, फ़ाइल सिस्टम inode, नेटवर्क इंटरफ़ेस त्रुटियाँ, पेजिंग और लोड एवरेज। नोड कलेक्टर में चलता है, बिना अतिरिक्त पॉड के। OneUptime का कोई पेज या मॉनिटर टेम्पलेट इन्हें नहीं पढ़ता, और इन्हें पढ़ने के लिए नोड कलेक्टर नोड का रूट फ़ाइल सिस्टम माउंट करता है: अपने चार्ट और मॉनिटर के लिए इन्हें चालू करें। |
 | `kubeletstats.utilizationMetrics.enabled` | चालू | कंटेनर और पॉड का CPU और मेमोरी, उनके request और limit के प्रतिशत के रूप में, जिन्हें Pod CPU Saturating Container Limit और Pod Memory Saturating Container Limit टेम्पलेट पढ़ते हैं। बिना limit (या request) वाले कंटेनर को इनमें से कोई सीरीज़ नहीं मिलती, और पॉड को तभी जब उसके हर कंटेनर में यह हो। |
-| `kubeletstats.volumeMetrics.enabled` | चालू | हर PVC की खाली और कुल जगह (`k8s.volume.available`, `k8s.volume.capacity`), उसके क्लेम के नाम के साथ: Persistent Volume Claims पेजों पर उपयोग, खाली जगह और क्षमता, और PVC Almost Full टेम्पलेट जो पढ़ता है। जो क्लेम 80% भर चुका हो, वह क्लस्टर के **ध्यान देने की ज़रूरत** में दिखता है। हर वॉल्यूम और Pod के लिए कुछ सीरीज़, उन वॉल्यूम के लिए जिनमें डेटा रहता है (क्लेम, emptyDir, hostPath): Pod के configMap, secret, downwardAPI और service account token वॉल्यूम नोड पर ही छोड़ दिए जाते हैं। |
+| `kubeletstats.volumeMetrics.enabled` | चालू | हर PVC की खाली और कुल जगह (`k8s.volume.available`, `k8s.volume.capacity`), उसके क्लेम के नाम के साथ: Persistent Volume Claims पेजों पर उपयोग, खाली जगह और क्षमता, और PVC Almost Full टेम्पलेट जो पढ़ता है। जो क्लेम 80% भर चुका हो, वह क्लस्टर के “ध्यान देने की ज़रूरत” में दिखता है। हर वॉल्यूम और Pod के लिए कुछ सीरीज़, उन वॉल्यूम के लिए जिनमें डेटा रहता है (क्लेम, emptyDir, hostPath): Pod के configMap, secret, downwardAPI और service account token वॉल्यूम नोड पर ही छोड़ दिए जाते हैं। |
 | `cadvisor.enabled` | बंद | हर kubelet के `/metrics/cadvisor` से CPU थ्रॉटलिंग और OOM किल: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` और `container_oom_events_total`, और कुछ नहीं। OneUptime का कोई पेज या मॉनिटर टेम्पलेट इन्हें नहीं पढ़ता, और हर स्क्रेप पर kubelet को अपने सभी कंटेनरों के cAdvisor मेट्रिक्स बनाने पड़ते हैं: अपने चार्ट और मॉनिटर के लिए इसे चालू करें। |
 | `kubeStateMetrics.enabled` | बंद | kube-state-metrics से पॉड फ़ेज़ (Pending, Terminating), शेड्यूल न हो सकने वाले पॉड, कंटेनर के प्रतीक्षा कारण (CrashLoopBackOff, ImagePullBackOff) और रिसोर्स कोटा का उपयोग। `kubeStateMetrics.mode: bundled` (डिफ़ॉल्ट) आपके लिए एक छोटा kube-state-metrics चलाता है; `external` उसे पढ़ता है जो आप पहले से चलाते हैं, `kubeStateMetrics.endpoint` पर। |
 | `auditLogs.enabled` | बंद | Kubernetes ऑडिट लॉग, `/var/log/kubernetes/audit.log`: API को हर अनुरोध, किसने, किस पर। केवल सेल्फ़-मैनेज्ड क्लस्टर: मैनेज्ड क्लस्टर (EKS, GKE, AKS, DOKS) इसे क्लाउड प्रदाता को भेजते हैं। |
@@ -487,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details क्लस्टर के लिए एक लॉग टेलर काफ़ी नहीं है (api मोड)
-नेमस्पेस को कई रिलीज़ में बाँटें, हर एक को उसके अपने नेमस्पेस नियमों के साथ इंस्टॉल करके:
+लॉग टेलर की संख्या बढ़ाएँ। वे पॉड आपस में बाँट लेते हैं, इसलिए हर पॉड के लॉग उनमें से एक ही पढ़ता और भेजता है:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` बढ़ाने से टेलर जुड़ते हैं, पर हर एक हर अनुमत नेमस्पेस पढ़ता है, इसलिए दोहराव से बचने के लिए आपको फिर भी नेमस्पेस बाँटने होंगे।
+एक लॉग टेलर कुछ हज़ार कंटेनर पढ़ता है। संख्या इसी सेटिंग से बदलें, `kubectl scale` से नहीं: हर टेलर अपना अलग Deployment है, और एक Deployment के सभी पॉड वही लॉग पढ़ते हैं।
 :::
 
 ## अगले कदम

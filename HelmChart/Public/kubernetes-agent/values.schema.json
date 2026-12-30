@@ -787,7 +787,7 @@
         },
         "agent": {
           "type": "object",
-          "description": "Allocation poller Deployment (oneuptime/kubernetes-cost-agent).",
+          "description": "Allocation poller Deployment (oneuptime/agent --collector=k8s-cost).",
           "properties": {
             "enabled": { "type": "boolean" },
             "image": {
@@ -799,10 +799,10 @@
               },
               "additionalProperties": false
             },
-            "windowSeconds": { "type": "integer" },
-            "pollIntervalSeconds": { "type": "integer" },
-            "engineSettleSeconds": { "type": "integer" },
-            "lookbackWindows": { "type": "integer" },
+            "windowSeconds": { "type": "integer", "minimum": 1 },
+            "pollIntervalSeconds": { "type": "integer", "minimum": 1 },
+            "engineSettleSeconds": { "type": "integer", "minimum": 0 },
+            "lookbackWindows": { "type": "integer", "minimum": 0 },
             "includeIdle": { "type": "boolean" },
             "currency": { "type": "string" },
             "logLevel": { "type": "string" },
@@ -1054,7 +1054,7 @@
         },
         "logToTraceCorrelation": {
           "type": "boolean",
-          "description": "Inject trace_id / span_id into JSON log lines from instrumented processes (via OBI's log enricher) and lift them onto the LogRecord in the filelog pipeline so trace ↔ log click-through works. Non-JSON logs pass through unchanged. **Off by default** — the log enricher rewrites the application's stdout buffer in-process and is incompatible with LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana); enabling it inside a process that already has one of those agents typically crashes the application with SIGSEGV. Opt in only when no LD_PRELOAD APM agent runs in the same pods (or scope `logEnricher.services` to skip those pods)."
+          "description": "Inject trace_id / span_id into JSON log lines from instrumented processes (via OBI's log enricher) and lift them onto the LogRecord in the filelog pipeline so trace ↔ log click-through works. Non-JSON logs pass through unchanged. Every line a matched process writes then stands twice in the container's log file on the node, once as zero bytes, which the node collector drops. **Off by default** — the log enricher rewrites the application's stdout buffer in-process and is incompatible with LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana); enabling it inside a process that already has one of those agents typically crashes the application with SIGSEGV. Opt in only when no LD_PRELOAD APM agent runs in the same pods (or scope `logEnricher.services` to skip those pods)."
         },
         "logEnricher": {
           "type": "object",
@@ -1275,7 +1275,7 @@
           "properties": {
             "repository": {
               "type": "string",
-              "description": "Default oneuptime/kubernetes-ai-agent. Point it at a mirror when the cluster cannot pull from Docker Hub."
+              "description": "Default oneuptime/agent. Point it at a mirror when the cluster cannot pull from Docker Hub."
             },
             "tag": {
               "type": "string",
@@ -1338,7 +1338,7 @@
         },
         "extraEnv": {
           "type": "array",
-          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
+          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, CLUSTER_NAME, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, HEALTH_PORT, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
           "items": {
             "type": "object",
             "required": ["name"],

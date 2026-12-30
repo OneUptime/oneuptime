@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import {
   SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES,
@@ -215,18 +216,31 @@ describe("SLO evaluation cadence constants", () => {
    * changed, which is the exact failure the constants were introduced to end.
    */
   describe("everything reads the shared constants rather than its own copy", () => {
-    const WORKER_SOURCE: string = fs.readFileSync(
+    const WORKER_SOURCE: string = readRustModuleSource(
       path.join(
         __dirname,
-        "../../../../App/FeatureSet/Workers/Jobs/Slo/EvaluateSlos.ts",
+        "../../../../../rust/crates/ou-domain-platform/src/slo_evaluator",
       ),
-      "utf8",
     );
 
-    test("the evaluation worker imports both from here", () => {
-      expect(WORKER_SOURCE).toContain("SLO_CURRENT_BURN_RATE_WINDOW_MINUTES");
-      expect(WORKER_SOURCE).toContain("SLO_EVALUATION_CADENCE_MINUTES");
-      expect(WORKER_SOURCE).toContain('from "Common/Utils/Slo/SloEvaluation"');
+    /*
+     * The worker is Rust, so it holds a copy of each number: its constants
+     * are these, and it measures and schedules with them alone.
+     */
+    test("the Rust SLO evaluation worker's cadence and burn rate window are these", () => {
+      for (const [name, minutes] of [
+        ["SLO_EVALUATION_CADENCE_MINUTES", SLO_EVALUATION_CADENCE_MINUTES],
+        [
+          "SLO_CURRENT_BURN_RATE_WINDOW_MINUTES",
+          SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
+        ],
+      ] as Array<[string, number]>) {
+        expect(WORKER_SOURCE).toContain(`pub const ${name}: i64 = ${minutes};`);
+        expect(WORKER_SOURCE).toContain(`Duration::minutes(${name})`);
+      }
+
+      // No number of its own beside "now": each lookback and next run is named.
+      expect(WORKER_SOURCE).not.toMatch(/\bnow [+-] Duration::minutes\(\d/);
     });
 
     /*

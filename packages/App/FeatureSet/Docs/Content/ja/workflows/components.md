@@ -109,7 +109,7 @@ System Instructions、Prompt、シリアライズされた Context は、合計�
 
 ## Slack
 
-受信 Webhook を通して Slack チャンネルにメッセージを投稿します。
+プロジェクトの Slack 接続または受信 Webhook を通して Slack チャンネルにメッセージを投稿します。
 
 | 設定                           | 役割                                                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ System Instructions、Prompt、シリアライズされた Context は、合計�
 | **再試行回数** | **その他のフィールド**の下、任意。一時的なエラーでリクエストが失敗した場合の再試行回数（0〜5）。既定は 0。 |
 | **再試行遅延 (ms)** | **その他のフィールド**の下、任意。最初の再試行までの初期遅延（ミリ秒、試行ごとに倍増）。既定は 1000。 |
 
-**成功** は Slack がメッセージを受け付けたとき、**エラー** は Slack が拒否したときに発火し、Slack の理由が **エラー** に入ります。これらのブロックは、プロジェクトの Slack 接続ではなく、設定にある Webhook を通して投稿します。
+**成功** は Slack がメッセージを受け付けたとき、**エラー** は Slack が拒否したときに発火し、Slack の理由が **エラー** に入ります。**接続済み Slack チャンネル** を設定すると、ブロックはプロジェクトの Slack 接続を通して投稿します。設定しない場合は、設定にある Webhook を通して投稿します。
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Microsoft Teams のチャンネルにメッセージを投稿します。ブロ�
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **接続済み Teams チーム** | 任意。接続済み Microsoft Teams ワークスペースのチーム、またはチーム ID。接続済み Teams チャネルと一緒に使用します。 |
 | **接続済み Teams チャネル** | 任意。接続済み Microsoft Teams ワークスペースのチャネル、またはチャネル名・ID。下の Teams Incoming Webhook URL を使う場合は空のままにします。 |
-| **Teams 受信 Webhook URL** | 投稿先チャンネルの Webhook。`office.com`、`office365.com`、`logic.azure.com`、`environment.api.powerplatform.com` 上の `https` URL です。Microsoft のガイドで [Teams Workflows を使った作成方法](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams) を確認できます。 |
+| **Teams 受信 Webhook URL** | 投稿先チャンネルの Webhook。`office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us`、`environment.api.powerplatform.com` 上の `https` URL です。Microsoft のガイドで [Teams Workflows を使った作成方法](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams) を確認できます。 |
 | **メッセージのテキスト**               | 送信するテキスト。受信 Webhook が受け付けるサイズ（送信時の形で約 12,000 文字）を超えるメッセージは切り詰められ、"… (truncated — see OneUptime for the full text)" で終わります。                                                               |
 | **再試行回数** | **その他のフィールド**の下、任意。一時的なエラーでリクエストが失敗した場合の再試行回数（0〜5）。既定は 0。 |
 | **再試行遅延 (ms)** | **その他のフィールド**の下、任意。最初の再試行までの初期遅延（ミリ秒、試行ごとに倍増）。既定は 1000。 |
@@ -295,7 +295,7 @@ return {
 
 後続のブロックは、短いタイトルを `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` として読みます。
 
-コードは、`args`、`console.log`（実行のログに書き込まれます）、HTTP リクエスト用の `axios`、`crypto`、`sleep` を備えたサンドボックスで実行されます。ファイルシステムもプロセスもなく、リクエストには API ブロックと同じアドレスのルールが適用されます。既定では 5 秒で、セルフホスト環境では `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` で変更できます。
+コードは、`args`、`console.log`（実行のログに書き込まれます）、HTTP リクエスト用の `axios`、`crypto`、`sleep` を備えたサンドボックスで実行されます。ファイルシステムもプロセスもなく、リクエストには API ブロックと同じアドレスのルールが適用されます。既定では 5 秒で、セルフホスト環境では `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` で変更できます。言語そのものは、[意図的に省いているもの](/docs/monitor/custom-code-monitor#スクリプトで使えるモジュール)を除いて完全です。
 
 **成功** は返された **値** とともに発火し、**エラー** はコードが例外を投げたか時間切れになったときに、メッセージを **エラー** に入れて発火します。より重いスクリプトには、代わりに [Runbook](/docs/runbooks/index) を使ってください。
 
@@ -725,7 +725,7 @@ Create One の **JSON オブジェクト**、Create Many の **JSON 配列**、U
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-列ではないキーは、拒否されるのではなく無視されます。実行のログに捨てられたものが記録されるので、フィールドが反映されないときはそこを確認してください。Find コンポーネントとトリガーの **引き渡すフィールド** は一覧から選びます。その **JSON として編集** には、同じ列のキーが値 `true` 付きで表示されます: `{"_id": true, "name": true}`。関連レコードのフィールドは、`{"monitor": {"name": true}}` のようにそのキーの下に書きます。`{"monitor": true}` は ID だけを渡します。
+Create コンポーネントでは、列ではないキーは省かれ、実行のログにそのキーが記録されるので、フィールドが反映されないときはそこを確認してください。そのようなキーを持つ Update は拒否され、実行のログにそのキーが記録されます。Find コンポーネントとトリガーの **引き渡すフィールド** は一覧から選びます。その **JSON として編集** には、同じ列のキーが値 `true` 付きで表示されます: `{"_id": true, "name": true}`。関連レコードのフィールドは、`{"monitor": {"name": true}}` のようにそのキーの下に書きます。`{"monitor": true}` は ID だけを渡します。
 
 **カスタムフィールド** は 1 つの列 `customFields` で、各カスタムフィールドの値をそのフィールド名の下に保持します。Update コンポーネントは指定したカスタムフィールドだけを変更し、それ以外は値を保ちます。
 

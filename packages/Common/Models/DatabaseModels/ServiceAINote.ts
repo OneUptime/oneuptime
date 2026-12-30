@@ -7,7 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -18,7 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT A SERVICE'S TEAM TELLS ONEUPTIME AI ABOUT IT (#7672) - "checkout's
@@ -96,9 +94,6 @@ export const MAX_SERVICE_AI_NOTE_LENGTH: number = 2000;
 })
 @CrudApiEndpoint(new Route("/service-ai-note"))
 @OwnedThrough("serviceId", Service)
-@Entity({
-  name: "ServiceAINote",
-})
 @TableMetadata({
   tableName: "ServiceAINote",
   singularName: "Service AI Note",
@@ -108,7 +103,6 @@ export const MAX_SERVICE_AI_NOTE_LENGTH: number = 2000;
     "What a service's team tells OneUptime AI about it. Every investigation of an incident or an alert on the service reads its notes.",
 })
 // A service's notes, the newest first.
-@Index(["serviceId", "createdAt"])
 export default class ServiceAINote extends BaseModel {
   @ColumnAccessControl({
     create: SERVICE_AI_NOTE_CREATE_PERMISSIONS,
@@ -122,18 +116,6 @@ export default class ServiceAINote extends BaseModel {
     title: "Project",
     description: "Relation to the project this note belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -141,7 +123,6 @@ export default class ServiceAINote extends BaseModel {
     read: SERVICE_AI_NOTE_READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -149,11 +130,6 @@ export default class ServiceAINote extends BaseModel {
     title: "Project ID",
     description: "ID of the project this note belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -169,18 +145,6 @@ export default class ServiceAINote extends BaseModel {
     title: "Service",
     description: "The service the note is about.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -195,11 +159,6 @@ export default class ServiceAINote extends BaseModel {
     title: "Service ID",
     description: "ID of the service the note is about.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -217,10 +176,6 @@ export default class ServiceAINote extends BaseModel {
     example:
       "Checkout's database failover takes five minutes; don't page for it.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -235,17 +190,6 @@ export default class ServiceAINote extends BaseModel {
     title: "Created By User",
     description: "The person who wrote the note.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -257,11 +201,6 @@ export default class ServiceAINote extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who wrote the note.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

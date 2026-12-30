@@ -155,6 +155,7 @@ import {
 import SpanUtil from "../../Utils/SpanUtil";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import escapeRegExp from "Common/Utils/RegExpEscape";
+import { addToOwnList } from "Common/Utils/LookupTable";
 import { buildUrlScopeOverrides } from "../../Utils/InitialSavedView";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -210,6 +211,7 @@ import {
   getTraceChipFacetKey,
   getTraceChosenFacetKeys,
   hasTraceDurationFilter,
+  hasTraceExclusionsOfTheListAlone,
   isTraceFieldOfFacet,
   parseTraceSearch,
   readTraceExclusions,
@@ -229,10 +231,9 @@ import { isExcludeFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import { shouldAdoptTimeRangeOverride } from "../../Utils/SharedTelemetryTimeCursor";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
@@ -1147,6 +1148,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
    * load at all: the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
+  const [sampledFacets, setSampledFacets] = useState<Record<string, number>>(
+    {},
+  );
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1283,10 +1288,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
      * The host's stored span scope, written BEFORE the user's filters so a
      * facet click or a typed token on the same column narrows within it
      * rather than being overwritten by it — the same precedence
-     * `props.primaryEntityId` has always had. `attributes` is the documented
-     * exception: it rides compileTraceAttributeFilters' `scope`, which owns
-     * its keys outright. `entityKeys` is merged after the facets, with the
-     * entityKeysFilter prop.
+     * `props.primaryEntityId` has always had. `attributes` rides
+     * compileTraceAttributeFilters' `scope`, where the user's filters on the
+     * same attribute join it. `entityKeys` is merged after the facets, with
+     * the entityKeysFilter prop.
      */
     for (const [key, value] of Object.entries(spanScope.passthrough)) {
       (query as Record<string, unknown>)[key] = value;
@@ -1408,16 +1413,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         const attrKey: string = filter.facetKey.substring(
           ATTRIBUTE_CHIP_PREFIX.length,
         );
-        if (!attributeChipValues[attrKey]) {
-          attributeChipValues[attrKey] = [];
-        }
-        attributeChipValues[attrKey]!.push(filter.value);
+        addToOwnList(attributeChipValues, attrKey, filter.value);
         continue;
       }
-      if (!facetGroups[filter.facetKey]) {
-        facetGroups[filter.facetKey] = [];
-      }
-      facetGroups[filter.facetKey]!.push(filter.value);
+      addToOwnList(facetGroups, filter.facetKey, filter.value);
     }
 
     /*
@@ -1624,20 +1623,18 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         parsed: parsed.attributeFilters,
         legacyContainsChips: attributeSearchChips,
         scope: { ...(props.attributeFilters || {}), ...spanScope.attributes },
+        /*
+         * Attribute filters the scope reader could not model ride the LIST
+         * only: the analytics compiler understands more value shapes than the
+         * aggregation payload does, and a narrower list with a hint beats a
+         * list that quietly shows spans the monitor never matched. The
+         * widening of the chart is reported through spanScope.notCarried.
+         */
+        listOnlyScope: spanScope.attributesPassthrough,
       });
-    /*
-     * Attribute filters the scope reader could not model ride the LIST only:
-     * the analytics compiler understands more value shapes than the
-     * aggregation payload does, and a narrower list with a hint beats a list
-     * that quietly shows spans the monitor never matched. The widening of the
-     * chart is reported through spanScope.notCarried.
-     */
-    const queryAttributes: Record<string, unknown> = {
-      ...spanScope.attributesPassthrough,
-      ...attributeFilters.queryAttributes,
-    };
-    if (Object.keys(queryAttributes).length > 0) {
-      (query as Record<string, unknown>)["attributes"] = queryAttributes;
+    if (Object.keys(attributeFilters.queryAttributes).length > 0) {
+      (query as Record<string, unknown>)["attributes"] =
+        attributeFilters.queryAttributes;
     }
 
     const scopedEntityKeys: Array<string> = [
@@ -2045,16 +2042,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
             const attrKey: string = filter.facetKey.substring(
               ATTRIBUTE_CHIP_PREFIX.length,
             );
-            if (!attributeChipValues[attrKey]) {
-              attributeChipValues[attrKey] = [];
-            }
-            attributeChipValues[attrKey]!.push(filter.value);
+            addToOwnList(attributeChipValues, attrKey, filter.value);
             continue;
           }
-          if (!groups[filter.facetKey]) {
-            groups[filter.facetKey] = [];
-          }
-          groups[filter.facetKey]!.push(filter.value);
+          addToOwnList(groups, filter.facetKey, filter.value);
         }
 
         const parsed: ParsedTraceSearch = parseTraceSearch(submittedSearch);
@@ -2065,10 +2056,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           if (omitFacetKey && isTraceFieldOfFacet(key, omitFacetKey)) {
             continue;
           }
-          if (!groups[key]) {
-            groups[key] = [];
-          }
-          groups[key]!.push(...fieldFilters[key]!);
+          addToOwnList(groups, key, ...fieldFilters[key]!);
         }
 
         /*
@@ -2458,28 +2446,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       return facetsPayload;
     };
 
-    const facetsAnswer: () => Promise<FacetCountAnswer> =
-      async (): Promise<FacetCountAnswer> => {
-        const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-          facetParts.map(
-            (
-              part: FacetCountRequestPart,
-            ): Promise<HTTPResponse<JSONObject>> => {
-              return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
-            },
-          ),
-        );
-
-        return mergeFacetCountAnswers(
-          facetParts,
-          responses.map(
-            (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-              return readFacetCountAnswer(response.data);
-            },
-          ),
-        );
-      };
-
     const [histogramResult, facetsResult] = await Promise.allSettled([
       postApi(
         isLatencyChart
@@ -2487,7 +2453,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           : "/telemetry/traces/histogram",
         histogramPayload,
       ),
-      facetsAnswer(),
+      askFacetCounts(
+        facetParts,
+        (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+          return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
+        },
+      ),
     ]);
 
     // A newer window or filter asked again meanwhile: its answer wins.
@@ -2532,8 +2503,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     }
 
     if (facetsResult.status === "fulfilled") {
-      const facetsRaw: Record<string, Array<FacetValue>> = facetsResult.value
-        .facets;
+      const answer: FacetCountAnswer = facetsResult.value;
+      const facetsRaw: Record<string, Array<FacetValue>> = answer.facets;
 
       /*
        * statusCode values come back as numeric strings from ClickHouse — map
@@ -2578,18 +2549,26 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       setFacetData(mappedFacets);
 
       // The server names isEntrySpan / isRootSpan; the sidebar, Span Type.
-      const stopped: Array<string> = facetsResult.value.timedOutFacets;
+      const inSidebar: (facetKey: string) => string = (
+        facetKey: string,
+      ): string => {
+        return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
+          ? SPAN_TYPE_FACET_KEY
+          : facetKey;
+      };
       setTimedOutFacets(
-        Array.from(
-          new Set<string>(
-            stopped.map((facetKey: string): string => {
-              return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
-                ? SPAN_TYPE_FACET_KEY
-                : facetKey;
-            }),
+        Array.from(new Set<string>(answer.timedOutFacets.map(inSidebar))),
+      );
+      setFailedFacets(
+        Object.fromEntries(
+          Object.entries(answer.failedFacets || {}).map(
+            ([facetKey, reason]: [string, string]): [string, string] => {
+              return [inSidebar(facetKey), reason];
+            },
           ),
         ),
       );
+      setSampledFacets(answer.sampledFacets || {});
       setFacetError(undefined);
     } else {
       /*
@@ -2601,6 +2580,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         [SPAN_TYPE_FACET_KEY]: buildTraceSpanTypeFacetValues({}),
       });
       setTimedOutFacets([SPAN_TYPE_FACET_KEY]);
+      setFailedFacets({});
+      setSampledFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(facetsResult.reason));
     }
 
@@ -3979,12 +3960,25 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     );
 
   /*
-   * The half of the host's scope the aggregation payload cannot express. The
-   * list applies it, the chart and the facet counts above the list do not, so
-   * it is named on screen — the module computes it precisely so this never
-   * has to be silent.
+   * What the aggregation payload cannot express of the host's scope and of
+   * the chips. The list applies it, the chart and the facet counts above the
+   * list do not, so it is named on screen.
    */
-  const hasScopeHint: boolean = spanScope.notCarried.length > 0;
+  const listOnlyFilters: Array<string> = [...spanScope.notCarried];
+
+  if (
+    hasTraceExclusionsOfTheListAlone(
+      baseQuery as unknown as Record<string, unknown>,
+      readTraceExclusions({
+        chips: activeFilters,
+        attributeFacetKeys: ATTRIBUTE_FACET_KEYS,
+      }),
+    )
+  ) {
+    listOnlyFilters.push(translationKey("excluded values"));
+  }
+
+  const hasScopeHint: boolean = listOnlyFilters.length > 0;
 
   // What a pivot or the chart leaves out, each in its sentence's language.
   const getNotCarriedList: (labels: Array<string>) => ComposedValue = (
@@ -4448,8 +4442,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search traces — e.g. service:api status:error @http.method:GET"
@@ -4564,6 +4558,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       facetConfigs={facetConfigs}
       facetLoading={facetLoading}
       timedOutFacets={timedOutFacets}
+      failedFacets={failedFacets}
+      sampledFacets={sampledFacets}
       facetError={facetError}
       onRetryFacets={() => {
         void fetchHistogramAndFacets();
@@ -4706,7 +4702,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       <div className="text-xs text-gray-500">
         {translator.translateTemplate(
           "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
-          { filters: getNotCarriedList(spanScope.notCarried) },
+          { filters: getNotCarriedList(listOnlyFilters) },
         )}
       </div>
       {viewer}

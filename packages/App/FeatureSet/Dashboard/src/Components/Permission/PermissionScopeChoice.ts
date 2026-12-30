@@ -2,7 +2,10 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Label from "Common/Models/DatabaseModels/Label";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
-import Permission from "Common/Types/Permission";
+import Permission, {
+  isLimitedToLabels,
+  isScopeApplicable,
+} from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
 import type { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -159,14 +162,19 @@ export const readPermissionScope: (value: unknown) => PermissionScope = (
 };
 
 /*
- * What a Scope cell says: what the row reaches, as the server reads it.
- * The server narrows a permission by its labels whenever it has some,
- * whatever its scope (an API or Terraform caller can store labels under
- * All), and a labels row with none reaches every resource. So the cell
- * follows the labels, not the stored word: labels under All read as
- * "Only resources with certain labels", and a labels row with no label
- * reads as all resources rather than claiming to be narrowed. An Owned row
- * keeps its title, with any labels it also holds drawn under it.
+ * What a Scope cell says: what the row reaches, as the server reads it. The
+ * API and Terraform store what the forms do not offer, so the cell does not
+ * follow the stored word:
+ *
+ *   - labels narrow a permission whatever its scope (isLimitedToLabels), so
+ *     labels under All read as "Only resources with certain labels" - where
+ *     its records carry labels (PermissionScopeNarrowing). Create Team saved
+ *     with a label reaches the whole project. A role for the whole project
+ *     is in no list, and is held to its labels unless its scope is All;
+ *   - Owned narrows a permission whose records have owners, and then its
+ *     owners alone do: its labels are not read, so they are not drawn;
+ *   - a block reads its labels and no owners. One with labels takes nothing
+ *     away but what carries them.
  */
 export interface PermissionScopeCell {
   title: string;
@@ -174,25 +182,54 @@ export interface PermissionScopeCell {
   labels: Array<Label>;
 }
 
-export const getPermissionScopeCell: (row: {
+export interface PermissionScopeRow {
+  permission: unknown;
+  // Whether the row takes the permission away.
+  isBlock?: boolean | undefined;
+  // None on an API key's row: a key owns nothing.
   scope?: unknown;
   labels?: Array<Label> | undefined | null;
-}) => PermissionScopeCell = (row: {
-  scope?: unknown;
-  labels?: Array<Label> | undefined | null;
-}): PermissionScopeCell => {
-  const scope: PermissionScope = readPermissionScope(row.scope);
+}
+
+// Whether labels narrow a permission that is given.
+const isGivenByLabels: (
+  row: PermissionScopeRow,
+  labels: Array<Label>,
+) => boolean = (row: PermissionScopeRow, labels: Array<Label>): boolean => {
+  const permission: Permission = row.permission as Permission;
+
+  return (
+    isLimitedToLabels({
+      permission: permission,
+      labelIds: labels,
+      scope: row.scope as PermissionScope | undefined,
+    }) &&
+    (!isScopeApplicable(permission) ||
+      PermissionScopeNarrowing.isNarrowedByLabels(permission))
+  );
+};
+
+export const getPermissionScopeCell: (
+  row: PermissionScopeRow,
+) => PermissionScopeCell = (row: PermissionScopeRow): PermissionScopeCell => {
   const labels: Array<Label> = row.labels || [];
+  const isOwned: boolean =
+    !row.isBlock &&
+    readPermissionScope(row.scope) === PermissionScope.Owned &&
+    PermissionScopeNarrowing.isNarrowedByOwners(row.permission as Permission);
 
-  if (scope === PermissionScope.Owned) {
-    return { title: PERMISSION_SCOPE_TITLES[PermissionScope.Owned], labels };
+  if (isOwned) {
+    return {
+      title: PERMISSION_SCOPE_TITLES[PermissionScope.Owned],
+      labels: [],
+    };
   }
 
-  if (labels.length === 0) {
-    return { title: PERMISSION_SCOPE_TITLES[PermissionScope.All], labels: [] };
+  if (row.isBlock ? labels.length > 0 : isGivenByLabels(row, labels)) {
+    return { title: PERMISSION_SCOPE_TITLES[PermissionScope.Labels], labels };
   }
 
-  return { title: PERMISSION_SCOPE_TITLES[PermissionScope.Labels], labels };
+  return { title: PERMISSION_SCOPE_TITLES[PermissionScope.All], labels: [] };
 };
 
 type ValuesRecord = Record<string, unknown>;
@@ -244,12 +281,15 @@ export const isScopeShownFor: (permission: unknown) => boolean = (
  * whole project by definition too. Add Permission asks this, a role's
  * isScopeShownFor.
  */
-export const isScopeShownForPermission: (permission: unknown) => boolean = (
+export const isScopeShownForPermission: (
   permission: unknown,
-): boolean => {
+  options?: ScopesOptions,
+) => boolean = (permission: unknown, options?: ScopesOptions): boolean => {
   return (
     isScopeShownFor(permission) &&
-    PermissionScopeNarrowing.isNarrowedByAnyScope(permission as Permission)
+    PermissionScopeNarrowing.isNarrowedByAnyScope(permission as Permission, {
+      isBlockPermission: Boolean(options?.isBlock),
+    })
   );
 };
 
@@ -289,7 +329,8 @@ export const getRoleScopes: (
 /*
  * The answers one permission's Scope offers: All, then Owned where owners
  * narrow it and Labels where labels do (PermissionScopeNarrowing) - on a
- * block, never Owned. All alone before a permission is picked.
+ * block, never Owned, while permissions narrowed by labels on a block keep
+ * Labels. All alone before a permission is picked.
  */
 export const getPermissionScopes: (
   permission: unknown,
@@ -298,14 +339,13 @@ export const getPermissionScopes: (
   permission: unknown,
   options?: ScopesOptions,
 ): Array<PermissionScope> => {
-  if (!isScopeShownForPermission(permission)) {
+  if (!isScopeShownForPermission(permission, options)) {
     return [PermissionScope.All];
   }
 
-  return withoutOwnedOnBlock(
-    PermissionScopeNarrowing.getScopes(permission as Permission),
-    options,
-  );
+  return PermissionScopeNarrowing.getScopes(permission as Permission, {
+    isBlockPermission: Boolean(options?.isBlock),
+  });
 };
 
 /*

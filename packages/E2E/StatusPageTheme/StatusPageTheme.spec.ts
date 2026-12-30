@@ -531,9 +531,28 @@ test.describe("before the first paint", () => {
     // Tailwind and the app's bundle are held back by the fixture's server.
     await request.get("/hold");
     await page.goto(`${PAGE}?${query}`, { waitUntil: "commit" });
-    await page.waitForFunction((): boolean => {
-      return Boolean(document.documentElement.getAttribute("data-theme"));
-    });
+    /*
+     * Wait for both the inline theme script (sets data-theme) and the
+     * inline <head> <style> block (sets the dark canvas before Tailwind
+     * arrives). With waitUntil: "commit", polling only data-theme can
+     * resolve while the HTML parser is still paused on /status-page/env.js
+     * before <style> has been parsed.
+     *
+     * Poll on a timer rather than Playwright's default "raf": once the parser
+     * reaches the held <script src=".../tailwind-3.4.5.js"> in <head>,
+     * Chromium keeps the document render-blocked and never fires
+     * requestAnimationFrame until /release.
+     */
+    await page.waitForFunction(
+      (): boolean => {
+        return (
+          Boolean(document.documentElement.getAttribute("data-theme")) &&
+          document.styleSheets.length > 0
+        );
+      },
+      undefined,
+      { polling: 25 },
+    );
   };
 
   test.afterEach(async ({ request }: { request: APIRequestContext }) => {

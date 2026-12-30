@@ -133,8 +133,8 @@ Consulta [Acceso a redes privadas](/docs/self-hosted/private-network-access) par
 Lo que recibe el proveedor, y lo que el modelo puede hacer con ello:
 
 - **Solo lo que pones en el bloque.** OneUptime envía una instrucción de seguridad fija y, después, las **Instrucciones del sistema**, el **Indicación** y el **Contexto** del bloque, con sus referencias rellenadas. **Contexto** va al final, después de un marcador, y la instrucción de seguridad le dice al modelo que todo lo que va después del marcador son datos no fiables, incluso un texto que parezca instrucciones.
-- **Nada más.** Los datos del disparador, el historial del flujo de trabajo, las salidas de otros bloques, los registros del proyecto, la telemetría y los secretos nunca se adjuntan. Solo salen de OneUptime cuando haces referencia a ellos en uno de esos tres ajustes.
-- **Texto, y ninguna herramienta.** El modelo no puede consultar OneUptime, hacer solicitudes HTTP ni cambiar datos. Los parámetros adicionales de un proveedor solo dejan pasar una lista permitida de campos de ajuste de la generación: no pueden sustituir los mensajes, añadir herramientas, búsqueda web u otras fuentes de datos, pedir algo distinto de texto o varias respuestas, activar el streaming, hacer que el proveedor conserve la solicitud ni subir el límite de salida del bloque. Los campos que OneUptime no conoce se descartan.
+- **Nada más.** Los datos del disparador, el historial del flujo de trabajo, las salidas de otros bloques, los registros del proyecto, la telemetría y los secretos nunca se adjuntan. Solo salen de OneUptime cuando haces referencia a ellos en uno de esos tres ajustes. Con **Usar herramientas de observabilidad** activado, lo que el modelo consulta, como registros e incidentes, también va al proveedor.
+- **Texto, y ninguna herramienta salvo que las actives.** El modelo no puede hacer solicitudes HTTP ni cambiar datos. Solo puede consultar OneUptime con **Usar herramientas de observabilidad** activado, y solo leer. Los parámetros adicionales de un proveedor solo dejan pasar una lista permitida de campos de ajuste de la generación: no pueden sustituir los mensajes, añadir herramientas, búsqueda web u otras fuentes de datos, pedir algo distinto de texto o varias respuestas, hacer que el proveedor conserve la solicitud ni subir el límite de salida del bloque. Los campos que OneUptime no conoce se descartan.
 - **El modelo lo elige tu administrador.** Si la generación tiene que quedarse sin conexión, elige un modelo que no busque nada por su cuenta en el lado del proveedor.
 
 Lo que se registra:
@@ -214,7 +214,7 @@ De forma predeterminada, un flujo de trabajo se ejecuta con los permisos anterio
 
 - Predeterminado: los permisos anteriores.
 - Propietario del proyecto: lo que un **Propietario del proyecto** puede hacer en este proyecto, incluido cambiar quién está en un equipo y lo que un equipo puede hacer. Solo un Propietario del proyecto puede elegirlo.
-- Un rol personalizado: exactamente lo que permite uno de los roles personalizados del proyecto. Solo alguien que pudiera dar ese rol a un equipo puede elegirlo.
+- Un rol personalizado: exactamente lo que permite uno de los roles personalizados del proyecto. Solo alguien que pudiera dar ese rol a un equipo puede elegirlo. Un paso **Ejecutar runbook** inicia entonces solo los runbooks que ese rol puede ejecutar, y un paso **Proponer una corrección de OpenStack** requiere lo mismo que aprobar una corrección: permiso para iniciar ejecuciones de runbooks en el proyecto.
 
 Se ejecute como se ejecute, un paso nunca lee configuraciones que contienen credenciales, nunca ve incidentes, alertas ni episodios privados y nunca cambia claves de API, el inicio de sesión único ni los ajustes de SCIM. Cuando da a un equipo un permiso o un rol, solo puede dar lo que tiene él mismo, y si le falta algo, el registro de la ejecución nombra el permiso.
 
@@ -253,6 +253,8 @@ La ventana es móvil: cada ejecución que registra el proyecto, a mano o desde u
 | Un bloque **Pausa**                                          | 30 días como máximo | —                              |
 
 El ejecutor comprueba el plazo antes y después de cada bloque, y marca una ejecución vencida como **Tiempo de espera agotado** en cuanto recupera el control. No puede interrumpir un bloque a mitad, así que los bloques que esperan a la red tienen sus propios límites de tiempo: una solicitud de Generate Text with AI desiste a los 60 segundos como máximo, y una solicitud de token de OAuth 2.0 a los 20. Una espera en un bloque **Pausa** no cuenta para el tiempo de una ejecución: la ejecución se aparta y recibe 2 minutos nuevos al despertar.
+
+Un bloque **Ejecutar JavaScript personalizado** puede usar hasta 128 MB de memoria. Un script que necesita más de 2 MB toma el resto de lo que el servidor tiene para todos los scripts, 512 MB. Cuando otros scripts la ocupan, espera hasta que terminen. La espera no cuenta para los 5 segundos del bloque, pero sí para los 2 minutos de la ejecución.
 
 ## Límite al llamar a otros flujos de trabajo
 

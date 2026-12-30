@@ -496,12 +496,15 @@ describe("The Azure streaming command, run in bash", () => {
             flag(call, "--namespace-name"),
             flag(call, "--name"),
             flag(call, "--partition-count"),
+            // Azure's own default is an hour, which one long outage is past.
+            flag(call, "--cleanup-policy"),
+            flag(call, "--retention-time"),
           ];
         },
       ),
     ).toEqual([
-      [`${NAMES.namespacePrefix}eastus`, "oneuptime", "2"],
-      [`${NAMES.namespacePrefix}westeurope`, "oneuptime", "2"],
+      [`${NAMES.namespacePrefix}eastus`, "oneuptime", "2", "Delete", "24"],
+      [`${NAMES.namespacePrefix}westeurope`, "oneuptime", "2", "Delete", "24"],
     ]);
 
     // Each resource to its region's event hub; the global one to the first region's.

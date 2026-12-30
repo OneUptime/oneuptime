@@ -15,6 +15,8 @@ release:
 templates:
   - templates/app.yaml
   - templates/critical-worker.yaml
+  - templates/home.yaml
+  - templates/global-runner.yaml
   - templates/nginx.yaml
   - templates/probe.yaml
   - templates/postgresql-statefulset.yaml
@@ -35,7 +37,7 @@ templates:
 tests:
   # ---------------------------------------------------------------- restricted
 
-  - it: runs OneUptime's services as node, with no capability and no privilege escalation, and no init container
+  - it: runs OneUptime's services as the app image's nonroot user, with no capability and no privilege escalation, and no init container
     template: templates/app.yaml
     documentSelector:
       path: kind
@@ -69,7 +71,7 @@ tests:
   # The critical workers (criticalWorker, on from scale: medium up) came in
   # beside the preset, and wrote their contexts themselves: under restricted
   # their pods had none, and a namespace enforcing it refused them.
-  - it: runs the critical workers as node too, as every service of OneUptime's
+  - it: runs the critical workers as the app image's nonroot user too, as every service of OneUptime's
     template: templates/critical-worker.yaml
     documentSelector:
       path: kind
@@ -93,6 +95,49 @@ tests:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+
+  - it: runs home as the nonroot user (65532) under the restricted preset
+    template: templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      home.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs the global Runner as the Runner image's user (1000), matching rust/Dockerfile.runner
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
 
   - it: runs nginx as its image's nginx user
     template: templates/nginx.yaml
@@ -118,7 +163,7 @@ tests:
             capabilities:
               drop: ["ALL"]
 
-  - it: runs the probe as node, without the supervisor's capabilities, and opens unprivileged ICMP to it
+  - it: runs the probe as its nonroot user, without capabilities, and opens unprivileged ICMP and low ports to it
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -130,14 +175,16 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
@@ -261,7 +308,7 @@ tests:
           path: spec.template.spec.securityContext.fsGroup
           value: 999
 
-  - it: runs the migrate Job as node, its wait containers too
+  - it: runs the migrate Job as the app image's nonroot user, its wait containers too
     template: templates/migrate-job.yaml
     documentSelector:
       path: kind
@@ -355,7 +402,7 @@ tests:
   # It came in beside the preset (#12904) and wrote its contexts itself: its
   # container was hardened, but its pod had no runAsNonRoot, and a namespace
   # enforcing restricted refused it.
-  - it: runs the CloudNativePG backup report as node, its own hardening kept
+  - it: runs the CloudNativePG backup report as the app image's nonroot user, its own hardening kept
     template: templates/postgresql-cnpg-backup-report.yaml
     documentSelector:
       path: kind
@@ -561,14 +608,16 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
@@ -627,9 +676,9 @@ tests:
       - notExists:
           path: spec.containers[0].securityContext.runAsUser
 
-  # The SCC docs/configuration.md describes, under "Pod Security", for the
-  # probe's root supervisor: what is set is laid over the preset's.
-  - it: keeps the probe's root supervisor with a service account and contexts of its own
+  # The SCC docs/configuration.md describes, under "Pod Security", for a probe
+  # that captures packets: what is set is laid over the preset's.
+  - it: gives the probe its capabilities with a service account and contexts of its own
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -638,11 +687,10 @@ tests:
       platform.preset: openshift
       probes.one.serviceAccountName: oneuptime-probe
       probes.one.podSecurityContext:
-        runAsNonRoot: false
-        runAsUser: 0
+        runAsUser: 65532
       probes.one.containerSecurityContext:
         capabilities:
-          add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+          add: ["NET_BIND_SERVICE", "NET_RAW"]
     asserts:
       - equal:
           path: spec.template.spec.serviceAccountName
@@ -650,19 +698,21 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
-            runAsNonRoot: false
-            runAsUser: 0
+            runAsNonRoot: true
+            runAsUser: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
             capabilities:
-              add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+              add: ["NET_BIND_SERVICE", "NET_RAW"]
               drop: ["ALL"]
 
   # ------------------------------------------------------ what is set wins
@@ -819,17 +869,19 @@ tests:
           value:
             readOnlyRootFilesystem: true
 
-  - it: keeps the probe's root supervisor and its capabilities without a preset
+  - it: keeps the probe's capabilities and names no user for it without a preset
     template: templates/probe.yaml
     documentSelector:
       path: kind
       value: Deployment
     asserts:
       - notExists:
-          path: spec.template.spec.securityContext
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsNonRoot
       - equal:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
-          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_BIND_SERVICE", "NET_RAW", "SETGID", "SETUID"]
       - notExists:
           path: spec.template.spec.serviceAccountName
 

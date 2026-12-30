@@ -6,8 +6,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import RelationReaders from "../../Types/Database/RelationReaders";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -19,7 +17,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A project's holidays (#12639): the days its people do not work - "Denmark",
@@ -118,9 +115,6 @@ const deletePermissions: Array<Permission> = [
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/holiday-calendar"))
-@Entity({
-  name: "HolidayCalendar",
-})
 @TableMetadata({
   tableName: "HolidayCalendar",
   singularName: "Holiday Calendar",
@@ -129,7 +123,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "The days a team does not work, kept once: a schedule layer can be off on them, and an on-call rule can leave them out of its working hours.",
 })
-@Index(["projectId", "name"])
 export default class HolidayCalendar extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -143,18 +136,6 @@ export default class HolidayCalendar extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -169,11 +150,6 @@ export default class HolidayCalendar extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,11 +168,6 @@ export default class HolidayCalendar extends BaseModel {
       "What the calendar holds, as a schedule layer or an on-call rule names it: Denmark, US office. Unique in the project.",
     example: "Denmark",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -213,11 +184,6 @@ export default class HolidayCalendar extends BaseModel {
     title: "Description",
     description: "Whose holidays these are, for whoever reads it later.",
     example: "Public holidays in Denmark, for the Copenhagen office.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -244,10 +210,6 @@ export default class HolidayCalendar extends BaseModel {
     example:
       "https://calendar.google.com/calendar/ical/en.danish%23holiday%40group.v.calendar.google.com/public/basic.ics",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public calendarUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -264,11 +226,6 @@ export default class HolidayCalendar extends BaseModel {
       "The host the calendar link points at, such as calendar.google.com - what the page shows in place of the secret link. Empty when the calendar follows no link.",
     example: "calendar.google.com",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public calendarHost?: string = undefined;
 
   @ColumnAccessControl({
@@ -284,10 +241,6 @@ export default class HolidayCalendar extends BaseModel {
     description:
       "When OneUptime last read the calendar link without a problem. Empty until the first read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastReadAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -301,10 +254,6 @@ export default class HolidayCalendar extends BaseModel {
     computed: true,
     title: "Last Read Attempt At",
     description: "When OneUptime last tried to read the calendar link.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastReadAttemptAt?: Date = undefined;
 
@@ -322,11 +271,6 @@ export default class HolidayCalendar extends BaseModel {
       "Why the last read of the link failed - NotFound, AccessDenied, ServerError, Unreachable, NotAllowed, Timeout, TooLarge, TooManyRedirects, NotACalendar or TooComplex. Empty when it worked.",
     example: "NotFound",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastReadError?: string = undefined;
 
   @ColumnAccessControl({
@@ -343,10 +287,6 @@ export default class HolidayCalendar extends BaseModel {
       "The HTTP status the calendar's server answered the last failed read with, when it answered.",
     example: 503,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public lastReadHttpStatus?: number = undefined;
 
   /*
@@ -359,7 +299,6 @@ export default class HolidayCalendar extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -367,10 +306,6 @@ export default class HolidayCalendar extends BaseModel {
     title: "Next Read At",
     description:
       "When OneUptime next reads the calendar link. Empty when the calendar follows no link.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextReadAt?: Date = undefined;
 
@@ -392,11 +327,6 @@ export default class HolidayCalendar extends BaseModel {
     description: "Digest of the calendar the stored holidays were read from",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public contentDigest?: string = undefined;
 
   @ColumnAccessControl({
@@ -412,17 +342,6 @@ export default class HolidayCalendar extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -436,11 +355,6 @@ export default class HolidayCalendar extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

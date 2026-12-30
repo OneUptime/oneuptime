@@ -265,6 +265,60 @@ export const INSTANCE_CAPACITY_LOG_WORDS: Readonly<{
   ),
 };
 
+/*
+ * A batch of ClickHouse's automatic pruning, from its start to its end
+ * (#13128, clickhouse_pruning.rs). The capacity before and after, the trigger
+ * and the target stand beside the sentence, and what was deleted under Work
+ * details.
+ */
+export const CLICKHOUSE_PRUNING_LOG_WORDS: Readonly<{
+  deleting: string;
+  deleted: string;
+  refused: string;
+  interrupted: string;
+  notFreedYet: string;
+  notChecked: string;
+  atTarget: string;
+  aboveTarget: string;
+  nothingLeft: string;
+  notRead: string;
+  turnedOff: string;
+}> = {
+  deleting: translationKey(
+    "Deleting the oldest telemetry to make room on the fullest disk.",
+  ),
+  deleted: translationKey(
+    "Deleted the oldest telemetry to make room on the fullest disk. ClickHouse frees the space within minutes.",
+  ),
+  refused: translationKey(
+    "ClickHouse answered with an error while the oldest telemetry was being deleted. Before more is deleted, OneUptime checks what is gone. The error: {{error}}",
+  ),
+  interrupted: translationKey(
+    "OneUptime stopped while it was deleting the oldest telemetry. Before more is deleted, it checks what is gone.",
+  ),
+  notFreedYet: translationKey(
+    "ClickHouse has not freed all the space of the deleted telemetry yet. Nothing more is deleted until it has.",
+  ),
+  notChecked: translationKey(
+    "OneUptime could not check whether ClickHouse has freed the space of the deleted telemetry. Nothing more is deleted until it can.",
+  ),
+  atTarget: translationKey(
+    "The oldest telemetry was deleted, and the fullest disk is down to the target.",
+  ),
+  aboveTarget: translationKey(
+    "The oldest telemetry was deleted, and the fullest disk is still above the target.",
+  ),
+  nothingLeft: translationKey(
+    "No telemetry that may be deleted is left on the fullest disk: the newest day of each table is kept.",
+  ),
+  notRead: translationKey(
+    "Nothing was deleted, as ClickHouse did not say what telemetry it holds. The error: {{error}}",
+  ),
+  turnedOff: translationKey(
+    "Automatic pruning was turned off. Nothing more is deleted.",
+  ),
+};
+
 // The templates written with a count, by their other form.
 const PLURALS: ReadonlyMap<string, PluralTemplate> = new Map<
   string,
@@ -287,6 +341,7 @@ export const INSTANCE_HEALTH_LOG_TEMPLATES: ReadonlySet<string> =
     ...Object.values(SELF_MONITORING_AUDIT_WORDS),
     ...Object.values(INSTANCE_HEALTH_NOTIFICATION_WORDS),
     ...Object.values(INSTANCE_CAPACITY_LOG_WORDS),
+    ...Object.values(CLICKHOUSE_PRUNING_LOG_WORDS),
   ]);
 
 // A term of this file, translated with the sentence it goes into.

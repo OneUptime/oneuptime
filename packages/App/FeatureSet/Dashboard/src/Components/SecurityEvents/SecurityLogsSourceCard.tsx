@@ -44,6 +44,8 @@ import ErrorSentence, {
 } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import RefusedTelemetryLines from "./RefusedTelemetry/RefusedTelemetryLines";
 import { readSourceRefusedTelemetry } from "./RefusedTelemetry/RefusedTelemetryModel";
+import SkippedArrivalsLine from "./SkippedArrivalsLine";
+import ThreatsWaitingLine from "./ThreatsWaiting/ThreatsWaitingLine";
 import { getRecentRefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 
 export const SECURITY_LOGS_SOURCE_CARD_ID: string = "security-logs-source";
@@ -148,7 +150,7 @@ export function readFoundByFormat(
 export interface SecurityLogScanProgress {
   // The last check stopped part way through a busy stretch; the next goes on from there.
   isCatchingUp: boolean;
-  // The checks fell too far behind and skipped the logs that arrived in this range.
+  // The checks did not read everything that arrived in this range: too far behind, or stored late.
   skipped: { from: Date; to: Date } | null;
 }
 
@@ -609,23 +611,12 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
           <></>
         )}
 
-        {isOn && progress.skipped ? (
-          <p
-            className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800"
-            data-testid="security-logs-source-skipped"
-          >
-            {translator.translateTemplate(
-              "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.",
-              {
-                from: OneUptimeDate.getDateAsLocalFormattedString(
-                  progress.skipped.from,
-                ),
-                to: OneUptimeDate.getDateAsLocalFormattedString(
-                  progress.skipped.to,
-                ),
-              },
-            )}
-          </p>
+        {isOn ? (
+          <SkippedArrivalsLine
+            skipped={progress.skipped}
+            className="px-4 py-3 text-sm"
+            dataTestId="security-logs-source-skipped"
+          />
         ) : (
           <></>
         )}
@@ -649,6 +640,8 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
         ) : (
           <></>
         )}
+
+        {isOn ? <ThreatsWaitingLine result={source?.lastScanResult} /> : <></>}
 
         {isOn && source?.id ? (
           <SecurityLogsCaseSeverity

@@ -25,7 +25,6 @@ import {
   getOnCallTestPageFix,
   getOnCallTestPagePagingMessage,
   getOnCallTestPagePersonTooSoonMessage,
-  getOnCallPageRuleType,
   getOnCallTestPagePolicyTooSoonMessage,
   getOnCallTestPageRuleType,
   getOnCallTestPageSeverityList,
@@ -40,7 +39,7 @@ import {
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
 import { getOnCallPageStateName } from "../../../Types/OnCallDutyPolicy/OnCallPageWords";
 import { Translator } from "../../../Types/Translator";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 import { StateListType } from "../../../Utils/StateOrder";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import {
@@ -98,38 +97,6 @@ describe("what a test page is", () => {
     );
   });
 
-  /*
-   * #12124: the page of an episode a grouping rule opens runs a person's
-   * rules for incident or alert episodes (UserOnCallLogService), so "When
-   * this goes down" reads those for it - and a record's own page its own.
-   */
-  test("an episode's page runs the person's rules for episodes of its kind, a record's its own", () => {
-    expect(
-      getOnCallPageRuleType({
-        kind: OnCallTestPageRecordKind.Incident,
-        isEpisode: false,
-      }),
-    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_INCIDENT);
-    expect(
-      getOnCallPageRuleType({
-        kind: OnCallTestPageRecordKind.Alert,
-        isEpisode: false,
-      }),
-    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_ALERT);
-    expect(
-      getOnCallPageRuleType({
-        kind: OnCallTestPageRecordKind.Incident,
-        isEpisode: true,
-      }),
-    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE);
-    expect(
-      getOnCallPageRuleType({
-        kind: OnCallTestPageRecordKind.Alert,
-        isEpisode: true,
-      }),
-    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE);
-  });
-
   test("its severity is named against that kind's severities (#8066)", () => {
     expect(
       getOnCallTestPageSeverityList(OnCallTestPageRecordKind.Incident),
@@ -138,7 +105,7 @@ describe("what a test page is", () => {
       StateListType.AlertSeverity,
     );
 
-    const german: Translator = getServerTranslator("de");
+    const german: Translator = dashboardTranslator("de");
 
     // An incident severity named High is the project's; an alert's is OneUptime's.
     expect(

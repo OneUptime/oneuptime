@@ -974,9 +974,15 @@ describe("drift guards against agents/StorageArrayAgent", () => {
       expect(byKey.get("service.instance.id")).toMatchObject({
         action: "delete",
       });
-      // A scrape is never split across exports.
-      expect(config["processors"]["batch"]["send_batch_max_size"]).toBe(
-        undefined,
+      // A scrape is never split across exports (batching lives on the exporter with max_size: 0).
+      expect(config["processors"]["batch"]).toBeUndefined();
+      expect(config["exporters"]["otlphttp"]["sending_queue"]["batch"]).toEqual(
+        {
+          sizer: "items",
+          flush_timeout: "10s",
+          min_size: 8192,
+          max_size: 0,
+        },
       );
       // Every scrape job labels its endpoint.
       for (const job of config["receivers"]["prometheus"]["config"][

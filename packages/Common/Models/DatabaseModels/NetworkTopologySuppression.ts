@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -15,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A node the operator has taken off the topology map.
@@ -72,7 +69,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/network-topology-suppression"))
-@Index(["projectId", "nodeKey"])
 @TableMetadata({
   tableName: "NetworkTopologySuppression",
   singularName: "Network Topology Suppression",
@@ -80,9 +76,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.EyeSlash,
   tableDescription:
     "Nodes hidden from the Network Topology map for the whole project. Display only — the device and its monitoring are untouched.",
-})
-@Entity({
-  name: "NetworkTopologySuppression",
 })
 export default class NetworkTopologySuppression extends BaseModel {
   @ColumnAccessControl({
@@ -113,18 +106,6 @@ export default class NetworkTopologySuppression extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -154,11 +135,6 @@ export default class NetworkTopologySuppression extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -191,11 +167,6 @@ export default class NetworkTopologySuppression extends BaseModel {
     description:
       "The topology node id to hide. A device id for a managed device, 'unmanaged:<name>' for a discovery-protocol peer, or 'endpoint:<id>' for a discovered endpoint. Free text rather than a foreign key because two of the three are synthesised by the topology builder and have no row of their own.",
     example: "unmanaged:ap-lobby",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public nodeKey?: string = undefined;
 
@@ -236,11 +207,6 @@ export default class NetworkTopologySuppression extends BaseModel {
       "What the node was called when it was hidden, so the hidden list is readable without rebuilding the graph.",
     example: "ap-lobby",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public nodeName?: string = undefined;
 
   @ColumnAccessControl({
@@ -279,10 +245,6 @@ export default class NetworkTopologySuppression extends BaseModel {
       "Why this node was hidden — the note the next person needs to decide whether it should stay hidden.",
     example: "Landlord's switch, not ours.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-  })
   public reason?: string = undefined;
 
   @ColumnAccessControl({
@@ -314,17 +276,6 @@ export default class NetworkTopologySuppression extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -353,11 +304,6 @@ export default class NetworkTopologySuppression extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

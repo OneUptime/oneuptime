@@ -29,7 +29,7 @@ Chattene kommer inn på samme måte som AI-kallene fra appene dine, så scrub-re
 
 ## Før du begynner
 
-- Rollen Prosjekteier eller Prosjektadministrator. Bare de kan koble til, endre eller fjerne et verktøy.
+- Rollen Prosjekteier, Prosjektadministrator eller AI-/LLM-administrator. Bare de kan koble til, endre eller fjerne et verktøy.
 - En administrator av verktøyet til å lage påloggingsinformasjonen: avsnittet for hvert verktøy nedenfor sier hvem.
 - Folkene dine informert, og svaret fra juridisk avdeling eller HR.
 
@@ -42,7 +42,7 @@ Chattene kommer inn på samme måte som AI-kallene fra appene dine, så scrub-re
 
 ### Lim inn påloggingsinformasjonen
 
-Under **Påloggingsinformasjon** fyller du ut det verktøyet ber om. Hemmeligheter lagres kryptert og vises aldri igjen.
+Under **Påloggingsinformasjon** fyller du ut det verktøyet ber om. Hemmeligheter lagres kryptert og vises aldri igjen. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres tenanten eller skyen dens, må den oppgis på nytt.
 
 ### Velg hvem som kan lese
 
@@ -139,7 +139,7 @@ For Copilot gir du administratorsamtykke for appens Graph-tillatelser, og også 
 :::
 
 :::details Noen ser ikke samtalene
-**Hvem som kan lese samtaler** står på **Prosjekteiere og Prosjektadministratorer**. En Prosjekteier eller Prosjektadministrator kan endre det med **Rediger** i tilkoblingens rad.
+**Hvem som kan lese samtaler** står på **Prosjekteiere og Prosjektadministratorer**. En Prosjekteier, Prosjektadministrator eller AI-/LLM-administrator kan endre det med **Rediger** i tilkoblingens rad.
 :::
 
 :::details Samtalene viser hvem som spurte, men ingen ord

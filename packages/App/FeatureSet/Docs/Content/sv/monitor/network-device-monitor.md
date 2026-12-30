@@ -123,7 +123,7 @@ Lämna det hopfällt så pingas enheten bara: det hopfällda avsnittet säger de
 | --- | --- | --- |
 | SNMP-version | V1, V2c eller V3. | Ja, börjar på V2c |
 | SNMP Community String | v1- eller v2c-community string, till exempel `public`. | Nej: tomt betyder bara ping |
-| SNMP Port | UDP-porten som agenten lyssnar på. | Nej, 161 som standard |
+| SNMP Port | UDP-porten som agenten lyssnar på. Står den på 161 gäller porten i den inloggningsprofil som enheten använder. | Nej, 161 som standard |
 | SNMP Credential Profile | En sparad uppsättning autentiseringsuppgifter som används i stället för att skriva uppgifter här. | Nej |
 @tab SNMPv3
 | Fält | Beskrivning | Obligatoriskt |
@@ -166,6 +166,8 @@ Varje avsökning av en sondavsökt enhet är en ping. När enheten har användba
 
 Sonden pingar de IPv4-enheter vars avsökningar startar samtidigt från en enda `fping`-process, med de två ekona med en sekunds mellanrum som `ping` skulle skicka till var och en. En enhet som inte svarar på något av dem pingas en gång till med operativsystemets `ping`, som rapporterar varför. Enheter som anges med ett värdnamn eller en IPv6-adress, och alla enheter på en sond utan `fping`, pingas med `ping`, vilket kostar sonden mer CPU.
 
+En sond som inte kan skicka ping ansluter i stället till enhetens TCP-port `80`. En enhet som godtar eller avvisar anslutningen är **Uppe**, och en som har svarat där förut och nu är tyst är **Nere**. Tystnaden från en enhet som aldrig har svarat där säger ingenting, eftersom ingen har pingat den: med SNMP-autentiseringsuppgifter avgör walken ensam, och utan dem behåller enheten den status den hade, dess monitorer bedöms inte och efter 15 minuter får deras ägare besked. Utan ping mäts varken tur och retur-tid eller paketförlust. Se [Vad en sond behöver för att pinga](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga).
+
 | Resultat | Enhet med bara ping | Enhet med SNMP-autentiseringsuppgifter |
 | --- | --- | --- |
 | Status (Up eller Down) | Från pingen | Från pingen eller walken: det räcker att någon av dem svarar |
@@ -198,18 +200,19 @@ Varje ställe som visar en enhet — listan Enheter, en plats Enheter-sida, öve
 | --- | --- |
 | **Uppe** | Den senaste avsökningen (ping eller SNMP), eller den bundna monitorn, nådde enheten. |
 | **Nere** | Den senaste avsökningen (ping eller SNMP), eller den bundna monitorn, kunde inte nå enheten. |
-| **Väntar** | Inget utslag än: aldrig avsökt, ingen sond tilldelad, ingen monitor bunden, eller så är den bundna monitorn avstängd eller arkiverad. |
+| **Väntar** | Inget utslag: aldrig avsökt, avsökning avstängd, ingen sond tilldelad, ingen monitor bunden, eller så är den bundna monitorn avstängd eller arkiverad. |
 
 | Tillägg | Visas när | Vad du gör |
 | --- | --- | --- |
 | **Inaktuell** | Ingen avsökning har försökts på betydligt längre tid än enhetens intervall. | Kontrollera att enhetens sond är online och hinner med sin flotta. Medan dess sond ligger efter behåller enhetens monitorer sin status tills dess avsökning kommer. |
-| **Ingen sond** | Enheten avsöks av en sond men har ingen, eller dess avsökning är avstängd. | Tilldela en sond som kan nå den; inget avsöker den förrän dess. |
+| **Avfrågning avstängd** | Enhetens avsökning är avstängd, så inget kontrollerar den: den har ingen status, och dess plats räknar inte med den. | Slå på **Polling Enabled** igen; enheten har en status igen efter sin nästa avsökning. |
+| **Ingen sond** | Enheten avsöks av en sond men har ingen. | Tilldela en sond som kan nå den; inget avsöker den förrän dess. |
 | **Ingen övervakning** | Enheten använder [åsidosättningen med bunden monitor](#åsidosättningen-med-bunden-monitor) och inget är bundet. | Bind en monitor, eller byt tillbaka den till avsökning via sond. |
 | **SNMP failing** | Uppe på ping, men den senaste SNMP-walken misslyckades. | Kontrollera autentiseringsuppgifterna, SNMP-agenten eller en ACL. |
 | **Övervakning avstängd** | Övervakningen av den bundna monitorn är avstängd, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Slå på övervakningen av monitorn igen, eller bind en annan monitor. |
 | **Övervakning arkiverad** | Den bundna monitorn är arkiverad, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Återställ monitorn från arkivet, eller bind en annan monitor. |
 
-Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Interfaces (Up / Down)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt.
+Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Interfaces (Up / Down)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt. Den visar **Inte läst** när **Walk Interfaces** är avstängt, och ett streck när ingen avsöker enheten.
 
 ## SNMP-autentiseringsuppgifter och autentiseringsprofiler
 
@@ -233,6 +236,8 @@ flowchart TB
 ```
 
 Platssteget läser enhetens egen plats och inget längre: en enhet i en Unit tar inte en profil som är satt på Region ovanför den. En plats standardsond når däremot ned genom trädet, eftersom en sond kopieras till enheten en gång medan autentiseringsuppgifter läses om vid varje avsökning; [Nätverksplatser](/docs/monitor/network-sites#standardvärden-för-övervakning) har detaljerna.
+
+**SNMP Port** hör till enheten, inte till dess autentiseringsuppgifter, så den gäller vilka av dem enheten än walkas med. En enhet vars port står på 161 walkas på porten i den profil som dess autentiseringsuppgifter kommer från, och på 161 utan en profil. Dess sida **Inställningar** säger vilken port det är.
 
 ### Sidan SNMP-autentiseringsuppgifter
 
@@ -260,7 +265,7 @@ Sidan **Enheter** visar en banderoll när projektet har enheter med åsidosättn
 
 ### SNMPv3-kontexter
 
-En agent kan svara för flera enheter på en adress, var och en i sin egen SNMPv3-kontext: ett Brocade-chassi med Virtual Fabrics svarar för varje logisk switch i kontexten `VF:` och dess fabric-ID. Lägg till en enhet per logisk switch på den adressen, med SNMP v3, och ange för var och en dess **SNMP v3-kontext** på dess sida **Inställningar**; en enhet utan kontext frågas i agentens standardkontext. Kontexten hör till enheten, inte till dess inloggningsuppgifter, så den gäller med vilken inloggningsprofil enheten än använder.
+En agent kan svara för flera enheter på en adress, var och en i sin egen SNMPv3-kontext: ett Brocade-chassi med Virtual Fabrics svarar för varje logisk switch i kontexten `VF:` och dess fabric-ID. Lägg till en enhet per logisk switch på den adressen, med SNMP v3, och ange för var och en dess **SNMP v3-kontext** på dess sida **Inställningar**; en enhet utan kontext frågas i agentens standardkontext. Kontexten hör till enheten, inte till dess inloggningsuppgifter, så den gäller med vilken inloggningsprofil enheten än använder. Detsamma gäller dess **SNMP Port**, om den inte står på 161.
 
 En sond från före SNMPv3-kontexter skulle fråga standardkontexten i stället, så tills den är uppdaterad pingar den bara en sådan enhet. Varje SNMPv3-trap nämner också sin kontext och utlöses bara på den enhet som frågas i den kontexten; en trap i en kontext där ingen enhet frågas loggas som omatchad.
 
@@ -290,9 +295,9 @@ Avsökningen finns på enhetens sida **Inställningar**, på kortet **Polling & 
 | Inställning | Beskrivning | Standard |
 | --- | --- | --- |
 | Sond | Sonden som avsöker enheten. | Sätts när enheten läggs till |
-| Polling Enabled | Sonden avsöker enheten enligt schemat nedan. Stäng av det för att pausa avsökningen utan att ta bort enheten. | På |
+| Polling Enabled | Sonden avsöker enheten enligt schemat nedan. Stäng av det för att pausa avsökningen utan att ta bort enheten. Medan det är av har enheten ingen status, och dess plats räknar inte med den. | På |
 | Polling Interval (Minutes) | Hur ofta sonden avsöker enheten. Minst 1 minut. | 5 |
-| Walk Interfaces | Walkar gränssnittstabellerna (IF-MIB) vid varje avsökning: status, bandbredd, utnyttjande och fel för varje port, plus LLDP- och CDP-grannar för kartan. | På |
+| Walk Interfaces | Walkar gränssnittstabellerna (IF-MIB) vid varje avsökning: status, bandbredd, utnyttjande och fel för varje port, plus LLDP- och CDP-grannar för kartan. Medan det är av har enheten inga gränssnittsantal. | På |
 | Collect Connected Endpoints | Walkar även ARP- och bridge-vidarebefordringstabellerna för att hitta det som är anslutet till enheten: kortterminaler, skrivare, telefoner, bärbara datorer. Från en ARP-tabell fyller den också i MAC-adressen för enheter som är registrerade på de adresserna. Kostar extra walks per avsökning. | Av |
 | OID Collection Template | En delad, namngiven OID-lista som enheten samlar in. Att redigera mallen ändrar varje kopplad enhet vid dess nästa avsökning. | Ingen |
 | Device-Specific Health OIDs | Extra OID:er som bara den här enheten samlar in, utöver mallens. | Inga |
@@ -601,7 +606,7 @@ Klicka på **Granska resultat** på skanningen, välj de värdar som ska importe
 | Fält | Beskrivning | Obligatoriskt |
 | --- | --- | --- |
 | Skanningsmål | Adresserna som ska skannas, i [CIDR- eller oktettintervallnotation](#notation-för-skanningsmål). | Ja |
-| Sond | Sonden som kör skanningen. Den måste nå intervallet direkt. Ett projekt med exakt en anpassad sond börjar med den. Ett projekt utan egen sond får veta det, med **Lägg till en sond** bredvid fältet. | Ja |
+| Sond | Sonden som kör skanningen. Den måste nå intervallet direkt. På OneUptime Cloud måste det vara en egen sond: OneUptimes sonder på internet kör inga skanningar. Ett projekt med exakt en anpassad sond börjar med den. Ett projekt utan egen sond får veta det, med **Lägg till en sond** bredvid fältet. | Ja |
 | Skanningsmetod | **ICMP (ping)** pingar varje adress i intervallet och listar det som svarar, utan autentiseringsuppgifter: en [ICMP-skanning](#icmp-skanningar). **SNMP** pingar också och frågar sedan varje värd som svarar om dess namn och tillverkare. En ny skanning börjar på **ICMP (ping)**; **Redigera** ändrar det senare, och skanningen körs igen. | Ja |
 | Autentiseringsuppgifter att prova | Det andra steget i en SNMP-skanning: de uppsättningar autentiseringsuppgifter som ska provas, i ordning. Varje värd tillfrågas med varje uppsättning tills en svarar, så lägg till en uppsättning per grupp av enheter som delar version och community eller v3-användare. **Lägg till fler autentiseringsuppgifter** lägger till en. | När metoden är SNMP |
 
@@ -716,7 +721,7 @@ Sonden slår upp namn via sina egna DNS-servrar, de i `/etc/resolv.conf` där de
 :::details Bättre namn som hittas senare
 En skanning hittar inte alltid en värds bästa namn första gången. De delresultat som en pågående skanning laddar upp har inga namn, eftersom omvända DNS- och NetBIOS-namn slås upp en gång, efter skanningen, så en värd som importeras från dem — av en regel för automatisk import, eller från **Granska resultat** medan skanningen fortfarande pågår — namnges först efter sin IP-adress. Ett NetBIOS-svar kan gå förlorat, och en värd kan få en SNMP-agent efter att den har importerats.
 
-Därför kommer en enhet som discovery har namngett ihåg var dess namn kom ifrån. När en färdig skanning av dess adress hittar ett bättre namn — dess SNMP-systemnamn eller NetBIOS-namn i stället för dess omvända DNS-namn, vilket namn som helst i stället för dess IP-adress — byter enheten namn till det namn som en import skulle ge den nu, och dess DNS Name fylls i om den saknar ett. Om en annan enhet redan har det namnet namnges enheten med sin adress inom parentes (`FILESRV01 (10.0.0.5)`), och om även det är upptaget behåller den sitt namn.
+Därför kommer en enhet som discovery har namngett ihåg var dess namn kom ifrån. När en färdig skanning av dess adress hittar ett bättre namn — dess SNMP-systemnamn eller NetBIOS-namn i stället för dess omvända DNS-namn, vilket namn som helst i stället för dess IP-adress — byter enheten namn till det namn som en import skulle ge den nu, och dess DNS Name fylls i om den saknar ett. Om en annan enhet redan har det namnet namnges enheten med sin adress inom parentes (`FILESRV01 (10.0.0.5)`), och om även det är upptaget behåller den sitt namn. En skanning ändrar bara den enhet som skanningens sond känner till på adressen, alltså den som gör att en värd visar **Redan tillagd**: en enhet på en annan plats med samma adress behåller sitt namn och sina uppgifter, och när sonden inte kan säga vilken av flera enheter den hittade ändras ingen av dem.
 
 Ett namn blir bara bättre: en enhet behåller sitt namn när dess DNS-post ändras, eller när en senare skanning inte får något NetBIOS-svar. En enhet med ett DNS-namn byter bara namn genom en skanning som hittar samma DNS-namn på dess adress, så när adressen nu tillhör en annan maskin (ett DHCP-lån som har flyttat, till exempel) tar enheten inte den maskinens namn. En enhet som du har bytt namn på — på dess sida Inställningar, via API:et eller med **Shorten Names to Hostname** — byter aldrig namn genom en skanning, och det gör inte heller en enhet som en [namngivningsregel](#namnge-enheter-enligt-din-namngivningskonvention) har namngett. Enheter som importerades innan discovery registrerade var namn kom ifrån behåller sina namn, utom en som en fortfarande pågående skanning importerade med dess IP-adress; den byter namn när skanningen är klar.
 :::
@@ -742,7 +747,7 @@ Vissa konventioner är en tabell snarare än en formel: i varje filials subnät 
 
 Reglerna provas uppifrån i listan, och du drar dem för att ändra ordningen. Den första aktiverade regeln som matchar en enhet, och som har alla värden som dess mönster behöver, namnger den. En enhet som en regel inte kan namnge — dess plats saknar kod, dess adress saknar rad i uppslagstabellen — lämnas åt nästa regel. Enhetsnamn är unika i ett projekt, så ett mönster med ett nummer tar det lägsta nummer som fortfarande är ledigt — `UN{site.code}DRTPLR{nn}` räknar från `01` i varje filial — och ett mönster utan nummer, vars namn en annan enhet redan har, lämnar enheten kvar med sitt upptäckta namn.
 
-Reglerna namnger en enhet när den importeras: från **Granska resultat**, från **Upptäckta enheter** med **Lägg till i övervakning** och av regler för automatisk import. **Granska resultat** visar under varje värd det namn den kommer att skapas med — **Får namnet** `UN1216DRTPLR02` — eller varför en regel inte kan namnge den, och **Lägg till i övervakning** visar namnen på samma sätt. En enhet som en regel namnger behåller det namn som discovery hittade som sitt **Upptäckt namn**, och skapas på den plats som platstilldelningsreglerna ger den, så dess namn och dess plats stämmer alltid överens. En senare skanning byter aldrig namn på den, inte ens när den hittar ett bättre namn.
+Reglerna namnger en enhet när den importeras: från **Granska resultat**, från **Upptäckta enheter** med **Lägg till i övervakning** och av regler för automatisk import. **Granska resultat** visar under varje värd det namn den kommer att skapas med — **Får namnet** `UN1216DRTPLR02` — eller varför en regel inte kan namnge den, och **Lägg till i övervakning** visar namnen på samma sätt. En enhet som en regel namnger behåller det namn som discovery hittade som sitt **Upptäckt namn**, och skapas på den plats som platstilldelningsreglerna ger den, så dess namn och dess plats stämmer alltid överens. En senare skanning byter aldrig namn på den, inte ens när den hittar ett bättre namn. En enhet som fortfarande har det namn som discovery gav den, till exempel en som importerades under sin IP-adress medan skanningen fortfarande pågick, namnges av reglerna när en färdig skanning hittar ett bättre namn på den.
 
 För att få de enheter du redan har i linje med reglerna trycker du på **Tillämpa på befintliga enheter** på sidan Namngivningsregler, eller markerar enheter i listan **Enheter** och använder **Tillämpa namngivningsregler**. Inget byter namn förrän du bekräftar: förhandsvisningen visar varje enhet vars namn inte följer reglerna, med det namn den skulle få, de enheter som en regel ännu inte kan namnge, med orsaken, och räknar de enheter som redan följer dem. Enheter som har namngetts av discovery eller av en regel är förbockade; enheter vars namn någon har skrivit in visas utan bock, så ett namn som en person har valt ändras bara när du bockar för det. En enhet som redan har ett nummer enligt sitt mönster behåller det numret. Att tillämpa reglerna kräver behörighet att redigera namngivningsreglerna och att redigera alla nätverksenheter i projektet.
 
@@ -780,7 +785,7 @@ Ta till en när:
 
 Två saker att veta innan du kör en:
 
-- Sonden behöver en körmiljö som tillåter ICMP. Skanningen pingar med `fping`, en process för tusentals adresser, och ger varje adress de två ekona med en sekunds mellanrum som `ping` skulle ge den. När `fping` saknas eller misslyckas kör den i stället operativsystemets `ping` en gång per adress, vilket kostar sonden mer CPU. Hur som helst behöver sondens container kapabiliteten `NET_RAW`. OneUptimes egna driftsättningar har den: `docker-compose.base.yml` och Helm-diagrammets `probeContainerSecurityContext` lägger till `NET_RAW`, och sondens avbildning installerar `fping` och `iputils-ping`. Ett fel här betyder oftast att en härdad Kubernetes-`securityContext` har tagit bort `NET_RAW`, eller att en anpassad sondavbildning har utelämnat både `fping` och `ping`. En ICMP-skanning har då inget mer att prova, så den misslyckas med ett meddelande som säger det, i stället för att rapportera ett tomt intervall. Om ping slutar fungera halvvägs behåller skanningen de värdar den redan har bekräftat och säger att intervallet inte kontrollerades helt.
+- Sonden behöver en körmiljö som tillåter ICMP. Skanningen pingar med `fping`, en process för tusentals adresser, och ger varje adress de två ekona med en sekunds mellanrum som `ping` skulle ge den. När `fping` saknas eller misslyckas kör den i stället operativsystemets `ping` en gång per adress, vilket kostar sonden mer CPU. `fping` behöver kapabiliteten `NET_RAW`; `ping` behöver den eller ett `net.ipv4.ping_group_range` som omfattar sondens användare. OneUptimes egna driftsättningar har den: `docker-compose.base.yml` och Helm-diagrammets `probeContainerSecurityContext` lägger till `NET_RAW`, och sondens avbildning installerar `fping` och `iputils-ping`. Ett fel här betyder oftast att en härdad Kubernetes-`securityContext` har tagit bort `NET_RAW`, eller att en anpassad sondavbildning har utelämnat både `fping` och `ping`. En ICMP-skanning har då inget mer att prova, så den misslyckas med ett meddelande som säger det, i stället för att rapportera ett tomt intervall. Om ping slutar fungera halvvägs behåller skanningen de värdar den redan har bekräftat och säger att intervallet inte kontrollerades helt.
 - Allt den hittar importeras som en sondavsökt enhet utan autentiseringsuppgifter, som pingas av skanningens sond från sin första avsökning. Lägg till autentiseringsuppgifter, på enheten eller som en profil på den eller dess plats, när du har dem, så börjar sonden också walka enheten.
 
 En ICMP-skanning hittar bara värdar som svarar på ICMP-eko. Värdar som kastar ping (Windows-värdar som standard, och ofta hanterings-VLAN:er) förblir osynliga för den även när de svarar på SNMP. En SNMP-skanning täcker det fallet: när dess pingomgång inte hittar någon SNMP-svarare alls går den tillbaka och frågar även de tysta adresserna via SNMP. Så om du förväntar dig hanterade enheter i ett intervall och en ICMP-skanning kommer tillbaka tom, byter du dess **Skanningsmetod** till **SNMP**.
@@ -811,6 +816,7 @@ OneUptime håller sedan en nätverksenhetsmonitor per matchande enhet, skapad fr
 - **Omfattning** är OCH mellan typer och ELLER inom en typ: en enhet måste matcha platserna och rollerna och etiketterna, där "på plats A eller plats B" uppfylls av vilken som helst av dem. En tom typ matchar allt, så en policy med varje typ tom täcker varje enhet i projektet, och tabellen visar **Alla enheter** bredvid den.
 - Bara sondavsökta enheter som har en sond täcks. En enhet med åsidosättningen med bunden monitor har redan en egen monitor, och en arkiverad enhet lämnas utanför.
 - Skapade monitorer namnges efter enheten och hålls i takt med mallen: redigera mallens kriterier så följer varje monitor med; redigera en skapad monitor för hand så skriver nästa synkronisering över den. Att avaktivera en policy vilar dess monitorer utan att ta bort dem; att ta bort en policy tar bort de monitorer den har skapat.
+- Det någon slår på eller av för hand förblir så. En skapad monitor som någon har stängt av förblir avstängd tills någon slår på den igen, vad som än ändras i policyn eller på enheten: att aktivera en avaktiverad policy igen slår bara på de monitorer som avaktiveringen stängde av. En monitor som någon slår på medan policyn är avaktiverad fortsätter att köra.
 - En skapad monitor som någon flyttar till en annan mall, eller avlänkar från policyns mall, är deras från och med då: policyn släpper den, ersätter eller tar aldrig bort den och ger inte dess enhet någon annan monitor. Se [Monitormallar](/docs/monitor/monitor-templates).
 - Pekar du en policy mot en annan mall flyttas dess monitorer dit i stället för att ersättas. Innan den sparar anger formuläret hur många monitorer som flyttas: var och en får den nya mallens kriterier, intervall och sondöverensstämmelse, behåller sitt namn, sin historik, sina etiketter, ägare och incidenter och hör fortfarande till policyn. Flytten körs på servern med förloppet på sidan, och en monitor som någon har flyttat eller avlänkat under tiden förblir som de valde.
 - En mall kan bara bära en policy, och kan inte samtidigt väljas av en regel för automatisk import, eftersom en skapad monitor tillhör en enhet och en mall. Formuläret nekar de valen med en mening. En policy överlever sin mall: den behåller sitt namn och sin omfattning, skapar inget förrän en annan mall väljs och visas utan mall i tabellen.
@@ -874,7 +880,7 @@ Kriterier kontrollerar varje avsökningsresultat och varje trap, och skapar inci
 | SNMP OID Value | Värdet som en OID returnerade. | Utvärderas inte |
 | SNMP OID Exists | Om en OID returnerar ett värde. | Utvärderas inte |
 | SNMP OID Rate (per second) | Hur snabbt en räknar-OID har vuxit per sekund sedan förra avsökningen: en räknare växer bara, så varna för detta och inte för dess värde. Inget utfall förrän den har lästs två gånger. | Utvärderas inte |
-| SNMP Interface Is Down | Sant när ett administrativt aktiverat gränssnitt är nere i drift. | Utvärderas inte |
+| SNMP Interface Is Down | Sant när ett administrativt aktiverat gränssnitt är nere i drift, eller när enheten inte längre listar det gränssnitt som kriteriet anger. | Utvärderas inte |
 | SNMP Interface Utilization (in %) | Länkutnyttjandet på det mest belastade gränssnittet. | Utvärderas inte |
 | SNMP Interface Errors (per second) | Felfrekvensen på det sämsta gränssnittet. | Utvärderas inte |
 | SNMP Fibre Channel Counter (per second) | En Fibre Channel-räknare för en SAN-switchs portar — CRC-fel, kasserade ramar, kreditförlust och resten — per sekund, på den sämsta porten i omfånget; `*` utlöser ett larm per port. | Utvärderas inte |
@@ -889,7 +895,7 @@ Kriterier kontrollerar varje avsökningsresultat och varje trap, och skapar inci
 | SNMP Trap Received (Trap OID) | Uppfyllt när en trap med den angivna OID:n kommer in från enheten. | Drivs av traps |
 | SNMP Trap Varbind Value | De värden som en trap bär, eller en varbind i den. | Drivs av traps |
 
-Vid en avsökning där ingen walk kördes ger kriterierna markerade "Utvärderas inte" inget utslag i stället för ett negativt. Ett kriterium som skapar en incident när SNMP-svarstiden är för hög kan inte utlösas på en enhet som bara pingas, så en enhet med bara ping som bevakas av walkbaserade kriterier ger aldrig falsklarm.
+Vid en avsökning där ingen walk kördes ger kriterierna markerade "Utvärderas inte" inget utslag i stället för ett negativt. Ett kriterium som skapar en incident när SNMP-svarstiden är för hög kan inte utlösas på en enhet som bara pingas, så en enhet med bara ping som bevakas av walkbaserade kriterier ger aldrig falsklarm. En avsökning som inte kunde läsa enhetens gränssnitt eller en tabell, eller som inte fick svar över SNMP, ger inte heller något utslag om dem: en incident som är öppen för ett av dem förblir öppen tills en avsökning läser det igen.
 
 ICMP-kontrollerna läser den ping som varje avsökning redan skickar från enhetens sond, bredvid dess SNMP-walk, så de behöver ingen Ping-monitor och ingen uppdatering av sonden. De kan bedömas över ett tidsintervall, precis som svarstidskontrollerna. En avsökning från en sond som är för gammal för att pinga ger inget utslag för dem.
 
@@ -952,7 +958,7 @@ När du har lagt till paketet väljer du allvarlighetsgrader och jourpolicyer f�
 
 ## SNMP-traps
 
-Avsökning fångar ett problem vid nästa avsökning; traps fångar det inom sekunder. Varje sond kör en SNMP-trapmottagare som tar emot v1-, v2c- och v3-traps och -informs och vidarebefordrar dem till OneUptime. Den kvitterar varje inform, så att enheten slutar skicka den igen.
+Avsökning fångar ett problem vid nästa avsökning; traps fångar det inom sekunder. Varje sond kör en SNMP-trapmottagare som tar emot v1-, v2c- och v3-traps och -informs och vidarebefordrar dem till OneUptime. Den kvitterar varje inform som den tar emot, så att enheten slutar skicka den igen.
 
 ```mermaid title="Från en trap till en incident"
 flowchart TB
@@ -978,15 +984,17 @@ Mottagaren är påslagen som standard och lyssnar på UDP 162. Konfigurera den p
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hur många traps den vidarebefordrar per minut innan den kastar resten. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-motor-ID i hex (5 till 32 oktetter). Ange det bara för att behålla motor-ID:t för en mottagare som den här sonden ersätter. | Härlett från sondens ID |
 
+Gränsen gäller för alla enheter tillsammans. När den är förbrukad kommer traps från en enhet som skickat mindre än en tiondel av den fortfarande fram, upp till lika många till för alla sådana enheter, så att en enda högljudd enhet inte tystar de andra. Sonden kastar resten och loggar hur många, och vilken adress som skickade flest. Den kvitterar inte en inform som den kastar, så enheten skickar den igen.
+
 Med värdnätverk, som varje installation på sidan [Anpassade sonder](/docs/probe/custom-probe) använder, tar sonden emot traps på värdens egen adress. Utan det publicerar du UDP-porten så att traps kan nå den:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Utanför Docker kräver en port under 1024 förhöjda behörigheter: kör sonden med dem, eller sätt `PROBE_SNMP_TRAP_RECEIVER_PORT` till en port över 1024 och skicka dina enheters traps dit. En misslyckad bindning loggas och påverkar aldrig avsökningen.
+Utanför Docker kräver en port under 1024 förhöjda behörigheter: kör sonden med dem, eller sätt `PROBE_SNMP_TRAP_RECEIVER_PORT` till en port över 1024 och skicka dina enheters traps dit. En misslyckad bindning loggas och påverkar aldrig avsökningen. Sondens sida anger en port som den inte kan öppna, och sonden försöker igen var 30:e sekund.
 
-`probe-1`, sonden som en självhostad OneUptime kör med Docker Compose, använder serverns eget nätverk och har ingen behörighet för port 162. Sätt `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` i `config.env`, kör `npm start` och skicka dina enheters traps till port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` stänger av dess trapmottagare.
+`probe-1`, sonden som en självhostad OneUptime kör med Docker Compose, använder serverns eget nätverk och tar emot traps på dess port 162. Om ett annat program på servern använder den porten sätter du `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` i `config.env`, kör `npm start` och skickar dina enheters traps till port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` stänger av dess trapmottagare.
 
 Peka sedan dina enheters trapdestination mot sonden; på Cisco IOS till exempel:
 
@@ -1052,13 +1060,13 @@ Traps matchas via enhetsinventariet:
 
 1. En trap kommer in till en sonds mottagare, som väntar upp till en sekund på fler och vidarebefordrar dem tillsammans till OneUptime, i den ordning den tog emot dem.
 2. OneUptime letar efter de nätverksenheter som är tilldelade den sonden vars värdnamn, eller någon av vars **Övriga adresser**, är trapens käll-IP-adress, eller vars DNS-namn slås upp till den.
-3. Trapen loggas i enhetens traphistorik, och varje nätverksenhetsmonitor på en matchande enhet utvärderar den mot sina kriterier, oftast ett filter **SNMP-trap mottagen (trap-OID)**. På en egen server med telemetriinsamling avstängd (`DISABLE_TELEMETRY_INGESTION=true`) loggas inte traps, men monitorerna utvärderar dem fortfarande och skapar incidenter och larm.
+3. Trapen loggas i enhetens traphistorik, och varje nätverksenhetsmonitor på en matchande enhet utvärderar den mot sina kriterier, oftast ett filter **SNMP-trap mottagen (trap-OID)**. På en egen server med telemetriinsamling avstängd (`DISABLE_TELEMETRY_INGESTION=true`) loggas inte traps, men monitorerna utvärderar dem fortfarande och skapar incidenter och larm. Loggen av en trap går genom projektets [drop-filter och scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) och dess [loggpipelines](/docs/telemetry/log-pipelines) som alla andra loggar; monitorerna utvärderar själva trapen, även när dess logg släpps.
 
 Matchningen sker på adress, inte på autentiseringsuppgifter, så en enhet med bara ping kan ändå ta emot v1- och v2c-traps: en enhet som du saknar läsuppgifter för kan ändå skicka dem. En SNMPv3-trap behöver dessutom den användare den är signerad med (se [SNMPv3-traps och -informs](#snmpv3-traps-och-informs)), och matchas sedan också på sin adress, och på vem som signerade den när enheter delar adressen. Registrera enheten med den adress som den skickar traps från, eller lägg till den adressen i dess **Övriga adresser** på dess sida **Inställningar**. Generiska SNMPv1-traps (coldStart, linkDown, linkUp och så vidare) omvandlas till sina standard-SNMPv2-notifierings-OID:er, så linkDown matchar trap-OID `1.3.6.1.6.3.1.1.5.3` oavsett SNMP-version.
 
-En enhet som lagts till med sitt DNS-namn matchas på den adress som dess namn slås upp till, vilket OneUptime gör med serverns egen resolver när ingen enhet har trapens adress som värdnamn eller bland sina **Övriga adresser**. Det slår upp en sonds namn två åt gången, så resten av servern väntar aldrig på dem. Varje svar sparas i fem minuter och slås sedan upp på nytt i bakgrunden medan det fortfarande gäller, och ett namn som inte får något svar frågas igen efter trettio sekunder. En trap väntar högst fem sekunder på de namn som ännu inte har fått svar, och som fortsätter att slås upp, så att de traps som kommer efter den hittar sina enheter. Syslogmeddelanden och flödesposter som sonden vidarebefordrar matchas på samma sätt.
+En enhet som lagts till med sitt DNS-namn matchas på den adress där dess sond senast avsökte den, och på den adress som dess namn slås upp till, vilket OneUptime gör med serverns egen resolver när ingen enhet har trapens adress som värdnamn eller bland sina **Övriga adresser**. Det slår upp en sonds namn två åt gången, så resten av servern väntar aldrig på dem. Varje svar sparas i fem minuter och slås sedan upp på nytt i bakgrunden medan det fortfarande gäller, och så länge DNS inte svarar fortsätter det senaste svaret att gälla i upp till ett dygn. Ett namn som inte får något svar frågas igen efter trettio sekunder. En trap som kan vara från en enhet vars namn ännu inte har fått svar väntar på svaret i upp till tio minuter, och de traps som kommer efter den från samma adress väntar bakom den, så att de utvärderas i ordning. Syslogmeddelanden och flödesposter som sonden vidarebefordrar matchas på samma sätt, men väntar högst fem sekunder; namn som inte har fått svar till dess fortsätter att slås upp för dem som följer.
 
-**Enheter som skickar från en och samma adress.** Vissa enheter skickar sina traps från en adress som de delar: bladservrar från chassits hanteringsadress, klustermedlemmar från en virtuell adress, enheter bakom en NAT. En v1- eller v2c-trap bär inget annat än den adressen och går till den första enhet som har den. En SNMPv3-trap är signerad och går till den enhet den kom från. Av de enheter som har dess adress går den bara till dem i ett projekt vars autentiseringsuppgifter signerade den, sedan till den vars avsökningar läser det motor-ID den skickades från, sedan till den som bär de autentiseringsuppgifter som signerade den. En enhets **Översikt** visar dess eget **SNMPv3-motor-ID** så snart en avsökning läser det, oavsett vilken SNMP-version enheten avsöks med: en SNMPv3-avsökning får det från enhetens agent, och en v1- eller v2c-avsökning ber agenten om dess `snmpEngineID` via enhetens community eller, när communityns SNMP-vy utelämnar det, via SNMPv3-motorupptäckt på enhetens adress, som inte kräver några autentiseringsuppgifter. Bara enhetens egen avsökning sätter det, aldrig en trap. Ge därför varje enhet en egen SNMPv3-användare, eller låt dess avsökningar läsa dess motor-ID: enheter som delar en plats standardanvändare skiljs åt så snart alla utom en har avsökts. En trap som inget skiljer ut går till den första enhet som har adressen, precis som en v2c-trap.
+**Enheter som skickar från en och samma adress.** Vissa enheter skickar sina traps från en adress som de delar: bladservrar från chassits hanteringsadress, klustermedlemmar från en virtuell adress, enheter bakom en NAT. En v1- eller v2c-trap bär inget annat än den adressen och går till varje enhet som har den, så en monitor för var och en av dem kan skapa en incident. En SNMPv3-trap är signerad och går till den enhet den kom från. Av de enheter som har dess adress går den bara till dem i ett projekt vars autentiseringsuppgifter signerade den, sedan till den vars avsökningar läser det motor-ID den skickades från, sedan till den som bär de autentiseringsuppgifter som signerade den. En enhets **Översikt** visar dess eget **SNMPv3-motor-ID** så snart en avsökning läser det, oavsett vilken SNMP-version enheten avsöks med: en SNMPv3-avsökning får det från enhetens agent, och en v1- eller v2c-avsökning ber agenten om dess `snmpEngineID` via enhetens community eller, när communityns SNMP-vy utelämnar det, via SNMPv3-motorupptäckt på enhetens adress, som inte kräver några autentiseringsuppgifter. Bara enhetens egen avsökning sätter det, aldrig en trap. Ge därför varje enhet en egen SNMPv3-användare, eller låt dess avsökningar läsa dess motor-ID: enheter som delar en plats standardanvändare skiljs åt så snart alla utom en har avsökts. En trap som inget skiljer ut går till varje enhet som har adressen, precis som en v2c-trap.
 
 **En enhet som inte har lagts till än.** En trap från en adress som inte är någon enhets sparas som från en okänd källa, och nätverkets sida **Händelser** listar adressen under **Skickar syslog eller SNMP-traps, ännu inte en enhet**, oavsett om trapen är en händelse eller en leverantörs egen trap som bara finns i Loggar. **Lägg till som enhet** där, eller på dess händelse, öppnar formuläret med adressen och sonden ifyllda. På ett projekts egen sond sparas varje sådan trap. På en global sond sparas bara en SNMPv3-trap som är signerad med ett projekts autentiseringsuppgifter, i det projektet, så länge det har en enhet på sonden eller en plats som den är standardsond för: en v1-, v2c- eller oautentiserad trap kan komma från vem som helst och sparas ingenstans. En trap som är signerad med en plats standardautentiseringsprofil fyller också i den platsen, så att den nya enheten avsöks av platsens standardsond med den profilen, precis som dess grannar.
 
@@ -1235,9 +1243,12 @@ Enhetens översikt har ett kort **Ansluten till** som namnger switchen, porten o
 :::details En enhet står kvar som Väntar
 En enhet visar **Väntar** så länge inget har rapporterat om den ännu. Läs tillägget bredvid statusen:
 
-- **Ingen sond**: tilldela en sond, eller slå på **Polling Enabled** igen. Inget avsöker enheten förrän du gör det.
+- **Avfrågning avstängd**: slå på **Polling Enabled** igen. Inget avsöker enheten förrän du gör det.
+- **Ingen sond**: tilldela en sond. Inget avsöker enheten förrän du gör det.
 - **Ingen övervakning**: enheten har [åsidosättningen med bunden monitor](#åsidosättningen-med-bunden-monitor) utan något bundet. Bind en monitor, eller använd **Switch to Probe Polling** så att dess sond pingar den.
 - Inget tillägg alls: enheten har en sond och väntar på sin första avsökning. I en stor flotta delar en sond ut ett begränsat antal enheter per cykel, så den första avsökningen kan ta längre tid än enhetens intervall.
+
+En enhet som bara pingas står också kvar som Väntar när dess sond inte kan skicka ping och enheten inte heller svarar på TCP-port `80`. Sondens sida säger under **Självkontroller** om den kan, och varför inte.
 
 Om en enhet med bara ping står kvar som Väntar i timmar medan enheter med autentiseringsuppgifter på samma sond fungerar, kontrollera den sondens version. En sond från tiden före avsökning med ping först kan inte pinga en enhet, och att ge den en enhet utan autentiseringsuppgifter skulle få den att walka med en standard-community och rapportera en frisk enhet som Down. Därför håller servern tillbaka enheter med bara ping från en gammal sond och loggar en varning per batch som namnger sonden och hur många enheter den höll tillbaka. De enheterna står kvar som Väntar, synligt väntande och aldrig felaktigt Down, tills sonden uppgraderas; då rapporterar de vid nästa cykel utan att något annat behöver göras.
 :::
@@ -1300,7 +1311,7 @@ När enheterna finns där men inte monitorerna: enheter och monitorer är separa
 :::details Traps kommer inte fram
 - Publicera och tillåt UDP 162 hela vägen till sonden, eller porten i `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Kontrollera att enhetens värdnamn, eller någon av dess **Övriga adresser**, är den adress som den skickar traps från: det är så traps matchas mot enheter.
-- Kontrollera sondens loggar efter bindningsfel: porten används redan, eller behörighet saknas för en port under 1024.
+- Kontrollera sondens sida och loggar efter bindningsfel: porten används redan, eller behörighet saknas för en port under 1024.
 :::
 
 :::details SNMPv3-traps avvisas

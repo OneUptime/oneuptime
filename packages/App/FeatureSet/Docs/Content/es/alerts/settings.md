@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["Qué lleva consigo"]
         direction LR
-        label["Reglas de<br/>etiquetas"] --> oncall["Reglas de<br/>guardia"]
+        label["Reglas de<br/>etiquetas"] --> oncall["Reglas de<br/>guardia"] --> grouping["Reglas de<br/>agrupación"]
     end
     subgraph page["Qué pone en marcha"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["Después"]
         direction LR
-        grouping["Reglas de<br/>agrupación"] --> reminder["Reglas de<br/>recordatorio"]
+        reminder["Reglas de<br/>recordatorio"]
     end
     shape --> more
     more --> page
@@ -60,7 +60,7 @@ Las reglas se diferencian en cómo se resuelven varias coincidencias:
 
 **Reglas de guardia**, **Reglas del propietario**, **Reglas de etiquetas** y **Reglas de privacidad** tienen dos pestañas: **Reglas de alerta**, para las alertas, y **Reglas de episodios**, que actúan igual sobre cada episodio de alerta nuevo. Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra un **Habilitado** verde o un **Deshabilitado** gris para cada regla.
 
-La mayoría de las reglas actúan sobre las alertas y los episodios creados después de guardarlas. Para aplicar una regla de propietario, de etiquetas o de privacidad a los que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now). Las reglas de recordatorio son la excepción: al guardar una se vuelven a comprobar todas las alertas abiertas.
+La mayoría de las reglas actúan sobre las alertas y los episodios creados después de guardarlas. Para aplicar una regla de propietario, de etiquetas o de privacidad a los que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now). Las reglas de recordatorio son la excepción: al guardar una se vuelven a comprobar todas las alertas abiertas. Si solo cambias su nombre o su descripción, los próximos recordatorios quedan como están.
 
 ### Condiciones
 
@@ -153,21 +153,21 @@ Los propietarios reciben cada recordatorio como **Recordatorio de alerta**, que 
 
 ### Plantillas de notas
 
-**Alertas → Ajustes → Plantillas de notas** contiene texto preparado para notas privadas. La tarjeta **Plantillas de notas privadas para alertas** las muestra; **Crear Plantilla de nota de alerta** pide un **Nombre de la plantilla**, una **Descripción de la plantilla** y la **Nota**. Una plantilla se ofrece cuando alguien escribe una nota privada en una alerta o un episodio, y cuando reconoce o resuelve uno, y su texto se puede editar antes de publicarlo. Las plantillas de notas de alerta son texto plano: a diferencia de las plantillas de notas de incidente, no rellenan variables.
+**Alertas → Ajustes → Plantillas y campos → Plantillas de notas** contiene texto preparado para notas privadas. La tarjeta **Plantillas de notas privadas para alertas** las muestra; **Crear Plantilla de nota de alerta** pide un **Nombre de la plantilla**, una **Descripción de la plantilla** y la **Nota**. Una plantilla se ofrece cuando alguien escribe una nota privada en una alerta o un episodio, y cuando reconoce o resuelve uno, y su texto se puede editar antes de publicarlo. Las plantillas de notas de alerta son texto plano: a diferencia de las plantillas de notas de incidente, no rellenan variables.
 
 ### Campos personalizados
 
-**Alertas → Ajustes → Campos personalizados** añade tus propios campos a cada alerta, como un nivel de cliente o una referencia de ticket. Rellénalos en la página **Campos personalizados** de una alerta, o a través de la API como `customFields`. Un campo puede copiar su valor de un campo personalizado del monitor en lugar de escribirse a mano: consulta [Campos copiados de un monitor](/docs/incidents/settings#campos-copiados-de-un-monitor), que funciona igual para las alertas.
+**Alertas → Ajustes → Plantillas y campos → Campos personalizados** añade tus propios campos a cada alerta, como un nivel de cliente o una referencia de ticket. Rellénalos en la página **Campos personalizados** de una alerta, o a través de la API como `customFields`. Un campo puede copiar su valor de un campo personalizado del monitor en lugar de escribirse a mano: consulta [Campos copiados de un monitor](/docs/incidents/settings#campos-copiados-de-un-monitor), que funciona igual para las alertas.
 
 ### Mediciones
 
-**Alertas → Ajustes → Mediciones** mide cuánto tardan las cosas en cada alerta. Elige **Tiempo hasta el reconocimiento** o **Tiempo hasta la resolución**, o dos momentos propios, como cuando **Se crea la alerta** y cuando entra en un estado que elijas. Cada medición se muestra en la página de la alerta y se representa en gráficos como `oneuptime.alert.measurement.<key>`. Consulta [Mediciones](/docs/incidents/settings#mediciones), que funciona igual para las alertas.
+**Alertas → Ajustes → Plantillas y campos → Mediciones** mide cuánto tardan las cosas en cada alerta. Elige **Tiempo hasta el reconocimiento** o **Tiempo hasta la resolución**, o dos momentos propios, como cuando **Se crea la alerta** y cuando entra en un estado que elijas. Cada medición se muestra en la página de la alerta y se representa en gráficos como `oneuptime.alert.measurement.<key>`. Consulta [Mediciones](/docs/incidents/settings#mediciones), que funciona igual para las alertas.
 
 La medición **Tiempo hasta el reconocimiento tras el aviso** cuenta desde **Se avisa a alguien por primera vez**, cuando una política de guardia o un aviso directo notificó por primera vez a alguien sobre la alerta, en lugar de desde que se creó: a una alerta que salta de noche y de la que se avisa por la mañana no se le cuenta la noche. Una alerta por la que no se avisó a nadie no tiene valor. Consulta [Tiempo hasta el reconocimiento tras el aviso](/docs/incidents/settings#tiempo-hasta-el-reconocimiento-tras-el-aviso).
 
 ### Pertenencia a episodios
 
-**Alertas → Ajustes → Pertenencia a episodios** decide si una alerta puede estar en más de un episodio. Activa **Una alerta solo puede estar en un episodio** y una alerta que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo. Activarlo no saca ninguna alerta de un episodio. Consulta [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente), que funciona igual para las alertas.
+**Alertas → Ajustes → Plantillas y campos → Pertenencia a episodios** decide si una alerta puede estar en más de un episodio. Activa **Una alerta solo puede estar en un episodio** y una alerta que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo. Activarlo no saca ninguna alerta de un episodio. Consulta [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente), que funciona igual para las alertas.
 
 ### Numeración
 

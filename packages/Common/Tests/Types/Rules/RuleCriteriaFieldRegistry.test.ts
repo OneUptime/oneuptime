@@ -346,40 +346,14 @@ describe("RULE_CRITERIA_FIELDS_BY_MODEL", () => {
  * has to name exactly the services that refuse.
  */
 describe("RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION", () => {
-  const SERVICES_ROOT: string = path.join(
-    __dirname,
-    "../../../Server/Services",
-  );
-  const REFUSES_EMPTY_CONDITIONS: RegExp = /at least one [a-z -]*condition/i;
-
-  test("names exactly the rule kinds whose services refuse no conditions", () => {
-    const refusing: Array<string> = fs
-      .readdirSync(SERVICES_ROOT)
-      .filter((file: string): boolean => {
-        return (
-          file.endsWith("Service.ts") &&
-          REFUSES_EMPTY_CONDITIONS.test(
-            fs.readFileSync(path.join(SERVICES_ROOT, file), "utf8"),
-          )
-        );
-      })
-      .map((file: string): string => {
-        return file.replace(/Service\.ts$/, "");
-      })
-      /*
-       * Only the rule kinds' services: another service may say "at least
-       * one condition" of something that is no rule's criteria - a cloud
-       * budget's cost filter (#11221).
-       */
-      .filter((modelName: string): boolean => {
-        return MODEL_NAMES.includes(modelName);
-      })
-      .sort();
-
-    expect(refusing.length).toBeGreaterThan(0);
-    expect([...RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION].sort()).toEqual(
-      refusing,
-    );
+  test("pins the exact rule models that require at least one condition", () => {
+    expect([...RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION].sort()).toEqual([
+      "NetworkDeviceAutoImportRule",
+      "NetworkSiteAssignmentRule",
+      "ServiceLevelObjectiveMonitorRule",
+      "StatusPageMonitorGroupRule",
+      "StatusPageMonitorRule",
+    ]);
   });
 
   test("every one is a registered rule model", () => {
@@ -452,4 +426,25 @@ describe("getRuleCriteriaFieldsForModel", () => {
       expect(getRuleCriteriaFieldsForModel(modelName)).toBeUndefined();
     },
   );
+});
+
+/*
+ * The server refuses a rule that names a field this kind of rule cannot match
+ * by, from a list of its own. A field added here has to be added there too, or
+ * every rule that uses it is refused as it is saved.
+ */
+describe("the list the server checks rules with", () => {
+  test("names the same fields of the same kinds of rule", () => {
+    const serverList: Record<string, Array<string>> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../../rust/crates/ou-model-hooks/src/rule_criteria_fields_by_model.json",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(serverList).toEqual(RULE_CRITERIA_FIELDS_BY_MODEL);
+  });
 });

@@ -241,11 +241,12 @@ Der Pyroscope-Java-Agent lädt Profile im JFR-Format hoch, das OneUptime noch ni
 
 ## Unterstützte Profiltypen
 
-Ein pprof kann mehrere Sample-Typen deklarieren; jedes hochgeladene Profil wird unter einem davon gespeichert – CPU-Zeit (`cpu` in Nanosekunden), wenn vorhanden, sonst Wall-Time, sonst belegte und danach allozierte Bytes, sonst der erste deklarierte Typ. Jeder Typ wird gespeichert und ist sichtbar; die folgenden Typen bekommen in OneUptime eigene Gruppierung, Einheiten und Bezeichnungen:
+Ein pprof kann mehrere Sample-Typen deklarieren; jedes hochgeladene Profil wird unter einem davon gespeichert – CPU-Zeit (`cpu` in Nanosekunden), wenn vorhanden, sonst Wall-Time, sonst belegte und danach allozierte Bytes, sonst der als Standard angegebene Typ, sonst der letzte deklarierte Typ. Jeder Typ wird gespeichert und ist sichtbar; die folgenden Typen bekommen in OneUptime eigene Gruppierung, Einheiten und Bezeichnungen:
 
 | Profiltyp | Angezeigt als | Einheit |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-Zeit | Nanosekunden |
+| `cpu` | CPU-Zeit | Nanosekunden |
+| `samples` | CPU-Zeit | Anzahl |
 | `wall` | Echtzeit | Nanosekunden |
 | `inuse_space`, `alloc_space`, `heap` | Arbeitsspeicher (Bytes) | Bytes |
 | `inuse_objects`, `alloc_objects` | Arbeitsspeicher (Objektanzahl) | Anzahl |
@@ -312,7 +313,7 @@ Nativer Code, der ohne Symbole gebaut wurde, erreicht den Profiler nur als Adres
 
 Klicken Sie auf eine Funktion, um ihr Panel zu öffnen: ihren Anteil als **Eigen**, **Gesamt** und **Ihr Code**, **Wer sie aufruft** und **Was sie aufruft**, einen Link zu ihrer Datei und Zeile in Ihrem Repository, wenn eines verbunden ist, und **Im Flame-Graph hervorheben**. Bei einer Funktion einer Bibliothek oder der Laufzeit nennt das Panel die Funktion Ihres eigenen Codes, die sie aufruft, denn dort kann eine Änderung sie günstiger machen. Ein Link unter den Anteilen richtet eine Warnung zum Anteil der Funktion ein, über dem, was sie heute beansprucht: siehe [Profile-Überwachung](/docs/monitor/profiles-monitor).
 
-Wenn eine Funktion Ihres eigenen Codes mindestens 5 % der Zeit oder des Speichers des Profils beansprucht oder ihr Anteil seit dem Vergleichsfenster um 3 Punkte oder mehr gewachsen ist, bietet das Panel **Mit KI beheben** an: OneUptime AI startet eine Aufgabe in dem Repository, das die Funktion enthält, mit dem Profil als Beleg, und öffnet einen Pull Request, den Sie prüfen (siehe [Code](/docs/ai/ai-agent)). OneUptime AI liest Profile auch in seinen Antworten und Untersuchungen, Sie können also fragen, welche Funktionen die meiste CPU-Zeit verbrauchen.
+Wenn eine Funktion Ihres eigenen Codes mindestens 5 % der Zeit oder des Speichers des Profils beansprucht oder ihr Anteil seit dem Vergleichsfenster um 3 Punkte oder mehr gewachsen ist, bietet das Panel **Mit KI beheben** an: OneUptime AI startet eine Aufgabe in dem Repository, das die Funktion enthält, mit dem Profil als Beleg, und öffnet einen Pull Request, den Sie prüfen (siehe [Code](/docs/ai/ai-agent)). Dafür braucht es mindestens 100 Samples im Zeitfenster, davon 20 der Funktion. OneUptime AI liest Profile auch in seinen Antworten und Untersuchungen, Sie können also fragen, welche Funktionen die meiste CPU-Zeit verbrauchen.
 
 ### Ein einzelnes Profil
 
@@ -336,22 +337,24 @@ Die Seite eines Traces verlinkt außerdem auf den Profiler für den Dienst des T
 
 ## Langsamen Code mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Profile jedes Dienstes nach Ihrem eigenen Code, der einen großen oder wachsenden Anteil der Zeit des Dienstes beansprucht, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der den Code entlastet, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Profile jedes Dienstes nach Ihrem eigenen Code, der einen großen oder wachsenden Anteil der Zeit des Dienstes beansprucht, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund, der anhält, und öffnet einen Pull Request, der den Code entlastet, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 Eine Funktion Ihres eigenen Codes wird angelegt, wenn ihr Dienst in der letzten Stunde mindestens 500 Samples gesendet hat, die Funktion mindestens 50 davon, und:
 
 - sie in der letzten Stunde mindestens 10 % der CPU-Zeit oder der Wall-Zeit des Dienstes beansprucht, oder
 - ihr Anteil seit derselben Stunde am Vortag um 5 Punkte oder mehr auf mindestens 5 % gestiegen ist.
 
+Jede Stunde liest OneUptime bis zu zehn Dienste genau und legt höchstens zwei Funktionen je Dienst an. Haben mehr Dienste genügend Samples gesendet, geht es in den nächsten Stunden mit denen weiter, die am längsten nicht gelesen wurden, und ein noch nicht gelesener Dienst kommt zuerst.
+
 ### Einschalten
 
 **Produkte → Profile → KI → Einstellungen** enthält zwei Schalter: **Langsamen Code finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsamen Code mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jeden gefundenen langsamen Code sofort und öffnet jeweils einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jeden gefundenen langsamen Code und öffnet jeweils einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -359,7 +362,7 @@ Ohne Regel untersucht OneUptime AI jeden gefundenen langsamen Code sofort und ö
 | **Untersuchen** | **Sofort** oder **Nur falls nach einer Wartezeit noch gefunden**: Langsamer Code, der während der Wartezeit verschwindet, wird nicht untersucht. |
 | **Behebung** | **Nicht beheben**, **Vor dem Beheben fragen** oder **Ohne Nachfrage beheben**. Wer zuerst fragt, überlässt den Pull Request einer Person: Der Befund bietet **Mit KI beheben** an. |
 
-Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts.
+Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts. Ihr **KI-Kontext** enthält [Notizen zu dem, was sie erfasst](/docs/ai/ai-context#die-eigenen-notizen-einer-ki-regel), die OneUptime AI nach denen des Projekts liest.
 
 ### Sehen, was es getan hat
 

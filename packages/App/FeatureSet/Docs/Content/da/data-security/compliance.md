@@ -40,7 +40,7 @@ Et datalagers omfang kommer fra de data, der er fundet i det, så det ændrer si
 
 ```mermaid title="Sådan afgøres ét krav"
 flowchart TB
-    start["Et krav i<br/>rammen"] --> evaluated{"Er et omfattet datalager<br/>blevet læst eller scannet?"}
+    start["Et krav i<br/>rammen"] --> evaluated{"Kan kravets kontroller vurdere<br/>et omfattet datalager?"}
     evaluated -->|"Nej"| none["Ikke vurderet"]
     evaluated -->|"Ja"| open{"Ligger et åbent problem fra<br/>dets kontroller på et<br/>omfattet datalager?"}
     open -->|"Ja"| failing["Fejler"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Et krav består**, når intet åbent problem fra de kontroller, der er knyttet til det, ligger på et datalager i rammens omfang, og det **fejler**, når et gør.
-- **Det er ikke vurderet**, så længe intet omfattet datalager har fået sin konfiguration læst eller sit indhold scannet.
+- **Det er ikke vurderet**, så længe intet omfattet datalager har fået sin konfiguration læst eller sit indhold scannet, eller ingen af dets kontroller kan afgøre noget for dem, der har. GDPR artikel 5(1)(e), opbevaringsbegrænsning, er ikke vurderet, før en af dine tjenester er set bruge et omfattet datalager.
 - **To krav opfyldes af Datasikkerhed selv**: GDPR artikel 30, fortegnelser over behandlingsaktiviteter, og ISO 27001 A.5.12, klassificering af information. De består, når hvert omfattet datalager er blevet læst eller scannet, og fejler, så længe et ikke er.
 - **Det er slået fra**, når hvert omfattet datalager tilhører en ressource, der har slået kravet fra (se [På en ressources side](#på-en-ressources-side)).
 - **Scoren** er den andel af en rammes vurderede krav, der består, som en hel procentdel: et krav, der er slået fra, tæller hverken for eller imod. En ramme, hvor intet er vurderet, har ingen score.

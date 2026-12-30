@@ -31,8 +31,8 @@ const COPY_COMMON =
   /^COPY (?:--exclude=Tests )?\.\/packages\/Common \/usr\/src\/Common$/;
 const COMMON_WORKDIR = "WORKDIR /usr/src/Common";
 
-const IMAGES = ["packages/App/Dockerfile.tpl", "packages/Home/Dockerfile.tpl"];
-const ENVIRONMENTS = ["production", "development"];
+const IMAGES = ["rust/Dockerfile.app", "packages/Home/Dockerfile.tpl"];
+const ENVIRONMENTS = ["production"];
 
 const COMMON_IN_IMAGE = "/usr/src/Common";
 const DEVELOPMENT_COMPOSE = "Scripts/Dev/docker-compose.dev.yml";

@@ -201,7 +201,7 @@ flowchart TB
 | 網站、API、Ping、IP、連接埠、SSL 憑證、NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | 僅 API | `requestHeaders`, `requestType`, `requestBody` |
 | 網站和 API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`（用戶端憑證、金鑰和密碼短語一起） |
-| 連接埠、NTP | `monitorDestinationPort` |
+| 連接埠、NTP | `monitorDestinationPort`（連接埠監測器的連接埠及其 LDAP 檢查一起） |
 | 合成監測器、自訂 JavaScript 程式碼 | `customCode` |
 | 合成監測器 | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`（DNS 伺服器和連接埠一起）, `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | 日誌、安全事件、追蹤、AI / LLM、指標、例外、設定檔 | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor`（監測器的整個設定） |
 | 探測器狀態 | `probeStatusMonitor.probeIds` |
 
-基礎設施監測器（Kubernetes、Docker 容器、主機、Podman 容器、Proxmox、Docker Swarm、Ceph、儲存陣列、IoT 裝置）可以保護它們的資源選擇器、篩選條件（主機除外）、指標查詢和查詢時間範圍。這些名稱列在該類型範本的 **範本同步設定** 中。
+基礎設施監測器（Kubernetes、Docker 容器、主機、Podman 容器、Proxmox、OpenStack、VMware、XCP-ng、Docker Swarm、Ceph、儲存陣列、IoT 裝置）可以保護它們的資源選擇器、篩選條件（主機除外）、指標查詢和查詢時間範圍。這些名稱列在該類型範本的 **範本同步設定** 中。
 :::
 
 ## 疑難排解

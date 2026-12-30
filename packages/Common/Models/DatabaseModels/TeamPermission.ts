@@ -12,8 +12,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,15 +23,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Scale,
@@ -84,10 +73,6 @@ import {
 @OwnedThrough("teamId", Team)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/team-permission"))
-@Entity({
-  name: "TeamPermission",
-})
-@Index(["teamId", "projectId"])
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -128,18 +113,6 @@ export default class TeamPermission extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "My Production Project",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,7 +133,6 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -168,11 +140,6 @@ export default class TeamPermission extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "a3f9c8e2-d4b6-4a7c-9e5f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -202,18 +169,6 @@ export default class TeamPermission extends BaseModel {
     description: "Team this permission belongs in.",
     example: "Engineering Team",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -242,11 +197,6 @@ export default class TeamPermission extends BaseModel {
     description: "ID of Team this permission belongs in.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public teamId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -272,17 +222,6 @@ export default class TeamPermission extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "admin@company.com",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -305,11 +244,6 @@ export default class TeamPermission extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c8f5e0a2-d4b7-4a8d-9e3f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -347,11 +281,6 @@ export default class TeamPermission extends BaseModel {
      */
     example: "IncidentMember",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public permission?: Permission = undefined;
 
   @ColumnAccessControl({
@@ -385,23 +314,6 @@ export default class TeamPermission extends BaseModel {
       "Labels that limit the permission to the resources carrying one of them. Empty means every resource.",
     example: [{ name: "Production" }, { name: "Critical" }],
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "TeamPermissionLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "teamPermissionId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -433,10 +345,6 @@ export default class TeamPermission extends BaseModel {
     example: false,
     description:
       "When on, the permission is taken away from the team's members instead of given. A block permission always wins over one that gives it.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isBlockPermission?: boolean = undefined;
 
@@ -471,12 +379,6 @@ export default class TeamPermission extends BaseModel {
       "Scope of this permission row. One of: All, Owned, Labels. Defaults to All so new permissions apply to every resource in the project unless explicitly narrowed.",
     defaultValue: "All",
     example: "All",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: PermissionScope.All,
   })
   public scope?: PermissionScope = undefined;
 
@@ -513,18 +415,6 @@ export default class TeamPermission extends BaseModel {
       "The custom role this permission comes from. Empty when the permission was given to the team directly. Change it on the role.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return CustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRoleId" })
   public customRole?: CustomRole = undefined;
 
   @ColumnAccessControl({
@@ -541,18 +431,12 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Custom Role ID",
     description:
       "ID of the custom role this permission comes from. Empty when the permission was given to the team directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRoleId?: ObjectID = undefined;
 
@@ -582,18 +466,6 @@ export default class TeamPermission extends BaseModel {
       "The custom role given to the team that brought this permission. Empty when the permission was given to the team directly.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return TeamCustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamCustomRoleId" })
   public teamCustomRole?: TeamCustomRole = undefined;
 
   @ColumnAccessControl({
@@ -610,18 +482,12 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Team Custom Role ID",
     description:
       "ID of the custom role given to the team that brought this permission. Empty when the permission was given to the team directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamCustomRoleId?: ObjectID = undefined;
 
@@ -651,18 +517,6 @@ export default class TeamPermission extends BaseModel {
       "The custom role's own permission this one copies. Empty when the permission was given to the team directly.",
     example: "IncidentMember",
   })
-  @ManyToOne(
-    () => {
-      return CustomRolePermission;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRolePermissionId" })
   public customRolePermission?: CustomRolePermission = undefined;
 
   @ColumnAccessControl({
@@ -679,18 +533,12 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Custom Role Permission ID",
     description:
       "ID of the custom role's own permission this one copies. Empty when the permission was given to the team directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRolePermissionId?: ObjectID = undefined;
 }

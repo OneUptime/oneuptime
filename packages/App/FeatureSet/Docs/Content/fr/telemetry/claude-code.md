@@ -210,7 +210,9 @@ Claude Code n'exporte ni les prompts, ni les réponses, ni les arguments ou les 
 | `OTEL_LOG_TOOL_CONTENT` | désactivé | L'entrée et la sortie des outils, sur les spans de trace uniquement |
 | `OTEL_LOG_RAW_API_BODIES` | désactivé | Les corps complets des requêtes et réponses d'API (`file:<dir>` les écrit plutôt sur le disque) |
 
-Nous recommandons de les laisser désactivés : les métriques et les événements masqués disent déjà qui a dépensé quoi, avec quel modèle et quel taux d'acceptation. La capture de contenu déplace les prompts, le code source et les sorties d'outils dans un stockage de télémétrie aux contrôles d'accès différents de ceux de vos dépôts. Si vous l'activez pour une investigation, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` par défaut) limite ce qui transite par enregistrement, et les **Règles de masquage** et les **Filtres de suppression** des traces, sous **Traces → Paramètres**, le masquent ou l'écartent avant son stockage.
+Nous recommandons de les laisser désactivés : les métriques et les événements masqués disent déjà qui a dépensé quoi, avec quel modèle et quel taux d'acceptation. La capture de contenu déplace les prompts, le code source et les sorties d'outils dans un stockage de télémétrie aux contrôles d'accès différents de ceux de vos dépôts. Si vous l'activez pour une investigation, `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH` (`61440` par défaut) limite ce qui transite par enregistrement.
+
+Pour le masquer ou l'écarter avant son stockage, utilisez les règles de l'endroit où il arrive. Les événements sont des journaux : les **Règles de masquage** et les **Filtres de suppression** des journaux, sous **Journaux → Paramètres**, s'appliquent à eux. Les spans ont les leurs sous **Traces → Paramètres** : `OTEL_LOG_TOOL_CONTENT` ne met son texte que sur des spans et, dès que vous envoyez des traces, les prompts et les détails des outils sont sur les spans comme dans les événements. Une règle posée sur l'un ne touche pas l'autre : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles).
 
 ## Les métriques arrivent en deltas
 

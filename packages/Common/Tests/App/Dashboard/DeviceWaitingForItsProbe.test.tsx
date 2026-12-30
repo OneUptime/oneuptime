@@ -81,7 +81,7 @@ import Probe, {
 import NetworkDeviceStalePoll, {
   PROBE_BACKLOG_ALLOWANCE_IN_MINUTES,
   StalePollState,
-} from "../../../Server/Utils/Monitor/NetworkDeviceStalePoll";
+} from "../../../Types/Monitor/NetworkDeviceStalePoll";
 import { JSONObject } from "../../../Types/JSON";
 import {
   NARROW_NO_BREAK_SPACE,

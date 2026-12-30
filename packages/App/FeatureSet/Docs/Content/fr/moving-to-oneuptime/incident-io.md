@@ -21,7 +21,7 @@ flowchart TB
 - **La clé ne sert qu'une fois.** Elle est conservée chiffrée pendant que OneUptime lit votre compte et supprimée dès la fin de la lecture, qu'elle ait réussi ou non. Elle n'est jamais réaffichée ni écrite dans un journal.
 - **OneUptime ne fait que lire.** Il n'appelle que l'API d'incident.io, `api.incident.io`. Quand incident.io lui demande de ralentir, il attend puis réessaie.
 - **Rien n'est créé avant que vous lanciez l'import.** L'aperçu indique, pour chaque élément, s'il est nouveau, déjà dans OneUptime (et utilisé tel quel), repris par un import précédent, ou pourquoi il ne peut pas être importé.
-- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant incident.io. Relancez-le après avoir ajouté des personnes ou des plannings dans incident.io : seuls les nouveaux sont créés.
+- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant incident.io. Relancez-le après avoir ajouté des personnes ou des plannings dans incident.io : seuls les nouveaux sont créés. Ce qu'un import précédent n'a pas pu terminer est proposé à nouveau, et l'import ajoute ce qui manque.
 
 ## Avant de commencer
 
@@ -63,7 +63,7 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Rôles d'incident | Rôles d'incident | Le rôle principal correspond au Responsable d'incident de OneUptime, et les autres rôles sont créés. OneUptime enregistre qui a déclaré chaque incident : le rôle de rapporteur n'est donc pas nécessaire. |
 | Champs personnalisés | Champs personnalisés des incidents | Les champs à choix unique deviennent des listes déroulantes, les champs à choix multiples des listes déroulantes à choix multiples, les champs texte et lien du texte, et les champs numériques des nombres, avec leurs options. |
 
-Une rotation où plusieurs personnes sont d'astreinte en même temps devient un planning OneUptime par personne d'astreinte, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous.
+Une rotation où plusieurs personnes sont d'astreinte en même temps devient un planning OneUptime par personne d'astreinte, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous. Une étape qui n'alerte qu'une rotation d'un planning n'alerte que les plannings OneUptime que cette rotation est devenue, et l'aperçu indique quand d'autres rotations se trouvent dans le même planning.
 
 ## Ce qui n'est pas importé
 

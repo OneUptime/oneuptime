@@ -145,7 +145,7 @@ Kibana のエラーで完全に失敗した実行は、カーソルと時間枠�
 
 ## Elastic Security にセキュリティイベントを送る
 
-OneUptime は見つけたものを、データストリーム内の Elastic Common Schema (ECS) ドキュメントとして Elasticsearch にも送ることができ、Elastic Security のアラート、タイムライン、検出ルールで OneUptime の検出を自分の検出と並べて見られます。検出は `event.kind` が `alert` のドキュメントになり、それ以外のイベントは `event.kind` が `event` になります。
+OneUptime は見つけたものを、データストリーム内の Elastic Common Schema (ECS) ドキュメントとして Elasticsearch にも送ることができ、Elastic Security のアラート、タイムライン、検出ルールで OneUptime の検出を自分の検出と並べて見られます。検出は `event.kind` が `alert` のドキュメントになり、それ以外のイベントは `event.kind` が `event` になります。`event.category` を持つイベントには `event.type` も付きます。たとえばサインインは `start`、サインアウトは `end`、ネットワーク接続は `connection`、ブロックされた接続は `denied` です。
 
 :::steps
 ### 書き込める API キーを作成する
@@ -154,7 +154,7 @@ Kibana で **Stack Management → API keys** を開き、**Create API key** を�
 
 ### 送信先を追加する
 
-**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Elastic Security を選んで **次へ** をクリックします。**Elasticsearch の URL** には Kibana ではなくデプロイメントの Elasticsearch エンドポイントを入力し、キーを **API キー** に貼り付けます。**データストリーム** は任意です。空のままにすると、ドキュメントは `logs-oneuptime.security-default` に送られ、Elasticsearch が最初の書き込みで作成します。
+**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Elastic Security を選んで **次へ** をクリックします。**Elasticsearch の URL** には Kibana ではなくデプロイメントの Elasticsearch エンドポイントを入力し、キーを **API キー** に貼り付けます。**データストリーム** は任意です。空のままにすると、ドキュメントは `logs-oneuptime.security-default` に送られ、Elasticsearch が最初の書き込みで作成します。保存された認証情報は、入力されたときのアドレスにのみ送信されます。アドレスを変更すると、もう一度入力を求められます。
 
 ### テストイベントを送信して送信を開始する
 
@@ -182,7 +182,11 @@ Kibana で **Stack Management → API keys** を開き、**Create API key** を�
 ```
 
 - ドキュメントは最大 500 件ずつのバッチで送られ、それぞれにイベント自身の ID が付くので、二度送られたイベントも一度だけ保存されます。
-- Elasticsearch がマッピングできないドキュメントは除外されて **エラーを表示** に示され、今は受け付けられないドキュメント (`429`) は再送されます。
+- Elasticsearch が今は受け付けられないドキュメント (`429`) は再試行されます。
+- Elasticsearch がマッピングできないドキュメントは **エラーを表示** に示され、**ステータス** は **一部のイベントが未送信** になります。OneUptime は 5 分後に再送し、その後は間隔を空けながら最長 7 日間再送します。同時に待機するのは最大 200 件です。
+- Elasticsearch が応答しない場合や、設定またはすべてのイベントを拒否した場合、送信先はその位置を保ったまま次の実行で再試行します。**ステータス** は **失敗中** になり、**エラーを表示** で Elasticsearch の応答を確認できます。1 時間続くと、セキュリティ管理者 (いない場合はプロジェクト所有者) にメールが送られます。
+- 届いてから 1 日を過ぎてもまだ送信できていないものは、送信されなくなります。**エラーを表示** に、その件数と届いた時刻が示されます。
+- 発生から 1 日を過ぎて届いたイベント (オフラインだったノート PC からのものなど) は送信されません。**エラーを表示** に、その件数と届いた時刻が示されます。
 - OneUptime が Elastic Security からインポートしたアラートは、決して Elastic Security に送り返されません。
 
 ## トラブルシューティング

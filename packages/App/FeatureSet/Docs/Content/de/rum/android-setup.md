@@ -26,7 +26,7 @@ flowchart TB
 ## Bevor Sie beginnen
 
 - Eine Android-App, deren `minSdk` 23 oder höher ist, gebaut mit `compileSdk` 34 oder höher. Bei einem `minSdk` unter 26 schalten Sie [Core Library Desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) ein, mit Android Gradle Plugin 8.3.0 oder neuer und `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- Ein **Mobil**-Ingestion-Schlüssel, erstellt unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** mit **Ingestion-Schlüssel erstellen**, mit dem `service.name` Ihrer App unter **Festgelegter Dienstname**. Ein **Browser**-Schlüssel wird aus einer App abgelehnt: Er wird gegen den Header `Origin` geprüft, den eine App nicht sendet.
+- Ein **Mobil**-Ingestion-Schlüssel, erstellt unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** mit **Ingestion-Schlüssel erstellen**, mit dem `service.name` Ihrer App unter **Festgelegter Dienstname**. Ein **Browser**-Schlüssel wird aus einer App abgelehnt: Er wird gegen den Header `Origin` geprüft, den eine App nicht sendet. Für eine App auf eigenen Geräten, die im **Inventar** stehen sollen, erstellen Sie stattdessen einen **Server**-Schlüssel: siehe [Jedes Gerät benennen](#jedes-gerät-benennen).
 - Diese OTLP-Einstellungen. Wenn Sie OneUptime selbst hosten, ersetzen Sie `https://oneuptime.com` durch Ihren eigenen Host.
 
 | Einstellung | Wert |
@@ -105,7 +105,7 @@ OpenTelemetry Android zeichnet all das von sich aus auf. Die Geräteattribute, d
 | Sitzungen | `session.id` auf jedem Span und Log, und die Ereignisse `session.start` und `session.end` | **Traces** und **Protokolle**, durchsucht mit `@session.id:` |
 | Netzwerkwechsel | Ein Ereignis `network.change`, und `network.connection.type` auf jedem Span und Log | **Protokolle** |
 
-Abstürze und ANRs erreichen **Ausnahmen** als nicht behandelt, gruppiert nach ihren Stacktraces, mit der Sitzung, in der sie passiert sind. Der Agent speichert einen Absturz auf dem Datenträger, noch während die App abstürzt, und sendet ihn von dort aus, sodass ein Absturz, der offline passiert, trotzdem ankommt, sobald die App wieder mit Netzwerk läuft.
+Abstürze und ANRs erreichen **Ausnahmen** als nicht behandelt, gruppiert nach ihren Stacktraces, mit der Sitzung, in der sie passiert sind. Der Agent speichert einen Absturz auf dem Datenträger, noch während die App abstürzt, und sendet ihn von dort aus, sodass ein Absturz, der offline passiert, trotzdem ankommt, sobald die App wieder mit Netzwerk läuft. Ein [Ausnahmen-Monitor](/docs/monitor/exceptions-monitor) zählt einen Absturz oder einen ANR, wenn er ankommt, sofern er nicht mehr als einen Tag zuvor passiert ist, und die Warnung sagt, wann er passiert ist.
 
 Die **Übersicht** der Anwendung wertet das für Sie aus: **Sitzungen**, **Absturzfreie Sitzungen**, **Abstürze**, **ANRs**, **App-Starts**, **Kaltstart (p95)** und **Eingefrorene Frames**, und jede dieser Kacheln öffnet die Ausnahmen, Spans oder Ereignisse, die sie zählt. Solange die App keine App-Starts oder Frames sendet, sagen die zugehörigen Diagramme, wie Sie sie einschalten. Die **Empfehlungen** der Anwendung bieten Monitore für Abstürze, ANRs, langsame Kaltstarts, eingefrorene Frames und für den Fall, dass die App oder eines ihrer Geräte nicht mehr meldet.
 
@@ -211,7 +211,7 @@ Filtern Sie in **Traces** nach dem Namen eines Schritts, um zu sehen, wie lange 
 
 ### Jedes Gerät benennen
 
-OneUptime ordnet eine mobile App nach Anwendung ein, nie nach Gerät, sodass eine App auf Tausenden von Telefonen nie die Telefone ihrer Benutzer auflistet. Benennen Sie bei Geräten, die Ihnen gehören, jedes einzelne in `host.name`. Jedes Gerät erscheint dann im **Inventar** als Host neben Ihren anderen Maschinen, mit Hersteller, Modell und Betriebssystemversion, die der Agent meldet, mit dem, was Sie unten hinzufügen, und mit dem Zeitpunkt, zu dem es zuletzt gesehen wurde:
+OneUptime ordnet eine mobile App nach Anwendung ein, nie nach Gerät, sodass eine App auf Tausenden von Telefonen nie die Telefone ihrer Benutzer auflistet. Benennen Sie bei Geräten, die Ihnen gehören, jedes einzelne in `host.name`. Ein **Mobil**-Schlüssel ist öffentlich, deshalb behält OneUptime kein `host.name`, das mit ihm gesendet wird. Senden Sie mit einem **Server**-Schlüssel, den die App aus Ihrem MDM liest, wie unter [Die Flotte über Ihr MDM konfigurieren](#die-flotte-über-ihr-mdm-konfigurieren). Jedes Gerät erscheint dann im **Inventar** als Host neben Ihren anderen Maschinen, mit Hersteller, Modell und Betriebssystemversion, die der Agent meldet, mit dem, was Sie unten hinzufügen, und mit dem Zeitpunkt, zu dem es zuletzt gesehen wurde:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ Die Telemetrie der App bleibt bei ihrer RUM-Anwendung, und das Gerät wird kein 
 
 ### Erfahren, wenn ein Gerät verstummt
 
-Die **Empfehlungen** der Anwendung bieten **Device Stopped Reporting**: eine Warnung für jedes Gerät, das eine Stunde lang keine Spans sendet, nachdem es in der vergangenen Woche welche gesendet hat, unterschieden anhand der `app.installation.id`, die der Agent setzt. Die Warnung jedes Geräts nennt das Gerät beim `host.name`, den seine letzten Spans trugen, wie unter [Jedes Gerät benennen](#jedes-gerät-benennen), und bei seinem Modell, mit seiner Installation daneben; ein Gerät, das keinen `host.name` sendet, wird allein nach seiner Installation benannt. Ein Gerät umzubenennen ändert nur, was seine Warnung sagt: Es bleibt ein einziges Gerät mit einer einzigen Warnung, die behoben wird, sobald das Gerät wieder meldet. Verstummen alle Geräte gleichzeitig, etwa wenn das Netzwerk einer Filiale ausfällt, alarmiert kein Gerät: **App Stopped Reporting** meldet es einmal für die ganze App.
+Die **Empfehlungen** der Anwendung bieten **Device Stopped Reporting**: eine Warnung für jedes Gerät, das eine Stunde lang keine Spans sendet, nachdem es in der vergangenen Woche welche gesendet hat, unterschieden anhand der `app.installation.id`, die der Agent setzt. Die Warnung jedes Geräts nennt das Gerät beim `host.name`, den seine letzten Spans trugen, wie unter [Jedes Gerät benennen](#jedes-gerät-benennen), und bei seinem Modell, mit seiner Installation daneben; ein Gerät, das keinen `host.name` sendet, wird nach seinem Modell, sofern es eines sendet, und nach seiner Installation benannt. Ein Gerät umzubenennen ändert nur, was seine Warnung sagt: Es bleibt ein einziges Gerät mit einer einzigen Warnung, die behoben wird, sobald das Gerät wieder meldet. Verstummen alle Geräte gleichzeitig, etwa wenn das Netzwerk einer Filiale ausfällt, alarmiert kein Gerät: **App Stopped Reporting** meldet es einmal für die ganze App.
 
 Ein Kiosk, der auf einem Bildschirm stehen bleibt, sendet nichts, bis ihn jemand benutzt. Senden Sie alle paar Minuten einen Span, solange die App läuft, damit ein unbenutzter Kiosk nicht für einen verstummten gehalten wird:
 
@@ -311,7 +311,7 @@ Ein Absturz wird gespeichert, während die App abstürzt, und ein ANR, sobald de
 :::
 
 :::details Ein Gerät fehlt im Inventar
-Nur ein Gerät, dessen App `host.name` setzt, wird aufgeführt. Prüfen Sie den Wert in den Ressourcenattributen eines Spans: Ein leerer Wert benennt kein Gerät, und zwei Geräte mit demselben Namen sind eine Zeile.
+Nur ein Gerät, dessen App `host.name` setzt und mit einem **Server**-Schlüssel sendet, wird aufgeführt. Prüfen Sie den Wert in den Ressourcenattributen eines Spans: Ein leerer Wert benennt kein Gerät, und zwei Geräte mit demselben Namen sind eine Zeile.
 :::
 
 ## Nächste Schritte

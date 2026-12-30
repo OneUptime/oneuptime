@@ -1,13 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity } from "typeorm";
 
 /*
  * WHICH ENCRYPTION_SECRET THIS DATABASE WAS ENCRYPTED WITH (#12874).
@@ -50,9 +47,6 @@ import { Column, Entity } from "typeorm";
   tableDescription:
     "Internal: a known text encrypted with ENCRYPTION_SECRET, which says whether ENCRYPTION_SECRET is the key this database was encrypted with.",
 })
-@Entity({
-  name: "InstanceEncryptionKeyCheck",
-})
 export default class InstanceEncryptionKeyCheck extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -65,11 +59,6 @@ export default class InstanceEncryptionKeyCheck extends BaseModel {
     title: "Key Check",
     description:
       "A known text, encrypted with ENCRYPTION_SECRET. Never returned by any API.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public keyCheck?: string = undefined;
 
@@ -93,11 +82,6 @@ export default class InstanceEncryptionKeyCheck extends BaseModel {
     title: "Rotation Key Check",
     description:
       "The known text, encrypted with the key a rotation of ENCRYPTION_SECRET rotates to. Never returned by any API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public rotationKeyCheck?: string = undefined;
 }

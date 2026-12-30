@@ -74,7 +74,7 @@ Apri **Impostazioni utente** > **Area di lavoro** > **Matrix**, fai clic su **Co
 
 ### Apri il link dai tuoi messaggi diretti Matrix
 
-OneUptime crea o riutilizza una stanza di messaggi diretti con te e invia un link di verifica. Aprilo nello stesso browser entro 15 minuti.
+OneUptime ti invita in una stanza di messaggi diretti e vi invia un link di verifica, ogni link in una nuova stanza. Aprilo nello stesso browser entro 15 minuti.
 :::
 
 Ogni link di verifica è monouso, vincolato alla sessione browser che lo ha richiesto e scade dopo 15 minuti. Nessuno può collegare l'account Matrix di un'altra persona senza controllare sia la sessione OneUptime sia l'account Matrix.
@@ -85,6 +85,7 @@ Le regole di notifica Matrix supportano tutti e sette i prodotti sotto **Area di
 
 - **Stanze esistenti**: inserisci nomi di stanza, alias (`#ops:matrix.internal.gov`) o ID canonici (`!roomid:matrix.internal.gov`) separati da virgole.
 - **Stanze incidenti automatiche**: OneUptime crea una stanza Matrix per ogni incidente, avviso, episodio o evento di manutenzione usando la visibilità predefinita delle stanze del progetto (per impostazione predefinita privata, solo su invito), invita i referenti che hanno collegato il proprio account Matrix e aggiunge un pulsante **Apri in Matrix** e una scheda dei membri **Stanza Matrix** nella pagina del record.
+- **Argomenti delle stanze**: una stanza che OneUptime crea per un incidente, un avviso, un episodio o un evento di manutenzione dice nel suo argomento a che punto è il record, e cambia con esso, come fa l'argomento di un canale Slack: vedi [Argomenti dei canali](/docs/workspace-connections/slack#argomenti-dei-canali). Per lasciare l'argomento alle persone, disattiva **Mantieni aggiornato l'argomento del canale** in **Altri campi** nel passaggio **Destinazione** della regola.
 - **Messaggi formattati**: OneUptime pubblica ogni aggiornamento sia come testo semplice (`body`) sia come HTML sanitizzato `org.matrix.custom.html` (`formatted_body`), neutralizzando `@room` nei titoli o nelle descrizioni degli incidenti citati, così che un testo non attendibile non notifichi mai un'intera stanza.
 
 ## Comandi bot e Appservice

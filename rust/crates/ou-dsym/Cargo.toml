@@ -1,0 +1,13 @@
+[package]
+name = "ou-dsym"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared untrusted Apple Mach-O symbol table and ZIP/ZIP64 archive readers for dSYM uploads"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2.workspace = true
+ou-config.workspace = true

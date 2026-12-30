@@ -109,7 +109,7 @@ System Instructions、Prompt 和序列化后的 Context 合计不超过 50,000 �
 
 ## Slack
 
-通过传入 Webhook 向 Slack 频道发送消息。
+通过项目的 Slack 连接或传入 Webhook 向 Slack 频道发送消息。
 
 | 设置                           | 作用                                                                                                                                                                                                         |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ System Instructions、Prompt 和序列化后的 Context 合计不超过 50,000 �
 | **重试** | 在**更多字段**下，可选。请求因临时错误失败时的重试次数（0 到 5）。默认为 0。 |
 | **重试延迟 (ms)** | 在**更多字段**下，可选。首次重试前的初始延迟（毫秒，每次尝试加倍）。默认为 1000。 |
 
-Slack 接受消息时触发 **成功**，Slack 拒绝时触发 **错误**，Slack 给出的原因放在 **错误** 中。这些块通过它们设置中的 Webhook 发帖，而不是通过项目的 Slack 连接。
+Slack 接受消息时触发 **成功**，Slack 拒绝时触发 **错误**，Slack 给出的原因放在 **错误** 中。设置了 **已连接的 Slack 频道** 时，块通过项目的 Slack 连接发帖；没有设置时，通过其设置中的 Webhook 发帖。
 
 ## Microsoft Teams
 
@@ -129,7 +129,7 @@ Slack 接受消息时触发 **成功**，Slack 拒绝时触发 **错误**，Slac
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **已连接的 Teams 团队** | 可选。已连接的 Microsoft Teams 工作区中的团队或团队 ID，与已连接的 Teams 频道配合使用。 |
 | **已连接的 Teams 频道** | 可选。已连接的 Microsoft Teams 工作区中的频道，或频道名称/ID。留空则使用下方的 Teams 传入 Webhook URL。 |
-| **Teams 传入 Webhook URL** | 要发帖的频道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南介绍了如何 [用 Teams Workflows 创建一个](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
+| **Teams 传入 Webhook URL** | 要发帖的频道的 Webhook，是 `office.com`、`office365.com`、`logic.azure.com`、`logic.azure.us`、`environment.api.gov.powerplatform.microsoft.us`、`environment.api.high.powerplatform.microsoft.us`、`environment.api.appsplatform.us` 或 `environment.api.powerplatform.com` 上的 `https` URL。Microsoft 的指南介绍了如何 [用 Teams Workflows 创建一个](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)。 |
 | **消息文本**               | 要发送的文本。超过传入 Webhook 所能接受大小（按发送时计算约 12,000 个字符）的消息会被截断，并以 "… (truncated — see OneUptime for the full text)" 结尾。                                                                                       |
 | **重试** | 在**更多字段**下，可选。请求因临时错误失败时的重试次数（0 到 5）。默认为 0。 |
 | **重试延迟 (ms)** | 在**更多字段**下，可选。首次重试前的初始延迟（毫秒，每次尝试加倍）。默认为 1000。 |
@@ -295,7 +295,7 @@ return {
 
 后续块以 `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` 读取短标题。
 
-代码在沙箱中运行，可以使用 `args`、`console.log`（写入运行的日志）、用于 HTTP 请求的 `axios`、`crypto` 和 `sleep`。它没有文件系统，也没有进程，它的请求遵守与 API 块相同的地址规则。它默认有 5 秒时间；自托管安装可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 更改。
+代码在沙箱中运行，可以使用 `args`、`console.log`（写入运行的日志）、用于 HTTP 请求的 `axios`、`crypto` 和 `sleep`。它没有文件系统，也没有进程，它的请求遵守与 API 块相同的地址规则。它默认有 5 秒时间；自托管安装可以用 `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` 更改。除了[有意省去的部分](/docs/monitor/custom-code-monitor#脚本中可用的模块)，语言本身是完整的。
 
 **成功** 会带着返回的 **值** 触发；代码抛出异常或超时时触发 **错误**，消息放在 **错误** 中。对于更重的脚本，请改用 [Runbook](/docs/runbooks/index)。
 
@@ -725,7 +725,7 @@ Create One 上的 **JSON 对象**、Create Many 上的 **JSON 数组** 以及 Up
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-不是列的键会被忽略而不是被拒绝——运行的日志会列出被丢弃的键，所以当某个字段没有写进去时，去那里看看。Find 组件和触发器上的 **要传递的字段** 从列表中选择；它的 **以 JSON 编辑** 显示同样的列键，值为 `true`：`{"_id": true, "name": true}`。相关记录的字段放在它的键下面，例如 `{"monitor": {"name": true}}`：`{"monitor": true}` 只传递它的 ID。
+在 Create 组件中，不是列的键会被省略，运行的日志会列出它，所以当某个字段没有写进去时，去那里看看。带有这种键的 Update 会被拒绝，运行的日志会说明是哪个键。Find 组件和触发器上的 **要传递的字段** 从列表中选择；它的 **以 JSON 编辑** 显示同样的列键，值为 `true`：`{"_id": true, "name": true}`。相关记录的字段放在它的键下面，例如 `{"monitor": {"name": true}}`：`{"monitor": true}` 只传递它的 ID。
 
 **自定义字段** 是一列 `customFields`，在每个自定义字段的名称下保存它的值。Update 组件只更改你提到的自定义字段，其他字段保持原值：
 

@@ -82,7 +82,7 @@ Vissa entiteter betyder mer än andra: en domänkontrollant, en chefs konto, en 
 | Hög | ×1.5 |
 | Extrem | ×2 |
 
-En post är ett värde eller ett `*`-mönster, oavsett skiftläge: `dc-*` namnger varje domänkontrollant, och `*@contractors.example` varje konsult. **Typ** begränsar den till användare, värdar, IP-adresser eller datalager; tomt passar alla. När flera poster nämner en entitet räknas den mest specifika: ett utskrivet värde före ett mönster, och ett längre mönster före ett kortare. En ändring når varje entitets poäng inom några minuter. Datasäkerhet lägger själv in de datalager den bedömer som känsliga, konfidentiella som Hög och begränsade som Extrem; ändrar du en sådan post blir den din, och Datasäkerhet låter den vara.
+En post är ett värde eller ett `*`-mönster, oavsett skiftläge: `dc-*` namnger varje domänkontrollant, och `*@contractors.example` varje konsult. **Typ** begränsar den till användare, värdar, IP-adresser eller datalager; tomt passar alla. När flera poster nämner en entitet räknas den mest specifika: ett utskrivet värde före ett mönster, och ett längre mönster före ett kortare. En ändring når varje entitets poäng inom några minuter. Datasäkerhet lägger själv in de datalager den bedömer som känsliga, konfidentiella som Hög och begränsade som Extrem; ändrar du en sådan post blir den din, och Datasäkerhet låter den vara. En borttagen post kommer tillbaka så länge datalagret är känsligt; är datalagret mindre viktigt för dig, sätt posten till Låg i stället.
 
 ## En entitets sida
 

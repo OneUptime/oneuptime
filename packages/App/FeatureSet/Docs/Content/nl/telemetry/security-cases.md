@@ -56,6 +56,8 @@ Elk van deze rechten kan ook afzonderlijk worden toegekend, van het aanmaken van
 
 Elke bron opent standaard zaken, behalve entiteitrisico in projecten die zijn aangemaakt voordat het bestond: zet daar eerst **Risicozaken** aan ([Entiteitrisico](/docs/telemetry/security-entity-risk)). Een verbinding opent zaken voor **Hoog en hoger**, tenzij je een ander niveau kiest; de waarschuwingen daaronder worden nog steeds als gebeurtenissen geïmporteerd. **Uw logboeken** doet hetzelfde voor de bedreigingen in je logs.
 
+Komen er meer bedreigingen tegelijk binnen dan er meteen zaken kunnen openen, dan openen de ernstigste die van hen eerst en wachten de andere. OneUptime werkt ze minuut na minuut af, en **Verbindingen** toont hoeveel er nog wachten en sinds wanneer, onder de **Gezondheid** van een product of bij **Uw logboeken**. Er wachten er hoogstens 10.000 voor één verbinding of voor **Uw logboeken**: de minst ernstige daarboven openen geen zaak en blijven alleen als gebeurtenissen bewaard. Van de waarschuwingen die een product al had toen je het verbond, openen alleen de 200 ernstigste zaken. Bij een ingeschakelde verbinding opent **Dit tijdsbereik importeren** zaken voor de waarschuwingen die nog geen poll heeft gelezen; oudere blijven alleen als gebeurtenissen bewaard.
+
 ### Hoe detecties worden gegroepeerd
 
 Een detectie gaat over een entiteit: de waarde waarop haar regel groepeert, zoals het IP-adres bij een brute-forceregel, of de indicator die een threat-intelmatch noemt. Een detectie zonder entiteit staat op zichzelf.
@@ -287,10 +289,10 @@ OneUptime brengt mensen op de hoogte van zeven dingen op een zaak. Niemand hoeft
 | Nieuwe beveiligingszaak | Iedereen die de zaken van het project kan zien, wanneer een zaak wordt geopend of in prioriteit stijgt, op de prioriteit die hij koos of hoger | E-mail en push, voor zaken met High en Kritiek |
 | Beveiligingszaak aan mij toegewezen | De persoon aan wie de zaak is toegewezen, en de leden van het team waaraan ze is toegewezen | E-mail en push |
 | Playbookstap wacht op mijn goedkeuring | De mensen van de zaak die de stap mogen goedkeuren: de persoon aan wie ze is toegewezen en de leden van haar team. Mag geen van hen goedkeuren, dan iedereen in het project die het mag | E-mail en push |
-| Reactiedoel van een beveiligingszaak | De mensen die aan de zaak werken: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| Reactiedoel van een beveiligingszaak | De mensen die aan de zaak werken: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
 | Aan mij toegewezen taak van een beveiligingszaak | De persoon die een taak van de zaak krijgt, tenzij die hem zelf nam | E-mail en push |
-| Stap van een beveiligingszaak houdt geen stand meer | De mensen die aan de zaak werken, wanneer een stap die OneUptime afgerond zag geen stand meer houdt: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
-| OneUptime AI heeft een beveiligingszaak aan mensen overgedragen | De mensen die aan de zaak werken, wanneer OneUptime AI stopt met het behandelen ervan en zegt waarom: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| Stap van een beveiligingszaak houdt geen stand meer | De mensen die aan de zaak werken, wanneer een stap die OneUptime afgerond zag geen stand meer houdt: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
+| OneUptime AI heeft een beveiligingszaak aan mensen overgedragen | De mensen die aan de zaak werken, wanneer OneUptime AI stopt met het behandelen ervan en zegt waarom: de persoon aan wie ze is toegewezen en de leden van haar team. Werkt niemand eraan, of kan niemand van hen haar zien, dan de mensen die over nieuwe zaken met haar prioriteit horen | E-mail en push |
 
 - Alleen mensen die de zaak kunnen zien, horen erover: Projecteigenaren, Projectbeheerders en de rollen Beveiligingsbeheerder, Beveiligingslid en Beveiligingskijker. Een rol die tot bepaalde labels is beperkt, hoort alleen over de zaken met die labels.
 - Niemand hoort over wat hij zelf deed: wie een zaak met de hand opent, haar toewijst of een uitvoering start, krijgt daar geen melding van.
@@ -355,6 +357,8 @@ Elk ingeschakeld playbook kan ook met de hand worden uitgevoerd, met **Playbook 
 - **Alleen voor deze detectieregels**: alleen wanneer ze uit een van deze regels komt.
 
 Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
+
+OneUptime bewaart bij de zaak wat die moet starten. Als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het ongeveer 40 minuten lang opnieuw, en elk playbook start nog steeds maar één keer. Een playbook dat niet kon worden gestart, staat op de **Tijdlijn** van de zaak: start het met **Playbook uitvoeren**.
 
 ### Stappen
 
@@ -428,6 +432,8 @@ Een stap kan op maximaal vijf resultaten wachten: kies elk in **Deze stap uitvoe
 ### Een webhook versturen
 
 **Een webhook versturen** stuurt de zaak als JSON naar de **Webhook-URL** van de stap, ondertekend zodat de ontvanger kan controleren dat hij van OneUptime komt. Een ontvanger waarvan het certificaat door hemzelf of door je eigen CA is ondertekend, wordt geweigerd totdat de stap hem vertrouwt: er wordt niets verzonden, en de stap mislukt en zegt wat je moet wijzigen. Plak onder **Meer velden** het certificaat dat het heeft ondertekend in **CA-certificaat**: dat van de CA, of dat van de ontvanger zelf als het zelfondertekend is. De stap controleert het certificaat van de ontvanger dan daartegen, hostnaam en geldigheidsdatums inbegrepen, zodat een server die zich alleen voordoet als de ontvanger nog steeds wordt geweigerd. Zet **Zelfondertekende certificaten toestaan** alleen aan als je er geen kunt plakken: de stap controleert dan helemaal geen certificaat, zodat iedereen op het netwerkpad de zaak kan lezen en het antwoord kan wijzigen. Beide staan standaard uit, en beide gelden alleen voor het verzoek van deze stap, nooit voor een andere stap, een ander verzoek van OneUptime of de verbinding met een uitgaande proxy. Een ontvanger met zo'n certificaat staat meestal in je eigen netwerk, dat een playbook alleen bereikt als een beheerder van een zelf gehoste installatie privénetwerkadressen voor webhooks toestaat: zie [Webhooks en workflows](/docs/self-hosted/private-network-access#webhooks-en-workflows).
+
+Elk verzoek bevat `X-OneUptime-Signature`: `sha256=` gevolgd door de HMAC-SHA256 van de ruwe body, in hex, gemaakt met het eigen geheim van de stap. Je ziet dat geheim één keer: wanneer je een nieuwe stap opslaat, of de eerste keer dat je **Ondertekeningsgeheim** in het menu van de stap opent. Geef het aan de ontvanger en laat die de header controleren voordat hij een verzoek vertrouwt: [Webhooks](/docs/notifications/notification-methods#webhooks) toont de controle in code. Daarna zegt **Ondertekeningsgeheim** waarop het geheim eindigt, en **Geheim roteren** maakt een nieuw geheim, dat vanaf dat moment elk verzoek ondertekent. Alleen wie het playbook kan bewerken, kan het openen of roteren.
 
 ### Reageren via OneUptime
 
@@ -574,7 +580,7 @@ De stap zegt ernaast waarom. Meestal stuurt je app OneUptime geen traces of logb
 :::
 
 :::details Een playbook draaide niet
-Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
+Kijk eerst op de **Tijdlijn** van de zaak: een playbook dat OneUptime niet kon starten, staat daar, en je start het met **Playbook uitvoeren**. Controleer of het is ingeschakeld, of de **Trigger** klopt (Case Opened draait één keer, wanneer een zaak wordt geopend), en of de zaak voldoet aan de instellingen **Voor zaken van minstens**, **Alleen voor detecties uit** en **Alleen voor deze detectieregels**. Een met de hand geopende zaak heeft geen detectie, dus een playbook dat tot een bron of tot regels is beperkt, draait er niet op.
 :::
 
 :::details Een inperkingsstap is mislukt

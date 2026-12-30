@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Import [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)'s sign-ins, directory changes and risk detections into OneUptime's Security Events and, if you choose, the sign-ins apps make in the background and the Exchange, SharePoint, OneDrive and Teams activity of the [Microsoft 365 audit log](https://learn.microsoft.com/en-us/purview/audit-log-activities). There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an app registration you create, and changes nothing in your tenant.
+Import [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)'s sign-ins, directory changes and risk detections into OneUptime's Security Events and, if you choose, the sign-ins apps make in the background and the Exchange, SharePoint, OneDrive and Teams activity of the [Microsoft 365 audit log](https://learn.microsoft.com/en-us/purview/audit-log-activities). There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an app registration you create, and changes nothing in your tenant unless you let your [playbooks](/docs/telemetry/security-cases#containment) suspend users and sign them out there.
 
 :::cards
 - [Set up the connection](#set-up-the-connection): An app registration, its permissions, and the connection's form.
@@ -92,7 +92,7 @@ With the **Microsoft 365 audit log** on, the records a security team acts on are
 | An Exchange cmdlet, such as `New-InboxRule` or `Set-Mailbox`, an inbox rule made in Outlook, or mail sent as someone else | API Activity (`6003`) | Medium when it forwards mail, with `microsoft365.forwardsMail` set to `true` |
 | A mailbox permission given, such as `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | A file shared in SharePoint or OneDrive | File Hosting Activity (`6006`) | Low with a guest or a link anyone can open, with `microsoft365.sharedOutside` set to `true` |
-| A site collection administrator added or removed | User Access Management (`3005`) | Low |
+| A site collection administrator added or removed | User Access Management (`3005`) | Low when added, Informational when removed |
 | Malware or phishing mail found by Microsoft Defender for Office 365 | Detection Finding (`2004`) | High for malware, Medium for phishing |
 | An alert Microsoft 365 raised | Detection Finding (`2004`) | The alert's own |
 | An app, a bot or a connector added to a team | Application Lifecycle (`6002`) | Low |

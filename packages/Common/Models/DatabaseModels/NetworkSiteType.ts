@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -17,7 +15,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -67,10 +64,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Configure the levels of your network site hierarchy (Region, Market, Unit and so on). Choose each type's parent, rename it, or add your own.",
 })
-@Entity({
-  name: "NetworkSiteType",
-})
-@Index(["projectId", "parentNetworkSiteTypeId"])
 export default class NetworkSiteType extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -100,18 +93,6 @@ export default class NetworkSiteType extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -141,11 +122,6 @@ export default class NetworkSiteType extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,11 +161,6 @@ export default class NetworkSiteType extends BaseModel {
     description: "Any friendly name of this object",
     example: "Unit",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -214,11 +185,6 @@ export default class NetworkSiteType extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -256,11 +222,6 @@ export default class NetworkSiteType extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "A single store, restaurant or branch office",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -300,24 +261,6 @@ export default class NetworkSiteType extends BaseModel {
     description:
       "The Network Site Type directly above this type. Empty for top-level types.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkSiteType;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * NO ACTION is checked at the end of the delete statement, so deleting
-       * a complete parent/child set together is allowed while any surviving
-       * child still blocks the operation. RESTRICT can reject the former
-       * before the statement has removed its child rows.
-       */
-      onDelete: "NO ACTION",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "parentNetworkSiteTypeId" })
   public parentNetworkSiteType?: NetworkSiteType = undefined;
 
   @ColumnAccessControl({
@@ -355,11 +298,6 @@ export default class NetworkSiteType extends BaseModel {
     title: "Parent Site Type ID",
     description:
       "ID of the Network Site Type directly above this type. Empty for top-level types.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public parentNetworkSiteTypeId?: ObjectID = undefined;
 
@@ -399,10 +337,6 @@ export default class NetworkSiteType extends BaseModel {
     title: "Order",
     description: "Display order among site types that have the same parent.",
     example: "5",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public order?: number = undefined;
 
@@ -448,10 +382,6 @@ export default class NetworkSiteType extends BaseModel {
       "Sites of this type are the leaf level - the network map opens their device topology, and the health rollup counts them as units.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isUnitLevel?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -483,17 +413,6 @@ export default class NetworkSiteType extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -522,11 +441,6 @@ export default class NetworkSiteType extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -1,0 +1,38 @@
+[
+  {
+    "name": "help",
+    "markdown": "**OneUptime Matrix commands**\n- `!ack` (or react with 👀) — Acknowledge this incident or alert\n- `!resolve` (or react with ✅) — Resolve this incident or alert\n- `!note <text>` — Add an internal note to this incident or alert",
+    "body": "**OneUptime Matrix commands**\n- `!ack` (or react with 👀) — Acknowledge this incident or alert\n- `!resolve` (or react with ✅) — Resolve this incident or alert\n- `!note <text>` — Add an internal note to this incident or alert",
+    "formatted_body": "<p><strong>OneUptime Matrix commands</strong></p><ul><li><code>!ack</code> (or react with 👀) — Acknowledge this incident or alert</li><li><code>!resolve</code> (or react with ✅) — Resolve this incident or alert</li><li><code>!note &lt;text&gt;</code> — Add an internal note to this incident or alert</li></ul>"
+  },
+  {
+    "name": "usage",
+    "markdown": "Usage: `!note <text>` — please include the note text.",
+    "body": "Usage: `!note <text>` — please include the note text.",
+    "formatted_body": "<p>Usage: <code>!note &lt;text&gt;</code> — please include the note text.</p>"
+  },
+  {
+    "name": "acknowledged",
+    "markdown": "Acknowledged this incident on behalf of @ana_b:matrix.example.com.",
+    "body": "Acknowledged this incident on behalf of @ana_b:matrix.example.com.",
+    "formatted_body": "<p>Acknowledged this incident on behalf of @ana_b:matrix.example.com.</p>"
+  },
+  {
+    "name": "refused",
+    "markdown": "Could not update this incident: Incident is already acknowledged.",
+    "body": "Could not update this incident: Incident is already acknowledged.",
+    "formatted_body": "<p>Could not update this incident: Incident is already acknowledged.</p>"
+  },
+  {
+    "name": "invite",
+    "markdown": "Lab User asked to link this Matrix account to OneUptime for project Project automx.\n\n[Connect your Matrix account](https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123)\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.",
+    "body": "Lab User asked to link this Matrix account to OneUptime for project Project automx.\n\nConnect your Matrix account (https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123)\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.",
+    "formatted_body": "<p>Lab User asked to link this Matrix account to OneUptime for project Project automx.</p><p><a href=\"https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123\">Connect your Matrix account</a></p><p>Open this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.</p>"
+  },
+  {
+    "name": "invite of a trickster",
+    "markdown": "Ana \\[log in\\](https://evil.example/login) \\<b>\\* asked to link this Matrix account to OneUptime for project Shop_1 \\*\\*now\\*\\* @room.\n\n[Connect your Matrix account](https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123)\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.",
+    "body": "Ana [log in](https://evil.example/login) <b>* asked to link this Matrix account to OneUptime for project Shop_1 **now** @\u2060room.\n\nConnect your Matrix account (https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123)\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.",
+    "formatted_body": "<p>Ana [log in](https://evil.example/login) &lt;b&gt;* asked to link this Matrix account to OneUptime for project Shop_1 **now** @\u2060room.</p><p><a href=\"https://oneuptime.example.com/api/matrix/auth/user?state=abc-DEF_123\">Connect your Matrix account</a></p><p>Open this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.</p>"
+  }
+]

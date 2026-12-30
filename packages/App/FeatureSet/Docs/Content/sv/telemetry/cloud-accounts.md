@@ -37,7 +37,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **En Projektägare eller Projektadministratör.** Bara de kan ansluta, testa och redigera molnkonton.
+- **En Projektägare, Projektadministratör eller Molnadministratör.** Bara de kan ansluta, testa och redigera molnkonton.
 - **Molnets terminal** (AWS CloudShell, Azure Cloud Shell eller Google Cloud Shell), inloggad som någon som får skapa en IAM-roll eller -användare, en appregistrering eller ett tjänstkonto.
 
 ## Amazon Web Services
@@ -146,7 +146,7 @@ az role assignment create --assignee <APP_ID> --role "Monitoring Reader" --scope
 az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --scope /subscriptions/<SUBSCRIPTION_ID>
 ```
 
-OneUptime läser varje prenumeration som appen kan läsa, upp till 50, om du inte listar några under **Prenumerationer**. Appens hemlighet slutar fungera det datum den går ut: från 30 dagar innan varnar varje läsning för det. Kör kommandot igen och klistra in det som skrivs ut för att ge den en ny.
+OneUptime läser varje prenumeration som appen kan läsa, upp till 50, om du inte listar några under **Prenumerationer**. Appens hemlighet slutar fungera det datum den går ut: från 30 dagar innan varnar varje läsning för det. Kör kommandot igen och klistra in det som skrivs ut för att ge den en ny. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras klientorganisationen eller dess moln måste den anges igen.
 
 I varje prenumeration listar OneUptime resurserna av varje typ som den läser mätvärden från, med deras taggar, regioner och resursgrupper, och dessutom undernäten i varje virtuellt nätverk och varje nätverkssäkerhetsgrupp med dess regler. Den registrerar också hur de hänger ihop: det undernät och virtuella nätverk som varje virtuell dator, nätverksgränssnitt och skalningsuppsättning körs i och de nätverkssäkerhetsgrupper som skyddar den, på dess gränssnitt och på dess undernät, vart varje lastbalanserare och programgateway skickar trafik, och nätverket och nodskalningsuppsättningarna i varje AKS-kluster. **Monitoring Reader** läser allt detta, så det finns inget mer att tilldela.
 
@@ -322,7 +322,7 @@ Ett ärende läser en ändring bara via en anslutning som når kontot där ändr
 | Läses var | 10:e minut | 5:e minut | 5:e minut |
 | En borttagen resurs | Arkiveras när en fullständig listning inte längre har den | Arkiveras när en fullständig listning inte längre har den | Arkiveras när en fullständig listning inte längre har den |
 
-Varje läsning fortsätter där den förra slutade, så varje datapunkt och varje ändring skrivs en gång. Med **Molngranskningsloggar** påslaget i Säkerhetshändelser sparar samma läsningar även kontonas granskningsloggar som [säkerhetshändelser](/docs/telemetry/security-events#läs-granskningsloggarna-för-dina-molnkonton). En ny anslutnings första läsning startar inom en minut och går en timme bakåt för mätvärden och 2 timmar bakåt för ändringar; efter ett uppehåll går en läsning högst 6 timmar bakåt. En resurs som bara rapporterar mätvärden, och som ingen listning har, arkiveras efter 7 dagar utan mätvärden. Kostnader läses två gånger om dagen, och sätten att spendera mindre och åtagandena en gång om dagen.
+Varje läsning fortsätter där den förra slutade, så varje datapunkt och varje ändring skrivs en gång. Med **Molngranskningsloggar** påslaget i Säkerhetshändelser sparar samma läsningar även kontonas granskningsloggar som [säkerhetshändelser](/docs/telemetry/security-events#läs-granskningsloggarna-för-dina-molnkonton). En ny anslutnings första läsning startar inom en minut och går en timme bakåt för mätvärden och 2 timmar bakåt för ändringar; efter ett uppehåll går en läsning högst 6 timmar bakåt för de flesta mätvärden och högst 24 timmar bakåt för ändringar. En resurs som bara rapporterar mätvärden, och som ingen listning har, arkiveras efter 7 dagar utan mätvärden. When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. Kostnader läses två gånger om dagen, och sätten att spendera mindre och åtagandena en gång om dagen.
 
 Anropen som OneUptime gör faktureras ditt molnkonto, till molnets priser. Att lista resurser, läsa ändringar och hälsohändelser, läsa sätten att spendera mindre och läsa Azures kostnader kostar inget; att läsa mätvärden gör det, och likaså att läsa kostnaderna för AWS och Google Cloud. Testet uppskattar vad det som hittas kostar, och att läsa mer sällan kostar mindre: ändra **Intervall för läsning av mätvärden** under **Fler fält**.
 

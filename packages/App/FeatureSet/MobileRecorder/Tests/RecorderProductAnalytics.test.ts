@@ -13,6 +13,7 @@ import {
   CUSTOM_EVENT_TAG,
   RrwebEvent,
   RrwebEventType,
+  SESSION_REPLAY_FLUSH_INTERVAL_MS,
   SESSION_REPLAY_IDLE_ROLLOVER_MS,
 } from "../src/Contract";
 import MobileReplayRecorder, {
@@ -510,6 +511,204 @@ describe("MobileReplayRecorder product analytics", () => {
       expect(test.analytics[test.analytics.length - 1]?.batch.userRef).toBe(
         "user-9",
       );
+    });
+  });
+
+  function detailsOf(test: Harness, code: string): unknown {
+    return test.recorder
+      .getDiagnostics()
+      .events.find((event: MobileReplayDiagnosticEvent): boolean => {
+        return event.code === code;
+      })?.details;
+  }
+
+  /*
+   * None of the app's sessions is recorded, its events go on, and the
+   * recorder says why, whether it hears so as the app starts or as its
+   * policy is read again: the project's plan has no Session Replay (issue
+   * #20436), or a budget of its recordings is spent (issue #20653).
+   */
+  describe.each([
+    [
+      "a plan without Session Replay",
+      { reason: "not-enabled-for-application", detail: "plan-not-included" },
+    ],
+    [
+      "a spent budget",
+      {
+        reason: "budget-exhausted",
+        detail: "app-monthly-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+    ],
+  ])(
+    "%s",
+    (
+      _label: string,
+      why: { reason: string; detail: string; budgetResetsAt?: string },
+    ) => {
+      const { reason, detail, ...until }: typeof why = why;
+      const unrecorded: Record<string, unknown> = {
+        captureTrigger: "Always",
+        samplePercentage: 0,
+        sessionReplayDisabledDetail: detail,
+        ...until,
+      };
+
+      test("records nothing from the start, and sends the events", async () => {
+        const test: Harness = harness(unrecorded);
+        expect(await test.recorder.start(options(test))).toBe(false);
+        expect(detailsOf(test, "config-disabled")).toEqual(why);
+        expect(diagnosticCodes(test)).not.toContain("not-sampled");
+
+        test.recorder.track("Opened");
+        test.recorder.metric("home.items", 1);
+        await nextAnalyticsFlush();
+
+        expect(test.chunks).toHaveLength(0);
+        expect(named(analyticsEvents(test))).toEqual([
+          "session:",
+          "custom:Opened",
+        ]);
+        expect(
+          test.analytics.flatMap((post: AnalyticsPost): Array<string> => {
+            return post.batch.metrics.map(
+              (metric: { name: string }): string => {
+                return metric.name;
+              },
+            );
+          }),
+        ).toEqual(["home.items"]);
+      });
+
+      test("says so without the events too", async () => {
+        const test: Harness = harness({
+          enabled: false,
+          directive: "stop",
+          disabledReason: reason,
+          disabledDetail: detail,
+          ...until,
+        });
+        expect(await test.recorder.start(options(test))).toBe(false);
+        expect(detailsOf(test, "config-disabled")).toEqual(why);
+      });
+
+      test("ends a recording when its policy is read again, and goes on with the events", async () => {
+        const test: Harness = harness();
+        expect(await test.recorder.start(options(test))).toBe(true);
+        test.recorder.track("Recorded");
+        await nextAnalyticsFlush();
+
+        Object.assign(test.config, unrecorded);
+        test.appState.emit("background");
+        await flush();
+        test.appState.emit("active");
+        await flush();
+        expect(detailsOf(test, "config-disabled-after-refresh")).toEqual(why);
+
+        const uploaded: number = test.chunks.length;
+        test.recorder.track("Not recorded");
+        await nextAnalyticsFlush();
+        expect(test.chunks).toHaveLength(uploaded);
+        expect(named(analyticsEvents(test))).toEqual([
+          "session:",
+          "custom:Recorded",
+          "custom:Not recorded",
+        ]);
+      });
+    },
+  );
+
+  /*
+   * What the answer to a chunk ends is the recording. The events go on for as
+   * long as the server takes them: when it does not, their own channel hears
+   * so, and stops.
+   */
+  describe("a recording whose chunk is answered with a stop", () => {
+    interface Refused {
+      test: Harness;
+      requests: { chunks: number; batches: number };
+    }
+
+    /*
+     * A recorder whose first chunk was refused for `reason`, as its events
+     * are from then on unless the server still takes them.
+     */
+    async function refused(
+      reason: string,
+      takesEvents: boolean,
+    ): Promise<Refused> {
+      const test: Harness = harness();
+      const answer: ReplayFetch =
+        test.fetch.getMockImplementation() as ReplayFetch;
+      const requests: Refused["requests"] = { chunks: 0, batches: 0 };
+      test.fetch.mockImplementation(
+        async (url: string, init?: ReplayFetchInit) => {
+          if (url.endsWith("/config")) {
+            return await answer(url, init);
+          }
+          if (url.endsWith(PRODUCT_ANALYTICS_EVENTS_PATH)) {
+            requests.batches += 1;
+            if (takesEvents || requests.chunks === 0) {
+              return await answer(url, init);
+            }
+          } else {
+            requests.chunks += 1;
+          }
+          return response(
+            204,
+            {},
+            {
+              "x-oneuptime-replay-directive": "stop",
+              "x-oneuptime-replay-reason": reason,
+            },
+          );
+        },
+      );
+      expect(await test.recorder.start(options(test))).toBe(true);
+      test.recorder.track("Recorded");
+      /* Until the first chunk is sent. */
+      await elapse(SESSION_REPLAY_FLUSH_INTERVAL_MS + CAPTURE_INTERVAL_MS);
+      expect(detailsOf(test, "server-stopped")).toEqual({ reason });
+      expect(requests).toEqual({ chunks: 1, batches: 1 });
+      return { test, requests };
+    }
+
+    test.each([
+      "plan-not-included",
+      "budget-exhausted",
+      "app-monthly-budget-exhausted",
+      "session-chunk-cap",
+    ])("goes on with the events: %s", async (reason: string) => {
+      const { test, requests }: Refused = await refused(reason, true);
+
+      test.recorder.track("Not recorded");
+      await nextAnalyticsFlush();
+
+      expect(requests).toEqual({ chunks: 1, batches: 2 });
+      expect(named(analyticsEvents(test))).toEqual([
+        "session:",
+        "custom:Recorded",
+        "custom:Not recorded",
+      ]);
+    });
+
+    test("sends no more of them once they are refused as well", async () => {
+      const { test, requests }: Refused = await refused(
+        "application-not-enabled",
+        false,
+      );
+
+      test.recorder.track("Refused");
+      await nextAnalyticsFlush();
+      test.recorder.track("Not sent");
+      await nextAnalyticsFlush();
+
+      expect(requests).toEqual({ chunks: 1, batches: 2 });
+      expect(test.recorder.getDiagnostics().productAnalytics).toMatchObject({
+        state: "not-enabled",
+        pending: 0,
+      });
     });
   });
 

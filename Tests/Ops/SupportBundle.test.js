@@ -4,7 +4,7 @@
  * host whether the app answers or not.
  *
  *   - Its scrub gives each line of the corpus both command-line bundles
- *     share (Common's SecretPatternsCorpus.json) as diagnose.sh's scrub_text
+ *     share (SecretPatternsCorpus.json) as diagnose.sh's scrub_text
  *     gives it, from the patterns the app reads (SecretPatterns.json).
  *   - With the app's container stopped, the archive holds what the doctor
  *     said, docker compose ps, docker inspect, each service's log, config.env
@@ -53,10 +53,7 @@ const { entriesOfTarGz } = require("./Utils/TarArchive");
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const CORPUS = JSON.parse(
   fs.readFileSync(
-    path.join(
-      REPO_ROOT,
-      "packages/Common/Tests/Server/Utils/SecretPatternsCorpus.json",
-    ),
+    path.join(REPO_ROOT, "Tests/Ops/Fixtures/SecretPatternsCorpus.json"),
     "utf8",
   ),
 );

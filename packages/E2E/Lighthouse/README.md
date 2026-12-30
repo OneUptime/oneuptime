@@ -38,15 +38,16 @@ The blog's posts are the ones in `Blog/`, not the real blog's: that is a
 
 ## How the pages are served
 
-Both services run from this checkout, as their images run them but with no
-datastore:
+Both services run from this checkout via the Rust binaries (`RunRustServer.js`),
+as their images run them but with no datastore:
 
-- the site with `packages/Home/Scripts/CheckoutPaths.ts` preloaded, which
-  points its views, static files and blog at the checkout instead of the
-  image's paths;
-- the docs and the reference with `packages/App/scripts/serve-docs-and-reference.ts`,
-  which mounts only those two feature sets, and `checkout-paths.ts` preloaded
-  for the same reason.
+- the site with `oneuptime-home`, pointed at this checkout's static files,
+  built Tailwind stylesheet, vendored assets, and the fixture `Blog/`;
+- the docs and the reference with `oneuptime` running with
+  `ENABLED_FEATURES=docs,api-reference,install` and
+  `RUN_DATABASE_MIGRATIONS_ON_BOOT=false`, backed by a temporary
+  `ONEUPTIME_FILES_ROOT` holding `nav.json` (generated from `Nav.ts`) and
+  symlinks to the checkout's content and static files.
 
 `Proxy.js` puts them behind one address and routes paths as Nginx does on
 oneuptime.com, so a docs page loads its favicons and manifest from the site,
@@ -61,6 +62,7 @@ From the repository's root, once:
 (cd packages/Home && npm install && npm run build:css)
 (cd packages/App && npm install && npm run build-docs-css)
 node packages/Common/Scripts/build-mermaid-browser.js
+(cd rust && cargo build --bin oneuptime --bin oneuptime-home)
 (cd packages/E2E && npm install --ignore-scripts && npx playwright install chromium)
 ```
 

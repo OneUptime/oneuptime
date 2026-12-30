@@ -208,7 +208,7 @@ La clave no es una clave de API de OneUptime, ha caducado o se restableció. Bú
 En OneUptime Cloud, el proyecto está por debajo del plan **Growth**, así que sus claves de API dejaron de funcionar. Mejore el plan del proyecto, y la misma clave vuelve a funcionar: no hay nada que cambiar en la CLI.
 :::
 
-:::details El mensaje "API error (422): You do not have permissions"
+:::details El mensaje "API error (422): You do not have permission to read incidents"
 Los permisos de la clave no alcanzan lo que pide el comando. Dé a la clave un rol o un permiso en su página en **Ajustes del proyecto → Avanzado → Claves de API**: el mensaje nombra los permisos que dejarían pasar la solicitud.
 :::
 
@@ -222,6 +222,14 @@ Una variable de entorno o una opción reemplaza el valor del contexto. `env | gr
 
 :::details La solicitud a la dirección falla
 `Error: Request failed to https://...` significa que la CLI no pudo llegar a OneUptime en esa dirección. Compruebe la URL con `oneuptime whoami`: es la dirección en la que abre OneUptime, con `https://`, como `https://oneuptime.com`.
+:::
+
+:::details La dirección respondió, pero no como lo hace OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` significa que otra cosa respondió al comando: otro sitio web, o un proxy delante de OneUptime que pide primero iniciar sesión. OneUptime nunca vio el comando, así que no se guardó, cambió ni eliminó nada, y el código de salida es `1`. Compruebe la URL con `oneuptime whoami`. Si un proxy pide iniciar sesión, deje pasar sin ello las solicitudes de la CLI: la clave que llevan dice quién las envió. Con `API error (502)`, `(503)` o `(504)` antes de la dirección, un proxy delante de OneUptime no recibió respuesta de él: puede que OneUptime esté arrancando o detenido. Inténtelo de nuevo en un minuto.
+:::
+
+:::details No se aceptó el certificado del servidor
+`Error: Request failed to https://... The server's certificate was not accepted` significa que la CLI no confía en el certificado que mostró el servidor: a menudo uno que firmó la autoridad de certificación propia de su empresa, o uno que muestra un proxy que inspecciona TLS. Ponga el certificado de la autoridad en un archivo PEM y defina `NODE_EXTRA_CA_CERTS` con su ruta: la CLI confía en él junto a los certificados del sistema. `NODE_TLS_REJECT_UNAUTHORIZED=0` desactiva la comprobación, algo que solo debería hacer para probar algo. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Próximos pasos

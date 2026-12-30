@@ -27,6 +27,7 @@ OneUptime API 的每個資源都是一個命令，共 450 多個，從 `incident
 ## 開始之前
 
 - **Node.js 和 npm**：目前的 LTS 版本，用於安裝 CLI。
+- **CLI 已為其建置的電腦**：任何發行版的 x64 或 arm64 Linux（包括 Alpine、Debian 12 和 Ubuntu 22.04），Intel 或 Apple 晶片的 macOS，或 x64 或 arm64 的 Windows。
 - **專案的 API 金鑰。** 在 **專案設定 → 進階 → API 金鑰** 中透過 **建立API 金鑰** 建立：請參閱 [建立 API 金鑰](/docs/api-reference/api-reference#建立-api-金鑰)。
 - **在 OneUptime Cloud 上，需要 Growth 方案或更高。** 專案的 API 金鑰只在該方案上有效：請參閱 [低於其方案時的 API 金鑰和 SCIM](/docs/api-reference/api-reference#低於其方案時的-api-金鑰和-scim)。
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+安裝時，此套件會從 GitHub 上的 OneUptime 版本下載為你的電腦建置的 CLI，並用套件內的檢查碼核對它。在代理伺服器之後，它會經過 `HTTPS_PROXY` 或 npm 的 `https-proxy` 設定指定的代理伺服器，並直接連線 `NO_PROXY` 列出的主機。無法存取 GitHub 時，把 `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` 設為存有該版本 `oneuptime-cli-*` 檔案的鏡像，或把 `ONEUPTIME_CLI_BINARY_PATH` 設為你自己建置的 CLI。
 
 CLI 與 OneUptime 一同發布，版本號也相同。在自行託管的 OneUptime 上，請安裝與你的 OneUptime 版本相同的 CLI，讓它的命令與你伺服器上的記錄一致：
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` 儲存金鑰時不會向 OneUptime 詢問它。`--check` 會詢問：它顯示金鑰所屬的專案、你的 OneUptime 的版本和 CLI 的版本，以及兩者不同時應安裝什麼。如果 OneUptime 拒絕該金鑰，請參閱 [疑難排解](/docs/cli/authentication#疑難排解)。
+`login` 會先向 OneUptime 驗證金鑰，再儲存它。`--check` 會詢問：它顯示金鑰所屬的專案、你的 OneUptime 的版本和 CLI 的版本，以及兩者不同時應安裝什麼。如果 OneUptime 拒絕該金鑰，請參閱 [疑難排解](/docs/cli/authentication#疑難排解)。
 
 ### 列出你的事件
 
@@ -102,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | 顯示下一個命令將使用的 URL 和 API 金鑰，加上 `--check` 時還會顯示 OneUptime 是否接受該金鑰 | [驗證](/docs/cli/authentication#檢查-cli-將使用什麼) |
 | `oneuptime doctor` | 檢查憑證、伺服器可達性與 CLI 版本是否相符；使用主 API 金鑰時，還會列出伺服器自身的檢查所發現的問題 | [命令參考](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 依服務、嚴重等級或時間篩選查詢或即時追蹤應用程式日誌 | [命令參考](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | 輸出適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼 | [命令參考](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | 輸出適用於 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 補全指令碼 | [命令參考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 為圖表和 OneUptime AI 記錄一次部署或其他變更 | [部署與變更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 讓專案的資料檢查與你儲存庫中的一個檔案一致 | [命令參考](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 在建置之後把 dbt 專案的產物傳送到資料可觀測性 | [命令參考](/docs/cli/command-reference#oneuptime-dbt-upload) |

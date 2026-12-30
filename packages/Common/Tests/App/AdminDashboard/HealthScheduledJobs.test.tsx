@@ -314,7 +314,7 @@ describe("the scheduled jobs", () => {
     expect(
       screen.getByTestId("admin-health-scheduled-jobs-not-checked"),
     ).toHaveTextContent(
-      "Valkey, which keeps the record of each run, could not be read. Check that Valkey is running, then refresh.",
+      "PostgreSQL, which keeps the record of each run, could not be read. Check that PostgreSQL is running, then refresh.",
     );
     expect(pageText()).not.toContain("Succeeded");
   });
@@ -384,7 +384,7 @@ const PAGE_WORDS: Array<string> = [
   "Every job this server runs on a schedule, and how its last run went.",
   "Every job this server runs on a schedule, and how its last run went. The jobs that need a look come first.",
   "The server that answered does not run the background jobs' code, so it cannot list them. Open OneUptime Health on a server that runs every feature, such as the app.",
-  "Valkey, which keeps the record of each run, could not be read. Check that Valkey is running, then refresh.",
+  "PostgreSQL, which keeps the record of each run, could not be read. Check that PostgreSQL is running, then refresh.",
   "Job",
   "Schedule",
   "Last Run",

@@ -55,4 +55,8 @@ export const PROBE_MISSED_FEATURE_COPY: Readonly<Record<ProbeFeature, string>> =
     [ProbeFeature.AnyRequestBody]: translationKey(
       "Too old to send a request body that is a JSON array, a single value or text. API monitors with such a body fail their check on this probe until it is updated.",
     ),
+    // The LDAP answer that a Port monitor of a directory requires (#14359).
+    [ProbeFeature.LdapAnswer]: translationKey(
+      "Too old to ask for an LDAP answer. Port monitors that need one fail their check on this probe until it is updated.",
+    ),
   };

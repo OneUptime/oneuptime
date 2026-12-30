@@ -14,8 +14,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -28,7 +26,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import PushStatus from "../../Types/PushNotification/PushStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -46,17 +43,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/push-notification-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "PushNotificationLog",
-})
-@Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project (#11747)
+// Notification logs table: time-range filter per project (#11747)
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once
  * purged pages are written again, a BRIN range keeps its oldest minimum and
  * the read visits it anyway (#12736).
  */
-@Index(["createdAt"])
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -81,39 +74,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * No index of their own, either, for:
  *   - "projectId": ("projectId", "createdAt") leads with it.
  */
-@Index(["incidentId"], {
-  where: '"incidentId" IS NOT NULL',
-})
-@Index(["alertId"], {
-  where: '"alertId" IS NOT NULL',
-})
-@Index(["monitorId"], {
-  where: '"monitorId" IS NOT NULL',
-})
-@Index(["scheduledMaintenanceId"], {
-  where: '"scheduledMaintenanceId" IS NOT NULL',
-})
-@Index(["statusPageId"], {
-  where: '"statusPageId" IS NOT NULL',
-})
-@Index(["statusPageAnnouncementId"], {
-  where: '"statusPageAnnouncementId" IS NOT NULL',
-})
-@Index(["userId"], {
-  where: '"userId" IS NOT NULL',
-})
-@Index(["teamId"], {
-  where: '"teamId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyId"], {
-  where: '"onCallDutyPolicyId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyEscalationRuleId"], {
-  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyScheduleId"], {
-  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
-})
 export default class PushNotificationLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -134,18 +94,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,11 +115,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -192,11 +135,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Title of the push notification",
     canReadOnRelationQuery: false,
     example: "Alert: High CPU Usage Detected",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -220,10 +158,6 @@ export default class PushNotificationLog extends BaseModel {
     example:
       "Your server 'web-server-01' has exceeded 90% CPU usage for the past 5 minutes.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public body?: string = undefined;
 
   @ColumnAccessControl({
@@ -244,11 +178,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Type of device this was sent to (e.g., web)",
     canReadOnRelationQuery: false,
     example: "web",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public deviceType?: string = undefined;
 
@@ -271,11 +200,6 @@ export default class PushNotificationLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: "Chrome on MacOS",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public deviceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -296,11 +220,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Status Message (if any)",
     canReadOnRelationQuery: false,
     example: "Notification sent successfully",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -323,11 +242,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Status of the push notification",
     canReadOnRelationQuery: false,
     example: "Success",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: PushStatus = undefined;
 
@@ -352,18 +266,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Incident associated with this Push (if any)",
     example: "b2c3d4e5-6789-01bc-def2-234567890abc",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -384,11 +286,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "Incident ID",
     description: "ID of Incident associated with this Push (if any)",
     example: "b2c3d4e5-6789-01bc-def2-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -411,18 +308,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "User who initiated this Push notification (if any)",
     example: "c3d4e5f6-789a-12cd-ef34-3456789abcde",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -443,11 +328,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "User ID",
     description: "ID of User who initiated this Push notification (if any)",
     example: "c3d4e5f6-789a-12cd-ef34-3456789abcde",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -470,18 +350,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Alert associated with this Push (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -502,11 +370,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "Alert ID",
     description: "ID of Alert associated with this Push (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -529,18 +392,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Monitor associated with this Push (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -561,11 +412,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "Monitor ID",
     description: "ID of Monitor associated with this Push (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -588,18 +434,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Scheduled Maintenance associated with this Push (if any)",
     example: "e5f6a7b8-9abc-34ef-5678-56789abcdef0",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -622,11 +456,6 @@ export default class PushNotificationLog extends BaseModel {
       "ID of Scheduled Maintenance associated with this Push (if any)",
     example: "e5f6a7b8-9abc-34ef-5678-56789abcdef0",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -648,18 +477,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Status Page associated with this Push (if any)",
     example: "f6a7b8c9-abcd-45ef-6789-6789abcdef01",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -680,11 +497,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "Status Page ID",
     description: "ID of Status Page associated with this Push (if any)",
     example: "f6a7b8c9-abcd-45ef-6789-6789abcdef01",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -707,18 +519,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Status Page Announcement associated with this Push (if any)",
     example: "a7b8c9d0-bcde-56f0-789a-789abcdef012",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageAnnouncement;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageAnnouncementId" })
   public statusPageAnnouncement?: StatusPageAnnouncement = undefined;
 
   @ColumnAccessControl({
@@ -740,11 +540,6 @@ export default class PushNotificationLog extends BaseModel {
     description:
       "ID of Status Page Announcement associated with this Push (if any)",
     example: "a7b8c9d0-bcde-56f0-789a-789abcdef012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageAnnouncementId?: ObjectID = undefined;
 
@@ -768,18 +563,6 @@ export default class PushNotificationLog extends BaseModel {
       "On-Call Policy associated with this Push Notification (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -801,11 +584,6 @@ export default class PushNotificationLog extends BaseModel {
     description:
       "ID of On-Call Policy associated with this Push Notification (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -829,22 +607,6 @@ export default class PushNotificationLog extends BaseModel {
       "On-Call Policy Escalation Rule associated with this Push Notification (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the escalation rule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyEscalationRuleId" })
   public onCallDutyPolicyEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -868,11 +630,6 @@ export default class PushNotificationLog extends BaseModel {
       "ID of On-Call Policy Escalation Rule associated with this Push Notification (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -895,22 +652,6 @@ export default class PushNotificationLog extends BaseModel {
       "On-Call Schedule associated with this Push Notification (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the schedule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -933,11 +674,6 @@ export default class PushNotificationLog extends BaseModel {
       "ID of On-Call Schedule associated with this Push Notification (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -959,22 +695,6 @@ export default class PushNotificationLog extends BaseModel {
     description: "Team associated with this Push Notification (if any)",
     example: "e1f2a3b4-f012-9af4-bcde-bcdef0123456",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the team keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -995,11 +715,6 @@ export default class PushNotificationLog extends BaseModel {
     title: "Team ID",
     description: "ID of Team associated with this Push Notification (if any)",
     example: "e1f2a3b4-f012-9af4-bcde-bcdef0123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 }

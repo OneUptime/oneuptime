@@ -27,6 +27,7 @@ Varje resurs i OneUptimes API är ett kommando, 450 och fler, från `incident` o
 ## Innan du börjar
 
 - **Node.js och npm**, i en aktuell LTS-version, för att installera CLI:n.
+- **En dator som CLI:n är byggd för**: Linux på x64 eller arm64, oavsett distribution (även Alpine, Debian 12 och Ubuntu 22.04), macOS på Intel eller Apple silicon, eller Windows på x64 eller arm64.
 - **En API-nyckel till ditt projekt.** Skapa en under **Projektinställningar → Avancerad → API-nycklar** med **Skapa API-nyckel**: se [Skapa en API-nyckel](/docs/api-reference/api-reference#skapa-en-api-nyckel).
 - **På OneUptime Cloud planen Growth eller högre.** Ett projekts API-nycklar fungerar bara på den: se [API-nycklar och SCIM under sin plan](/docs/api-reference/api-reference#api-nycklar-och-scim-under-sin-plan).
 
@@ -45,6 +46,8 @@ Eller installera paketet `@oneuptime/cli` från npm själv. Det lägger till kom
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Under installationen hämtar paketet den CLI som är byggd för din dator från OneUptime-releasen på GitHub och kontrollerar den mot kontrollsumman som paketet innehåller. Bakom en proxy går det via den proxy som `HTTPS_PROXY` eller npm-inställningen `https-proxy` anger, och når värdarna som `NO_PROXY` listar direkt. Utan åtkomst till GitHub sätter du `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` till en spegel med releasens `oneuptime-cli-*`-filer, eller `ONEUPTIME_CLI_BINARY_PATH` till en CLI som du har byggt själv.
 
 CLI:n släpps tillsammans med OneUptime och har samma versionsnummer. På ett egenhostat OneUptime installerar du CLI:n i ditt OneUptimes version, så att dess kommandon passar de poster din server har:
 
@@ -74,7 +77,7 @@ Den svarar `Logged in successfully. Context "default" is now active.` På ett eg
 oneuptime whoami --check
 ```
 
-`login` sparar nyckeln utan att fråga OneUptime om den. `--check` frågar: den visar nyckelns projekt, ditt OneUptimes version och CLI:ns, och vad du ska installera när de två skiljer sig åt. Om OneUptime avvisar nyckeln, se [Felsökning](/docs/cli/authentication#felsökning).
+`login` kontrollerar nyckeln hos OneUptime innan den sparar den. `--check` frågar: den visar nyckelns projekt, ditt OneUptimes version och CLI:ns, och vad du ska installera när de två skiljer sig åt. Om OneUptime avvisar nyckeln, se [Felsökning](/docs/cli/authentication#felsökning).
 
 ### Lista dina incidenter
 
@@ -102,7 +105,7 @@ Listan visar varje sorts post som du kan arbeta med, och dess kommando, till exe
 | `oneuptime whoami` | Visar URL:en och API-nyckeln som nästa kommando kommer att använda, och med `--check` om OneUptime godtar nyckeln | [Autentisering](/docs/cli/authentication#kontrollera-vad-clin-kommer-att-använda) |
 | `oneuptime doctor` | Kontrollerar inloggningsuppgifter, serverns nåbarhet och att CLI-versionen matchar, och listar med en master-API-nyckel vad serverns egna kontroller hittade | [Kommandoreferens](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Frågar efter eller följer applikationsloggar filtrerade efter tjänst, allvarlighetsgrad eller tid | [Kommandoreferens](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Skriver ut ett skalkompletteringsskript för `bash`, `zsh` eller `fish` | [Kommandoreferens](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Skriver ut ett skalkompletteringsskript för `bash`, `zsh`, `fish` eller `powershell` | [Kommandoreferens](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerar en driftsättning, eller en annan ändring, för diagram och OneUptime AI | [Driftsättningar och ändringar](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Gör projektets datakontroller likadana som en fil i ditt repository | [Kommandoreferens](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Skickar ett dbt-projekts artefakter efter ett bygge till Dataobserverbarhet | [Kommandoreferens](/docs/cli/command-reference#oneuptime-dbt-upload) |

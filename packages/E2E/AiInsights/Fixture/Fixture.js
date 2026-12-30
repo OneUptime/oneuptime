@@ -52,7 +52,7 @@ import IncidentsRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/Incide
 import AlertRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/AlertRoutes";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
-import IncidentAlertAiInsightsBuilder from "Common/Server/Utils/AI/IncidentAlertActivity/IncidentAlertAiInsightsBuilder";
+import IncidentAlertAiInsightsBuilder from "../../Helpers/IncidentAlertAiInsightsBuilder";
 import Project from "Common/Models/DatabaseModels/Project";
 import AIRunStatus from "Common/Types/AI/AIRunStatus";
 import AIRunHumanVerdict from "Common/Types/AI/AIRunHumanVerdict";

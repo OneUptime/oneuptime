@@ -16,7 +16,10 @@ The pages:
   change is Unsubscribe;
 - Admin Dashboard > Enterprise Licenses (`?page=licenses`, under `/admin/`),
   reached through the Admin Dashboard's Enterprise plugin, as its own build
-  reaches it.
+  reaches it;
+- one license's own page (`?page=license`, under
+  `/admin/settings/enterprise-licenses/<id>`), for its Customer Access card and
+  Customer Activity (#13779).
 
 `BulkActions.spec.ts` drives the shared switch the way a person does:
 
@@ -41,7 +44,11 @@ key and saying what deleting one does to the installations that use its key;
 and the bulk Change Expiry Date, which asks for a day after today, writes it to
 each license, leaves one already expiring that day alone, and lists one the
 server refuses; and Export CSV, whose file reads like the list, every key
-masked. At 1280 and 390 pixels, light and dark, and in German.
+masked. At 1280 and 390 pixels, light and dark, and in German. On a license's
+own page, it checks who at the customer is told, the activity they were sent
+and did, newest first, and that Send License Email and Revoke Page Links each
+say what they do, ask first, send nothing on Cancel and report the result;
+light and dark.
 
 A switch's question counts only the rows it changes, and says how many of the
 selection are in that state already ("1 selected workflow is already
@@ -101,4 +108,6 @@ node BulkActions/Fixture/server.js
 
 Then open
 `http://127.0.0.1:4458/dashboard/10000000-0000-4000-8000-000000000001/workflows`,
-or `http://127.0.0.1:4458/admin/settings/enterprise-licenses?page=licenses`.
+`http://127.0.0.1:4458/admin/settings/enterprise-licenses?page=licenses`, or a
+license's own page,
+`http://127.0.0.1:4458/admin/settings/enterprise-licenses/6c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e04?page=license`.

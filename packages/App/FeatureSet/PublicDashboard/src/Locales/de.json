@@ -155,5 +155,18 @@
   "Unable to play video.": "Video kann nicht abgespielt werden.",
   "Open video": "Video öffnen",
   "[video: {{alt}}]": "[Video: {{alt}}]",
-  "[video]": "[Video]"
+  "[video]": "[Video]",
+  "All": "Alle",
+  "All arrays": "Alle Arrays",
+  "All clouds": "Alle Clouds",
+  "All clusters": "Alle Cluster",
+  "All hosts": "Alle Hosts",
+  "All pools": "Alle Pools",
+  "All vCenters": "Alle vCenter",
+  "Loading…": "Wird geladen…",
+  "No matches found": "Keine Treffer gefunden",
+  "No options available": "Keine Optionen verfügbar",
+  "Search values": "Werte durchsuchen",
+  "{{count}} selected": "{{count}} ausgewählt",
+  "{{count}} selected_one": "{{count}} ausgewählt"
 }

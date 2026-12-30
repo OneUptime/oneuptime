@@ -16,7 +16,6 @@ export const SubscriberTemplateVariablesCopy: {
   emailSubjectDescription: string;
   emailBodyDescription: string;
   smsBodyDescription: string;
-  webhookBodyDescription: string;
   markdownBodyDescription: string;
 } = {
   variablesDescription:
@@ -25,7 +24,6 @@ export const SubscriberTemplateVariablesCopy: {
   emailBodyDescription: "The template content in HTML format.",
   smsBodyDescription:
     "The template content in plain text format. Keep it concise for SMS.",
-  webhookBodyDescription: "The template content in JSON format.",
   markdownBodyDescription: "The template content in Markdown format.",
 };
 

@@ -21,7 +21,7 @@ flowchart TB
 - **A chave é usada uma vez.** Ela fica criptografada enquanto o OneUptime lê sua conta e é excluída assim que a leitura termina, tenha funcionado ou não. Nunca é mostrada de novo nem gravada em um log.
 - **O OneUptime só lê.** Ele chama apenas a API do incident.io, `api.incident.io`. Quando o incident.io pede para ir mais devagar, ele espera e tenta de novo.
 - **Nada é criado até você iniciar a importação.** A pré-visualização mostra, para cada item, se ele é novo, se já está no OneUptime (e é usado como está), se foi trazido por uma importação anterior ou por que não pode ser trazido.
-- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do incident.io. Execute de novo depois de adicionar pessoas ou agendamentos no incident.io, e só os novos são criados.
+- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do incident.io. Execute de novo depois de adicionar pessoas ou agendamentos no incident.io, e só os novos são criados. O que uma importação anterior não conseguiu concluir é oferecido de novo, e a importação adiciona o que falta.
 
 ## Antes de começar
 
@@ -63,7 +63,7 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | Papéis de incidente | Papéis de incidente | O papel principal corresponde ao Comandante do incidente do OneUptime, e os outros papéis são criados. O OneUptime registra quem declarou cada incidente, então o papel de relator não é necessário. |
 | Campos personalizados | Campos personalizados do incidente | Campos de seleção única viram listas suspensas, os de seleção múltipla listas suspensas de seleção múltipla, os de texto e link viram texto e os numéricos viram números, com suas opções. |
 
-Uma rotação com várias pessoas de plantão ao mesmo tempo vira um agendamento do OneUptime por pessoa de plantão, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles.
+Uma rotação com várias pessoas de plantão ao mesmo tempo vira um agendamento do OneUptime por pessoa de plantão, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles. Uma etapa que aciona uma só rotação de um agendamento aciona apenas os agendamentos do OneUptime em que essa rotação se transformou, e a pré-visualização diz quando há outras rotações no mesmo agendamento.
 
 ## O que não é trazido
 

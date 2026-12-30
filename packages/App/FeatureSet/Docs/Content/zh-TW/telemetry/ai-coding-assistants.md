@@ -91,6 +91,7 @@ Copilot 只從其代理程式功能匯出 OpenTelemetry：VS Code 的聊天和�
 
 - **每個鍵也會以 `resource.` 前置詞形式讀取。** OTLP 擷取會把資源屬性存放在該前置詞下，因此 `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` 會以 `resource.team.id` 的形式抵達。不帶前置詞的鍵會優先嘗試，因此 span 上的值勝過整個處理程序上的值。
 - **呼叫有電子郵件時，使用量分頁會顯示人員的電子郵件，否則顯示 ID。** 顯示相同電子郵件的資料列會合併，因此一位工程師使用兩台機器也只占一列。
+- **沒有指出是誰的呼叫，會計入其工作階段的使用量指標所指出的人。** Gemini CLI 把 `user.email` 放在指標上而不是呼叫上，工作階段的 ID 則兩者都有。如果你的角色可以讀取追蹤但不能讀取指標，使用量分頁會把這類呼叫計入 **未歸屬** 。
 - **被清除規則隱藏的人員或團隊不會分攤任何使用量。** 電子郵件被規則隱藏的呼叫，若規則保留了完整的 ID，則按 ID 顯示。否則，無論規則是編修、遮罩還是雜湊處理，使用量分頁都將其計入被清除規則隱藏的使用量這一列。
 - **只會從 AI 呼叫讀取身分。** `user.id`、`user.email` 和 `team.id` 是瀏覽器和後端 span 也會攜帶的通用鍵；只有已被辨識為 AI 呼叫的 span 才會填入這些欄位。
 - **不會從日誌記錄讀取身分。** 這對 Codex 很重要，因為它只在日誌上放置 `user.email`。
@@ -185,14 +186,13 @@ OneUptime 也會從 `gen_ai.client.token.usage`、`gen_ai.client.token.count`、
 | GitHub Copilot | 關閉：`captureContent`，受管設定可以用 `lockCaptureContent` 鎖定 |
 | LiteLLM | 使用預設的 `otel` 回呼時開啟（用 `turn_off_message_logging` 關閉）；在 OpenTelemetry v2 模式下關閉 |
 
-Codex 預設也會把它的指標傳送給 OpenAI：請參閱 [OpenAI Codex](/docs/telemetry/openai-codex)。在你刻意擷取內容的地方，追蹤的 **清理規則** 和 **捨棄過濾器** 會像對其他遙測一樣對其生效。
+Codex 預設也會把它的指標傳送給 OpenAI：請參閱 [OpenAI Codex](/docs/telemetry/openai-codex)。在你刻意擷取內容的地方，請用內容到達之處的規則，在儲存前加以遮罩或捨棄。Claude Code、Cursor、Codex 和 Gemini CLI 以記錄事件傳送內容，所以適用的是日誌的 **清理規則** 和 **捨棄過濾器**，兩者都在 **日誌 → 設定** 下。工具或閘道放在 span 上的內容，適用的是 **追蹤 → 設定** 下追蹤自己的規則。一邊的規則不會影響另一邊：請參閱 [清理敏感資料](/docs/telemetry/drop-filters-and-scrub-rules#清理敏感資料)。
 
 ## OneUptime 尚未做到的事
 
 - **除了 Cursor 的，沒有程式設計工具的管理 API 連接器。** OneUptime 會讀取這些工具背後的 OpenAI、Anthropic、Azure、Bedrock 和 Vertex AI 帳戶，以及 Cursor 團隊的 Admin API（ [AI 提供者帳戶](/docs/telemetry/ai-provider-accounts) ），但不會讀取 GitHub 的 Copilot 計費，以及 Windsurf 或 JetBrains 的 API。
 - **除非工具回報，否則成本是估算值。** 回報的成本會原樣使用；否則 OneUptime 會依牌價為 token 計價。Cursor 的 `cursor.cost.usage` 本身就是估算值。
 - **不會讀取日誌記錄上的身分。** Codex 只在日誌上傳送的 `user.email` 不會與支出關聯。
-- **尚未讀取 Cursor 的 `cursor.user.email`** ，因此 Cursor 使用者會顯示為其整數 `cursor.user.id`。
 - **Codex 的 span 不指明模型** ，因此 OneUptime 無法為其計價：Codex 會顯示依人員的 token，其成本只出現在總數中。
 - **工具變化很快。** 如果本頁說某個工具沒有匯出功能，請在圍繞閘道進行建置之前查看其最新文件。
 

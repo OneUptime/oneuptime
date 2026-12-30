@@ -12,7 +12,7 @@
 # oneuptime.k8s.pod_logs, filter/pod-logs-opt-out drops those records right
 # after it, before batch, so they never leave the node, and transform removes
 # the attribute from every log and metric it is left on. The API log tailer
-# skips the same pods (agents/KubernetesLogTailer/Tests/PodLogsOptOut.test.js).
+# skips the same pods (ou-agent, k8s_logs).
 suite: pod logs opt out per pod with an annotation
 release:
   name: oneuptime-agent
@@ -38,13 +38,13 @@ tests:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  filter/pod-logs-opt-out:\\n    error_mode: ignore\\n    logs:\\n      log_record:\\n        - 'resource\\.attributes\\[\"oneuptime\\.k8s\\.pod_logs\"\\] == \"false\"'\\n\\n"
 
-  - it: runs the filter in the logs pipeline right after the k8s attributes processor, before batch
+  - it: runs the filter in the logs pipeline right after the k8s attributes processor, before export
     templates:
       - templates/configmap-daemonset.yaml
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    logs:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        [^\\n]*\\n)*?        - batch\\n"
+          pattern: "\\n    logs:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        [^\\n]*\\n)*?      exporters:\\n"
 
   - it: does not filter metrics
     templates:

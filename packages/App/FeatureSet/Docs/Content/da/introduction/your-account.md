@@ -77,9 +77,11 @@ Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har fire sider.
 3. Klik på **Opdater adgangskode**.
 :::
 
-En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingslink eller login-link, der allerede er sendt, holder op med at virke.
+En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingslink eller login-link, der allerede er sendt, holder op med at virke. Den annullerer også en ændring af din adresse, hvis link endnu ikke er åbnet: var ændringen din, så lav den igen.
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
+
+Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
 
 ### Tilføj en adgangsnøgle
 
@@ -159,7 +161,7 @@ Nogle ændringer beder dig først bekræfte, at det er dig, selvom du er logget 
 - slår tofaktorgodkendelse fra;
 - sletter din konto.
 
-Dialogen **Bekræft, at det er dig** beder om din adgangskode og, mens tofaktorgodkendelse er slået til, om dit andet trin: en kode fra din godkendelsesapp, din sikkerhedsnøgle eller en af dine backupkoder. Med en adgangsnøgle klikker du i stedet på **Brug en adgangsnøgle**. Logger du kun ind med single sign-on, Google eller Microsoft, klikker du på **Log ind igen**: OneUptime får din identitetsudbyder til at bede dig logge ind igen og sender dig derefter tilbage til siden. Så gennemføres ændringen. Logger du kun ind med Vercel, som ikke kan bekræfte, at det er dig, så vælg i stedet **Log ind på en anden måde**, og log ind med et link, der sendes til din e-mail.
+Dialogen **Bekræft, at det er dig** beder om din adgangskode og, mens tofaktorgodkendelse er slået til, om dit andet trin: en kode fra din godkendelsesapp, din sikkerhedsnøgle eller en af dine backupkoder. Hver kode fra en godkendelsesapp virker kun én gang: Har du lige logget ind med en, så vent på den næste. Med en adgangsnøgle klikker du i stedet på **Brug en adgangsnøgle**. Logger du kun ind med single sign-on, Google eller Microsoft, klikker du på **Log ind igen**: OneUptime får din identitetsudbyder til at bede dig logge ind igen og sender dig derefter tilbage til siden. Så gennemføres ændringen. Logger du kun ind med Vercel, som ikke kan bekræfte, at det er dig, så vælg i stedet **Log ind på en anden måde**, og log ind med et link, der sendes til din e-mail.
 
 Når du har bekræftet, bliver du ikke spurgt igen i 10 minutter i den browser. Fem forkerte forsøg logger den browser ud, men låser aldrig din konto: Log ind igen, og prøv en gang til. OneUptime sender dig en e-mail, når det sker, og hver gang en backupkode bekræfter, at det er dig.
 
@@ -229,8 +231,12 @@ Din adresse ændres først, når du åbner linket, som OneUptime sendte til den 
 OneUptime sender en e-mail til den adresse, din konto havde, hver gang adressen ændres: når du åbner linket, der er sendt til en ny adresse, når en serveradministrator ændrer den, eller når din organisations identitetsudbyder ændrer den. Har du selv ændret den, skal du ikke gøre noget. Hvis ikke, har en person, der kunne logge ind på din konto, flyttet den til sin egen adresse: Kontakt fra din gamle adresse din serveradministrator eller, på OneUptime Cloud, support@oneuptime.com, som kan flytte den tilbage. E-mailen viser kun en del af den nye adresse og har intet link til at fortryde ændringen: Et sådant link ville virke for alle, der læser din gamle indbakke.
 :::
 
+:::details Jeg fik en e-mail om et nyt login
+Når nogen logger ind med din adgangskode alene, fra en enhed eller et land, din konto ikke er blevet brugt fra på det seneste, skriver OneUptime til dig, hvornår det var, hvorfra og på hvilken enhed. Var det dig selv, på en ny telefon eller på rejse, skal du ikke gøre noget. Hvis ikke, kender en anden din adgangskode: Nulstil den med knappen i e-mailen, som logger alle enheder ud af din konto. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj et andet trin, så din adgangskode alene ikke længere åbner din konto. Et login, der krævede mere end din adgangskode, fx et andet trin, en adgangsnøgle, et link pr. e-mail eller single sign-on, sender ingen sådan e-mail.
+:::
+
 :::details Jeg har mistet min godkendelsesapp
-Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto.
+Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen).
 :::
 
 :::details Login beder mig vente, før jeg prøver en ny kode

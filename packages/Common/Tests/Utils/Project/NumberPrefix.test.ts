@@ -9,6 +9,7 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * NumberPrefixUtil is the one definition of a number prefix: what a prefix
@@ -408,48 +409,111 @@ describe("NUMBER_PREFIX_COLUMNS", () => {
  * Each service builds them with formatNumber, so what the Number Prefix page
  * previews is what the next incident, alert, episode or event gets.
  */
-describe("the server numbers new records with formatNumber", () => {
-  const SERVICES_DIR: string = path.join(
+describe("the Rust server numbers new records with NumberPrefixUtil::format_number", () => {
+  const RUST_CRATES_DIR: string = path.resolve(
     __dirname,
     "..",
     "..",
     "..",
-    "Server",
-    "Services",
+    "..",
+    "..",
+    "rust",
+    "crates",
+  );
+  const INCIDENTS_SRC_DIR: string = path.join(
+    RUST_CRATES_DIR,
+    "ou-domain-incidents",
+    "src",
   );
 
-  const SERVICES: Array<[string, string]> = [
-    ["IncidentService.ts", "incidentNumberWithPrefix"],
-    ["AlertService.ts", "alertNumberWithPrefix"],
-    ["ScheduledMaintenanceService.ts", "scheduledMaintenanceNumberWithPrefix"],
-    ["IncidentEpisodeService.ts", "episodeNumberWithPrefix"],
-    ["AlertEpisodeService.ts", "episodeNumberWithPrefix"],
-    ["SecurityCaseService.ts", "caseNumberWithPrefix"],
-  ];
+  test("project defaults list all six prefix columns and NumberPrefixUtil formats with # as fallback", () => {
+    const projectDefaultsSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-domain-core",
+        "src",
+        "project_defaults",
+        "settings_rules.rs",
+      ),
+      "utf8",
+    );
+    const timelineSource: string = fs.readFileSync(
+      path.join(INCIDENTS_SRC_DIR, "state_timeline.rs"),
+      "utf8",
+    );
 
-  function code(file: string): string {
-    return fs
-      .readFileSync(path.join(SERVICES_DIR, file), "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, " ")
-      .replace(/\/\/.*$/gm, " ")
-      .replace(/\s+/g, "");
-  }
+    for (const column of [
+      "incidentNumberPrefix",
+      "incidentEpisodeNumberPrefix",
+      "alertNumberPrefix",
+      "alertEpisodeNumberPrefix",
+      "scheduledMaintenanceNumberPrefix",
+      "securityCaseNumberPrefix",
+    ]) {
+      expect(projectDefaultsSource).toContain(`"${column}"`);
+    }
 
-  test.each(SERVICES)(
-    "%s sets %s from formatNumber",
-    (file: string, column: string) => {
-      const source: string = code(file);
+    expect(timelineSource).toContain(
+      'pub const DEFAULT_PREFIX: &\'static str = "#";',
+    );
+    expect(timelineSource).toContain(
+      "pub fn format_number(prefix: Option<&str>, number: i64) -> String",
+    );
+  });
 
-      expect(source).toContain(
-        'importNumberPrefixUtilfrom"../../Utils/Project/NumberPrefix";',
-      );
-      expect(source).toMatch(
-        new RegExp(
-          `createBy\\.data\\.${column}=NumberPrefixUtil\\.formatNumber\\(`,
-        ),
-      );
-      // And not with a copy of the rule of its own.
-      expect(source).not.toMatch(/:`#\$\{[A-Za-z]+CounterResult\.counter\}`/);
-    },
-  );
+  test("creation hooks format all six numbered record kinds from their project prefix columns", () => {
+    const recordsSource: string = readRustModuleSource(
+      path.join(INCIDENTS_SRC_DIR, "hooks", "records"),
+    );
+    const maintSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-model-hooks",
+        "src",
+        "resource_defaults",
+        "domain_monitor_maint.rs",
+      ),
+      "utf8",
+    );
+    const securityCaseSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-domain-platform",
+        "src",
+        "security_data_hooks",
+        "security_case.rs",
+      ),
+      "utf8",
+    );
+
+    expect(recordsSource).toContain(
+      'number_with_prefix_column: "incidentNumberWithPrefix"',
+    );
+    expect(recordsSource).toContain(
+      'number_with_prefix_column: "alertNumberWithPrefix"',
+    );
+    expect(recordsSource).toContain(
+      'prefix_column: "incidentEpisodeNumberPrefix"',
+    );
+    expect(recordsSource).toContain(
+      'prefix_column: "alertEpisodeNumberPrefix"',
+    );
+    expect(recordsSource).toContain(
+      "NumberPrefixUtil::format_number(prefix, number)",
+    );
+    expect(recordsSource).toContain(
+      "NumberPrefixUtil::format_number(prefix.as_deref(), number)",
+    );
+
+    expect(maintSource).toContain('"scheduledMaintenanceNumberPrefix"');
+    expect(maintSource).toContain('"scheduledMaintenanceNumberWithPrefix"');
+    expect(maintSource).toContain(
+      "format_number_with_prefix(prefix.as_deref(), counter)",
+    );
+
+    expect(securityCaseSource).toContain('"securityCaseNumberPrefix"');
+    expect(securityCaseSource).toContain(
+      "format_case_number_with_prefix(prefix.as_deref(), c)",
+    );
+  });
 });

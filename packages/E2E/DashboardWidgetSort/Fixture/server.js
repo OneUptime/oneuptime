@@ -38,14 +38,8 @@ const output =
 const port = Number(process.env.DASHBOARD_WIDGET_SORT_FIXTURE_PORT || 4404);
 
 const template = path.join(publicDashboard, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
+const inter = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 /*
  * What every index.ejs loads after the Tailwind runtime, so a Persian page
  * (?lang=fa) is laid out right to left as production lays it out.

@@ -55,6 +55,8 @@ Las horas están en UTC, así que convierte desde tu zona horaria al elegir la h
 
 No se programa nada mientras el flujo de trabajo está desactivado. Una programación **Variable** lee una variable del flujo de trabajo o global, como `{{local.variables.schedule}}`. Un valor nuevo guardado en la variable cambia la programación al momento, sin guardar el flujo de trabajo. Si no resulta en una expresión cron válida, el flujo de trabajo conserva la programación que tenía, y una fila **Sin programar** en su lista de ejecuciones explica por qué. Una variable eliminada deja la programación como está.
 
+Una hora programada que llega mientras OneUptime está caído, o mientras su cola está llena, no se pierde: el flujo de trabajo se ejecuta una vez en cuanto puede, por muchas de sus horas que hayan pasado. Un flujo de trabajo que en ese momento estaba desactivado, o tenía otra programación, no se ejecuta por ella.
+
 Para probar el flujo de trabajo sin esperar a la programación, haz clic en **Ejecutar flujo de trabajo** en el **Constructor**: inicia una ejecución al momento.
 
 ## Webhook

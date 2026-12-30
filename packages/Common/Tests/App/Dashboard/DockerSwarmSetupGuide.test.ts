@@ -78,10 +78,6 @@ const SERVED_FILE_PATTERN: RegExp =
 // Ingestion keys are UUIDs; the E2E spec matches the key by that shape.
 const UUID_KEY: string = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-// The swarm disconnect sweep: 15 minutes of time OneUptime was receiving.
-const SWARM_DISCONNECT_AFTER_15_MINUTES: RegExp =
-  /markDisconnectedClusters[\s\S]*?ReceivingCoverage\.getSilenceCutoff\(\{\s*silenceInMinutes: 15,/;
-
 const METHODS: Array<DockerSwarmInstallMethod> =
   DOCKER_SWARM_INSTALL_METHODS.map(
     (
@@ -1193,15 +1189,15 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     expect(readme).toContain("`failed to emit ...`");
     expect(inventoryScript).toContain("failed to emit");
     // "marked disconnected after 15 minutes without telemetry".
-    const service: string = fs.readFileSync(
+    const domainSweeps: string = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "packages/Common/Server/Services/DockerSwarmClusterService.ts",
+        "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
       ),
       "utf8",
     );
-    // 15 minutes of time OneUptime was receiving (issue #2825).
-    expect(service).toMatch(SWARM_DISCONNECT_AFTER_15_MINUTES);
+    expect(domainSweeps).toContain('"DockerSwarm:CleanupStaleResources"');
+    expect(domainSweeps).toContain("mark_stale_collectors_disconnected");
     for (const markdown of [scriptMarkdown, composeMarkdown]) {
       expect(markdown).toContain("marked disconnected after 15 minutes");
     }

@@ -97,6 +97,8 @@ Kriterier avgjør når sonen regnes som tilkoblet, redusert eller offline, og om
 | **DNSSEC-konsensus blant løsere (AD-flagg)** | **Sann**, **Usann** | Hver løser i **Løsere** returnerer AD-flagget. |
 | **DNSSEC-navneservere er konsistente** | **Sann**, **Usann** | Hver autoritative navneserver svarer med det samme SOA-serienummeret. Alltid **Sann** så lenge **Sjekk navneserverkonsistens** er slått av. |
 
+En sjekk som mislykkes, for eksempel fordi den går tom for tid, har ikke lest sonen. **DNSSEC-kjeden er gyldig** er da **Usann**, og hendelsen sier hvorfor sjekken mislyktes; de andre filtrene samsvarer verken med **Sann** eller **Usann**.
+
 Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvare, eller om **Hvilken som helst** av dem holder. Et kriteriums **Handlinger** avgjør hva det gjør: endrer monitorstatusen, oppretter et varsel, erklærer en hendelse, eller flere av disse.
 
 ### Standardkriterier

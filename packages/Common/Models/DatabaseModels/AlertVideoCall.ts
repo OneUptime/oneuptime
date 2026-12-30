@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import VideoCallProvider from "../../Types/VideoCall/VideoCallProvider";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -72,9 +69,6 @@ const deletePermissions: Array<Permission> = [
 })
 @CrudApiEndpoint(new Route("/alert-video-call"))
 @OwnedThrough("alertId", Alert)
-@Entity({
-  name: "AlertVideoCall",
-})
 @TableMetadata({
   tableName: "AlertVideoCall",
   singularName: "Alert Video Call",
@@ -83,7 +77,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "Video calls for an alert: a Zoom, Google Meet or Microsoft Teams meeting, a Slack huddle, or a meeting link.",
 })
-@Index(["alertId", "createdAt"])
 export default class AlertVideoCall extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -97,18 +90,6 @@ export default class AlertVideoCall extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -116,7 +97,6 @@ export default class AlertVideoCall extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -124,11 +104,6 @@ export default class AlertVideoCall extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -144,18 +119,6 @@ export default class AlertVideoCall extends BaseModel {
     title: "Alert",
     description: "Relation to the alert this call is for.",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -169,11 +132,6 @@ export default class AlertVideoCall extends BaseModel {
     title: "Alert ID",
     description: "ID of the alert this call is for.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -192,11 +150,6 @@ export default class AlertVideoCall extends BaseModel {
       "Where the call is held: Zoom, GoogleMeet, MicrosoftTeams, SlackHuddle, or CustomLink for a link a person provided. Taken from the connection when one is given.",
     example: "Zoom",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: VideoCallProvider = undefined;
 
   @ColumnAccessControl({
@@ -212,18 +165,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "The connection that started this call, when it was started with one.",
   })
-  @ManyToOne(
-    () => {
-      return VideoCallConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "videoCallConnectionId" })
   public videoCallConnection?: VideoCallConnection = undefined;
 
   @ColumnAccessControl({
@@ -231,7 +172,6 @@ export default class AlertVideoCall extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -239,11 +179,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "ID of the Zoom, Google Meet, Microsoft Teams or meeting link connection to start the call with. Leave it out to add a link of your own, or to start the huddle of the alert's Slack channel.",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public videoCallConnectionId?: ObjectID = undefined;
 
@@ -260,11 +195,6 @@ export default class AlertVideoCall extends BaseModel {
       "What the call is called. A meeting a provider creates is named for the alert.",
     example: "ALT-17: High error rate on checkout",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl({
@@ -279,10 +209,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "The link responders open to join the call. Set by OneUptime for a call started with a connection or a Slack huddle; required, as an https link, when you add a link of your own.",
     example: "https://us02web.zoom.us/j/85746065432?pwd=abc",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public joinUrl?: string = undefined;
 
@@ -300,11 +226,6 @@ export default class AlertVideoCall extends BaseModel {
       "The provider's own id for the meeting: a Zoom meeting id, a Google Meet space name, a Microsoft Teams online meeting id or a Slack channel id.",
     example: "85746065432",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public externalMeetingId?: string = undefined;
 
   @ColumnAccessControl({
@@ -321,18 +242,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "The Slack or Microsoft Teams notification rule that started this call, when a rule started it.",
   })
-  @ManyToOne(
-    () => {
-      return WorkspaceNotificationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workspaceNotificationRuleId" })
   public workspaceNotificationRule?: WorkspaceNotificationRule = undefined;
 
   @ColumnAccessControl({
@@ -349,11 +258,6 @@ export default class AlertVideoCall extends BaseModel {
       "ID of the Slack or Microsoft Teams notification rule that started this call.",
     example: "3a4b5c6d-7e8f-9a0b-1c2d-3e4f5a6b7c8d",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public workspaceNotificationRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -369,17 +273,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -393,11 +286,6 @@ export default class AlertVideoCall extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

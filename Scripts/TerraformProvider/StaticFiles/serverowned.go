@@ -13,7 +13,10 @@ package provider
 //   - a create may give the first value of others, and OneUptime moves them
 //     on from there - the status a new monitor starts in, which its checks
 //     then change; the end of a state timeline row, which the next change of
-//     state sets.
+//     state sets;
+//   - a few are a yes that is asked for: a domain is verified, a subscriber
+//     has unsubscribed. A configuration asks for it by saying true, and
+//     OneUptime or somebody in the dashboard may give it too.
 //
 // The second kind is optional: the configuration's value is the one the
 // record is created with. Once the record exists the plan keeps the state's
@@ -33,6 +36,12 @@ package provider
 // state timeline row that has not ended), a value configured after the
 // create plans as written, with a warning that no update sends it. The
 // Crossplane provider takes the state's value then too.
+//
+// The third kind is a change of the plan as long as the record does not say
+// yes: an update sends it, and OneUptime's refusal is the apply's. Once it is
+// true the plan keeps it, so a configuration that says false, or nothing, takes
+// it back from nobody (#18787). It was of the second kind before: a domain
+// could not be verified from code at all, and the plan did not say so.
 
 import (
 	"context"
@@ -130,4 +139,35 @@ func (m keepAfterCreateModifier) PlanModifySet(_ context.Context, req planmodifi
 	if keepsStateAfterCreate(req.Path, req.State.Raw.IsNull(), req.Plan.Raw.IsNull(), req.StateValue, req.ConfigValue, &resp.Diagnostics) {
 		resp.PlanValue = req.StateValue
 	}
+}
+
+type keepOnceTrueModifier struct{}
+
+// BoolKeepOnceTrue plans a true that is configured for a record that does not
+// say so yet, and otherwise keeps the state's value once the record exists.
+func BoolKeepOnceTrue() planmodifier.Bool {
+	return keepOnceTrueModifier{}
+}
+
+func (m keepOnceTrueModifier) Description(ctx context.Context) string {
+	return m.MarkdownDescription(ctx)
+}
+
+func (m keepOnceTrueModifier) MarkdownDescription(_ context.Context) string {
+	return "Once it is true it stays true, whatever the configuration says."
+}
+
+func (m keepOnceTrueModifier) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	isAskedFor := req.ConfigValue.IsUnknown() || req.ConfigValue.ValueBool()
+	if isAskedFor && !req.StateValue.ValueBool() {
+		return
+	}
+	// Terraform takes no plan that drops a configured value the state has none of.
+	if req.StateValue.IsNull() && !req.ConfigValue.IsNull() {
+		return
+	}
+	resp.PlanValue = req.StateValue
 }

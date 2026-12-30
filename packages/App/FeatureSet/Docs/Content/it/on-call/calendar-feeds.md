@@ -24,7 +24,7 @@ flowchart TB
 - Le sostituzioni vengono rispettate. Quando qualcuno ti sostituisce, l'evento passa a quella persona (viene aggiunto `(covering for <Name>)`) e resta lo stesso evento nella tua app di calendario, così si aggiorna sul posto invece di duplicarsi. Una sostituzione parziale divide il turno in eventi contigui.
 - Due giorni di storico e 90 giorni in avanti per impostazione predefinita. Puoi estenderli a 60 giorni indietro e 180 in avanti; un feed che supererebbe i 5.000 eventi viene accorciato e lo dice nella descrizione del suo calendario.
 - Gli eventi sono segnati come liberi (`TRANSP:TRANSPARENT`), quindi un feed sottoscritto non blocca mai la tua disponibilità, e nulla è segnato come privato, così un calendario di team condiviso mostra i titoli a chiunque possa vederlo.
-- Gli orari sono inviati in UTC e convertiti dalla tua app di calendario; la descrizione riporta l'ora locale nel fuso della pianificazione e nel tuo. Imposta il tuo fuso orario come **Fuso orario** nel tuo **Profilo utente** (la tua foto in alto a destra nella dashboard), e quello della pianificazione nella scheda **Fuso orario della pianificazione** della sua pagina **Livelli**. Una pianificazione senza fuso orario viene calcolata nel fuso del server, come per gli avvisi, e l'evento lo indica.
+- Gli orari sono inviati in UTC e convertiti dalla tua app di calendario; la descrizione riporta l'ora locale nel fuso della pianificazione e nel tuo. Imposta il tuo fuso orario come **Fuso orario** nel tuo **Profilo utente** (la tua foto in alto a destra nella dashboard), e quello della pianificazione nella scheda **Fuso orario della pianificazione** della sua pagina **Livelli**. Una pianificazione senza fuso orario viene calcolata in UTC, come per gli avvisi, e l'evento lo indica.
 
 Le assegnazioni fisse — un utente o un team nominato direttamente in una regola di una policy di escalation — non hanno inizio né fine e non compaiono in nessun feed. Su OneUptime Cloud i feed seguono lo stesso piano delle pianificazioni di reperibilità (Growth); un progetto sotto quel piano riceve un calendario vuoto invece di un errore.
 
@@ -184,12 +184,12 @@ Gli URL dei feed non reindirizzano mai. Rispondono `200` con qualsiasi schema ar
 Le app di calendario non consegnano gli allarmi dei feed sottoscritti (Google li scarta, Apple li rimuove per impostazione predefinita, Outlook li appiattisce), quindi OneUptime invia i propri.
 
 :::steps
-1. Apri **Impostazioni utente** > **Profilo e calendario** > **Feed calendario**.
-2. Nella scheda **Ricordamelo prima dei turni** scegli gli anticipi: **1 settimana**, **1 giorno**, **1 ora**, **15 min** oppure, con **Personalizzato**, un valore personalizzato tra 15 minuti e 14 giorni. Puoi sceglierne diversi insieme.
+1. Apri **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità) sotto **Prima dell'inizio del mio turno di reperibilità**, oppure **Impostazioni utente** > **Profilo e calendario** > **Feed calendario** nella scheda **Ricordamelo prima dei turni**.
+2. Scegli gli anticipi: **1 settimana**, **1 giorno** (attivo per impostazione predefinita), **1 ora**, **15 min** oppure, con **Personalizzato**, un valore personalizzato tra 15 minuti e 14 giorni. Puoi sceglierne diversi insieme.
 3. Scegli come ti raggiungono i promemoria in **Prima dell'inizio del mio turno di reperibilità** in **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità). Email e push sono attivi per impostazione predefinita.
 :::
 
-Ogni promemoria viene inviato una volta per turno. Il messaggio nomina la pianificazione, le policy tramite cui avvisa e l'ora di inizio nel tuo fuso orario.
+Ogni promemoria viene inviato una volta per turno. Il messaggio nomina la pianificazione, le policy che ti avvisano in quel turno e l'ora di inizio nel tuo fuso orario. Quando qualcuno ti sostituisce su una sola policy, il promemoria di quella policy va a quella persona e quello delle altre a te.
 
 - Un turno che rientra in uno dei tuoi anticipi per una sostituzione tardiva (qualcuno ti passa un turno 20 minuti prima che inizi) riceve subito un unico promemoria di recupero.
 - Se un turno di cui hai ricevuto un promemoria passa a qualcun altro, ricevi **Il mio prossimo turno di reperibilità viene riassegnato**, un tipo di evento separato che si può silenziare da solo.
@@ -246,7 +246,7 @@ Il feed mostra la rotazione **così come è configurata adesso**, anche per i gi
 Il Nginx di OneUptime tiene le richieste dei feed fuori dai suoi log:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -327,7 +327,7 @@ Queste app convalidano TLS sul dispositivo. Importa la tua CA interna nell'archi
 :::
 
 :::details Gli orari sono sbagliati
-Tutti gli orari nel file sono in UTC; l'app di calendario li converte nel proprio fuso. Se i turni sembrano spostati di un intervallo fisso, controlla il fuso della pianificazione (**Fuso orario della pianificazione** nella sua pagina **Livelli**) e il tuo (**Fuso orario** nel tuo **Profilo utente**). Una pianificazione senza fuso orario viene calcolata nel fuso del server, e l'evento lo indica.
+Tutti gli orari nel file sono in UTC; l'app di calendario li converte nel proprio fuso. Se i turni sembrano spostati di un intervallo fisso, controlla il fuso della pianificazione (**Fuso orario della pianificazione** nella sua pagina **Livelli**) e il tuo (**Fuso orario** nel tuo **Profilo utente**). Una pianificazione senza fuso orario viene calcolata in UTC, e l'evento lo indica.
 :::
 
 :::details Il feed dice di essere stato accorciato

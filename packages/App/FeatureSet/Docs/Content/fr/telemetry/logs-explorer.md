@@ -112,7 +112,7 @@ Les vues enregistrées appartiennent au projet, tout le monde y voit donc les m�
 
 ## Représenter vos journaux en graphiques
 
-Passez la liste en **Analytique** pour représenter les journaux en graphiques au lieu de les lire. Choisissez une série temporelle, un classement ou un tableau, et ce qu'il mesure : chaque journal compté, les valeurs uniques d'un champ, ou la somme, la moyenne, la médiane, le P90, le P95, le P99, le minimum ou le maximum d'un attribut numérique, comme le P95 de `duration_ms`. Regroupez par gravité, service, trace, span ou n'importe quel attribut, puis par un second champ. Un classement ou un tableau montre les 5, 10, 25 ou 50 premiers groupes.
+Passez la liste en **Analytique** pour représenter les journaux en graphiques au lieu de les lire. Choisissez une série temporelle, un classement ou un tableau, et ce qu'il mesure : chaque journal compté, les valeurs uniques d'un champ, ou la somme, la moyenne, la médiane, le P90, le P95, le P99, le minimum ou le maximum d'un attribut numérique, comme le P95 de `duration_ms`. Regroupez par gravité, service, trace, span ou n'importe quel attribut. Dans une série temporelle ou un tableau, vous pouvez aussi regrouper par un second champ. Un classement ou un tableau montre les 5, 10, 25 ou 50 premiers groupes.
 
 Un attribut numérique n'est lu que là où sa valeur est un nombre : un entier ou un décimal, avec ou sans signe, en notation scientifique ou non, comme `42`, `-7`, `3.14` ou `1e3`. Un journal sans l'attribut, ou contenant autre chose, comme `12ms` ou `n/a`, est laissé de côté au lieu d'être lu comme 0. Un percentile est calculé à partir de 8 192 valeurs au plus par point : pour un point de plus de journaux, c'est une estimation proche plutôt que la valeur exacte.
 
@@ -137,7 +137,7 @@ Sélectionnez une erreur principale pour voir ce qui se passait autour : quand e
 
 ## Trouver et corriger avec l'IA les journaux d'erreur, manquants ou bruyants
 
-Chaque heure, OneUptime parcourt les journaux de la dernière heure de chaque service à la recherche d'erreurs qu'il journalise encore et encore, d'échecs qu'il ne journalise pas et de lignes qui inondent ses journaux, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les journaux de la dernière heure de chaque service à la recherche d'erreurs qu'il journalise encore et encore, d'échecs qu'il ne journalise pas et de lignes qui inondent ses journaux, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune de celles qui durent et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 OneUptime enregistre trois types de constats :
 
@@ -146,6 +146,8 @@ OneUptime enregistre trois types de constats :
 | **Journal d'erreur** | Un service a journalisé un même message en Error ou Fatal 20 fois ou plus dans l'heure, un message avec des mots à lui et sans exception. Un message journalisé avec une exception, ou contenant une trace de pile, est suivi dans le [Exceptions](/docs/telemetry/exceptions) à la place. | Corrige la raison pour laquelle l'erreur est journalisée, ou la journalise au niveau qu'elle mérite. |
 | **Journalisation manquante** | Au moins 20 spans d'une opération ont échoué dans l'heure, 5 % ou plus d'entre eux, alors qu'au moins 100 journaux du service portent un identifiant de trace, et aucune des 20 requêtes en échec les plus récentes de l'opération n'a écrit de ligne de journal. Ou un service a envoyé 500 journaux ou plus et 100 spans ou plus dans l'heure, et moins de 1 % de ses journaux portent un identifiant de trace. | Journalise l'échec là où il se produit, ou fait porter l'identifiant de trace aux journaux du service. |
 | **Journal bruyant** | Un message journalisé sous Error représente 25 % ou plus des lignes d'un service dans l'heure, soit quelque 10 000 lignes ou plus. | Journalise la ligne moins souvent : en Debug, une fois par lot, ou plus du tout. |
+
+Chaque heure, OneUptime lit en détail jusqu'à trois services pour chaque sorte de problème : trois avec des journaux d'erreur, trois avec des échecs, trois dont les journaux ne portent pas d'identifiant de trace et trois avec beaucoup de journaux. Dans chacun, il regarde les deux erreurs les plus fréquentes et les deux opérations qui échouent le plus. Quand davantage de services ont un problème, les heures suivantes continuent avec ceux lus il y a le plus longtemps, et un service qui n'a pas encore été lu passe en premier.
 
 Un constat garde un message sous forme de modèle : les parties qui changent d'une ligne à l'autre, comme les nombres et les identifiants, sont masquées. La pull request est demandée avec ce modèle, jamais avec une ligne telle qu'elle a été journalisée, et OneUptime AI a pour consigne de ne jamais journaliser de secrets ni de données personnelles, ni de copier des lignes de journal dans la pull request.
 
@@ -159,7 +161,7 @@ OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour tou
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque problème dans vos journaux et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine chaque problème dans vos journaux et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |
@@ -167,7 +169,7 @@ Sans règle, OneUptime AI examine immédiatement chaque problème dans vos journ
 | **Investiguer** | **Immédiatement**, ou **Seulement s'il est encore trouvé après une attente** : un problème qui disparaît pendant l'attente n'est pas examiné. |
 | **Correction** | **Ne pas corriger**, **Demander avant de corriger** ou **Corriger sans demander**. Demander d'abord laisse la pull request à une personne : le constat propose **Corriger avec l'IA**. |
 
-Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet.
+Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet. Son **Contexte IA** contient [des notes sur ce qu'elle cible](/docs/ai/ai-context#les-notes-propres-à-une-règle-ia), qu'OneUptime AI lit après celles du projet.
 
 ### Voir ce qu'il a fait
 

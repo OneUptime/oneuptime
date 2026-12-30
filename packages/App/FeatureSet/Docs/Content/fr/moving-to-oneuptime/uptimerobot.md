@@ -21,7 +21,7 @@ flowchart TB
 - **La clé ne sert qu'une fois.** Elle est conservée chiffrée pendant que OneUptime lit votre compte et supprimée dès la fin de la lecture, qu'elle ait réussi ou non. Elle n'est jamais réaffichée ni écrite dans un journal.
 - **OneUptime ne fait que lire.** Il n'appelle que l'API de UptimeRobot : `api.uptimerobot.com`. Il fait une requête toutes les six secondes, ce qui reste dans les dix par minute qu'UptimeRobot accorde à un compte Free : un compte volumineux prend donc quelques minutes. Quand UptimeRobot lui demande de ralentir, il attend puis réessaie.
 - **Rien n'est créé avant que vous lanciez l'import.** L'aperçu indique, pour chaque élément, s'il est nouveau, déjà dans OneUptime (et utilisé tel quel), repris par un import précédent, ou pourquoi il ne peut pas être importé.
-- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant UptimeRobot. Relancez-le après avoir ajouté des moniteurs dans UptimeRobot : seuls les nouveaux sont créés.
+- **Relancer l'import ne crée jamais rien en double.** OneUptime retient ce que chaque import a repris, par son identifiant UptimeRobot. Relancez-le après avoir ajouté des moniteurs dans UptimeRobot : seuls les nouveaux sont créés. Ce que vous avez ajouté à une page de statut depuis son import est aussi ajouté à cette page dans OneUptime.
 
 ## Avant de commencer
 

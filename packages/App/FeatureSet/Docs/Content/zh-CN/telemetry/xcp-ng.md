@@ -399,7 +399,7 @@ Xen Orchestra 收集指标的时间超过了代理的上限 50 秒，因此那�
 :::
 
 :::details 资源池显示为已断开
-当某个资源池连续 15 分钟没有读到任何数据时，OneUptime 会把它标记为已断开；OneUptime 每 5 分钟检查一次，它自己没有接收数据的时间不计入。
+当某个资源池连续 15 分钟没有读到任何数据时，OneUptime 会把它标记为已断开；OneUptime 每 5 分钟检查一次，它自己没有接收数据的时间不计入。如果[探测器](/docs/telemetry/xcp-ng-agentless)读取某个资源池的间隔超过 5 分钟，则只有在连续缺少两次读取后，它才会被标记为已断开。
 
 1. 如果这个 Xen Orchestra 的所有资源池都已断开，请检查代理：在代理的文件夹中运行 `docker compose ps` 和 `docker logs oneuptime-xcp-ng-agent`。
 2. 如果只有一个，说明 Xen Orchestra 已不再报告它：在 Xen Orchestra 的 *Settings → Servers* 下，资源池的服务器必须处于已连接状态。资源池的主机、虚拟机和存储会保持 Xen Orchestra 最后报告的样子。

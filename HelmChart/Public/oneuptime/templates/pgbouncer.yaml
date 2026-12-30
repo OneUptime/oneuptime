@@ -31,10 +31,11 @@
 # server connections. Fronts WHICHEVER Postgres backend is active — the
 # built-in StatefulSet, the CloudNativePG operator, or an externalPostgres
 # (managed RDS / Cloud SQL / Neon / Azure). Either pool mode is safe for the
-# runtime traffic, which uses no session-level Postgres features. The
-# migrations take session-level advisory locks: the migrate Job connects to
-# Postgres directly, and with migrate.enabled: false, where every pod applies
-# them through this pooler, the chart requires poolMode: session
+# runtime traffic: what needs a session of its own gets one in the database
+# oneuptime_session, whatever the mode. The migrations take session-level
+# advisory locks: the migrate Job connects to Postgres directly, and with
+# migrate.enabled: false, where every pod applies them through this pooler,
+# the chart requires poolMode: session
 # (migrate-on-boot-guard.yaml). See HelmChart/Docs/Postgres.md.
 # =============================================================================
 ---
@@ -55,6 +56,10 @@ data:
     # Fallback entry: forward every database the client requests to the active
     # backend, taking the server password from the userlist for the user.
     * = host={{ include "oneuptime.postgres.backendHost" . }} port={{ include "oneuptime.postgres.backendPort" . }}
+    # What needs a session of its own, whatever pool_mode says: the connection
+    # each process that runs background jobs hears of new jobs on (LISTEN), and
+    # those migrations hold their locks on (#17260).
+    oneuptime_session = {{ include "oneuptime.pgbouncer.sessionBackend" . }} pool_mode=session min_pool_size=0
 
     [pgbouncer]
     listen_addr = 0.0.0.0
@@ -73,15 +78,15 @@ data:
     {{- end }}
     server_idle_timeout = {{ .Values.pgbouncer.serverIdleTimeoutSeconds | int }}
     # A statement waits at most this long for a server connection, then is
-    # refused: below the app's own wait (DATABASE_QUERY_TIMEOUT_MS), so no
-    # statement starts after the app stopped waiting for it - pgbouncer does
-    # not cancel one still in its queue. See queryWaitTimeoutSeconds in
-    # values.yaml.
+    # refused, so none starts long after whoever sent it stopped waiting for
+    # it - pgbouncer does not cancel one still in its queue. See
+    # queryWaitTimeoutSeconds in values.yaml.
     query_wait_timeout = {{ .Values.pgbouncer.queryWaitTimeoutSeconds | int }}
-    # node-postgres sends statement_timeout / idle_in_transaction_session_timeout
-    # (and idle_session_timeout via `options`) as startup parameters. pgbouncer
-    # rejects any startup parameter it does not track with a FATAL error and
-    # closes the connection, so every one the app sends MUST be listed here.
+    # The app sends the session settings that are set (DATABASE_STATEMENT_TIMEOUT_MS
+    # and the others) in `options`; earlier releases also sent statement_timeout
+    # and idle_in_transaction_session_timeout as startup parameters of their own.
+    # pgbouncer rejects any startup parameter it does not track with a FATAL
+    # error and closes the connection, so every one the app sends MUST be listed here.
     # These are accepted-and-ignored (not forwarded to the backend) — see the
     # ignoreStartupParameters note in values.yaml.
     ignore_startup_parameters = {{ .Values.pgbouncer.ignoreStartupParameters }}
@@ -134,7 +139,7 @@ spec:
         {{- /* extraEnv/extraVolumes/extraVolumeMounts, topologySpreadConstraints,
                terminationGracePeriodSeconds and preStopSleepSeconds are omitted
                on purpose: they are pod-spec inputs, not pgbouncer.ini inputs. */}}
-        checksum/config: {{ printf "%s|%d|%d|%s|%s|%s" (toYaml (omit .Values.pgbouncer "extraEnv" "extraVolumes" "extraVolumeMounts" "topologySpreadConstraints" "terminationGracePeriodSeconds" "preStopSleepSeconds")) $pgbEffPoolSize $pgbEffMaxDbConn (include "oneuptime.postgres.backendHost" .) (include "oneuptime.postgres.backendPort" .) (include "oneuptime.postgres.backendUser" .) | sha256sum }}
+        checksum/config: {{ printf "%s|%d|%d|%s|%s|%s|%s" (toYaml (omit .Values.pgbouncer "extraEnv" "extraVolumes" "extraVolumeMounts" "topologySpreadConstraints" "terminationGracePeriodSeconds" "preStopSleepSeconds")) $pgbEffPoolSize $pgbEffMaxDbConn (include "oneuptime.postgres.backendHost" .) (include "oneuptime.postgres.backendPort" .) (include "oneuptime.postgres.backendUser" .) (include "oneuptime.pgbouncer.sessionBackend" .) | sha256sum }}
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .Values.pgbouncer.terminationGracePeriodSeconds "Default" (.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
       {{- with .Values.imagePullSecrets }}

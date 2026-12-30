@@ -212,6 +212,7 @@ function isLetPass(entry: string): boolean {
  */
 const UNSET_VALUES: Array<string> = [
   'step.requestType = "GET"',
+  "step.requireLdapAnswer = false",
   "step.doNotFollowRedirects = false",
   "step.allowSelfSignedCertificates = false",
   'step.requestBodyFormat = "json"',

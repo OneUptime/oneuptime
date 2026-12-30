@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import DockerHost from "./DockerHost";
 import PodmanHost from "./PodmanHost";
 import Host from "./Host";
@@ -19,8 +18,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -33,15 +30,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 
@@ -99,14 +87,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_INCIDENTTEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "IncidentTemplate",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -149,18 +129,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -184,7 +152,6 @@ export default class IncidentTemplate extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -192,11 +159,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -228,7 +190,6 @@ export default class IncidentTemplate extends BaseModel {
       Permission.EditIncidentTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
@@ -236,11 +197,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Title",
     description: "Title of this incident",
     example: "Production Server Outage - Database Connection Issue",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -281,11 +237,6 @@ export default class IncidentTemplate extends BaseModel {
     description: "Name of the Incident Template",
     example: "Server Outage Template",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -324,11 +275,6 @@ export default class IncidentTemplate extends BaseModel {
     description: "Description of the Incident Template",
     example:
       "Use this template when experiencing server outages due to database connectivity issues. Includes automated notifications to on-call engineers and status page updates.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public templateDescription?: string = undefined;
 
@@ -369,10 +315,6 @@ export default class IncidentTemplate extends BaseModel {
     example:
       "## Issue Description\n\nWe are currently experiencing connectivity issues with our primary database server. Our engineering team is actively investigating and working to resolve the issue.\n\n**Impact:** Users may experience slow response times or intermittent errors.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -397,12 +339,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "server-outage-template",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -435,17 +371,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -475,11 +400,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -517,23 +437,6 @@ export default class IncidentTemplate extends BaseModel {
     modelType: Monitor,
     title: "Monitors",
     description: "List of monitors affected by this incident",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public monitors?: Array<Monitor> = undefined; // monitors affected by this incident.
 
@@ -573,23 +476,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "List of hosts to pre-populate on incidents created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return Host;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateHost",
-    inverseJoinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public hosts?: Array<Host> = undefined;
 
   @ColumnAccessControl({
@@ -627,23 +513,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Kubernetes Clusters",
     description:
       "List of Kubernetes clusters to pre-populate on incidents created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return KubernetesCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateKubernetesCluster",
-    inverseJoinColumn: {
-      name: "kubernetesClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public kubernetesClusters?: Array<KubernetesCluster> = undefined;
 
@@ -683,23 +552,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "List of Docker hosts to pre-populate on incidents created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return DockerHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateDockerHost",
-    inverseJoinColumn: {
-      name: "dockerHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerHosts?: Array<DockerHost> = undefined;
 
   @ColumnAccessControl({
@@ -737,23 +589,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Podman Hosts",
     description:
       "List of Podman hosts to pre-populate on incidents created from this template.",
-  })
-  @ManyToMany(
-    () => {
-      return PodmanHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplatePodmanHost",
-    inverseJoinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public podmanHosts?: Array<PodmanHost> = undefined;
 
@@ -793,23 +628,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "List of services to pre-populate on incidents created from this template.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -846,23 +664,6 @@ export default class IncidentTemplate extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "On-Call Policies",
     description: "List of on-call policies affected by this incident template.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined; // on-call duty policies affected by this incident template.
 
@@ -906,23 +707,6 @@ export default class IncidentTemplate extends BaseModel {
     title: "Status Pages",
     description:
       "Limit incidents declared from this template to these status pages. Leave empty to reach every status page that lists the incident's monitors.",
-  })
-  @ManyToMany(
-    () => {
-      return StatusPage;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateStatusPage",
-    inverseJoinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public statusPages?: Array<StatusPage> = undefined;
 
@@ -977,11 +761,6 @@ export default class IncidentTemplate extends BaseModel {
       "Whether incidents declared from this template are limited to the status pages in Status Pages. Derived from Status Pages; any value sent for it is ignored.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isScopedToStatusPages?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1018,23 +797,6 @@ export default class IncidentTemplate extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentTemplateLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentTemplateId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -1074,17 +836,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "How severe is this incident. Is it critical? or a minor incident?. This is related to Incident Severity.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -1115,18 +866,12 @@ export default class IncidentTemplate extends BaseModel {
       Permission.EditIncidentTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Incident Severity ID",
     description: "Incident Severity ID",
     example: "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -1171,17 +916,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "Relation to Monitor Status Object. All monitors connected to this incident will be changed to this status when the incident is created.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "changeMonitorStatusToId" })
   public changeMonitorStatusTo?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -1212,7 +946,6 @@ export default class IncidentTemplate extends BaseModel {
       Permission.EditIncidentTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1220,11 +953,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "Relation to Monitor Status Object ID. All monitors connected to this incident will be changed to this status when the incident is created.",
     example: "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public changeMonitorStatusToId?: ObjectID = undefined;
 
@@ -1268,17 +996,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "Relation to Incident State Object. Incidents created from this template will start in this state.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "initialIncidentStateId" })
   public initialIncidentState?: IncidentState = undefined;
 
   @ColumnAccessControl({
@@ -1309,7 +1026,6 @@ export default class IncidentTemplate extends BaseModel {
       Permission.EditIncidentTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1317,11 +1033,6 @@ export default class IncidentTemplate extends BaseModel {
     description:
       "Relation to Incident State Object ID. Incidents created from this template will start in this state.",
     example: "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public initialIncidentStateId?: ObjectID = undefined;
 
@@ -1365,10 +1076,6 @@ export default class IncidentTemplate extends BaseModel {
       category: "infrastructure",
       escalationLevel: 2,
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public customFields?: JSONObject = undefined;
 
@@ -1424,10 +1131,6 @@ export default class IncidentTemplate extends BaseModel {
       affected_location: "Optional",
       additional_information: "Hidden",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public customFieldSettings?: JSONObject = undefined;
 }

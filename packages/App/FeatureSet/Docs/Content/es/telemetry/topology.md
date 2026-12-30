@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Solo se dibuja lo que estuvo activo.** Una vista muestra los servicios y los recursos que enviaron datos en el intervalo de tiempo, y las conexiones vistas en él. Active **Mostrar inactivos** para dibujar también los que estuvieron en silencio.
-- **Las llamadas se cuentan en una ventana reciente.** OneUptime busca llamadas entre servicios cada 10 minutos, y las cifras de tráfico cubren los últimos 15 minutos, no todo el intervalo de tiempo.
+- **Las llamadas se cuentan en una ventana reciente.** OneUptime busca llamadas entre servicios cada 10 minutos, y las cifras de tráfico cubren los últimos 15 minutos, no todo el intervalo de tiempo. Una conexión sin llamadas en ellos sigue en el mapa, en gris, y lo indica.
 - **La vista de red es en directo.** Muestra sus dispositivos tal como están conectados ahora, así que no tiene intervalo de tiempo.
 
 ## Antes de empezar
@@ -84,7 +84,7 @@ Haga clic en una flecha para ver su tasa de solicitudes, su tasa de errores y su
 
 ## Abrir el mapa propio de un recurso
 
-Un vCenter, un pool de XCP-ng, un clúster de Kubernetes, un host, un host de Docker o Podman, un clúster de Docker Swarm, Proxmox o Ceph y una cabina de almacenamiento tienen cada uno su propia página **Topología**. Dibuja ese recurso en detalle, a partir de su propio inventario: qué está dentro de qué, cada parte coloreada según su estado, y cada incidente y alerta abiertos en la parte a la que se refieren.
+Un vCenter, un pool de XCP-ng, un clúster de Kubernetes, un host, un host de Docker o Podman, un clúster de Docker Swarm, Proxmox o Ceph, una nube de OpenStack y una cabina de almacenamiento tienen cada uno su propia página **Topología**. Dibuja ese recurso en detalle, a partir de su propio inventario: qué está dentro de qué, cada parte coloreada según su estado, y cada incidente y alerta abiertos en la parte a la que se refieren.
 
 - **Léala como un árbol.** El recurso está arriba, y las partes de cada parte se dibujan a su derecha, unidas a ella por una línea que se vuelve roja o ámbar donde algo requiere atención. Las partes con problemas dentro se abren solas, el botón redondo de una parte la abre o la cierra, y las teclas de flecha recorren el mapa.
 - **Encuentre lo que requiere atención.** **Requiere atención** deja solo las partes con problemas y el camino hasta cada una, y la búsqueda encuentra una parte en cualquier lugar del recurso.

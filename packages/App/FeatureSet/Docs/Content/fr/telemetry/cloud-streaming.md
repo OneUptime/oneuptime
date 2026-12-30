@@ -30,7 +30,7 @@ flowchart TB
 ## Avant de commencer
 
 - **Un compte AWS connecté.** Connectez-le d'abord dans **Cloud → Connecter** : voir [Connecter un compte cloud](/docs/telemetry/cloud-accounts).
-- **Un Propriétaire du projet ou un Administrateur du projet.** Eux seuls peuvent créer une clé de flux et arrêter la diffusion.
+- **Un Propriétaire du projet, un Administrateur du projet ou un Administrateur du cloud.** Eux seuls peuvent créer une clé de flux et arrêter la diffusion.
 - **AWS CloudShell dans ce compte**, connecté en tant que personne autorisée à créer des piles CloudFormation et des rôles IAM.
 - **Une adresse HTTPS, pour un OneUptime auto-hébergé.** Firehose ne livre qu'à des adresses `https://` sur le port 443, avec un certificat reconnu par AWS, et l'adresse doit être joignable depuis AWS.
 
@@ -163,11 +163,11 @@ OneUptime répond à chaque livraison comme Firehose l'attend :
 | Réponse | Quand | Ce que fait Firehose |
 | --- | --- | --- |
 | `200` | La livraison a été acceptée, ou elle l'avait déjà été | Passe à la suite |
-| `400` | Ce n'est pas une livraison Firehose que OneUptime sait lire, par exemple une de plus de 10 000 enregistrements | La renvoie pendant une heure au plus |
+| `400` | Ce n'est pas une livraison Firehose que OneUptime sait lire, par exemple une dont le corps n'est pas le JSON de Firehose | La renvoie pendant une heure au plus |
 | `401` | La clé n'est pas l'une de celles de la connexion | La renvoie pendant une heure au plus |
 | `402` | Le projet ne peut pas être facturé pour la télémétrie | La renvoie pendant une heure au plus |
 | `403` | La connexion est désactivée, ou le projet ne peut pas accepter de télémétrie | La renvoie pendant une heure au plus |
-| `413` | La requête dépasse 4 Mio, ou se décompresse en plus de 32 Mio | La conserve dans le compartiment |
+| `413` | La requête dépasse 4 Mio, se décompresse en plus de 32 Mio, ou ses enregistrements occupent plus de 256 Mio de mémoire | La conserve dans le compartiment |
 | `429` | Les flux de la connexion ont envoyé plus de 600 livraisons en une minute, ou OneUptime enregistre encore la télémétrie envoyée avant | La renvoie plus tard |
 
 ## Dépannage

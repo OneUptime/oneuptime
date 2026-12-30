@@ -105,7 +105,6 @@ export const POWERMAX_LABELS: {
   readonly created: "created";
   readonly healthMetric: "health_metric";
   readonly operation: "operation";
-  readonly collection: "collection";
 } = {
   symmetrixId: "symmetrix_id",
   model: "model",
@@ -147,7 +146,6 @@ export const POWERMAX_LABELS: {
   created: "created",
   healthMetric: "health_metric",
   operation: "operation",
-  collection: "collection",
 };
 
 /*

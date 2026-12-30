@@ -8,7 +8,6 @@ import {
   HOST_LOAD_PER_CORE_HIGH,
   HOST_MEMORY_CRITICAL_PERCENT,
   HOST_MEMORY_HIGH_PERCENT,
-  HOST_READINGS_STALE_MS,
   HOST_SWAP_HIGH_PERCENT,
   HostFinding,
   HostHealthAssessment,
@@ -25,6 +24,7 @@ import {
   toHostNumber,
 } from "../../../Types/Host/HostHealth";
 import { HostCollectorConfigStatus } from "../../../Types/HostCollector/HostCollector";
+import { SILENT_AFTER_MS } from "../../../Types/Probe/ProbeReadings";
 
 /*
  * What on a host needs someone, and how bad it is (HostHealth): the one set
@@ -487,9 +487,7 @@ describe("HostHealth: readings too old to judge", () => {
   test("a reporting host whose readings are stale says Reporting, not Healthy", () => {
     const assessment: HostHealthAssessment = assess(
       healthyRow({
-        readingsUpdatedAt: new Date(
-          NOW.getTime() - HOST_READINGS_STALE_MS - MINUTE,
-        ),
+        readingsUpdatedAt: new Date(NOW.getTime() - SILENT_AFTER_MS - MINUTE),
         latestDiskPercent: 99,
       }),
     );
@@ -519,11 +517,35 @@ describe("HostHealth: readings too old to judge", () => {
   test("readings exactly fifteen minutes old are still judged", () => {
     expect(
       hasFreshHostReadings(
-        { readingsUpdatedAt: new Date(NOW.getTime() - HOST_READINGS_STALE_MS) },
+        { readingsUpdatedAt: new Date(NOW.getTime() - SILENT_AFTER_MS) },
         NOW,
       ),
     ).toBe(true);
     expect(hasFreshHostReadings({ readingsUpdatedAt: null }, NOW)).toBe(false);
+  });
+
+  test("a host a probe reads every 30 minutes is judged on its last reading until two are missing", () => {
+    const readBefore: (minutes: number) => HostHealthAssessment = (
+      minutes: number,
+    ): HostHealthAssessment => {
+      return assess(
+        healthyRow({
+          collectionMethod: "Probe",
+          collectionIntervalInMinutes: 30,
+          lastSeenAt: minutesAgo(minutes),
+          readingsUpdatedAt: minutesAgo(minutes),
+          latestDiskPercent: 99,
+        }),
+      );
+    };
+
+    for (const minutes of [1, 16, 29, 45, 65]) {
+      expect({ minutes, state: readBefore(minutes).state }).toEqual({
+        minutes,
+        state: "unhealthy",
+      });
+    }
+    expect(readBefore(66).state).toBe("reporting");
   });
 });
 
@@ -616,7 +638,7 @@ describe("HostHealth: values", () => {
       memory: [HOST_MEMORY_HIGH_PERCENT, HOST_MEMORY_CRITICAL_PERCENT],
       swap: HOST_SWAP_HIGH_PERCENT,
       loadPerCore: HOST_LOAD_PER_CORE_HIGH,
-      staleMinutes: HOST_READINGS_STALE_MS / MINUTE,
+      staleMinutes: SILENT_AFTER_MS / MINUTE,
       graceMinutes: HOST_FIRST_DATA_GRACE_MS / MINUTE,
     }).toEqual({
       disk: [85, 95],

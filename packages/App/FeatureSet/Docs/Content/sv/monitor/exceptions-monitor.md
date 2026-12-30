@@ -120,6 +120,7 @@ Via API:et är **Endast ohanterade undantag** `unhandledOnly` och **Utelämna un
 
 - **Varje minut.** En undantagsmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
 - **Förekomster, inte undantagstyper.** Monitorn räknar varje gång ett matchande undantag inträffade inom **Tidsfönster**. Ett undantag som kastas 40 gånger räknas som 40.
+- **En mobilapps krasch räknas när den kommer in.** En app som kraschar skickar kraschen nästa gång den öppnas, ofta timmar senare, med tiden då den inträffade. Därför räknas appens krascher, ANR:er och hängningar i det fönster de kommer in i, var och en en gång, även för **Nya undantag** och andelarna av sessionerna och installationerna, och larmet säger när de inträffade. Det som kommer in mer än en dag efter att det inträffade räknas inte, så en låda med gamla enheter som slås på larmar ingen. Detsamma gäller krascher som [Sentrys SDK:er](/docs/telemetry/compatible-endpoints#sentry-sdker) rapporterar.
 - **Lösta och arkiverade undantag utelämnas.** Om du inte aktiverar **Inkludera lösta undantag** eller **Inkludera arkiverade undantag** räknas inte förekomsterna av ett undantag som du har markerat som löst eller arkiverat. Att markera ett undantag som löst kan därför stänga den incident som det öppnade. När ett löst undantag inträffar igen blir det automatiskt olöst och räknas igen.
 - **Inga undantag är ett antal på 0.**
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsfönstret innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -155,7 +156,7 @@ En undantagsmonitor som skapats i Skapa monitor börjar med regeln för det du v
 | **Ett löst undantag kommer tillbaka** | **Undantag som kom tillbaka**: **Fler än** `0` under **Senaste 10 minuterna** | Skapar ett larm, som löser sig själv |
 | **Undantagen toppar** | **Ovanligt hög** under **Senaste 15 minuterna** | Skapar ett larm, som löser sig själv |
 
-En undantagsmonitor som skapats via API:et eller Terraform utan kriterier börjar med dessa kriterier:
+En undantagsmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två är en början:
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
@@ -170,7 +171,7 @@ Utöver hur många undantag som inträffade kan en undantagsmonitor larma om det
 | --- | --- |
 | **Nya undantag** | Matchande undantag som ses för första gången och varken är lösta eller arkiverade. |
 | **Undantag med regression** | Matchande undantag som du har löst, som kom tillbaka och fortfarande är öppna. |
-| **Ökning av undantag (i %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. Ett undantag som når OneUptime mer än tio minuter efter att det hände, till exempel en krasch som en app skickar nästa gång den öppnas, räknas in i det vanliga inom en timme. |
+| **Ökning av undantag (i %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. |
 
 Nya och återkomna undantag filtreras på tjänst, undantagstyp, miljö och meddelande, och även på infrastrukturentitet: ett undantag räknas när en av dess förekomster i fönstret kom från en av de valda entiteterna.
 

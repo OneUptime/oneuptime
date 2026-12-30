@@ -25,8 +25,7 @@ const { POOLS } = require("./Fixtures/XcpNg/XenOrchestraScrape");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Tests/Ops/xcp-ng-agent-scrape-behaviour.sh";
-const FIXTURES_DIR =
-  "packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg";
+const FIXTURES_DIR = "Tests/Ops/Fixtures/XcpNg";
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -42,7 +41,7 @@ function composePin() {
  * The version the agent reports (oneuptime.agent.version), as its config
  * sets it: the collector docker-compose.yml pins, its last number raised
  * each time the agent's files change on it. So it is the pin itself only
- * until they first change: 0.166.0 on 0.166.0 since #10655 (0.165.1 on
+ * until they first change: 0.167.0 on 0.167.0 since #14681 (0.166.1 on 0.166.0 before it, 0.165.1 on
  * 0.165.0 before it, since #12456).
  */
 function reportedVersion() {

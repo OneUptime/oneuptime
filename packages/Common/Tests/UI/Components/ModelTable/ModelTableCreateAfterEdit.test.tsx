@@ -184,7 +184,9 @@ function makeModelAPI(): typeof ModelAPI {
   } as unknown as typeof ModelAPI;
 }
 
-function renderTable(): ReturnType<typeof render> {
+function renderTable(
+  editFormAlsoReads?: Array<string>,
+): ReturnType<typeof render> {
   return render(
     <ModelTable<RunbookVariable>
       modelType={RunbookVariable}
@@ -200,6 +202,7 @@ function renderTable(): ReturnType<typeof render> {
       isViewable={false}
       cardProps={{ title: "Runbook Secrets", description: "Secrets" }}
       filters={[]}
+      editFormAlsoReads={editFormAlsoReads}
       columns={[
         {
           field: { name: true },
@@ -333,8 +336,19 @@ describe("Create after Edit on the same table", () => {
     expect(modal.formProps.alsoReadColumns).toEqual(["secretValue"]);
   });
 
+  test("an Edit reads what its page asks for beside the form's fields", async () => {
+    renderTable(["runbookId"]);
+
+    await openEditAndClose();
+
+    expect(lastModal().formProps.alsoReadColumns).toEqual([
+      "secretValue",
+      "runbookId",
+    ]);
+  });
+
   test("a Create reads nothing it does not show", async () => {
-    renderTable();
+    renderTable(["runbookId"]);
 
     await waitFor(() => {
       expect(findButton("Create Runbook Secret")).not.toBeNull();

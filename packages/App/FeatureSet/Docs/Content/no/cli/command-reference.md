@@ -448,7 +448,7 @@ Sjekken `server-health` feiler når serveren viser et funn som må rettes, for e
 
 Med `--json` har sjekken `server-health` en `findings`-liste, hver med serverens stabile `id` (for eksempel `postgres` eller `setup-email`), `level` (`fix` eller `warn`), `title`, `sentence`, `fix` og `link` (siden i Admin Dashboard eller veiledningen der det rettes), og en `unchecked`-liste over sjekkene som ikke kunne kjøre, hver med `check`, `title` og `sentence`.
 
-Med `--compose` eller `--kubernetes` sjekker den selve installasjonen, uten API-nøkkel. `--compose` kjører sjekkene til `npm run doctor` i mappen OneUptime ble installert i med Docker Compose, den som er oppgitt, eller den gjeldende: mappens egne sjekker, altså alltid sjekkene til utgivelsen som er installert der. `--kubernetes` sjekker Helm-releasen som `kubectl` når, på enhver datamaskin med `kubectl`, Windows medregnet, uten bash, jq eller curl: hver pod og hvorfor en ikke starter eller stadig starter på nytt, nodene de kjører på, migrate-jobben til en oppgradering, PersistentVolumeClaim-ene, autoskalering, hva chartet fant i verdiene dine, hva OneUptime sier er galt med seg selv, spurt inne i app-poden, og om adressen folk åpner, når denne OneUptime fra datamaskinen din med et sertifikat datamaskinen stoler på. `--context` angir kubectl-konteksten der, slik `--kube-context` gjør. `diagnose.sh` sjekker fortsatt databasene fra innsiden av podene deres, ressursbruk og ingressen, og skriver støttepakken.
+Med `--compose` eller `--kubernetes` sjekker den selve installasjonen, uten API-nøkkel. `--compose` kjører sjekkene til `npm run doctor` i mappen OneUptime ble installert i med Docker Compose, den som er oppgitt, eller den gjeldende: mappens egne sjekker, altså alltid sjekkene til utgivelsen som er installert der. Den kjører dem med `node` fra `PATH`-en din, slik `npm run doctor` gjør. `--kubernetes` sjekker Helm-releasen som `kubectl` når, på enhver datamaskin med `kubectl`, Windows medregnet, uten bash, jq eller curl: hver pod og hvorfor en ikke starter eller stadig starter på nytt, nodene de kjører på, migrate-jobben til en oppgradering, PersistentVolumeClaim-ene, autoskalering, hva chartet fant i verdiene dine, hva OneUptime sier er galt med seg selv, spurt inne i app-poden, og om adressen folk åpner, når denne OneUptime fra datamaskinen din med et sertifikat datamaskinen stoler på. `--context` angir kubectl-konteksten der, slik `--kube-context` gjør. `diagnose.sh` sjekker fortsatt databasene fra innsiden av podene deres, ressursbruk og ingressen, og skriver støttepakken.
 
 Begge skriver ut det de fant, det verste først, hvert funn med løsningen sin, under ID-ene `npm run doctor` og `diagnose.sh` gir dem, og hva OneUptime sier er galt med seg selv, med de samme ordene. Med `--json` skriver begge ut kjøringen som ett JSON-dokument med én form, den som `Scripts/Install/DoctorReport.schema.json` beskriver, der `tool` er `npm-run-doctor` for `--compose` og `oneuptime-doctor` for `--kubernetes`. Med `-q` skriver de ingenting ut når alt er i orden, og ellers bare det som trenger oppmerksomhet. Begge avslutter med `0` når ingenting må rettes, og `1` når noe må det. `--compose` avslutter bare med `2` når doctor selv ikke kunne kjøre eller fullføre, slik `npm run doctor` gjør: et alternativ den ikke tar imot, en mappe uten noen OneUptime installert, en støttepakke den ikke kunne skrive, eller en egen feil. En av OneUptimes egne sjekker som ikke kunne kjøre, står oppført der og endrer ikke koden. `--kubernetes` avslutter med `2` når ingenting må rettes, men en sjekk ikke kunne kjøre, eller ingen kunne, slik `diagnose.sh` gjør: den fikk et alternativ den ikke tar imot, det finnes ingen `kubectl`, klyngen kan ikke nås, den kan ikke se hvilket navnerom OneUptime kjører i, Kubernetes ga ikke en tillatelse som en sjekk trenger, `kubectl` kunne ikke lese det en sjekk trenger, `--component` nevner en komponent OneUptime ikke kjører, eller en av OneUptimes egne sjekker kunne ikke kjøre.
 
@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genererer et shell-fullføringsskript for `bash`, `zsh` eller `fish`.
+Genererer et shell-fullføringsskript for `bash`, `zsh`, `fish` eller `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -496,7 +496,16 @@ oneuptime completion <shell>
 
 | Argument | Påkrevd | Hva det er |
 | --- | --- | --- |
-| `<shell>` | Ja | Målshell: `bash`, `zsh` eller `fish` |
+| `<shell>` | Ja | Målshell: `bash`, `zsh`, `fish` eller `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

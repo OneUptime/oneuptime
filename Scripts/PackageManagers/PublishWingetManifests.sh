@@ -8,14 +8,13 @@
 # closes the account's pull requests for older versions that it supersedes,
 # and agrees to Microsoft's CLA on it once Microsoft's CLA bot asks.
 #
-# GoReleaser writes the manifests (agents/InfrastructureAgent/.goreleaser.yaml,
-# winget) in infrastructure-agent-build; release.yml's
-# publish-infrastructure-agent-winget job runs this once the GitHub release
-# they download from is published. Environment:
+# PackageRustAgentRelease.sh writes the manifests in infrastructure-agent-build;
+# release.yml's publish-infrastructure-agent-winget job runs this once the
+# GitHub release they download from is published. Environment:
 #
 #   PACKAGE_VERSION        the release's version
-#   WINGET_MANIFESTS       the directory GoReleaser wrote this version's three
-#                          manifests to
+#   WINGET_MANIFESTS       the directory PackageRustAgentRelease.sh wrote this
+#                          version's three manifests to
 #   WINGET_GITHUB_TOKEN    a classic token with the public_repo scope, of the
 #                          account that owns the fork the pull request comes
 #                          from (a fine-grained token cannot open a pull

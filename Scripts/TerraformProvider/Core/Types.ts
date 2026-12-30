@@ -44,7 +44,7 @@ export interface OpenAPIMediaType {
 }
 
 export interface OpenAPISchema {
-  type?: string;
+  type?: string | string[];
   format?: string;
   properties?: Record<string, OpenAPISchema>;
   items?: OpenAPISchema;
@@ -279,7 +279,11 @@ export interface TerraformAttribute {
    *     configuration, the plan keeps OneUptime's value even where the
    *     attribute has a default; and under Crossplane a manifest's value is
    *     sent when it changes, not every time OneUptime moves the record's,
-   *     and a list keeps the entries OneUptime added.
+   *     and a list keeps the entries OneUptime added;
+   *   - "once-true": a yes that is asked for - a domain is verified (#18787).
+   *     A create sends what is configured, and an update sends a `true` to a
+   *     record that does not say so yet, as a change of the plan. Once it is
+   *     true, the plan keeps it whatever the configuration says.
    */
   serverOwned?: TerraformServerOwned | undefined;
   /*
@@ -318,6 +322,11 @@ export interface TerraformAttribute {
    * state (StaticFiles/permissionkey.go).
    */
   isPermission?: boolean;
+  /*
+   * The kind of text whose spelling OneUptime keeps (Core/KeptSpellings.ts):
+   * "Email", "URL", "Subdomain". Unset for an ID and a text of no kind.
+   */
+  keptAs?: string | undefined;
   isMonitorSteps?: boolean; // MonitorSteps wrapper — emitted as a typed nested attribute (monitorsteps.go)
   enumValues?: string[]; // Allowed values from the spec's enum — emitted as a OneOf validator
   /*
@@ -386,10 +395,14 @@ export interface HeldEntryAttribute {
 }
 
 // The spec's x-oneuptime-server-owned: who keeps the value once the record exists.
-export type TerraformServerOwned = "always" | "after-create" | "shared";
+export type TerraformServerOwned =
+  | "always"
+  | "after-create"
+  | "shared"
+  | "once-true";
 
 export const TERRAFORM_SERVER_OWNED_KINDS: ReadonlyArray<TerraformServerOwned> =
-  ["always", "after-create", "shared"];
+  ["always", "after-create", "shared", "once-true"];
 
 export interface TerraformPersonAttribute {
   // The companion's Terraform name: user_email, owner_user_emails.

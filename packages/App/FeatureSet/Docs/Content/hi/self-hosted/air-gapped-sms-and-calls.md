@@ -40,9 +40,9 @@ HTTP या प्राइवेट-CA HTTPS के माध्यम से �
 
 ## नेटिव SMPP v3.4
 
-OneUptime के प्योर-Node SMPP v3.4 ट्रांसीवर क्लाइंट का उपयोग करके सीधे आंतरिक एंटरप्राइज़ SMSC, प्राइवेट LTE/5G कोर या कैरियर MPLS बाइंड से कनेक्ट करें:
+OneUptime के SMPP v3.4 ट्रांसीवर क्लाइंट का उपयोग करके सीधे आंतरिक एंटरप्राइज़ SMSC, प्राइवेट LTE/5G कोर या कैरियर MPLS बाइंड से कनेक्ट करें:
 
-- कस्टम आंतरिक CA PEM सत्यापन के साथ TCP (डिफ़ॉल्ट पोर्ट `2775`) और TLS (डिफ़ॉल्ट पोर्ट `2776`) का समर्थन करता है।
+- कस्टम आंतरिक CA PEM सत्यापन के साथ TCP और TLS का समर्थन करता है। `port` न होने पर OneUptime TLS के साथ भी `2775` से जुड़ता है: जब आपका SMSC TLS किसी दूसरे पोर्ट पर लेता हो, जैसे `2776`, तो `port` सेट करें।
 - स्वचालित रूप से GSM-7 और UCS-2 Unicode एन्कोडिंग तय करता है और लंबे अलर्ट को मल्टी-पार्ट UDH कॉनकैटिनेटेड सेगमेंट्स में विभाजित करता है।
 - `enquire_link` कीप-अलाइव के साथ स्थायी पूल्ड बाइंड बनाए रखता है और `SmsLog` व ऑन-कॉल टाइमलाइन अपडेट करने के लिए रीयल-टाइम `deliver_sm` डिलीवरी रसीदें (DLR) पार्स करता है।
 
@@ -57,12 +57,13 @@ OneUptime के प्योर-Node SMPP v3.4 ट्रांसीवर क�
 
 ## ऑफ़लाइन SIP वॉइस गेटवे
 
-स्टैंडअलोन **SIP वॉइस गेटवे** (`packages/SipVoiceGateway`) किसी भी ऑन-प्रेमिस SIP PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) को बिना किसी क्लाउड TTS या CPaaS कॉल के पूरी तरह इंटरैक्टिव OneUptime वॉइस प्रदाता में बदल देता है:
+स्टैंडअलोन **SIP वॉइस गेटवे** (`rust/crates/ou-sip-gateway`) किसी भी ऑन-प्रेमिस SIP PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) को बिना किसी क्लाउड TTS या CPaaS कॉल के पूरी तरह इंटरैक्टिव OneUptime वॉइस प्रदाता में बदल देता है:
 
 - **सिग्नलिंग:** RFC 2617 MD5 और RFC 7616 SHA-256 Digest प्रमाणीकरण के साथ UDP, TCP या TLS पर RFC 3261 SIP।
-- **मीडिया:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) और PCMA (`PT 8`) RTP स्ट्रीमिंग।
-- **इंटरैक्टिव DTMF:** RFC 4733 `telephone-event` पैकेट और इन-बैंड Goertzel ऑडियो टोन दोनों को तत्काल प्लेबैक बार्ज-इन (`1` स्वीकार करें, `2` एस्केलेट करें, `3` हल करें) के साथ कैप्चर करता है।
-- **ऑफ़लाइन स्पीच सिंथेसिस:** मौजूद होने पर `/voices` पर माउंट किए गए स्थानीय Piper ONNX न्यूरल वॉइस मॉडल का उपयोग करता है, और स्वचालित रूप से अंतर्निहित eSpeak-NG बहुभाषी सिंथेसिस पर फ़ॉलबैक करता है।
+- **मीडिया:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) और PCMA (`PT 8`) RTP स्ट्रीमिंग। गेटवे केवल G.711 समझता है, इसलिए आपके PBX को इन दोनों में से कोई एक फ़ॉर्मैट देना होगा। जिस कॉल में दोनों नहीं होते, उसे वह अस्वीकार करता है, और उसका लॉग दिए गए फ़ॉर्मैट के नाम बताता है।
+- **घंटी बजने का समय:** जिस व्यक्ति को पेज किया जाता है, उसका फ़ोन 30 सेकंड तक बजता है। अगर इतने समय में कोई कॉल नहीं उठाता, तो गेटवे घंटी बंद कर देता है और OneUptime को बताता है कि किसी ने जवाब नहीं दिया।
+- **इंटरैक्टिव DTMF:** RFC 4733 `telephone-event` पैकेट और इन-बैंड Goertzel ऑडियो टोन दोनों को तत्काल प्लेबैक बार्ज-इन (`1` स्वीकार करें, `2` एस्केलेट करें, `3` हल करें) के साथ कैप्चर करता है। कॉल बताती है कि कुंजी से क्या हुआ, जैसे कि घटना स्वीकार हो गई है या आपको उसे हल करने की अनुमति नहीं है, और फिर खत्म हो जाती है। जिस कुंजी से कुछ नहीं होता, उस पर वह यही बताती है और फिर से पूछती है, ज़्यादा से ज़्यादा दो बार। कोई कुंजी न दबाए तो वह सब कुछ दूसरी बार बोलती है।
+- **ऑफ़लाइन स्पीच सिंथेसिस:** `/voices` पर माउंट किए गए स्थानीय Piper ONNX न्यूरल वॉइस मॉडल जिन भाषाओं को बोलते हैं, उनके लिए उन्हीं का उपयोग करता है, और हर दूसरी भाषा के लिए अंतर्निर्मित eSpeak-NG का। जब दोनों में से कोई भी व्यक्ति की भाषा नहीं पढ़ सकता, तो कॉल अंग्रेज़ी में बोलती है।
 - **प्रमाणीकरण:** सभी `/call`, `/test`, एक्शन लिंक और कॉल-स्थिति वेबहुक अनुरोध HMAC-SHA256 (`X-OneUptime-Signature`) से हस्ताक्षरित होते हैं।
 
 ### SIP वॉइस गेटवे डिप्लॉय करें
@@ -121,6 +122,12 @@ callProvider:
 > [!TIP]
 > यदि आपका SIP PBX Kubernetes क्लस्टर के बाहर चलता है और उसे NAT के बिना सीधे द्विदिश UDP RTP मीडिया की आवश्यकता है, तो `sipVoiceGateway.rtp.hostNetwork: true` सेट करें और `sipVoiceGateway.sip.localIp` को उस नोड IP पर सेट करें जिस तक PBX पहुँच सकता है।
 
+> [!NOTE]
+> हर कॉल ऑडियो रेंज के दो पोर्ट इस्तेमाल करती है, इसलिए डिफ़ॉल्ट रेंज (10000 से 10200) एक साथ 101 कॉल के लिए काफ़ी है। जब एक साथ इससे ज़्यादा लोगों को कॉल किया जाता है, तो अगली कॉल पोर्ट के लिए एक मिनट तक इंतज़ार करती है। उसके बाद वह कोई भी दूसरा खाली पोर्ट इस्तेमाल करती है, और जो फ़ायरवॉल सिर्फ़ इस रेंज को जाने देता है, वह कॉल की आवाज़ रोक सकता है। रेंज बढ़ाने के लिए `sipVoiceGateway.rtp.portMin` और `sipVoiceGateway.rtp.portMax` सेट करें, या `config.env` में `SIP_RTP_PORT_MIN` और `SIP_RTP_PORT_MAX`।
+
+> [!IMPORTANT]
+> ऑडियो पोर्ट (10000 से 10200) तक सिर्फ़ आपके PBX को पहुँचना होता है। अपने फ़ायरवॉल में इन्हें सिर्फ़ उसके पते के लिए खोलें, और अगर PBX फ़ोनों से आवाज़ सीधे भिजवाता है (direct media), तो अपने फ़ोनों के पतों के लिए भी। गेटवे आवाज़ और दबाई गई कुंजियाँ सिर्फ़ उसी पते से लेता है जो PBX किसी कॉल के लिए बताता है। पता अनुवाद (NAT) के पीछे वह असली पता एक ही बार सीखता है, कॉल की शुरुआत में। जब वह कुछ और छोड़ देता है, तो हर कॉल में एक बार अपने लॉग में यह लिखता है। अगर आपका PBX आवाज़ को एन्क्रिप्ट कर सकता है, तो `config.env` में `SIP_SRTP_MODE=required` सेट करें, या `sipVoiceGateway.sip.srtpMode: required`।
+
 ### ऑफ़लाइन Piper न्यूरल वॉइस इंस्टॉल करें
 
 कंटेनर इमेज में बिना किसी रनटाइम डाउनलोड के **Piper ONNX** न्यूरल TTS बाइनरी (`piper`) और **eSpeak-NG** दोनों पहले से शामिल हैं, ताकि वॉइस कॉल तुरंत ऑफ़लाइन काम करें। eSpeak-NG से प्राकृतिक बहुभाषी न्यूरल आवाज़ों (उदाहरण के लिए फ़्रेंच `fr_FR`, जर्मन `de_DE`, या अंग्रेज़ी `en_US`) पर जाने के लिए `/voices` में युग्मित `.onnx` और `.onnx.json` फ़ाइलें रखें:
@@ -150,6 +157,16 @@ sipVoiceGateway:
 
 3. सत्यापित करें कि गेटवे कंटेनर पर `GET /voices` बिना किसी `warning` के `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, `piperVoices` में आपके मॉडल और खाली `orphanedPiperVoices` सूची लौटाता है। OneUptime प्रत्येक कॉल की भाषा (जैसे `fr-FR`, `de-DE`, या `en-US`) को स्वतः मेल खाने वाली वॉइस फ़ाइल पर रूट करता है।
 
+### कॉल की भाषाएँ
+
+OneUptime गेटवे को बताता है कि जिस व्यक्ति को कॉल की जा रही है उसकी भाषा में क्या कहना है, और वही अंग्रेज़ी में भी। गेटवे कभी एक भाषा को दूसरी भाषा की आवाज़ से नहीं पढ़वाता। हर इंजन OneUptime की ये भाषाएँ बोलता है:
+
+- **Piper** कोई भाषा तब बोलता है जब आपने उसके लिए आवाज़ स्थापित की हो। इन भाषाओं के लिए आवाज़ें उपलब्ध हैं: Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`)।
+- **eSpeak-NG** को आवाज़ की फ़ाइलों की ज़रूरत नहीं है। यह OneUptime की सभी भाषाएँ बोलता है, सिवाय 日本語 के, जिसके कांजी यह नहीं पढ़ता।
+- **日本語** के लिए कॉल अंग्रेज़ी में बोलती है। Piper के लिए जापानी आवाज़ें हैं, लेकिन उन्हें इमेज में मौजूद Piper से नया Piper चाहिए।
+
+जब दोनों में से कोई इंजन नहीं बोल सकता, जैसे कि आवाज़ की फ़ाइल ख़राब है या डिस्क भरी है, तो गेटवे कॉल नहीं करता। पेज का लॉग कारण बताता है और ऑन-कॉल नीति आगे बढ़ती है। जब तक आवाज़ फिर से काम न करे, `GET /voices` कारण को `warning` में और `GET /healthz` उसे `ttsWarning` में बताता है।
+
 ### SIP REGISTER ट्रंक पंजीकरण
 
 डिफ़ॉल्ट रूप से (`SIP_REGISTER_ENABLED=false`), SIP वॉइस गेटवे एक स्टैटिक IP-पीयर ट्रंक के रूप में काम करता है। **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM**, या **FreeSWITCH** जैसे PBX के लिए जिन्हें सक्रिय RFC 3261 `REGISTER` बाइंडिंग की आवश्यकता होती है (या जो NAT के पीछे पंजीकृत SIP खाते पर इनबाउंड DID रूट करते हैं), ट्रंक पंजीकरण सक्षम करें:
@@ -171,6 +188,14 @@ sipVoiceGateway:
 
 Docker Compose के लिए `config.env` में `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, और वैकल्पिक रूप से `SIP_AUTH_USERNAME` तथा `SIP_PUBLIC_HOST` सेट करें। लाइव पंजीकरण स्थिति (`disabled`, `registering`, `registered`, `failed`), समाप्ति समय, और अवनत स्वास्थ्य `GET /healthz` तथा `POST /test` पर रिपोर्ट किए जाते हैं, और शटडाउन के समय गेटवे `Expires: 0` के साथ सुचारु डी-रजिस्ट्रेशन भेजता है।
 
+### जब OneUptime गेटवे को जवाब नहीं देता
+
+जब OneUptime फिर से शुरू होता है, उदाहरण के लिए अपग्रेड के दौरान, गेटवे आधे मिनट तक उससे दोबारा पूछता रहता है। कॉल करने वाले को लाइन पर बने रहने को कहा जाता है, और OneUptime के जवाब देते ही उसकी कॉल जोड़ दी जाती है।
+
+अगर वह इतने समय में जवाब नहीं देता, तो कॉल करने वाले को बताया जाता है कि कॉल नहीं जोड़ी जा सकती और उसे बाद में फिर कोशिश करनी चाहिए। OneUptime के फिर से जवाब देते ही गेटवे कॉल की सूचना देता है, एक दिन तक, और पॉलिसी के मालिकों को छूटी हुई कॉल के बारे में बताया जाता है। जो गेटवे उससे पहले खुद फिर से शुरू हो जाता है, वह यह सूचना खो देता है: तब केवल उसका लॉग कॉल का नाम देता है।
+
+रोका जा रहा गेटवे नई कॉल नहीं लेता और चल रही कॉल को एक मिनट तक जारी रहने देता है। Docker Compose और Helm चार्ट उसे 90 सेकंड देते हैं। Kubernetes में `sipVoiceGateway.terminationGracePeriodSeconds` यह समय बदलता है।
+
 ### एन्क्रिप्टेड वॉइस मीडिया (SDES-SRTP)
 
 TLS पर SIP (`transport: tls`) के साथ-साथ SIP वॉइस गेटवे **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` और `AES_CM_128_HMAC_SHA1_32`) का समर्थन करता है, जिससे आउटबाउंड कॉल और इनबाउंड B2BUA ब्रिज दोनों में G.711 वॉइस ऑडियो तथा RFC 4733 DTMF अंकों को एंड-टू-एंड एन्क्रिप्ट किया जाता है:
@@ -191,14 +216,14 @@ sipVoiceGateway:
 
 Docker Compose के लिए `config.env` में `SIP_SRTP_MODE=required` (या `optional`) सेट करें। इनलाइन `a=crypto` मास्टर कुंजियाँ लॉग और त्रुटि संदेशों से स्वतः छिपा दी जाती हैं।
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## OAuth2 और टोकन एक्सचेंज से प्रमाणीकरण (HTTP टेम्पलेट)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+जब कोई आंतरिक SMS या वॉइस गेटवे लंबे समय तक चलने वाली स्थिर API कुंजियों की अनुमति नहीं देता (जैसे **Keycloak**, **Authentik** या **Wazo `wazo-auth`** के पीछे का गेटवे), तो **HTTP टेम्पलेट** प्रदाता का **उन्नत** अनुभाग खोलें और **टोकन प्रमाणीकरण** (`tokenAuthMode`) को इनमें से किसी एक पर सेट करें:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 क्लाइंट क्रेडेंशियल** (`oauth2-client-credentials`): `tokenUrl` पर `application/x-www-form-urlencoded` या `application/json` से `oauth2ClientId` और एन्क्रिप्टेड `oauth2ClientSecret` (चाहें तो `oauth2Scope` के साथ) के बदले टोकन लेता है।
+- **कस्टम लॉगिन एंडपॉइंट** (`custom-login`): आपका तय किया हुआ JSON या फ़ॉर्म डेटा (`tokenBodyTemplate`) या HTTP Basic क्रेडेंशियल `tokenUrl` पर भेजता है और सेशन टोकन किसी भी नेस्टेड JSON पाथ से निकालता है (`tokenResponseJsonPath`, जैसे `data.token`)।
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+टोकन हर प्रदाता कॉन्फ़िगरेशन के लिए कैश में रखे जाते हैं और ख़त्म होने से 30 सेकंड पहले नए ले लिए जाते हैं। जब एक साथ बहुत सारे अलर्ट आते हैं, तो वे टोकन का एक ही अनुरोध साझा करते हैं, और अगर SMS या कॉल का एंडपॉइंट HTTP `401` से जवाब दे, तो रखा हुआ टोकन अपने-आप हटा दिया जाता है और एक बार फिर कोशिश की जाती है। टोकन के सभी अनुरोध `customCaPem` और क्लस्टर के `ssl.trustedCaBundle` का पालन करते हैं, और क्लाइंट सीक्रेट तथा जारी किए गए टोकन, दोनों लॉग और त्रुटि संदेशों से हटा दिए जाते हैं।
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

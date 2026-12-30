@@ -69,6 +69,9 @@ Aldrig fördröjt och aldrig medräknat:
 | Instansens hälsa | Varningar om Postgres, Valkey och ClickHouse till instansens administratörer |
 | Prenumeranter på statussidor | Varje mejl som din statussida skickar till dina egna prenumeranter |
 | SLA-brott | En incident som du äger missar sin SLA-tidsgräns för svar eller lösning |
+| Säkerhetsärenden | Ett ärende med Critical, ett steg som väntar på ditt godkännande, ett svarsmål som håller på att missas eller har missats |
+| Godkännande av offentliga anteckningar | En offentlig anteckning som väntar på ditt godkännande |
+| Molnkostnadsrapporter | Varje rapport som skickas till dig eller till ett team du är med i, med sin fil |
 
 Bara mejl påverkas. SMS, telefonsamtal, push-aviseringar, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost och webhooks levereras direkt, precis som förut — även för aviseringar vars mejl hölls tillbaka.
 
@@ -82,6 +85,8 @@ Bara mejl påverkas. SMS, telefonsamtal, push-aviseringar, WhatsApp, Telegram, S
 | Extra fördröjning för en tillbakahållen avisering | Ungefär sex minuter i värsta fall. |
 
 Taket per timme upprätthålls av databasen, inte av en timer, så det håller även under en storm som pågår i timmar.
+
+När e-postservern inte tar emot ett sammanfattningsmejl går ingenting förlorat: dess aviseringar ligger kvar i kön och skickas i nästa sammanfattning, fem minuter senare, tillsammans med det som har hållits tillbaka sedan dess. OneUptime fortsätter att försöka i ett dygn, eller i en timme när e-postservern avvisar själva mejlet.
 
 ## Stäng av sammanfattningen för dig själv
 

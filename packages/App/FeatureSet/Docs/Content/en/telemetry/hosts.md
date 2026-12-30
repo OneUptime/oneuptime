@@ -33,7 +33,7 @@ Each host runs one config, chosen in this order:
 | The first of the **Collector Configs** that applies to it | A config applies when it is for the host's system and, if it names labels, the host has one of them. |
 | OneUptime's default for its system | No config applies. |
 
-OneUptime's default reads CPU, memory, disks, filesystems, network and processes on every system; the journal and systemd units on Linux, where the host has them; the System, Application and Security event logs, the Sysmon, Microsoft Defender and PowerShell logs where the host has them, and Windows services on Windows; and the install and Wi-Fi logs in `/var/log` on macOS. It leaves out the file systems that are full by design, such as snap packages and macOS's `/dev`, so they never keep the High Filesystem Usage template firing. It follows OneUptime's releases, so a host on the default gets OneUptime's improvements to it.
+OneUptime's default reads CPU, memory, disks, filesystems, network and processes on every system; the journal and systemd units on Linux, where the host has them; the System, Application and Security event logs, the Sysmon, Microsoft Defender and PowerShell logs where the host has them, and Windows services on Windows; and the install and Wi-Fi logs in `/var/log` on macOS. On a domain controller it also reads the directory's event logs and numbers. It leaves out the file systems that are full by design, such as snap packages and macOS's `/dev`, so they never keep the High Filesystem Usage template firing. It follows OneUptime's releases, so a host on the default gets OneUptime's improvements to it.
 
 ## Before you begin
 
@@ -100,7 +100,7 @@ Under it, each host's **Status** says how it is in one word, with the reason und
 | **Healthy** | It reports, and nothing on it needs a look. |
 | **Degraded** | Something needs a look: a filesystem or its inodes more than 85% full, memory more than 90% used, swap more than 80% used, a 15-minute load average above twice its cores, a failed systemd unit, or a collector config that did not start. |
 | **Unhealthy** | Something is critical: a filesystem or its inodes more than 95% full, or memory more than 95% used. |
-| **Not reporting** | Nothing has arrived from it for 15 minutes. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
+| **Not reporting** | Nothing has arrived from it for 15 minutes, or, if a probe reads it less often than every 5 minutes, two readings in a row are missing. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
 | **Starting** | Its collector registered in the last ten minutes, and its first metrics are on their way. A host that has sent nothing after that reads **No data yet**. |
 | **Reporting** | It reports, but sends none of the readings these rules judge, such as a host whose collector was configured without `hostmetrics`. |
 
@@ -149,7 +149,9 @@ Every saved change is a new version, and the hosts it applies to get it within t
 
 A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. Each row says how many hosts run the config, and on how many it failed. The **OneUptime defaults** card under the list shows what a host runs when no config applies, and how many hosts run it. To change that for a system, select **View config** on its default, then **Create a config from it**.
 
-OneUptime's default for Windows reads from the Security event log only the events [Security Events](/docs/telemetry/security-events) reads: sign-ins, processes started, changes to accounts, groups, services, scheduled tasks and the audit policy, and the log cleared. Network and service logons, logoffs and Kerberos tickets, most of a domain controller's or a file server's log, stay on the host. To send the whole log, create a config from the Windows default and, in its `windows_event_log/security` receiver, put `channel: Security` in place of the `query`: the receiver takes one or the other, not both.
+OneUptime's default for Windows reads from the Security event log only the events [Security Events](/docs/telemetry/security-events) reads: sign-ins and sign-outs, processes started, changes to accounts, groups, services, scheduled tasks and the audit policy, and the log cleared. From a domain controller it also reads changes to group policies, trusts and the password policy, copies of the domain's password hashes, and Kerberos tickets in RC4, which can be cracked. Network and service logons and all other Kerberos tickets, most of a domain controller's or a file server's log, stay on the host. To send the whole log, create a config from the Windows default and, in its `windows_event_log/security` receiver, put `channel: Security` in place of the `query` and the `operators`: the receiver takes a channel or a query, not both.
+
+From a domain controller, OneUptime's default for Windows also sends the errors and warnings of the Directory Service, DFS Replication and DNS Server event logs, each with its log and its event ID in the attributes `winlog.channel` and `winlog.event_id`, and five numbers of the directory: LDAP sessions, binds and searches per second, how long the last successful bind took, and the replication operations waiting. Other Windows hosts send those of the three logs they have, such as a DNS server's. A host with none of them sends nothing more, and its collector's log names the missing ones when it starts. A Collector Config of your own stays as it is: to add them to it, copy the four receivers from the Windows default's **View config** and name them in the config's pipelines. The [Active Directory](/docs/telemetry/active-directory) guide turns them into a dashboard, alerts and security rules.
 
 ### Versions and Put back
 
@@ -215,9 +217,10 @@ Run the command again to change any of these, or to move to a newer release: it 
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Where OneUptime is. |
 | `--key KEY` | `-Key KEY` | A telemetry ingestion key of your project. |
+| `--host-name NAME` | `-HostName NAME` | Which host in OneUptime the machine is, by that host's **Host Name (host.name)**, whatever the machine calls itself. The command on a host's own **Collector** page has it. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labels the host. Repeat it for more labels; on Windows, list them with commas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gives the collector an environment variable, for configs that read `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.166.0 by default. |
+| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.167.0 by default. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloads the releases from a mirror with the same folder layout as GitHub's. |
 | `--proxy URL` | `-Proxy URL` | Sends the downloads and all of the collector's traffic through an HTTP proxy. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | The most memory the collector may use, in MiB: 1024 by default, at least 512, or 0 for no limit. On Linux the collector is restarted if it uses more. |
@@ -270,7 +273,7 @@ OneUptime has not heard from the host's supervisor for more than 15 minutes. Che
 :::
 
 :::details A host's CPU, Memory or Disk shows a dash
-OneUptime shows no number rather than an old one: the host has not reported for 15 minutes, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime shows no number rather than an old one: the host is **Not reporting**, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Next steps

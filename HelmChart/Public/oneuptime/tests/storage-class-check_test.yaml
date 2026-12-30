@@ -126,7 +126,9 @@ tests:
     set:
       postgresql.primary.persistence.storageClass: fast
       valkey.master.persistence.enabled: true
-      valkey.queue.enabled: true
+      vllm.enabled: true
+      vllm.persistence.enabled: true
+      vllm.persistence.storageClass: ""
     capabilities: *cluster
     kubernetesProvider:
       scheme:
@@ -154,7 +156,7 @@ tests:
                 storage: 8Gi
     asserts:
       - matchRegexRaw:
-          pattern: 'and no class is named for the volumes of clickhouse and valkey-queue, so their claims'
+          pattern: 'and no class is named for the volumes of clickhouse and vllm, so their claims'
 
   - it: says nothing when every volume's first claim is there already
     capabilities: *cluster
@@ -196,15 +198,14 @@ tests:
       - matchRegexRaw:
           pattern: 'and no class is named for the volumes of postgresql-cnpg, clickhouse-altinity and clickhouse-keeper, so their claims'
 
-  - it: names Valkey's volumes when they keep their data, the queue Valkey's too
+  - it: names Valkey's volume when it keeps its data
     set:
       valkey.master.persistence.enabled: true
-      valkey.queue.enabled: true
     capabilities: *cluster
     kubernetesProvider: *standard-not-default
     asserts:
       - matchRegexRaw:
-          pattern: 'and no class is named for the volumes of postgresql, clickhouse, valkey and valkey-queue, so their claims'
+          pattern: 'and no class is named for the volumes of postgresql, clickhouse and valkey, so their claims'
 
   - it: names vLLM's model cache when it keeps one
     set:

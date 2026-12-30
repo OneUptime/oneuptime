@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | Веб-сайт, API, Ping, IP, Порт, SSL-сертификат, NTP | URL, имя хоста или IP-адрес для проверки. Требует `monitor_destination_type`. |
 | `monitor_destination_type` | string | те же | `URL`, `Hostname` или `IP`, в зависимости от того, что принимает тип монитора: URL для мониторов веб-сайта, API и SSL-сертификата; имя хоста или IP-адрес для мониторов Ping, IP, Порт и NTP. |
 | `port` | number | Порт, NTP | TCP-порт для проверки, например `443`. Для NTP — UDP-порт, на котором отвечает сервер времени: `123`, если не задан. |
+| `require_ldap_answer` | bool | Порт | Требовать [ответ LDAP](/docs/monitor/port-monitor#серверы-каталогов), когда порт принял соединение. |
 | `request_type` | string | Веб-сайт, API | HTTP-метод: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` или `PATCH`. Если он не задан, сервер использует `GET`. |
 | `request_headers` | map(string) | Веб-сайт, API | Заголовки для отправки: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Тело запроса в виде текста. |

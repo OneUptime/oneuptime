@@ -13,7 +13,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * NUMBERS TWILIO COULD NOT REACH, WHILE SMS AND CALLS WORK (#12941, #12936).
+ * NUMBERS THAT COULD NOT BE REACHED, WHILE SMS AND CALLS WORK (#12941, #12936).
  *
  * A subscriber who replied STOP (Twilio error 21610), a number that is not
  * a valid one, a phone that is off when its SMS arrives (30003): that one
@@ -26,7 +26,7 @@ import React, { FunctionComponent, ReactElement } from "react";
  * checklist's SMS and calls check carries them, and Settings > Call and SMS
  * lists them here, under the test card's status, as Settings > Emails lists
  * the addresses the mail server refused: which number, which channel, when,
- * and what Twilio's code means. An SMS or call to that number that goes
+ * and what the provider's code means. An SMS or call to that number that goes
  * through takes it off.
  */
 
@@ -36,7 +36,7 @@ export const SERVER_PHONE_RECIPIENT_REFUSALS_COPY: {
   smsFailedOn: string;
   callFailedOn: string;
 } = {
-  title: translationKey("Numbers Twilio could not reach"),
+  title: translationKey("Numbers that could not be reached"),
   description: translationKey(
     "Other SMS and calls went out, so only these numbers are affected. A number is taken off once an SMS or call to it goes through.",
   ),

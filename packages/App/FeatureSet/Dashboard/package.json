@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/dashboard",
-  "version": "18.7.6",
+  "version": "19.0.0",
   "license": "Apache-2.0",
   "private": false,
   "repository": {
@@ -46,7 +46,6 @@
     "@stripe/react-stripe-js": "^1.15.0",
     "@stripe/stripe-js": "^1.44.1",
     "Common": "file:../../../Common",
-    "ejs": "^3.1.10",
     "i18next": "^27.2.10",
     "i18next-browser-languagedetector": "^8.2.1",
     "jspdf": "^4.2.1",
@@ -69,5 +68,10 @@
     "nodemon": "^3.1.14",
     "ts-node": "^10.9.1",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "nodemon": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

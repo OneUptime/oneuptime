@@ -9,8 +9,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,7 +21,6 @@ import HashedString from "../../Types/HashedString";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -85,9 +82,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: " Manage private users on your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPagePrivateUser",
-})
 export default class StatusPagePrivateUser extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -117,18 +111,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -152,18 +134,12 @@ export default class StatusPagePrivateUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -196,18 +172,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -231,17 +195,11 @@ export default class StatusPagePrivateUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -277,12 +235,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     required: false,
     type: TableColumnType.Email,
     title: "Email",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
   })
   public email?: Email = undefined;
 
@@ -320,13 +272,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     hashSaltColumn: "passwordSalt",
     type: TableColumnType.HashedString,
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    unique: false,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public password?: HashedString = undefined;
 
   /*
@@ -350,12 +295,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
-  })
   public passwordSalt?: string = undefined;
 
   /*
@@ -373,12 +312,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     secret: true,
     type: TableColumnType.ShortText,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public resetPasswordToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -388,11 +321,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public resetPasswordExpires?: Date = undefined;
 
   /*
@@ -412,12 +340,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public magicLinkToken?: string = undefined;
 
   // When the sign-in link in magicLinkToken stops working.
@@ -427,11 +349,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date, hideColumnInDocumentation: true })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public magicLinkExpires?: Date = undefined;
 
   /*
@@ -460,11 +377,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     type: TableColumnType.Date,
     title: "Last Signed In",
     description: "When this private user last signed in to the status page.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public lastActive?: Date = undefined;
 
@@ -497,17 +409,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -536,11 +437,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -571,10 +467,6 @@ export default class StatusPagePrivateUser extends BaseModel {
     title: "SSO User",
     description: "Did this user sign up via SSO?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isSsoUser?: boolean = undefined;
 }

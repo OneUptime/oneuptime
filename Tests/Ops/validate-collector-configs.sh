@@ -27,7 +27,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The version the agent images are built FROM. Keep this in step with the
 # Dockerfiles; validating against a different collector proves less than it
 # looks, because operator and receiver schemas move between releases.
-COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.166.0"
+COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.167.0"
 
 # The same image at the tag the Kubernetes agent chart pinned before this one
 # (its image.tag), which `helm upgrade --reuse-values` keeps: see the
@@ -248,7 +248,12 @@ VALIDATE_IMAGE="${COLLECTOR_IMAGE}"
 # (kubernetes-agent.componentType, #9930).
 DEPRECATED_ALIAS_LOG='alias is deprecated'
 
-# Collector 0.166.0 deprecates docker_stats' `container_labels_to_metric_labels`
+# Collector 0.167.0 deprecates the `batch` processor in favour of exporter-level
+# batching (`sending_queue.batch`, #18802). Starting the collector catches any
+# regression that reintroduces `processors.batch`.
+DEPRECATED_BATCH_PROCESSOR_LOG='The batch processor is deprecated.'
+
+# Collector 0.167.0 deprecates docker_stats' `container_labels_to_metric_labels`
 # in favour of `container_labels_to_resource_attributes` (#13272). The warning
 # is logged when the receiver is constructed (before Start fails on the absent
 # Docker/Podman socket), so starting the collector catches any regression.
@@ -341,6 +346,9 @@ check_no_deprecated_alias() {
   elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_ALIAS_LOG}"; then
     echo "    FAILED: ${label}: names a component by a deprecated alias"
     failures=$((failures + 1))
+  elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_BATCH_PROCESSOR_LOG}"; then
+    echo "    FAILED: ${label}: logged deprecated batch processor warning"
+    failures=$((failures + 1))
   else
     echo "    ok"
   fi
@@ -408,11 +416,11 @@ validate "OpenStackAgent / logs from files" "${WORK_DIR}/OpenStackAgent-logs-fil
 cp "${REPO_ROOT}/agents/OpenStackAgent/otel-collector-logs-journald.yaml" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 validate "OpenStackAgent / logs from the journal" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 
-# OneUptime's default config for a Linux host (HostCollectorDefaultConfig), as
-# the server sends it to a host with the journal and systemd: its journald
-# operators file each line under its systemd unit (#9748). The file is the
-# default itself - HostCollectorDefaultConfig.test.ts fails while they differ.
-cp "${REPO_ROOT}/Tests/Ops/HostCollectorDefaults/linux.yaml" "${WORK_DIR}/HostCollector-linux.yaml"
+# OneUptime's default config for a Linux host, the very file the server sends
+# to a host with the journal and systemd: its journald operators file each
+# line under its systemd unit (#9748).
+cp "${REPO_ROOT}/rust/crates/ou-ingest/src/host_collector/defaults/linux-journald-systemd.yaml" \
+  "${WORK_DIR}/HostCollector-linux.yaml"
 validate "Host collector / OneUptime's default for Linux" "${WORK_DIR}/HostCollector-linux.yaml"
 # And on the release the host installers put on a host, which a host runs
 # the config on (HOST_COLLECTOR_PINNED_VERSION), read from where it is pinned.

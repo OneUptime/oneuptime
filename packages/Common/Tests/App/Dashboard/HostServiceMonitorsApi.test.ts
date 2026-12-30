@@ -92,6 +92,17 @@ describe("asking which monitors watch a service on a host", () => {
     });
   });
 
+  test("says how Windows starts the service when the page knows it", async () => {
+    await HostServiceMonitorsApi.findMonitors({
+      ...SPOOLER,
+      startupMode: "auto_start",
+    });
+
+    expect(postSpy.mock.calls[0]![0]).toMatchObject({
+      data: { ...SPOOLER, startupMode: "auto_start" },
+    });
+  });
+
   test("each monitor is read back as the list route writes one: its link, status and pause flags", async () => {
     answer = {
       matches: [

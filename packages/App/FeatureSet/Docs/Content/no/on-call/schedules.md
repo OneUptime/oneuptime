@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"tilbake til den første"| alice
 ```
 
-**Hvem bytter på å ha vakt?** er valgfritt. Lar du det stå tomt, starter vaktplanen uten lag: den setter ingen på vakt før du legger til et lag på siden **Lag**. Spørsmålet stilles bare til dem som kan legge til lag.
+**Hvem bytter på å ha vakt?** er valgfritt. Lar du det stå tomt, starter vaktplanen uten lag: den setter ingen på vakt før du legger til et lag på siden **Lag**. Den siden åpnes med **Layer 1** klar til å fylles ut, og ingenting lagres før du klikker **Lagre endringer**. Spørsmålet stilles bare til dem som kan legge til lag.
 
 Alt annet ligger under **Flere felt**, slått sammen til du åpner det:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Felt | Hva det angir |
 | --- | --- |
 | **Lagnavn** | Hva laget dekker, for eksempel "Primær på hverdager". |
-| **Rotasjonen starter** | Datoen og klokkeslettet lagets rotasjon begynner. |
-| **Bytt hver** | Hvor ofte vakten går videre til neste person i laget. |
-| **Tidspunkt for første overlevering** | Den første overleveringen til neste person, ved eller etter starten. Senere overleveringer følger hvert rotasjonsintervall. |
-| **Begrensninger** | Timene laget har vakt (**Aktive timer**): **Ingen begrensninger**, **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i uken**, i vaktplanens tidssone. Utenfor dem tar lavere lag over. |
+| **Frekvens** | Hvor lenge hver tur varer: **Daglig**, **Ukentlig** eller **Egendefinert**, som settes under **Bytt hver**. |
+| **Overleveringsdag og -tid** | Når hver tur går videre til neste person: en dag og et klokkeslett for turer som telles i uker, ellers bare **Overleveringstid**. |
+| **Aktive timer** | Timene laget har vakt, i vaktplanens tidssone: **24/7**, **Arbeidstid (man–fre, 9:00–17:00)**, **Ukedagskvelder og helger**, **Bare ukedager** eller **Egendefinert**, for **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i uken**. Utenfor dem tar lavere lag over. |
 | **Helligdager** | En helligdagskalender med helligdager laget har fri på, eller **Ingen: har vakt også på helligdager**. Se [Helligdager](#helligdager). |
+| **Gjeldende fra** | Under **Flere felt**: når den første personen i laget får vakt. |
 
 Et tidsrom under **Bestemte tidspunkter i uken** går fra dagen og klokkeslettet under **Fra:** til dagen og klokkeslettet under **Til:**, og dagene det viser, er dagene det har vakt. Et tidsrom der tidene faller på andre dager enn dem det ble lagret med, for eksempel et som er skrevet gjennom API-et med tidene datert på andre dager, eller et som ble lagret før vaktplanens tidssone ble endret, er merket med **Aktive timer å sjekke** på laget sitt og viser under seg hvilke dager det ble lagret som. Det har fortsatt vakt de viste dagene, og **Lagre endringer** holder det der: velg dagene du mener, før du lagrer.
 
@@ -91,7 +91,7 @@ Endringer i hvem som bytter på, venter til du lagrer dem, så du kan gjøre fle
 
 Hvis noen andre endret lagene etter at du åpnet siden, lagres ikke endringene dine over deres. Linjen sier fra, og **Last inn lag på nytt** viser lagene slik de er nå, så du kan gjøre endringene dine på nytt. Et lag som legges til med **Legg til lag**, og en endring i innstillingene for et lag, venter også på **Lagre endringer**.
 
-Hver person beholder én farge overalt, så du kan følge personen med et blikk: i hvert lag, i den endelige vaktplanen og overstyringene i den, og på **Tidslinje for vaktplaner**.
+Hver person har sin egen farge, så du kan følge personen med et blikk: i hvert lag, i den endelige vaktplanen og overstyringene i den, og på **Tidslinje for vaktplaner**. I en vaktplan med opptil åtte personer har ingen to samme farge, og når du legger til noen, endres aldri fargen til de andre.
 
 ## Når noen er borte
 
@@ -158,7 +158,7 @@ Vaktplaner er ressursen `/api/on-call-duty-policy-schedule`; lagene deres og per
 - Helligdagskalendere er ressursen `/api/holiday-calendar`, og helligdagene deres ressursen `/api/holiday`: `startsOn` og `endsOn` for en helligdag er datoer som `2026-12-25`, og `calendarUrl` for en kalender, iCal-lenken, kan skrives, men leses aldri tilbake. `holidayCalendarId` for et lag er kalenderen med helligdagene det har fri på; `null` gir det vakt på helligdager igjen.
 - `coversOnlyActiveHours` for en vaktplan, `false` med mindre den settes, er `true` når noen bare skal ha vakt i lagenes aktive timer. `rosterOffHoursUntil` er skrivebeskyttet: Mens vaktplanen er utenfor vakttid, er det når vakttiden begynner.
 - `restrictionTimes` for et lag, de aktive timene, angir typen under `restrictionType`: `None` (vakt døgnet rundt), `Daily` eller `Weekly`. `restictionType`, den eldre stavemåten uten den andre "r"-en, leses også, og hvert svar har typen under begge, så en klient eller en Terraform-konfigurasjon skrevet med en av dem fortsatt virker; laget lagres med `restrictionType`. `restictionType` i svar er foreldet: svar har det til den første hovedversjonen som utgis 1. juni 2027 eller senere, og skrivinger vil alltid lese det. Skriv `restrictionType`.
-- Et `Weekly`-tidsrom, `{"startDay", "startTime", "endDay", "endTime"}`, har vakt de dagene det nevner: `startTime` og `endTime` må falle på `startDay` og `endDay` i vaktplanens tidssone. Et tidsrom der tiden faller på en annen dag, avvises med en `400` som nevner tidsrommet, dagen tiden faller på, og et tidspunkt på den nevnte dagen som kan sendes i stedet. En dag som utelates, er dagen tiden faller på. Et tidsrom som sendes tilbake nøyaktig slik laget har det, vurderes ikke på nytt, så en klient som leser et lag og skriver det tilbake, avvises ikke av den grunn. I en vaktplan uten tidssone, der tidene leses i serverens, avvises et tidspunkt bare når det ikke faller på dagen sin i noen tidssone.
+- Et `Weekly`-tidsrom, `{"startDay", "startTime", "endDay", "endTime"}`, har vakt de dagene det nevner: `startTime` og `endTime` må falle på `startDay` og `endDay` i vaktplanens tidssone. Et tidsrom der tiden faller på en annen dag, avvises med en `400` som nevner tidsrommet, dagen tiden faller på, og et tidspunkt på den nevnte dagen som kan sendes i stedet. En dag som utelates, er dagen tiden faller på. Et tidsrom som sendes tilbake nøyaktig slik laget har det, vurderes ikke på nytt, så en klient som leser et lag og skriver det tilbake, avvises ikke av den grunn. I en vaktplan uten tidssone, der tidene leses i UTC, avvises et tidspunkt bare når det ikke faller på dagen sin i noen tidssone.
 - En oppgradering av OneUptime flytter hvert lagret tidsrom der tidene faller på andre dager enn dem det nevner, og ikke på de dagene i noen tidssone, over til dagene det nevner, på samme klokkeslett, og finner på nytt ut hvem som har vakt. Et tidsrom der tidene faller på dagene sine i en annen tidssone, slik de kan for et tidsrom som er satt i en annen sone eller lagret før vaktplanens tidssone ble endret, blir stående uendret, så det varsler som før, og merkes med **Aktive timer å sjekke**.
 - Endres `timezone` for en vaktplan fra én sone til en annen, flyttes `startsAt`, `handOffTime` og `restrictionTimes` for lagene over på den nye sonens klokke: hver viser samme dato, dag og klokkeslett der som før. Får en vaktplan sin første tidssone, eller fjernes den, beholdes tidspunktene som de er.
 - En skriving som ville gi et lag vakt på intet tidspunkt, avvises med en `400` som nevner nøkkelen: en type som mangler, er ukjent eller er forskjellig under de to stavemåtene (en oppdatering tar den som avviker fra lagets nåværende type); et `Daily`-tidsrom der `startTime` og `endTime` ikke er datoer og klokkeslett (`"09:00"` alene avvises); en `Weekly`-begrensning uten `weeklyRestrictionTimes`; eller et tidsrom som åpner og lukker på samme tidspunkt. En `rotation` der `intervalType` ikke er `Hour`, `Day`, `Week`, `Month` eller `Year`, avvises på samme måte.

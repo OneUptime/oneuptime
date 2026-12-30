@@ -15,7 +15,8 @@ import PendingEmailChange, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/UserProfile/PendingEmailChange";
 import User from "../../../Models/DatabaseModels/User";
 import BadDataException from "../../../Types/Exception/BadDataException";
-import TooManyRequestsException from "../../../Types/Exception/TooManyRequestsException";
+import Exception from "../../../Types/Exception/Exception";
+import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { writeReaderMoment } from "../../../UI/Utils/ReaderMoments";
@@ -271,7 +272,8 @@ describe("Send Link Again", () => {
 
   test("a refusal - too many changes this hour - says why, and keeps the card as it was", async () => {
     updateById.mockRejectedValue(
-      new TooManyRequestsException(
+      new Exception(
+        ExceptionCode.TooManyRequestsException,
         "You have asked to change your email address too many times in the last hour. Please try again later.",
       ),
     );

@@ -437,6 +437,7 @@ describe("nothing will be sent, said for the event asked about", () => {
       title: "Checkout failing",
       description: "Payments fail.",
       incidentSeverityId: null,
+      currentIncidentStateId: null,
       monitorIds: ["c0000000-0000-4000-8000-000000000001"],
       statusPageIds: [],
       labelIds: [],

@@ -39,11 +39,11 @@
 | --- | --- |
 | 監控與 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
-| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推薦** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。範本只是起點，而不是連動：儀表板建立後，你可以隨意修改。之後範本不會再更新它。
 
-每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。
+每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。例外是 Active Directory Dashboard 上的帳戶、群組和原則變更清單：它會顯示整個專案的安全性事件。
 
 ## 編輯與儲存
 

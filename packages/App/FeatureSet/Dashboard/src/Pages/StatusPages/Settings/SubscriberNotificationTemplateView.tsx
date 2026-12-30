@@ -22,6 +22,7 @@ import React, {
   useEffect,
 } from "react";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -35,6 +36,7 @@ import SubscriberTemplateVariablesFooter, {
 } from "../../../Components/StatusPage/SubscriberTemplateVariables";
 import SubscriberTemplateVariablesCopy from "../../../Components/StatusPage/SubscriberTemplateVariablesCopy";
 import { getSubscriberNotificationEventTypeText } from "../../../Components/StatusPage/SubscriberNotificationEventTypeOptions";
+import { getUnusedTemplateReason } from "../../../Components/StatusPage/SubscriberTemplateConfiguration";
 import { TemplateVariableGroups } from "Common/Types/Template/TemplateVariable";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -82,6 +84,12 @@ const SubscriberNotificationTemplateView: FunctionComponent<
     fetchTemplate();
   }, [modelId.toString()]);
 
+  // Why no subscriber ever gets this template, or null when it can be used.
+  const unusedReason: string | null = getUnusedTemplateReason({
+    notificationMethod,
+    eventType,
+  });
+
   // What the template's content can use: the variables of its event.
   const templateVariableGroups: TemplateVariableGroups =
     getSubscriberTemplateVariableGroups(eventType, customFields);
@@ -96,6 +104,16 @@ const SubscriberNotificationTemplateView: FunctionComponent<
 
   return (
     <Fragment>
+      {unusedReason && (
+        <Alert
+          type={AlertType.WARNING}
+          strongTitle="This Template Is Not Used"
+          dataTestId="template-not-used"
+          className="mb-5"
+          title={unusedReason}
+        />
+      )}
+
       {/* Subscriber Notification Template Overview */}
       <CardModelDetail<StatusPageSubscriberNotificationTemplate>
         name="Subscriber Notification Template Details"
@@ -390,8 +408,13 @@ const SubscriberNotificationTemplateView: FunctionComponent<
         </div>
       </Card>
 
-      {/* Connected Status Pages */}
+      {/*
+       * Connected Status Pages. A template that is never used is linked to no
+       * more of them; the key draws the table anew once that is known, as it
+       * keeps the buttons it was first drawn with.
+       */}
       <ModelTable<StatusPageSubscriberNotificationTemplateStatusPage>
+        key={unusedReason ? "not-used" : "used"}
         modelType={StatusPageSubscriberNotificationTemplateStatusPage}
         id="status-pages-for-template-table"
         userPreferencesKey="status-pages-for-template-table"
@@ -401,7 +424,7 @@ const SubscriberNotificationTemplateView: FunctionComponent<
         name="Subscriber Notification Template > Status Pages"
         isDeleteable={true}
         createVerb="Link"
-        isCreateable={true}
+        isCreateable={!unusedReason}
         isEditable={false}
         isViewable={false}
         query={{
@@ -415,8 +438,9 @@ const SubscriberNotificationTemplateView: FunctionComponent<
         }}
         cardProps={{
           title: "Connected Status Pages",
-          description:
-            "Status pages that use this notification template. Link this template to more status pages or remove existing connections.",
+          description: unusedReason
+            ? "Status pages this template is linked to."
+            : "Status pages that use this notification template. Link this template to more status pages or remove existing connections.",
         }}
         noItemsMessage={"This template is not linked to any status pages yet."}
         showRefreshButton={true}

@@ -61,10 +61,10 @@ De pagina van de feed opent met het geheim, dat één keer wordt getoond: OneUpt
 De URL van een feed is `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, en de pagina van de feed toont die ingevuld voor je firewall. Met `?comments=1` ziet de lijst er zo uit:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Een feed levert de actieve blokkeringen waarvan de actie **Blokkeren** is. Een challenge levert hij nooit, want dat kan een firewall niet, en een feed die alleen IPv4 of alleen IPv6 levert, laat de andere adressen weg. Het nftables-bestand laat een adres weg dat al in een bereik van de lijst valt, omdat nftables overlappende items in een set weigert.
@@ -96,6 +96,8 @@ Een blokkering telt als toegepast bij een feed zodra een firewall, nadat de blok
 Na tien minuten zonder ophaalactie zegt de chip dat de firewall de feed sindsdien niet heeft opgehaald: de firewall blokkeert het adres misschien nog, maar OneUptime kan dat niet zien. Laat je firewall de feed daarom elke vijf minuten of vaker ophalen. Een firewall die minder vaak ophaalt, zoals OPNsense, blokkeert tussen zijn ophaalacties nog steeds, en OneUptime noemt de blokkering daar alleen toegepast voor de tien minuten na elke ophaalactie.
 
 Een blokkering die verloopt of wordt opgeheven, ontbreekt bij de volgende ophaalactie, en de chip wacht tot een firewall de lijst zonder die blokkering ophaalt. Als OneUptime niet kan lezen welke adressen beschermd zijn, antwoordt de feed met `503 Service Unavailable` en `Retry-After: 60` in plaats van een lijst waar er een in zou kunnen staan, en houdt de firewall de lijst die hij heeft.
+
+Een feed levert maximaal 20.000 adressen en bereiken. Zijn er meer geblokkeerd, dan levert hij eerst die welke iemand zelf heeft geblokkeerd en daarna de nieuwste, en de chip in **Toegepast bij** zegt bij elke blokkering waarvoor geen plaats is dat de feed vol is.
 
 ## Wanneer een firewall stopt met lezen
 

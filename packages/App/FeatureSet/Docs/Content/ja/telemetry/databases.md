@@ -451,7 +451,7 @@ Database Agent の `docker-compose.yml` は **データベース AI エージェ
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 監視用ログイン | AI エージェント専用のログイン。この二つのどちらかが設定されている場合、`DATABASE_USERNAME` / `DATABASE_PASSWORD` の代わりに使われます。そのまま書きます。Collector のログインと違い、`$` は二重にしません |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | そのログインのパスワード。単一引用符で囲みます |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: エージェントが接続するデータベース。MongoDB: ログインの認証データベース |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector の ID | AI エージェントを Collector とは別のデータベースとして登録します。OneUptime での ID または `<engine>\|<address>:<port>` を指定します。空のままにしてください |
 | `LOG_LEVEL` | `info` | AI エージェントのログレベル: `debug`、`info`、`warn`、`error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` でエージェントがこのサーバーのデータベースをデータオブザーバビリティ用に読み取れるようになります。それ以外の値ではオフのままです |
@@ -507,7 +507,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.166.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-これを `logs` パイプラインの `batch` の前に追加します。
+これを `logs` パイプラインに追加します。
 
 ## エンドポイントと 1 つの所有者のルール
 
@@ -651,7 +651,7 @@ processors:
 
 ## データベースのアラート
 
-データベースの **アラート** タブと **インシデント** タブには、そのデータベースを示すモニターが開いたものが表示されます。データベースが進行中の定期メンテナンスの時間帯にある間、それらのモニターは、時間帯の外にあるリソースも示している場合を除き、新しいインシデントやアラートを開きません。状態は引き続き更新され、時間帯の前に開いたものは引き続き解決されます。データベースは、ほかのリソースと同じように、インシデント、アラート、定期メンテナンスに手動で紐付けることもできます。データベース自身の **インシデント**、**アラート**、**定期メンテナンス** タブから作成すると、データベースが選択された状態で始まります。
+データベースの **アラート** タブと **インシデント** タブには、そのデータベースを示すモニターが開いたものが表示されます。データベースが進行中の定期メンテナンスの時間帯にある間、それらのモニターは、時間帯の外にあるものも監視している場合を除き、新しいインシデントやアラートを開きません。状態は引き続き更新され、時間帯の前に開いたものは引き続き解決されます。データベースは、ほかのリソースと同じように、インシデント、アラート、定期メンテナンスに手動で紐付けることもできます。データベース自身の **インシデント**、**アラート**、**定期メンテナンス** タブから作成すると、データベースが選択された状態で始まります。
 
 ### 推奨モニター
 
@@ -672,7 +672,7 @@ processors:
 
 ### 何でアラートを出すか
 
-しきい値のあるゲージ (上限に対する接続数、メモリ、レプリケーションの遅延、キャッシュヒット率、ブロックされたセッション)、または同じスクレイプから得た 2 つのゲージの比率です。累積カウンター (遅いクエリ、デッドロック、拒否された接続、エビクション) は増え続けるだけで、モニターにはレート関数がないため、生の値に対するしきい値は一度発火すると解除されません。それでも **メトリクス** タブはレートとしてグラフ表示します。カウンターでアラートを出すには、Collector で `cumulativetodelta` プロセッサーを使ってデルタに変換します。各ポイントが前のポイントからの増分になり、モニターのウィンドウ全体の合計 (Sum) にしきい値を適用できます。エージェントの `otel-collector-config.yaml` でプロセッサーを追加し、`metrics` パイプラインの `batch` の前に入れます:
+しきい値のあるゲージ (上限に対する接続数、メモリ、レプリケーションの遅延、キャッシュヒット率、ブロックされたセッション)、または同じスクレイプから得た 2 つのゲージの比率です。累積カウンター (遅いクエリ、デッドロック、拒否された接続、エビクション) は増え続けるだけで、モニターにはレート関数がないため、生の値に対するしきい値は一度発火すると解除されません。それでも **メトリクス** タブはレートとしてグラフ表示します。カウンターでアラートを出すには、Collector で `cumulativetodelta` プロセッサーを使ってデルタに変換します。各ポイントが前のポイントからの増分になり、モニターのウィンドウ全体の合計 (Sum) にしきい値を適用できます。エージェントの `otel-collector-config.yaml` でプロセッサーを追加し、`metrics` パイプラインに入れます:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 アラートに使うカウンターだけを列挙してください。それ以降、データベースのグラフはそれらのメトリクスを間隔ごとの値で表示します。アップグレードは設定を置き換え、編集したコピーをその横に残す ([アップグレードとアンインストール](#アップグレードとアンインストール) を参照) ので、アップグレードの後に編集を適用し直してください。
@@ -711,7 +711,6 @@ SQL Server の `sqlserver.*.rate` メトリクス (バッチ要求、コンパ�
 
 | 変数 | デフォルト | 制御する内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 10 分ごとの各実行が対象とする 15 分間の枠内で、トレースがエンドポイントのデータベースを作成するまでに必要なクエリ数 (`pg.connect` などの接続スパンは数えません) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | トレース、Kubernetes、Docker、Podman、Collector が新しいデータベースの作成をやめるまでに、プロジェクトが持てるアクティブでアーカイブされていない検出済みデータベースの数。例外は手動で作成したデータベースだけです。`0` で自動作成を無効にします |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 手付かずの検出済みデータベースが、確認されないままアーカイブされるまでの日数 (最小 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector が沈黙してからエンジンのメトリクスが切断済みと表示されるまでの分数 (最小 10)。最後のデータから少なくともこの時間が経過し、さらに最大で約 12 分かかります ([ライフサイクル](#ライフサイクルアーカイブ保持期間) を参照) |

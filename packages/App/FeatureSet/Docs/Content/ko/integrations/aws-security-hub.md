@@ -182,9 +182,9 @@ AWS가 요청을 거부했습니다. 메시지에는 AWS의 오류 코드가 인
 - `HTTP 400`: Security Hub가 쿼리를 거부했습니다. 쿼리는 설정이 아니라 OneUptime이 만듭니다. 메시지를 OneUptime 지원팀에 보내세요.
 :::
 
-:::details Last Error에 `returned`, `timed out` 또는 `Could not reach data source`가 나옴
+:::details Last Error에 `returned` 또는 `did not complete`가 나옴
 - `returned a non-JSON body` 또는 `returned an unrecognized response shape`: 프록시의 로그인 페이지나 응답을 다시 쓰는 게이트웨이처럼 Security Hub가 아닌 다른 것이 응답했습니다. 빈 구간으로 간주하지 않고 보고하므로, 아무도 읽지 않은 검색 결과를 커서가 지나치는 일은 없습니다.
-- `timed out after 60 seconds with no response` 또는 `failed: Could not reach data source`: 요청이 응답을 받지 못했습니다. Security Hub 엔드포인트는 공개되어 있으므로, OneUptime 앱 및 워커와 `securityhub.<region>.amazonaws.com` 사이의 DNS, 방화벽, 프록시를 확인하세요.
+- `did not complete`: 요청이 응답을 받지 못했습니다. 시간 초과, 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. Security Hub 엔드포인트는 공개되어 있으므로, OneUptime 앱 및 워커와 `securityhub.<region>.amazonaws.com` 사이의 DNS, 방화벽, 프록시를 확인하세요.
 :::
 
 :::details Last Polled가 Never이고 Last Error가 비어 있음

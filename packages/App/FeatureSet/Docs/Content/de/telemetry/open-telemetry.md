@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -375,7 +373,7 @@ OneUptime stellt OTLP/gRPC auf demselben Host wie die Web-App bereit, auf Port 4
 
 Eine selbst gehostete Installation nimmt OTLP/gRPC über TLS auf Port 443 an, wenn sie HTTPS selbst bereitstellt, und ohne TLS auf Port 4317, dem Standard von OpenTelemetry: Setzen Sie `OTEL_EXPORTER_OTLP_ENDPOINT` auf `http://your-oneuptime-host:4317`, dessen `http://` TLS ausschaltet, oder setzen Sie im `otlp`-Exporter eines Collectors `tls.insecure: true`. Auf Port 443 wird eine reine HTTP-Verbindung (h2c) abgelehnt. Mit Docker Compose veröffentlicht `ONEUPTIME_OTLP_GRPC_PORT` den Port 4317 (siehe [OTLP über gRPC senden](/docs/installation/docker-compose#otlp-über-grpc-senden)), auf Kubernetes der Wert `nginx.ports.otlpGrpc` des Helm-Charts.
 
-Zwei Einstellungen eines Schlüssels gelten nur für OTLP/HTTP: sein **Limit für Anfragen pro Minute** und sein **Festgelegter Dienstname**. Über gRPC gesendete Daten behalten den `service.name`, mit dem sie gesendet wurden, und zählen nicht gegen das Limit.
+Eine Einstellung eines Schlüssels gilt nur für OTLP/HTTP: sein **Festgelegter Dienstname**. Über gRPC gesendete Daten behalten den `service.name`, mit dem sie gesendet wurden.
 
 ### Antworten
 
@@ -409,7 +407,7 @@ Die Seite jedes Schlüssels unter **Projekteinstellungen → Telemetrie & APM �
 | **Festgelegter Dienstname** | Wenn gesetzt, ersetzt er `service.name` bei allem, was mit diesem Schlüssel über OTLP/HTTP gesendet wird. |
 | **Aktiviert** | Ausschalten, um mit dem Schlüssel gesendete Daten sofort nicht mehr anzunehmen, ohne ihn zu löschen. |
 | **Läuft ab am** | Nach diesem Datum wird der Schlüssel abgelehnt. Leer bedeutet, dass er nie abläuft. |
-| **Limit für Anfragen pro Minute** | Die höchste Zahl an OTLP/HTTP-Anfragen pro Minute, die mit dem Schlüssel angenommen wird, über alle Clients hinweg, die ihn nutzen. Leer bedeutet bei einem Server-Schlüssel kein Limit und bei einem Browser-Schlüssel 6.000. |
+| **Limit für Anfragen pro Minute** | Die höchste Zahl an OTLP-Anfragen pro Minute, die mit dem Schlüssel angenommen wird, über alle Clients hinweg, die ihn nutzen. Leer bedeutet bei einem Server-Schlüssel kein Limit und bei einem Browser-Schlüssel 6.000. |
 | **Zuletzt verwendet am** | Wann zuletzt Daten mit dem Schlüssel angenommen wurden. Damit finden Sie Schlüssel, die sich gefahrlos rotieren oder löschen lassen. |
 
 **Geheimen Schlüssel zurücksetzen** auf der Seite des Schlüssels ersetzt das Geheimnis. Jede Anwendung und jeder Collector, der mit dem alten sendet, wird abgelehnt, bis Sie ihn aktualisieren. Zu Browser-Schlüsseln, dem sicheren Austausch eines Schlüssels und der Bedeutung jeder Ablehnung siehe [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys).
@@ -437,6 +435,23 @@ Die Durchsuchung des Texts eignet sich für Klartext-Logs wie rohes stdout, jour
 
 Die Erkennung ist standardmäßig aktiv. Bei einer selbst gehosteten Installation schalten Sie sie aus, indem Sie `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` am Dienst `app` setzen — und auch am `worker`, wenn Sie den dedizierten Worker des Helm-Charts betreiben.
 
+## Laufende Summen und Deltas
+
+Ein OpenTelemetry-SDK sendet Zähler und Histogramme als laufende Summen, wenn Sie nichts anderes einstellen: Jeder Export enthält alles seit dem Start Ihres Prozesses. Mit dieser Variable enthält jeder Export, was seit dem vorherigen geschehen ist, ein Delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime liest beides. Der Unterschied liegt darin, was ein Diagramm und eine [Metriken-Überwachung](/docs/monitor/metrics-monitor) Ihnen sagen können:
+
+| Metrik | Als laufende Summen | Als Deltas |
+| --- | --- | --- |
+| Ein Histogramm, etwa eine Anfragedauer | Durchschnitt, Anzahl und Perzentile eines Zeitraums sind die dessen, was in ihm gemessen wurde. Der niedrigste und der höchste Wert werden aus den Buckets gelesen. | Dasselbe, mit dem genauen niedrigsten und höchsten Wert. |
+| Ein Zähler, etwa aufgegebene Bestellungen | Ein Diagramm zeigt die Summe seit dem Start. **In Rate pro Sekunde umrechnen** im [Metrik-Explorer](/docs/telemetry/metrics-explorer) zeigt, wie schnell sie wächst. | **Sum** ist, wie viele es in jedem Schritt des Diagramms waren. |
+
+Eine Webseite sollte Deltas senden, wie in [Einrichtung für Browser](/docs/rum/browser-setup#logs-und-metriken-hinzufügen), weil ihr Tab zwischen zwei Exporten stundenlang ruhen kann. Behalten Sie laufende Summen bei, wenn Ihr Collector die Metriken auch an Prometheus sendet, das sie so erwartet.
+
 ## Fehlerbehebung
 
 :::details Es erscheinen keine Daten, und der Exporter protokolliert `401`
@@ -460,7 +475,7 @@ Wahrscheinlich exportiert das SDK über gRPC an einen HTTP-Endpunkt oder an `loc
 :::
 
 :::details Der Collector protokolliert `Exporting failed` mit `413`
-Ein Batch überschreitet die Größengrenze. Verkleinern Sie die Batches, zum Beispiel mit `send_batch_max_size: 1000` am Prozessor `batch`. Wenn Sie hinter Ihrem eigenen Proxy selbst hosten, prüfen Sie auch dessen Grenze für die Body-Größe.
+Ein Batch überschreitet die Größengrenze. Verkleinern Sie die Batches, zum Beispiel mit `max_size: 1000` unter `sending_queue.batch` am Exporter. Wenn Sie hinter Ihrem eigenen Proxy selbst hosten, prüfen Sie auch dessen Grenze für die Body-Größe.
 :::
 
 :::details Daten landen beim falschen Dienst oder unter „Unbekannter Dienst“

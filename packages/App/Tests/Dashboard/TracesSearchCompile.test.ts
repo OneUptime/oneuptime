@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -131,6 +132,105 @@ describe("attribute operators reach BOTH transports", () => {
   });
 });
 
+describe("every filter on one attribute applies", () => {
+  const RANGE_ON_THE_WIRE: Array<JSONObject> = [
+    { _type: ObjectType.GreaterThanOrEqual, value: 500 },
+    { _type: ObjectType.LessThanOrEqual, value: 599 },
+  ];
+
+  // The list's conditions as the request to the server writes them.
+  function onTheWire(value: unknown): unknown {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  test("two typed halves are a range, on the list and on the wire", () => {
+    const compiled: TraceAttributeFilters = compileSearch(
+      "@http.status_code:>=500 @http.status_code:<=599",
+    );
+
+    expect(compiled.queryAttributes["http.status_code"]).toStrictEqual([
+      new GreaterThanOrEqual(500),
+      new LessThanOrEqual(599),
+    ]);
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual(
+      RANGE_ON_THE_WIRE,
+    );
+  });
+
+  test("so are a chip and a typed half", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "http.status_code": [">=500"] },
+      parsed: parseTraceSearch("@http.status_code:<=599").attributeFilters,
+      legacyContainsChips: {},
+      scope: {},
+    });
+
+    expect(compiled.queryAttributes["http.status_code"]).toStrictEqual([
+      new GreaterThanOrEqual(500),
+      new LessThanOrEqual(599),
+    ]);
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual(
+      RANGE_ON_THE_WIRE,
+    );
+  });
+
+  test("a two-sided pattern keeps both its sides", () => {
+    const compiled: TraceAttributeFilters = compileSearch("@k:a* @k:*z");
+
+    expect(compiled.queryAttributes["k"]).toStrictEqual([
+      new Wildcard(["a*"]),
+      new Wildcard(["*z"]),
+    ]);
+    expect(compiled.payloadAttributes["k"]).toEqual([
+      { _type: ObjectType.Wildcard, value: ["a*"] },
+      { _type: ObjectType.Wildcard, value: ["*z"] },
+    ]);
+  });
+
+  test("a chip's plain value stays beside what is typed", () => {
+    /*
+     * The typed filter took the chip's place, and the chip stayed above the
+     * results as if it were applied.
+     */
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "http.status_code": ["503"] },
+      parsed: parseTraceSearch("@http.status_code:>=500").attributeFilters,
+      legacyContainsChips: {},
+      scope: {},
+    });
+
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual([
+      { _type: ObjectType.EqualTo, value: "503" },
+      { _type: ObjectType.GreaterThanOrEqual, value: 500 },
+    ]);
+    expect(onTheWire(compiled.queryAttributes["http.status_code"])).toEqual(
+      compiled.payloadAttributes["http.status_code"],
+    );
+  });
+
+  test("a saved view's contains chip stays beside what is typed", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: {},
+      parsed: parseTraceSearch("@db.statement:SELECT*").attributeFilters,
+      legacyContainsChips: { "db.statement": "users" },
+      scope: {},
+    });
+
+    expect(compiled.queryAttributes["db.statement"]).toStrictEqual([
+      new Wildcard(["SELECT*"]),
+      new Search("users"),
+    ]);
+    // The endpoints AND the two fields.
+    expect(compiled.payloadAttributes["db.statement"]).toEqual({
+      _type: ObjectType.Wildcard,
+      value: ["SELECT*"],
+    });
+    expect(compiled.payloadAttributeSearches).toEqual({
+      "db.statement": "users",
+    });
+  });
+});
+
 describe("attributeSearches is legacy-only", () => {
   test("a saved view's contains chip still travels as attributeSearches", () => {
     const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
@@ -147,7 +247,7 @@ describe("attributeSearches is legacy-only", () => {
     expect(compiled.payloadAttributes["db.statement"]).toBeUndefined();
   });
 
-  test("the page's read-only scope wins over a contains chip on the same key", () => {
+  test("a contains chip on the page's own attribute applies beside its scope", () => {
     const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
       chipValues: {},
       parsed: [],
@@ -155,9 +255,66 @@ describe("attributeSearches is legacy-only", () => {
       scope: { "resource.host.name": "prod-01" },
     });
 
-    expect(compiled.queryAttributes["resource.host.name"]).toBe("prod-01");
+    expect(compiled.queryAttributes["resource.host.name"]).toStrictEqual([
+      new EqualTo("prod-01"),
+      new Search("prod"),
+    ]);
+    // The endpoints AND the two fields.
     expect(compiled.payloadAttributes["resource.host.name"]).toBe("prod-01");
-    expect(compiled.payloadAttributeSearches).toEqual({});
+    expect(compiled.payloadAttributeSearches).toEqual({
+      "resource.host.name": "prod",
+    });
+  });
+});
+
+describe("a filter on the attribute the page is scoped by", () => {
+  test("applies beside the page's value, on both transports", () => {
+    /*
+     * The page's value took its place without a word: the Traces of web-01
+     * listed every span of web-01 under a filter for web-02.
+     */
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "resource.host.name": ["web-*"] },
+      parsed: parseTraceSearch("@resource.host.name:web-02").attributeFilters,
+      legacyContainsChips: {},
+      scope: { "resource.host.name": "web-01" },
+    });
+
+    expect(compiled.queryAttributes["resource.host.name"]).toStrictEqual([
+      new EqualTo("web-01"),
+      new Wildcard(["web-*"]),
+      new EqualTo("web-02"),
+    ]);
+    expect(compiled.payloadAttributes["resource.host.name"]).toEqual([
+      { _type: ObjectType.EqualTo, value: "web-01" },
+      { _type: ObjectType.Wildcard, value: ["web-*"] },
+      { _type: ObjectType.EqualTo, value: "web-02" },
+    ]);
+  });
+
+  test("applies beside a scope that only the list reads", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: {},
+      parsed: parseTraceSearch("@http.route:*/new @env:prod").attributeFilters,
+      legacyContainsChips: {},
+      scope: {},
+      listOnlyScope: {
+        "http.route": new Search("checkout") as never,
+        env: ["prod", "staging"],
+        "db.system": ["mysql", "postgresql"],
+      },
+    });
+
+    expect(compiled.queryAttributes).toStrictEqual({
+      "http.route": [new Search("checkout"), new Wildcard(["*/new"])],
+      env: [new Includes(["prod", "staging"]), new EqualTo("prod")],
+      "db.system": ["mysql", "postgresql"],
+    });
+    // The chart and the counts read what was typed.
+    expect(compiled.payloadAttributes).toEqual({
+      "http.route": { _type: ObjectType.Wildcard, value: ["*/new"] },
+      env: "prod",
+    });
   });
 });
 

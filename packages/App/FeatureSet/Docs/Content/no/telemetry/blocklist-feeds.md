@@ -61,10 +61,10 @@ Siden til feeden åpnes med hemmeligheten, som vises bare én gang: OneUptime la
 URL-en til en feed er `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, og siden til feeden viser den utfylt for brannmuren din. Med `?comments=1` ser listen slik ut:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 En feed leverer de aktive blokkeringene der handlingen er **Blokker**. Den leverer aldri en utfordring, som en brannmur ikke kan utføre, og en feed som bare leverer IPv4 eller bare IPv6, utelater de andre adressene. Filen for nftables utelater en adresse som et område i listen allerede dekker, siden nftables avviser overlappende oppføringer i et sett.
@@ -96,6 +96,8 @@ En blokkering regnes som håndhevet hos en feed når en brannmur har hentet en l
 Etter ti minutter uten henting sier brikken at brannmuren ikke har hentet feeden siden: brannmuren blokkerer kanskje fortsatt adressen, men OneUptime kan ikke vite det. La derfor brannmuren din hente feeden hvert femte minutt eller oftere. En brannmur som henter sjeldnere, for eksempel OPNsense, blokkerer fortsatt mellom hentingene sine, og OneUptime regner bare blokkeringen som håndhevet der i de ti minuttene etter hver henting.
 
 En blokkering som utløper eller oppheves, er borte fra neste henting, og brikken venter på at en brannmur skal hente listen uten den. Når OneUptime ikke kan lese hvilke adresser som er beskyttet, svarer feeden med `503 Service Unavailable` og `Retry-After: 60` i stedet for med en liste som kanskje inneholder en av dem, og brannmuren beholder listen den har.
+
+En feed leverer høyst 20 000 adresser og områder. Når flere er blokkert, leverer den først dem en person har blokkert, deretter de nyeste, og brikken under **Håndhevet hos** sier at feeden er full på hver blokkering det ikke er plass til.
 
 ## Når en brannmur slutter å lese
 

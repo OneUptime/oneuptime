@@ -11,7 +11,7 @@ OneUptime upptäcker vad som finns i din miljö. Anpassade fält registrerar det
 
 ## Så fungerar anpassade fält
 
-Ett fält definieras en gång för projektet, och varje objekt kan ha ett värde för det: de som OneUptime har upptäckt, de som det speglar och de som du har lagt till manuellt. Ett fält blir ett filter ovanför listan, en valfri kolumn och en kolumn i CSV-exporten. API:t läser och skriver samma värden, under varje objekts `customFields`.
+Ett fält definieras en gång för projektet, och varje objekt kan ha ett värde för det: de som OneUptime har upptäckt, de som det speglar och de som du har lagt till manuellt. Ett fält blir ett filter ovanför listan, en valfri kolumn och en kolumn i CSV-exporten. API:t läser och skriver samma värden, under varje objekts `customFields`. En begäran som skriver dem ersätter alla, så ett fält som den utelämnar förlorar sitt värde: se [Skriv tillbaka](/docs/inventory/cmdb-sync#skriv-tillbaka).
 
 ```mermaid title="Från en definition till varje objekt"
 flowchart TB
@@ -91,7 +91,7 @@ Kolumner för anpassade fält är dolda från början: slå på dem från kolumn
 
 ## Anmärkningar och begränsningar
 
-- Värden sparas på varje objekt under fältets namn. Att byta namn på ett fält flyttar inte de värden som redan är sparade under det gamla namnet. Anpassade fält på incidenter är undantaget: byter du namn på ett av dem flyttas dess värden med (se [Byt namn på ett fält](/docs/incidents/settings#byt-namn-på-ett-fält)).
+- Värden sparas på varje objekt under fältets namn. Byter du namn på ett fält flyttas dess värden med till det nya namnet på varje objekt (se [Byt namn på ett fält](/docs/incidents/settings#byt-namn-på-ett-fält)).
 - En rullgardinsmenys alternativ kan läggas till, byta namn, dras i ny ordning och tas bort efter att objekt har fått värden. Ett alternativ som byter namn ändras på varje objekt som har det; ett borttaget alternativ stannar kvar på de objekt som har det, visat som inte längre ett alternativ, om du inte väljer ett annat åt dem (se [Ändra en rullgardinsmenys alternativ](/docs/incidents/settings#ändra-en-rullgardinsmenys-alternativ)).
 - Inget gör ett värde unikt. Två objekt kan ha samma serienummer, och inget hindrar dig.
 - Datum sparas som ISO-8601-tidsstämplar i UTC och visas i din egen tidszon.

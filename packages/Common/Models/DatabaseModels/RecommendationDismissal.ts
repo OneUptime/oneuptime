@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,7 +14,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One recommendation a project has decided it does not want, on one resource.
@@ -81,9 +78,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Recommendations your team has dismissed. Dismissing hides a recommendation for everyone on the project until it is restored; it never deletes anything that was already created from it.",
 })
-@Entity({
-  name: "RecommendationDismissal",
-})
 /*
  * Every read is "give me the dismissals for this one resource", which is
  * exactly this index. It is deliberately not unique — uniqueness is enforced
@@ -92,7 +86,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * distinct". A future project-wide recommendation kind will have no resourceId,
  * and it still must not be dismissable twice.
  */
-@Index(["projectId", "recommendationType", "resourceType", "resourceId"])
 export default class RecommendationDismissal extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -117,18 +110,6 @@ export default class RecommendationDismissal extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -153,11 +134,6 @@ export default class RecommendationDismissal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -186,11 +162,6 @@ export default class RecommendationDismissal extends BaseModel {
       "Which family of recommendation this dismissal belongs to. See the RecommendationType enum.",
     example: "Monitor",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public recommendationType?: string = undefined;
 
   @ColumnAccessControl({
@@ -217,11 +188,6 @@ export default class RecommendationDismissal extends BaseModel {
     description:
       "The catalog-wide id of the dismissed recommendation, for example Kubernetes:k8s-hpa-at-max-replicas.",
     example: "Kubernetes:k8s-hpa-at-max-replicas",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   /*
    * Application-level uniqueness. A second dismissal of the same
@@ -261,11 +227,6 @@ export default class RecommendationDismissal extends BaseModel {
       "The kind of resource this recommendation was shown on, for example Kubernetes or Docker. Empty for recommendations that are not scoped to a resource.",
     example: "Kubernetes",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public resourceType?: string = undefined;
 
   @ColumnAccessControl({
@@ -291,11 +252,6 @@ export default class RecommendationDismissal extends BaseModel {
     title: "Resource ID",
     description:
       "ID of the resource this recommendation was shown on. Polymorphic — it points at whichever table Resource Type names — so it carries no foreign key.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resourceId?: ObjectID = undefined;
 
@@ -328,11 +284,6 @@ export default class RecommendationDismissal extends BaseModel {
       "Optional note explaining why this recommendation was dismissed, shown to whoever finds it in the dismissed list later.",
     example: "We alert on this from Prometheus already.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public dismissalReason?: string = undefined;
 
   @ColumnAccessControl({
@@ -359,17 +310,6 @@ export default class RecommendationDismissal extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -393,11 +333,6 @@ export default class RecommendationDismissal extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

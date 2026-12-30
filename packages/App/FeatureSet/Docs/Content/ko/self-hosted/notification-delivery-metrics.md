@@ -29,7 +29,7 @@ flowchart TB
 
 ## 켜기
 
-OneUptime에 OpenTelemetry 내보내기가 설정될 때까지는 아무것도 기록되지 않습니다. 내보내기가 없으면 메트릭은 비용이 들지 않고 어디에도 보관되지 않습니다. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
 
 :::tabs
 @tab Kubernetes
@@ -52,7 +52,7 @@ OneUptime에는 엔드포인트와 헤더가 모두 필요합니다. 헤더가 �
 
 ### OneUptime 프로젝트로 델타 보내기
 
-OneUptime은 OpenTelemetry의 기본 방식대로 카운터와 히스토그램을 보냅니다. 각 포인트는 그 서버 프로세스가 시작된 이후의 누적 합계를 담습니다. 메트릭 탐색기는 차트의 각 단계 안에 있는 포인트를 더하므로, 시간 범위의 건수와 백분위수를 정확히 읽는 것은 델타, 즉 이전 포인트 이후에 일어난 일을 담은 포인트에서만 가능합니다. 메트릭을 OneUptime 프로젝트로 보낼 때는 델타를 보내세요.
+OneUptime은 OpenTelemetry의 기본 방식대로 카운터와 히스토그램을 보냅니다. 각 포인트는 그 서버 프로세스가 시작된 이후의 누적 합계를 담습니다. 메트릭 탐색기는 차트의 각 단계 안에 있는 카운터의 포인트를 더하므로, 시간 범위 안에 일어난 일을 세는 것은 델타, 즉 이전 포인트 이후에 일어난 일을 담은 포인트에서만 가능합니다. 메트릭을 OneUptime 프로젝트로 보낼 때는 델타를 보내세요.
 
 :::tabs
 @tab Kubernetes
@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | SIP Voice Gateway가 상태를 보고할 때까지 |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | 재지 않음: 영수증은 Apple이나 Google이 푸시를 받았는지 알려 줄 뿐, 언제인지는 알려 주지 않습니다 |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Meta가 상태를 보고할 때까지 |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | 메일 서비스가 보고할 때까지 |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | 메일 서비스가 보고할 때까지 |
 
-벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이고, 읽은 WhatsApp 메시지는 전달된 것으로 세며, 영구적으로 반송된 이메일은 `undelivered`입니다. 스팸으로 표시된 이메일은 도착했으므로 신고율에만 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 SMS 및 전화 공급자로 보낸 SMS와 전화뿐입니다.
+벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이고, 읽은 WhatsApp 메시지는 전달된 것으로 세며, 영구적으로 반송된 이메일은 `undelivered`입니다. 메일 서비스가 보내지 않았거나 전달 시도를 그만둔 이메일은 `failed`입니다. 스팸으로 표시된 이메일은 도착했으므로 신고율에만 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 SMS 및 전화 공급자로 보낸 SMS와 전화뿐입니다.
 
 상태는 공급자가 보고할 수 있는 곳에서만 도착합니다.
 
@@ -272,7 +272,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`와 `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`가 모두 설정되었는지, Docker Compose에서는 `DISABLE_TELEMETRY_FOR_APP`가 `false`인지 확인한 다음 OneUptime을 다시 시작하세요. OneUptime은 시작할 때 읽을 수 없는 헤더가 있거나 아무것도 보내지 않으면 경고를 로그에 남깁니다. 메트릭은 무언가가 기록된 후에야 나타나므로, 먼저 알림을 보내세요.
 :::
 
-:::details 건수가 계속 늘기만 하거나 백분위수가 거의 움직이지 않음
+:::details 건수가 계속 늘기만 함
 메트릭이 누적 합계로 도착하고 있습니다. 델타를 보내세요. [OneUptime 프로젝트로 델타 보내기](#oneuptime-프로젝트로-델타-보내기)를 참조하세요.
 :::
 

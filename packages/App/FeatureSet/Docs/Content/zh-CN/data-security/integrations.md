@@ -5,7 +5,7 @@
 :::cards
 - [安全运营](#安全运营): 为每个有严重问题的数据存储打开一个安全案例。
 - [是否构成泄露？](#是否构成泄露): 评估每个严重暴露：开放了多久、谁能读取、是谁的数据，以及可能适用的泄露通知法。
-- [警报和值班](#警报和值班): 在严重问题打开时呼叫值班人员。
+- [警报和值班](#警报和值班): 在问题以严重级别打开或变为严重级别时呼叫值班人员。
 - [事件](#事件): 为需要走事件流程的数据泄露声明事件。
 - [所有者](#所有者): 分析问题，打开修复它的拉取请求，或者就你的数据向询问 AI 提问，并在你批准后让它执行操作。
 - [OneUptime AI](#oneuptime-ai): 解释问题、打开修复它的拉取请求，或通过询问 AI 了解你的数据。
@@ -14,9 +14,10 @@
 
 ## 工作原理
 
-```mermaid title="新问题之后会发生什么"
+```mermaid title="问题之后会发生什么"
 flowchart TB
     issue["问题打开，<br/>或再次打开"] --> critical{"是否为严重级别？"}
+    worse["已打开的问题<br/>变为严重级别"] --> critical
     critical -->|"是"| soc["关于该数据存储<br/>的安全案例"]
     critical -->|"是，且已开启警报"| alert["一个会呼叫<br/>值班人员的警报"]
     critical -->|"是，且已开启事件"| incident["由你的流程<br/>处理的事件"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["监视问题的<br/>工作流"]
 ```
 
-每当评估打开问题或再次打开问题时，以上各项都会运行。每一项都是尽力而为：问题已经打开并记录在其时间线上，因此失败的集成会被记录并跳过，绝不会因重试而产生第二个案例或第二次呼叫。每一项做了什么都会写入问题的 **时间线**，问题的页面会链接到它所引发的案例、警报和事件。
+每当评估打开问题或再次打开问题时，以上各项都会运行，而且都不会等待项目的其他数据存储检查完毕。已打开的问题变为严重级别时（例如扫描在一个已经公开的存储桶中发现卡号），会在那一刻引发它的案例、警报和事件。问题所引发的工作会与问题一同写入：如果恰好在那时数据库没有响应或服务器重启，OneUptime 会在一刻钟内重试。每次打开问题时，案例、警报、事件和电子邮件各出现一次，不会因为有人在此期间解决或删除了其中一项，或问题的严重程度曾一度降低，而再次出现。已关闭问题的警报也以同样的方式解决。每一项做了什么、有什么未能完成，都会写入问题的 **时间线**，问题的页面会链接到它所引发的案例、警报和事件。
 
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -46,6 +47,8 @@ flowchart TB
 此后，该案例会像其他案例一样处理：分配、添加备注、关闭，并由项目的剧本做出响应。与任何实体一样，该数据存储的检测会计入它在 [实体风险](/docs/telemetry/security-entity-risk) 中的风险。请参阅 [安全案例与剧本](/docs/telemetry/security-cases)。
 
 任何安全案例，无论由什么打开，都会在其 **影响** 中显示面临风险的数据：案例涉及的含敏感数据的数据存储，以及其用户和角色可以访问的每个数据存储，最敏感的排在前面，并注明各自存放的内容、大约多少条记录、暴露程度，以及有多少个身份可以访问它。案例提到的已代入角色的会话按其角色计算，电子邮件地址则按其所属的云用户计算。读取使用查看者自己的权限，因此无法读取数据安全的角色会看到这一部分被省略。
+
+对你最敏感的数据存储所做的更改，会以 [安全事件](/docs/telemetry/security-events) 的形式进入安全运营。当已连接的 AWS 账户的活动日志显示，存有 **受限** 或 **机密** 数据的数据存储的访问权限、保护措施或快照发生更改时，该更改会成为一个事件：做了什么、针对哪个数据存储、它有多敏感、何时由谁进行，以及是否由 OneUptime 自己进行。 **规则库** 中 **数据安全** 下的四条现成规则会找出需要处理的更改：存储桶被公开、数据库快照被共享、数据库被导出，以及存储桶的加密、版本控制或访问日志被关闭。
 
 ## 是否构成泄露？
 
@@ -81,7 +84,7 @@ OneUptime AI 会在你的数据安全 AI 规则允许时，或在有人请求时
 
 数据存储的所有者是个人和团队，列在数据存储的 **所有者** 页面上。问题就是给他们看的：他们会收到电子邮件，而对于没有所有者的敏感数据存储，**此敏感数据存储无人负责** 检查会失败。
 
-开启 **通知所有者** 后，每次在某个数据存储上打开问题的评估，都会向其所有者（拥有它的个人，以及拥有它的团队的成员，最多 50 人）发送一封电子邮件，标题写明该数据存储有多少个新问题，例如“Data Security: 2 new issues on orders-db”。邮件列出每个新问题的严重程度和标题以及数据存储的敏感度，并链接到该数据存储。邮件中绝不包含样本。
+开启 **通知所有者** 后，每次在某个数据存储上打开问题的评估，都会向其所有者（拥有它的个人，以及拥有它的团队的成员，最多 50 人）发送一封电子邮件，标题写明该数据存储有多少个新问题，例如“Data Security: 2 new issues on orders-db”。邮件列出每个新问题的严重程度和标题以及数据存储的敏感度，并链接到该数据存储。邮件中绝不包含样本。问题的 **时间线** 会写明邮件发给了多少位所有者。
 
 当 OneUptime AI 自行处理新问题时，电子邮件最多会等待 10 分钟以获取其分析，并为每个已分析的问题多附两行：它的结论及原因，以及最短修复路径。每位所有者只会收到其有权读取的行：无权读取该问题的所有者收不到任何一行，依据其无权读取内容的行会被省略。
 
@@ -105,8 +108,11 @@ OneUptime AI 会在你的数据安全 AI 规则允许时，或在有人请求时
 **数据存储** 和 **数据安全问题** 是工作流触发器，各自有 **创建时**、**更新时**、**创建或更新时** 和 **删除时**。在 **添加触发器** 面板的 **OneUptime 资源** 下选择它们。
 
 - **数据安全问题 → 创建时** 在问题首次打开时运行。在 **如果 / 否则** 块中读取其严重程度，把严重问题发布到频道，或在你的工单跟踪系统中创建工单。
-- **数据安全问题 → 更新时**（将 **要监视的字段** 设为其状态）会在问题被解决、被接受或再次打开时运行。
+- **数据安全问题 → 更新时**（将 **要关注的字段** 设为其状态）会在问题被解决、被接受或再次打开时运行。
 - **数据存储 → 创建时** 在发现过程找到数据存储时运行，例如把每个新存储桶告知某个团队。
+- **数据存储 → 更新时**（在 **要关注的字段** 中选择 **暴露** 和 **灵敏度**）会在 OneUptime 发现某个数据存储现在是公开的，或包含比以前更敏感的数据时运行。关注 **已归档**，就能得知某个数据存储已从你的云中消失或重新出现。
+
+OneUptime 会反复查看每个数据存储。每次查看都会变化的内容，只会启动关注该字段本身的工作流：数据存储上次被看到、读取、扫描或使用的时间，下次扫描的时间，它包含多少数据，以及上次收集其表的时间、表的数量和被略过的内容。没有设置 **要关注的字段** 的工作流会在任何其他更改时运行。
 
 每个触发器传递的字段请参阅 [工作流触发器](/docs/workflows/triggers)。
 
@@ -180,35 +186,35 @@ OneUptime AI 还会按照您的 AI 规则，自动处理每个新问题：请参
 | 所有者、所有者规则和标签规则 | `/data-store-owner-user`、`/data-store-owner-team`、`/data-store-owner-rule`、`/data-store-label-rule` |
 | OneUptime AI 为问题提出的提议，以及它对问题采取或未采取行动的原因 | `/data-security-ai-proposal`、`/data-security-ai-decision` |
 
-有几项结果是在请求时计算出来的，而不是存储的。每项都是一个 `POST`：
+有几项结果是在请求时计算出来的，而不是存储的。每项都是一个 `POST`。API 密钥得到的是其权限和标签允许读取的内容。需要由人来做的事，例如批准 OneUptime AI 提议的更改，会拒绝 API 密钥并说明这一点。
 
-| 路径 | 作用 |
-| --- | --- |
-| `/data-security/overview` | 概览中的数据：按敏感度和类别统计的数据存储、按严重程度统计的未解决问题、风险最高的问题，以及它们最近 30 天的情况 |
-| `/data-security/compliance` | 每个框架的分数和要求 |
-| `/data-security/resource-scope` | 单个资源（Kubernetes 集群、Docker 或 Podman 主机、数据库、服务或云资源）的数据存储，以及它们遵循哪个资源的合规开关 |
-| `/data-security/resource-compliance` | 单个资源的框架：它们针对该资源数据存储的分数，以及为该资源关闭了哪些内容 |
-| `/data-security/record-of-processing` | GDPR 处理活动记录，每个保存个人数据的数据存储对应一行。OneUptime 为你的安全保留的数据存储带有 `declared` 对象：它自己的用途和保留期，以及谁可以读取它 |
-| `/data-store/<id>/declared` | 记录对 OneUptime 为你的安全保留的数据存储的说明：保存什么、为什么、保留多久以及谁可以读取 |
-| `/data-store/<id>/scan-now` | **立即扫描**：立即对数据存储的内容采样 |
-| `/data-store/<id>/check-now` | **立即检查**：重新读取数据存储的配置并运行其检查 |
-| `/data-store-finding/<id>/scrub` | 对遥测发现执行 **清除** |
-| `/data-store-finding/<id>/drop-metric-impact` | 对指标名称中的发现执行 **丢弃此指标** 会丢弃什么：多少个指标，以及读取它们的监视器、仪表板、SLO 和记录规则 |
-| `/data-store-finding/<id>/drop-metric` | **丢弃此指标**：一条永久丢弃该服务这些指标新数据点的指标管道规则。它接受 `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **用 AI 解释**：OneUptime AI 对问题的分析，与 **分析问题** 撰写的相同。若其依据没有变化，则返回问题上保存的分析，否则撰写新的分析；`{"force": true}` 会像 **重新分析** 一样撰写新的分析 |
-| `/data-security-issue/<id>/analysis` | 问题上保存的分析，按你有权读取的范围返回。它从不询问 OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | 对问题执行 **用 AI 修复** |
-| `/data-store/<id>/response-actions` | 数据存储当前可以执行哪些响应操作，以及不能执行的原因 |
-| `/data-store/<id>/respond` | 对数据存储执行一项响应操作，例如 **阻止公开访问** 或 **开启版本控制**，并附上发起它的问题 |
-| `/data-security-ai-proposal/<id>/approve` | 对 OneUptime AI 提议的更改执行 **批准**，以你自己的权限进行该更改。它接受你看到的提议的 `expectedPlanFingerprint`，并拒绝此后已发生变化的提议 |
-| `/data-security-ai-proposal/<id>/dismiss` | **忽略提议**，接受 `{"reason": "..."}`，原因会写入问题的时间线 |
-| `/data-security-ai-proposal/<id>/undo` | 对 OneUptime AI 所做的更改执行 **撤销**：撤回该更改，并重新检查数据存储 |
-| `/security-case/<id>/exposure-assessment` | 安全案例的暴露评估，按你有权读取的范围返回：普通代码根据案例所涉数据存储计算出的内容，以及 OneUptime AI 撰写的文稿 |
-| `/security-case/<id>/exposure-assessment/assess` | **评估此暴露**：开始对案例进行评估；当案例涉及多个数据存储时，评估 `{"dataStoreId": "..."}` 指定的那一个 |
-| `/security-case/<id>/exposure-assessment/draft` | **使用 OneUptime AI 起草**：OneUptime AI 为每个无人编辑过的部分撰写草稿。不会发送任何内容 |
-| `/security-case/<id>/exposure-assessment/edit` | 用某人自己的话写成的一个部分，例如 `{"part": "regulatorNotice", "markdown": "..."}`，该部分永远不会再被起草 |
-| `/security-case/<id>/exposure-assessment/people` | 数据所涉及的人员住在哪里，例如 `{"places": ["EEA", "GB"]}`；空列表会撤回该回答 |
-| `/security-case/<id>/exposure-assessment/held-for` | 你的组织是否为另一个组织保管该数据，`{"forAnother": true}` 或 `false`；`null` 会撤回该回答 |
+| 路径 | 作用 | 谁可以调用 |
+| --- | --- | --- |
+| `/data-security/overview` | 概览中的数据：按敏感度和类别统计的数据存储、按严重程度统计的未解决问题、风险最高的问题，以及它们最近 30 天的情况 | 人员或 API 密钥 |
+| `/data-security/compliance` | 每个框架的分数和要求 | 人员或 API 密钥 |
+| `/data-security/resource-scope` | 单个资源（Kubernetes 集群、Docker 或 Podman 主机、数据库、服务或云资源）的数据存储，以及它们遵循哪个资源的合规开关 | 人员或 API 密钥 |
+| `/data-security/resource-compliance` | 单个资源的框架：它们针对该资源数据存储的分数，以及为该资源关闭了哪些内容 | 人员或 API 密钥 |
+| `/data-security/record-of-processing` | GDPR 处理活动记录，每个保存个人数据的数据存储对应一行。OneUptime 为你的安全保留的数据存储带有 `declared` 对象：它自己的用途和保留期，以及谁可以读取它 | 人员或 API 密钥 |
+| `/data-store/<id>/declared` | 记录对 OneUptime 为你的安全保留的数据存储的说明：保存什么、为什么、保留多久以及谁可以读取 | 人员或 API 密钥 |
+| `/data-store/<id>/scan-now` | **立即扫描**：立即对数据存储的内容采样 | 人员或 API 密钥 |
+| `/data-store/<id>/check-now` | **立即检查**：重新读取数据存储的配置并运行其检查 | 人员或 API 密钥 |
+| `/data-store-finding/<id>/scrub` | 对遥测发现执行 **清除** | 人员 |
+| `/data-store-finding/<id>/drop-metric-impact` | 对指标名称中的发现执行 **丢弃此指标** 会丢弃什么：多少个指标，以及读取它们的监视器、仪表板、SLO 和记录规则 | 人员或 API 密钥 |
+| `/data-store-finding/<id>/drop-metric` | **丢弃此指标**：一条永久丢弃该服务这些指标新数据点的指标管道规则。它接受 `{"confirmDataLoss": true}` | 人员 |
+| `/data-security-issue/<id>/explain` | **用 AI 解释**：OneUptime AI 对问题的分析，与 **分析问题** 撰写的相同。若其依据没有变化，则返回问题上保存的分析，否则撰写新的分析；`{"force": true}` 会像 **重新分析** 一样撰写新的分析 | 人员 |
+| `/data-security-issue/<id>/analysis` | 问题上保存的分析，按你有权读取的范围返回。它从不询问 OneUptime AI | 人员或 API 密钥 |
+| `/data-security-issue/<id>/fix-with-ai` | 对问题执行 **用 AI 修复** | 人员 |
+| `/data-store/<id>/response-actions` | 数据存储当前可以执行哪些响应操作，以及不能执行的原因 | 人员或 API 密钥 |
+| `/data-store/<id>/respond` | 对数据存储执行一项响应操作，例如 **阻止公开访问** 或 **开启版本控制**，并附上发起它的问题 | 人员 |
+| `/data-security-ai-proposal/<id>/approve` | 对 OneUptime AI 提议的更改执行 **批准**，以你自己的权限进行该更改。它接受你看到的提议的 `expectedPlanFingerprint`，并拒绝此后已发生变化的提议 | 人员 |
+| `/data-security-ai-proposal/<id>/dismiss` | **忽略提议**，接受 `{"reason": "..."}`，原因会写入问题的时间线 | 人员 |
+| `/data-security-ai-proposal/<id>/undo` | 对 OneUptime AI 所做的更改执行 **撤销**：撤回该更改，并重新检查数据存储 | 人员 |
+| `/security-case/<id>/exposure-assessment` | 安全案例的暴露评估，按你有权读取的范围返回：普通代码根据案例所涉数据存储计算出的内容，以及 OneUptime AI 撰写的文稿 | 人员或 API 密钥 |
+| `/security-case/<id>/exposure-assessment/assess` | **评估此暴露**：开始对案例进行评估；当案例涉及多个数据存储时，评估 `{"dataStoreId": "..."}` 指定的那一个 | 人员 |
+| `/security-case/<id>/exposure-assessment/draft` | **使用 OneUptime AI 起草**：OneUptime AI 为每个无人编辑过的部分撰写草稿。不会发送任何内容 | 人员 |
+| `/security-case/<id>/exposure-assessment/edit` | 用某人自己的话写成的一个部分，例如 `{"part": "regulatorNotice", "markdown": "..."}`，该部分永远不会再被起草 | 人员 |
+| `/security-case/<id>/exposure-assessment/people` | 数据所涉及的人员住在哪里，例如 `{"places": ["EEA", "GB"]}`；空列表会撤回该回答 | 人员 |
+| `/security-case/<id>/exposure-assessment/held-for` | 你的组织是否为另一个组织保管该数据，`{"forAnother": true}` 或 `false`；`null` 会撤回该回答 | 人员 |
 
 [Terraform 提供程序](/docs/terraform/index) 为你创建的每种记录（你自己添加的数据存储、自定义数据类型、检查设置、合规设置、数据驻留规则、所有者规则和标签规则）都提供一个以该记录命名的资源，例如 `oneuptime_residency_rule`。
 

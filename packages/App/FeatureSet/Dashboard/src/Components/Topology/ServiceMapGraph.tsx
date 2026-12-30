@@ -112,6 +112,7 @@ import {
 } from "./TopologyData";
 import {
   HEALTH_COLORS,
+  NO_CALLS_LATELY,
   SERVICE_MAP_TOLERATED_ERROR_RATE,
   edgeWidthForCalls,
   formatCallRate,
@@ -916,14 +917,18 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
             : hoveredEdgeId === edge.id
               ? "calls"
               : "none";
-        const label: string | undefined =
-          hasMetrics && metric !== "none"
+        // A connection without calls says so under the pointer, not on the map.
+        const label: string | undefined = hasMetrics
+          ? metric !== "none"
             ? edgeLabelForMetric(
                 metric,
                 edge,
                 props.metricsWindowSeconds,
                 translator,
               )
+            : undefined
+          : hoveredEdgeId === edge.id
+            ? wordOf(NO_CALLS_LATELY, translator)
             : undefined;
         const isConnectedToHoveredNode: boolean =
           effectiveHoveredNodeId !== null &&
@@ -1814,6 +1819,7 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
                   "degraded",
                   "critical",
                   "entry",
+                  "isolated",
                 ] as Array<ServiceMapStatus>
               ).map((status: ServiceMapStatus): ReactElement => {
                 return (

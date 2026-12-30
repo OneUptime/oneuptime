@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -23,15 +21,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -81,8 +70,6 @@ import {
  * of one collector, discovering the same array simultaneously). Mirrors
  * CephCluster's (projectId, name) unique index.
  */
-@Index(["projectId", "name"], { unique: true })
-@Index(["projectId", "isArchived"])
 /*
  * Slugs are unique among live rows. Declared natively and NAMED, like
  * CephCluster's: TypeORM's schema builder matches database indexes to entity
@@ -90,10 +77,6 @@ import {
  * index that only existed in a migration would be dropped by the next
  * `migration:generate`.
  */
-@Index("IDX_storage_array_slug", ["slug"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "StorageArray",
   singularName: "Storage Array",
@@ -101,9 +84,6 @@ import {
   icon: IconProp.StorageArray,
   tableDescription:
     "Storage arrays (Pure Storage FlashArray and FlashBlade) that are being monitored in this project. Each array is auto-discovered when the OneUptime Storage Array Agent sends metrics, or can be registered by hand.",
-})
-@Entity({
-  name: "StorageArray",
 })
 export default class StorageArray extends BaseModel {
   @ColumnAccessControl({
@@ -134,18 +114,6 @@ export default class StorageArray extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -175,11 +143,6 @@ export default class StorageArray extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -211,7 +174,6 @@ export default class StorageArray extends BaseModel {
       Permission.EditStorageArray,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -220,11 +182,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Name of this storage array in OneUptime. This is the join key — it must match the storage.array.name OTel resource attribute stamped by the OneUptime Storage Array Agent.",
     example: "pure-prod-01",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -250,11 +207,6 @@ export default class StorageArray extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -294,11 +246,6 @@ export default class StorageArray extends BaseModel {
     description: "Friendly description for this storage array",
     example: "Production storage array backing block storage in US East region",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -328,11 +275,6 @@ export default class StorageArray extends BaseModel {
       "The storage platform this array runs, normalized from the storage.system OTel resource attribute (or detected from the metric names): purestorage.flasharray or purestorage.flashblade.",
     example: "purestorage.flasharray",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public storageSystem?: string = undefined;
 
@@ -364,11 +306,6 @@ export default class StorageArray extends BaseModel {
     example: "pure-fa-prod-01",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public reportedName?: string = undefined;
 
   @ColumnAccessControl({
@@ -398,11 +335,6 @@ export default class StorageArray extends BaseModel {
       "The array's own system identifier, as its platform's identity series reports it.",
     example: "9b2c3a4d-1e2f-4a5b-8c7d-6e5f4a3b2c1d",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public systemId?: string = undefined;
 
@@ -434,11 +366,6 @@ export default class StorageArray extends BaseModel {
     example: "Purity//FA",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public osName?: string = undefined;
 
   @ColumnAccessControl({
@@ -468,11 +395,6 @@ export default class StorageArray extends BaseModel {
       "Version of the array's operating system as it reports it on its platform's identity series.",
     example: "6.7.3",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public osVersion?: string = undefined;
 
@@ -505,12 +427,6 @@ export default class StorageArray extends BaseModel {
     example: "connected",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "disconnected",
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -541,11 +457,6 @@ export default class StorageArray extends BaseModel {
     example: "1.0.0",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public agentVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -574,10 +485,6 @@ export default class StorageArray extends BaseModel {
     title: "Last Seen At",
     description: "When metrics were last received from this storage array",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -609,25 +516,6 @@ export default class StorageArray extends BaseModel {
       "Cached usable capacity of the array in bytes, from its platform's array capacity series. Null until the first array metric batch arrives.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public capacityBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -658,25 +546,6 @@ export default class StorageArray extends BaseModel {
       "Cached physical space used on the array in bytes: capacity minus empty space, or capacity times utilization when the empty series is missing. Null until the first array metric batch arrives.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public usedBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -705,28 +574,6 @@ export default class StorageArray extends BaseModel {
       "Cached array space utilization in percent, from its platform's capacity series. Stored as decimal so sub-percent precision survives the round trip. Null until the first array metric batch arrives.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public capacityUsedPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -753,28 +600,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Cached data reduction ratio of the array, from its platform's capacity series, for example 4.2 for 4.2:1. Null until the first array metric batch arrives.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public dataReductionRatio?: number = undefined;
 
@@ -804,11 +629,6 @@ export default class StorageArray extends BaseModel {
       "Cached count of alerts open on the array itself (its platform's open alert series, hidden alerts excluded).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public openAlertCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -835,11 +655,6 @@ export default class StorageArray extends BaseModel {
     title: "Critical Alert Count",
     description: "Cached count of open array alerts with critical severity.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public criticalAlertCount?: number = undefined;
 
@@ -868,11 +683,6 @@ export default class StorageArray extends BaseModel {
     description: "Cached count of open array alerts with warning severity.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public warningAlertCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -900,11 +710,6 @@ export default class StorageArray extends BaseModel {
     description: "Cached count of volumes on the array (FlashArray).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public volumeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -931,11 +736,6 @@ export default class StorageArray extends BaseModel {
     title: "Host Count",
     description: "Cached count of hosts defined on the array (FlashArray).",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public hostCount?: number = undefined;
 
@@ -965,11 +765,6 @@ export default class StorageArray extends BaseModel {
       "Cached count of pods (ActiveCluster / ActiveDR replication containers) on the array (FlashArray).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public podCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -996,11 +791,6 @@ export default class StorageArray extends BaseModel {
     title: "File System Count",
     description: "Cached count of file systems on the array (FlashBlade).",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public fileSystemCount?: number = undefined;
 
@@ -1030,11 +820,6 @@ export default class StorageArray extends BaseModel {
       "Cached count of object store buckets on the array (FlashBlade).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public bucketCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1063,11 +848,6 @@ export default class StorageArray extends BaseModel {
       "Cached count of hardware components the array reports (chassis, controllers, drive bays, power supplies, fans, ports, blades...).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public hardwareComponentCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1095,11 +875,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Cached count of hardware components, drives and controllers in a critical, degraded, failed or unknown state.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public unhealthyHardwareCount?: number = undefined;
 
@@ -1138,10 +913,6 @@ export default class StorageArray extends BaseModel {
       'Cached count of the objects the array reports, by kind (StorageArrayResource.kind), for example {"Volume": 120, "Host": 14}. A kind is counted from the first batch that lists all of its objects; null until then.',
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public countsByKind?: Record<string, number> = undefined;
 
   @ColumnAccessControl({
@@ -1169,10 +940,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Cached array health derived from the array's open alerts and hardware state: 0 = OK, 1 = Warning (a warning alert, or a degraded or unknown component), 2 = Critical (a critical alert, or a failed or critical component). Rendered as the health pill. Null until the first metric batch arrives.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public healthStatus?: number = undefined;
 
@@ -1205,17 +972,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1244,11 +1000,6 @@ export default class StorageArray extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1289,11 +1040,6 @@ export default class StorageArray extends BaseModel {
       "Is this storage array archived? Archived storage arrays are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1315,10 +1061,6 @@ export default class StorageArray extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this storage array archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -1344,17 +1086,6 @@ export default class StorageArray extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1376,11 +1107,6 @@ export default class StorageArray extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1420,23 +1146,6 @@ export default class StorageArray extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StorageArrayLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "storageArrayId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1472,11 +1181,6 @@ export default class StorageArray extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this storage array. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1519,10 +1223,6 @@ export default class StorageArray extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for this storage array (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the storage array default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,

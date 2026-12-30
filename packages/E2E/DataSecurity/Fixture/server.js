@@ -40,7 +40,7 @@ config.minify = false;
 config.logLevel = "warning";
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 // What every index.ejs loads right after the runtime: right to left in Persian.
 const readingDirection = path.join(
@@ -57,7 +57,7 @@ const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 const interFontPath = "/dashboard/assets/fonts/InterVariable.woff2";
 const interFont = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 const fontFace = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${interFontPath}') format('woff2') tech('variations'),url('${interFontPath}') format('woff2-variations')}`;
 // The tailwind.config production sets in App/FeatureSet/Dashboard/views/index.ejs.

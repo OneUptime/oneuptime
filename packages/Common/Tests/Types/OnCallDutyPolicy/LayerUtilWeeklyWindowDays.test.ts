@@ -8,9 +8,6 @@ import RestrictionTimes, {
   WeeklyResctriction,
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import ScheduleResolution from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
-import ScheduleRoster, {
-  ScheduleRosterState,
-} from "../../../Types/OnCallDutyPolicy/ScheduleRoster";
 import WeeklyWindowDays, {
   StoredWindowState,
   StoredWindowsRepair,
@@ -329,48 +326,6 @@ describe.each([WARSAW, NEW_YORK])(
             onCall: isMondayHours,
           });
         }
-      }
-    });
-
-    test("the roster, asked on the Monday after each change, has the turn's person on call until 17:00", () => {
-      const layer: LayerProps = layerOf(
-        zone,
-        weekly([
-          windowIn(zone, {
-            startDay: DayOfWeek.Monday,
-            start: "2026-01-05 09:00",
-            endDay: DayOfWeek.Monday,
-            end: "2026-01-05 17:00",
-          }),
-        ]),
-      );
-
-      const mondaysAfterChanges: Array<string> =
-        zone === WARSAW
-          ? ["2026-03-30", "2026-10-26"]
-          : ["2026-03-09", "2026-11-02"];
-
-      for (const monday of mondaysAfterChanges) {
-        const now: Date = tzInstant(`${monday} 10:00`, zone);
-        const windowEnd: Date = new Date(now.getTime() + 30 * 24 * HOUR_MS);
-        const roster: ScheduleRosterState = ScheduleRoster.getRoster({
-          segments: ScheduleResolution.resolve({
-            layers: [layer],
-            calendarStartDate: new Date(now.getTime() - 14 * 24 * HOUR_MS),
-            calendarEndDate: windowEnd,
-            overrides: [],
-          }).events,
-          now: now,
-          windowEnd: windowEnd,
-        });
-
-        expect(roster.current).not.toBeNull();
-        expect(moment.tz(roster.current!.end, zone).format("dddd HH:mm")).toBe(
-          "Monday 17:00",
-        );
-        expect(moment.tz(roster.next!.start, zone).format("dddd HH:mm")).toBe(
-          "Monday 09:00",
-        );
       }
     });
   },

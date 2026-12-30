@@ -29,10 +29,10 @@ Klappen Sie **Regeln** auf, kommen neun weitere Seiten dazu: **Gruppierungsregel
 
 ## Vorfall-Vorlagen
 
-Eine Vorfall-Vorlage ist das gespeicherte Gerüst eines Vorfalls. Statt jedes Mal, wenn der Payments-Cluster wackelt, denselben Titel, dieselbe Monitorliste und dieselbe Bereitschaftsrichtlinie neu einzutippen, speichern Sie das einmal und melden daraus.
+Eine Vorfall-Vorlage ist das gespeicherte Gerüst eines Vorfalls. Statt jedes Mal, wenn der Payments-Cluster wackelt, denselben Titel, dieselbe Monitorliste und dieselbe Bereitschaftsrichtlinie neu einzutippen, speichern Sie das einmal und melden daraus. In OneUptime Cloud brauchen Vorfall-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
-1. Gehen Sie zu **Vorfälle → Einstellungen → Vorfall-Vorlagen** (`/dashboard/{projectId}/incidents/settings/templates`). Die Karte heißt **Vorfall-Vorlagen**.
+1. Gehen Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Vorfall-Vorlagen** (`/dashboard/{projectId}/incidents/settings/templates`). Die Karte heißt **Vorfall-Vorlagen**.
 2. Klicken Sie auf **Vorfallsvorlage erstellen**. Benennen Sie die Vorlage auf **Vorlageninformationen** und füllen Sie dann auf **Vorfalldetails** den Vorfall aus, den sie meldet: einen **Titel**, einen **Vorfallsschweregrad** und eine **Beschreibung**.
 3. Gehen Sie mit **Weiter** durch die optionalen Schritte – die betroffenen Ressourcen, ihre benutzerdefinierten Felder und ihre Bereitschaftsrichtlinien – und füllen Sie aus, was jeder Vorfall dieser Art gemeinsam hat.
 4. Klicken Sie im letzten Schritt auf **Vorfallsvorlage erstellen**. Ab jetzt bietet **Aus Vorlage erstellen** in der Vorfallliste die Vorlage an.
@@ -56,7 +56,7 @@ Ein paar knappe Regeln:
 - Jeder, der eine Vorlage bearbeiten kann, kann ihre Details und ihre betroffenen Ressourcen ändern, **Anfänglicher Vorfallstatus** und **Monitor-Status ändern in** eingeschlossen: Projektinhaber, Projektadministratoren und Projektmitglieder, Vorfall-Administratoren und Vorfall-Mitglieder sowie eine Rolle mit **Edit Incident Template**.
 - Vorlagen unterstützen JSON-Import und -Export, Sie können eine also zwischen Projekten verschieben.
 - Gibt es keine Vorlagen, sagt die Liste **Noch keine Vorfallvorlagen**, mit **Vorfallsvorlage erstellen** direkt darunter.
-- Gibt es ebenfalls keine, öffnet **Aus Vorlage erstellen** in der Vorfallliste einen Dialog **Keine Vorfallvorlagen**, der sagt, wo Vorlagen angelegt werden, und seine Schaltfläche **Vorlage erstellen** öffnet **Vorfälle → Einstellungen → Vorfall-Vorlagen**.
+- Gibt es ebenfalls keine, öffnet **Aus Vorlage erstellen** in der Vorfallliste einen Dialog **Keine Vorfallvorlagen**, der sagt, wo Vorlagen angelegt werden, und seine Schaltfläche **Vorlage erstellen** öffnet **Vorfälle → Einstellungen → Vorlagen & Notizen → Vorfall-Vorlagen**.
 
 ### Wie eine Vorlage angewendet wird
 
@@ -118,10 +118,10 @@ Ein nicht aufgeführtes Feld folgt seinen eigenen Einstellungen, wie bei `Defaul
 
 ## Notiz-Vorlagen
 
-Notiz-Vorlagen geben Respondern fertigen Text für Vorfall-Updates an die Hand, damit ein Statusseiten-Update um 3 Uhr nachts nicht von jemandem im Halbschlaf frei formuliert werden muss.
+Notiz-Vorlagen geben Respondern fertigen Text für Vorfall-Updates an die Hand, damit ein Statusseiten-Update um 3 Uhr nachts nicht von jemandem im Halbschlaf frei formuliert werden muss. In OneUptime Cloud brauchen Notiz-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
-1. Gehen Sie zu **Vorfälle → Einstellungen → Notiz-Vorlagen** (`/dashboard/{projectId}/incidents/settings/note-templates`). Die Karte heißt **Vorlagen für öffentliche oder private Notizen für Vorfälle** – eine Bibliothek bedient beide Notiztypen.
+1. Gehen Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Notiz-Vorlagen** (`/dashboard/{projectId}/incidents/settings/note-templates`). Die Karte heißt **Vorlagen für öffentliche oder private Notizen für Vorfälle** – eine Bibliothek bedient beide Notiztypen.
 2. Klicken Sie auf **Notizvorlage für Vorfälle erstellen** und füllen Sie seine eine Seite aus: **Vorlagenname** und **Vorlagenbeschreibung**, beide Pflicht, dann die **Notiz** selbst, in Markdown, Pflicht: der Text, mit dem eine Notiz beginnt, wenn die Vorlage gewählt wird.
 3. Speichern Sie sie. Die Vorlage wird über **Vorlagen** auf beiden Notizseiten angeboten und über **Notizvorlage auswählen** in den Dialogen **Vorfall bestätigen** und **Vorfall beheben**.
 :::
@@ -161,7 +161,7 @@ Notiz-Vorlagen tauchen dort auf, wo Sie sie wirklich brauchen: Die Bestätigungs
 **Genehmigung öffentlicher Notizen** lässt öffentliche Notizen zu Vorfällen und Vorfall-Episoden genehmigen, bevor sie veröffentlicht werden, für die Updates, die ein zweites Paar Augen brauchen, bevor Kunden sie lesen. Sie ist in jedem Projekt aus, bis Sie sie einschalten.
 
 :::steps
-1. Gehen Sie zu **Vorfälle → Einstellungen → Genehmigung öffentlicher Notizen** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Gehen Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Genehmigung öffentlicher Notizen** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klicken Sie unter **Wer genehmigt** auf **Genehmigungsschritt hinzufügen** und wählen Sie die **Genehmigende** des Schritts: Personen, Teams oder beides, von denen jede eine Notiz für den Schritt genehmigen kann. Ein **Name**, etwa Rechtsabteilung, ist optional: Notizen, die auf den Schritt warten, zeigen ihn.
 3. Schalten Sie **Genehmigung verlangen, bevor öffentliche Notizen veröffentlicht werden** ein. Von da an wartet eine neue öffentliche Notiz, ebenso wie die Bearbeitung einer veröffentlichten, bis sie genehmigt ist.
 :::
@@ -178,7 +178,7 @@ Nur Projektinhaber und Projektadministratoren können diese Einstellungen änder
 
 ## Abonnentenbenachrichtigungen
 
-Wenn jemand einen Vorfall meldet, beginnt **Statusseiten-Abonnenten benachrichtigen** angehakt, sodass die Abonnenten der Statusseite von dem Vorfall erfahren, es sei denn, die meldende Person entfernt den Haken. Wenn Ihr Team an einem Vorfall arbeitet, bevor jemand außerhalb davon erfährt, lassen Sie das Kästchen stattdessen ohne Haken beginnen: Gehen Sie zu **Vorfälle → Einstellungen → Abonnentenbenachrichtigungen** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) und schalten Sie **Statusseiten-Abonnenten standardmäßig benachrichtigen** aus. Der Schalter ist in jedem Projekt an, bis Sie ihn ausschalten, und speichert beim Umlegen sofort. Nur Projektinhaber und Projektadministratoren können ihn ändern; für alle anderen ist der Schalter gesperrt und nennt die nötige Berechtigung.
+Wenn jemand einen Vorfall meldet, beginnt **Statusseiten-Abonnenten benachrichtigen** angehakt, sodass die Abonnenten der Statusseite von dem Vorfall erfahren, es sei denn, die meldende Person entfernt den Haken. Wenn Ihr Team an einem Vorfall arbeitet, bevor jemand außerhalb davon erfährt, lassen Sie das Kästchen stattdessen ohne Haken beginnen: Gehen Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Abonnentenbenachrichtigungen** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) und schalten Sie **Statusseiten-Abonnenten standardmäßig benachrichtigen** aus. Der Schalter ist in jedem Projekt an, bis Sie ihn ausschalten, und speichert beim Umlegen sofort. Nur Projektinhaber und Projektadministratoren können ihn ändern; für alle anderen ist der Schalter gesperrt und nennt die nötige Berechtigung.
 
 Solange er aus ist, beginnt das Kästchen auf **Neuen Vorfall melden** ohne Haken, ob der Vorfall aus der Vorfallsliste, aus einer Vorlage, aus einer Warnung oder von einem Monitor gemeldet wird, und seine Beschreibung sagt, dass es in diesem Projekt standardmäßig nicht aktiviert ist. Abonnenten werden nur benachrichtigt, wenn die meldende Person es anhakt. Auf der Zusammenfassung vor dem Absenden steht neben seinem **Nein** **Auf Ja ändern**: Das hakt das Kästchen an, ohne dass Sie zu **Betroffene Ressourcen** zurückkehren. Für einen privaten Vorfall, den keine Statusseite zeigt, gibt es das nicht. Der Schalter ändert nur, wie das Kästchen beginnt: Der Vorfall speichert, wie das Kästchen belassen wurde, und einer, der ohne Benachrichtigung gemeldet wurde, bleibt still, wie [Einen Vorfall melden](/docs/incidents/declaring-incidents) beschreibt.
 
@@ -186,10 +186,10 @@ Die Vorfallformulare von Slack und Microsoft Teams fragen ebenfalls: Ihr Kästch
 
 ## Postmortem-Vorlagen
 
-Eine Postmortem-Vorlage ist das Gerüst der Aufarbeitung, die Sie nach einem Vorfall schreiben – Ihre Überschriften, Ihre Denkanstöße, Ihre Standardfragen –, damit jede Nachbetrachtung im Projekt derselben Form folgt.
+Eine Postmortem-Vorlage ist das Gerüst der Aufarbeitung, die Sie nach einem Vorfall schreiben – Ihre Überschriften, Ihre Denkanstöße, Ihre Standardfragen –, damit jede Nachbetrachtung im Projekt derselben Form folgt. In OneUptime Cloud brauchen Postmortem-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
-1. Gehen Sie zu **Vorfälle → Einstellungen → Postmortem-Vorlagen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Die Karte heißt **Postmortem-Vorlagen**.
+1. Gehen Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Vorlagen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Die Karte heißt **Postmortem-Vorlagen**.
 2. Klicken Sie auf **Postmortem-Vorlage für Vorfälle erstellen** und füllen Sie seine eine Seite aus: **Vorlagenname** und **Vorlagenbeschreibung**, beide Pflicht, dann **Postmortem-Vorlage**, den Text selbst, in Markdown, Pflicht.
 3. Speichern Sie sie. Die Seite **Postmortem** jedes Vorfalls bietet nun **Vorlage anwenden** an: im Menü **⋯** der Karte **Postmortem** und, solange das Postmortem leer ist, bei **Beginnen mit** darunter.
 :::
@@ -198,16 +198,16 @@ Angewendet wird eine Vorlage vom Vorfall aus, nicht aus den Einstellungen. Öffn
 
 ## Postmortem-Status
 
-Das Postmortem jedes Vorfalls hat einen der Postmortem-Status des Projekts, sodass **Vorfälle → Postmortem-Analysen** zeigen kann, welche Postmortems noch ausstehen. Bearbeiten Sie sie unter **Vorfälle → Einstellungen → Postmortem-Status** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): Ein neues Projekt hat **Nicht gestartet**, **Entwurf**, **Abgeschlossen** und **Nicht erforderlich**, und eigene, etwa **In Prüfung**, legen Sie mit **Postmortem-Status erstellen** an.
+Das Postmortem jedes Vorfalls hat einen der Postmortem-Status des Projekts, sodass **Vorfälle → Postmortem-Analysen** zeigen kann, welche Postmortems noch ausstehen. Bearbeiten Sie sie unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Status** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): Ein neues Projekt hat **Nicht gestartet**, **Entwurf**, **Abgeschlossen** und **Nicht erforderlich**, und eigene, etwa **In Prüfung**, legen Sie mit **Postmortem-Status erstellen** an. In OneUptime Cloud braucht das Hinzufügen oder Ändern eines Status den Plan **Growth** oder höher.
 
 **Nicht gestartet**, **Entwurf** und **Abgeschlossen** sind vordefiniert: OneUptime verschiebt Postmortems in sie, während sie geschrieben und veröffentlicht werden, daher können sie umbenannt, aber nicht gelöscht oder archiviert werden. Die Position eines Status bestimmt, ob ein Postmortem darin noch aussteht, angezeigt unter **Zählt als**. Siehe [Postmortem-Analysen](/docs/incidents/postmortems#verfolgen-wo-jedes-postmortem-steht).
 
 ## Benutzerdefinierte Felder
 
-Mit benutzerdefinierten Feldern führen Sie eigene Metadaten an jedem Vorfall mit – einen internen Dienstnamen, die Referenz auf ein Change-Ticket, eine Kundenstufe – und stellen bei jedem gemeldeten Vorfall dieselben Fragen, etwa nach seiner Auswirkung und wann er voraussichtlich behoben ist.
+Mit benutzerdefinierten Feldern führen Sie eigene Metadaten an jedem Vorfall mit – einen internen Dienstnamen, die Referenz auf ein Change-Ticket, eine Kundenstufe – und stellen bei jedem gemeldeten Vorfall dieselben Fragen, etwa nach seiner Auswirkung und wann er voraussichtlich behoben ist. In OneUptime Cloud brauchen benutzerdefinierte Felder den Plan **Growth** oder höher.
 
 :::steps
-1. Gehen Sie zu **Vorfälle → Einstellungen → Benutzerdefinierte Felder** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Die Seite heißt **Benutzerdefinierte Vorfall-Felder** und listet die Felder in ihrer **Reihenfolge**, jedes nur mit **Feldname** und **Feldtyp**.
+1. Gehen Sie zu **Vorfälle → Einstellungen → Felder & Workflow → Benutzerdefinierte Felder** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Die Seite heißt **Benutzerdefinierte Vorfall-Felder** und listet die Felder in ihrer **Reihenfolge**, jedes nur mit **Feldname** und **Feldtyp**.
 2. Klicken Sie auf **Benutzerdefiniertes Vorfallsfeld erstellen** und füllen Sie **Feldname**, **Feldbeschreibung** und **Feldtyp** aus – und bei einem Dropdown-Typ seine Optionen, direkt unter dem Typ.
 3. Um bei jedem gemeldeten Vorfall nach dem Feld zu fragen, öffnen Sie **Weitere Felder** und schalten **Beim Erstellen anzeigen** ein, und **Beim Erstellen erforderlich**, wenn es beantwortet werden muss.
 4. Speichern Sie es und ziehen Sie die Zeile dann an ihrem Griff dorthin, wo das Feld stehen soll. **Bearbeiten** in der Zeile eines Felds öffnet seine übrigen Einstellungen.
@@ -301,6 +301,8 @@ Bei `POST /api/incident` und bei Updates eines Vorfalls ist `customFields` ein O
 }
 ```
 
+Ein Update ersetzt die Werte aller benutzerdefinierten Felder des Vorfalls: Jedes Feld, das es auslässt, verliert seinen Wert, und eine Datei, die nur dieses Feld enthielt, wird mit ihm gelöscht. Um ein Feld zu ändern und die anderen zu behalten, lesen Sie die `customFields` des Vorfalls, ändern Sie darin Ihr Feld, und senden Sie alle.
+
 Wenn ein Benutzer oder ein API-Schlüssel einen Vorfall anlegt oder ändert, muss jeder Wert, den die Anfrage setzt oder ändert, zu seinem Feld passen, sonst wird die Anfrage mit einem Fehler `400` abgelehnt, der das Feld und den gesendeten Wert nennt:
 
 | Feldtyp                                                     | Akzeptiert                                                     |
@@ -328,7 +330,7 @@ Ein Vorfall, den ein Formular oder der Workflow-Schritt **Vorfall erstellen (ein
 
 ### Ein Feld umbenennen
 
-Werte werden unter dem Namen des Felds gespeichert, also muss ein Umbenennen sie verschieben. Wenn Sie einen neuen **Feldname** speichern, verschiebt OneUptime den Wert des Felds an jedem Vorfall und jeder Vorfall-Vorlage im Projekt auf den neuen Namen und aktualisiert die gespeicherten Ansichten der Vorfallliste, die das Feld zeigen oder danach filtern. Das Verschieben startet keinen Workflow **Bei Aktualisierung: Vorfall** und ändert bei keinem Vorfall den Zeitpunkt der letzten Änderung. Die **Vorlagenvariable** des Felds bleibt, wie sie war, sodass Notiz-Vorlagen, eigene Abonnenten-Benachrichtigungsvorlagen und Webhook-Integrationen, die sie verwenden, weiter funktionieren.
+Werte werden unter dem Namen des Felds gespeichert, also muss ein Umbenennen sie verschieben. Wenn Sie einen neuen **Feldname** speichern, verschiebt OneUptime den Wert des Felds an jedem Vorfall und jeder Vorfall-Vorlage im Projekt auf den neuen Namen und aktualisiert die gespeicherten Ansichten der Vorfallliste, die das Feld zeigen oder danach filtern. Das Verschieben startet keinen Workflow **Bei Aktualisierung: Vorfall** und ändert bei keinem Vorfall den Zeitpunkt der letzten Änderung. Die **Vorlagenvariable** des Felds bleibt, wie sie war, sodass Notiz-Vorlagen, eigene Abonnenten-Benachrichtigungsvorlagen und Webhook-Integrationen, die sie verwenden, weiter funktionieren. Die benutzerdefinierten Felder jeder anderen Ressource werden genauso umbenannt, und ein Feld, das ein Monitorfeld kopiert, kopiert es unter dem neuen Namen weiter.
 
 Zwei Umbenennungen werden abgelehnt: eine auf einen Namen, den schon ein anderes benutzerdefiniertes Vorfallfeld hat (ohne Rücksicht auf Groß- und Kleinschreibung verglichen), und eine API-Anfrage, die mehrere Felder auf einmal umbenennen würde. Workflows und API-Clients, die einen Wert über den alten Namen des Felds lesen oder schreiben, müssen auf den neuen umgestellt werden.
 
@@ -349,7 +351,7 @@ Die Optionen eines Felds vom Typ **Dropdown (Einfachauswahl)** oder **Dropdown (
 
 Beim Öffnen zählt das Formular, wie viele Vorfälle jeden Wert haben. **Keine Optionen mehr** listet jede entfernte Option, die ein Vorfall noch hat, und jeden Wert, den Vorfälle haben, der nie eine Option war (etwa einer, der über die API geschrieben wurde), jeweils mit der Zahl der Vorfälle, die ihn haben. Behalten Sie ihn jeweils, wie er ist, oder wählen Sie die Option, die diese Vorfälle stattdessen haben sollen. **Rückgängig** holt eine versehentlich entfernte Option zurück.
 
-Beim Speichern werden eine umbenannte Option und ein Wert, für den Sie eine Option wählen, verschoben: an jedem Vorfall und jeder Vorfall-Vorlage im Projekt, in den gespeicherten Ansichten der Vorfallliste, die danach filtern, und in den Antworten, die [Formularvorlagen](/docs/forms/building) für das Feld geben. Wie bei einem umbenannten Feld startet das Verschieben keinen Workflow **Bei Aktualisierung: Vorfall** und ändert bei keinem Vorfall den Zeitpunkt der letzten Änderung; schlägt es fehl, wird nichts verschoben, und das Feld behält seine alten Optionen. Workflows, API-Clients und Terraform-Konfigurationen, die eine Option mit ihrem alten Text schreiben, brauchen den neuen Text.
+Beim Speichern werden eine umbenannte Option und ein Wert, für den Sie eine Option wählen, verschoben: an jedem Vorfall und jeder Vorfall-Vorlage im Projekt, in den gespeicherten Ansichten der Vorfallliste, die danach filtern, und in den Antworten, die [Formularvorlagen](/docs/forms/building) für das Feld geben. Eine Frage eines Formulars, die nur bei dieser Option erscheint, erscheint weiterhin bei ihr. Wie bei einem umbenannten Feld startet das Verschieben keinen Workflow **Bei Aktualisierung: Vorfall** und ändert bei keinem Vorfall den Zeitpunkt der letzten Änderung; schlägt es fehl, wird nichts verschoben, und das Feld behält seine alten Optionen. Workflows, API-Clients und Terraform-Konfigurationen, die eine Option mit ihrem alten Text schreiben, brauchen den neuen Text.
 
 Ein Vorfall, dessen Wert sein Feld nicht mehr anbietet, zeigt den Wert, markiert als _keine Option mehr_, auf seiner Seite **Benutzerdefinierte Felder** und in der Vorfallliste. Das Bearbeiten seiner anderen Felder behält ihn; wählen Sie eine andere Option, um ihn zu ändern.
 
@@ -378,7 +380,7 @@ Lassen Sie `sort_order` weg, kommt ein neues Feld ans Ende der Liste. Eine Zahl,
 
 Eine Messung ist die Zeit zwischen zwei Zeitpunkten eines Vorfalls. Die **Zeit bis zur Bestätigung** ist die Zeit vom Melden eines Vorfalls, bis ihn jemand bestätigt; die **Zeit bis zur Behebung** läuft vom Melden bis zur Behebung. Sie richten eine Messung einmal ein, und OneUptime berechnet sie für jeden Vorfall, vergangene eingeschlossen, und stellt sie als Diagramm dar, sodass Sie sehen, ob Ihr Team schneller wird.
 
-Gehen Sie zu **Vorfälle → Einstellungen → Messungen** (`/dashboard/{projectId}/incidents/settings/measurements`) und wählen Sie **Vorfallsmessung erstellen**. Jede Definition hat einen **Namen**, einen **Startpunkt** und einen **Endpunkt**. Ihr dauerhafter **Schlüssel** wird beim Tippen aus dem Namen gebildet – „Time to Detect“ ergibt `time-to-detect` –, es gibt also nichts auszufüllen. Um einen eigenen Schlüssel zu wählen, klicken Sie vor dem Anlegen der Messung daneben auf **Bearbeiten**.
+Gehen Sie zu **Vorfälle → Einstellungen → Felder & Workflow → Messungen** (`/dashboard/{projectId}/incidents/settings/measurements`) und wählen Sie **Vorfallsmessung erstellen**. Jede Definition hat einen **Namen**, einen **Startpunkt** und einen **Endpunkt**. Ihr dauerhafter **Schlüssel** wird beim Tippen aus dem Namen gebildet – „Time to Detect“ ergibt `time-to-detect` –, es gibt also nichts auszufüllen. Um einen eigenen Schlüssel zu wählen, klicken Sie vor dem Anlegen der Messung daneben auf **Bearbeiten**.
 
 ```mermaid title="Eine Messung ist die Zeit zwischen zwei Zeitpunkten"
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
     resolved -->|"Zeit bis zum Postmortem"| postmortem["Das Postmortem wird veröffentlicht"]
 ```
 
-Warnungen und Wartungsereignisse haben dieselbe Funktion, unter **Warnungen → Einstellungen → Messungen** und **Geplante Wartung → Einstellungen → Messungen**. Alles Folgende gilt für alle drei, jeweils mit ihren eigenen Zeitpunkten.
+Warnungen und Wartungsereignisse haben dieselbe Funktion, unter **Warnungen → Einstellungen → Vorlagen & Felder → Messungen** und **Geplante Wartung → Einstellungen → Messungen**. Alles Folgende gilt für alle drei, jeweils mit ihren eigenen Zeitpunkten.
 
 ### Vorgefertigte Messungen
 
@@ -437,7 +439,7 @@ Ein paar Optionen, die die meisten Messungen nie ändern, sind am Ende des Schri
 - **Diagramm-Zusammenfassung** ist, wie **Diagramm anzeigen** viele Vorfälle zusammenfasst: standardmäßig **Durchschnitt**, oder **Median**, das 90., 95. oder 99. Perzentil, **Längste** oder **Kürzeste**.
 - **Auf Vorfallseiten anzeigen** zeigt die Messung in der Karte **Messungen** auf der Seite jedes Vorfalls (siehe unten). Es ist standardmäßig an; schalten Sie es für eine Messung aus, die Sie nur als Diagramm wollen. Warnungen und geplante Wartung nennen es **Auf Warnungsseiten anzeigen** und **Auf Seiten von Wartungsereignissen anzeigen**.
 
-Beim Bearbeiten einer Messung kommt ein Schalter **Aktiviert** hinzu: Schalten Sie ihn aus, um das Messen von Vorfällen zu beenden. Die bereits aufgezeichneten Zahlen bleiben erhalten.
+Beim Bearbeiten einer Messung kommt ein Schalter **Aktiviert** hinzu: Schalten Sie ihn aus, um das Messen von Vorfällen zu beenden. Die Zahlen der Messung verschwinden aus den Diagrammen und von den Seiten der Vorfälle, auch der früheren, bis Sie ihn wieder einschalten.
 
 ### Was eine Messung meldet
 
@@ -488,7 +490,7 @@ Ein Vorfall, zu dem niemand alarmiert wurde, hat keinen Wert: **Noch nicht gesta
 
 Jede Messung wird von Grund auf neu berechnet, sobald sich die Daten darunter ändern – ein Eintrag der Statuszeitachse angelegt, bearbeitet oder gelöscht, `Impact Started At`, `Declared At` oder `Postmortem Posted At` am Vorfall korrigiert, oder seine erste Alarmierung gesendet. Nichts wird schrittweise geflickt; es gibt also keinen veralteten Wert zu reparieren.
 
-Das Feld **Beginnt am** eines Eintrags der Statuszeitachse ist bearbeitbar. Wurde ein Vorfall um 09:12 bestätigt, der Eintrag sagt aber 09:29, korrigieren Sie den Eintrag, und jede daraus abgeleitete Messung bewegt sich mit.
+Das Feld **Beginnt am** eines Eintrags der Statuszeitachse ist bearbeitbar. Wurde ein Vorfall um 09:12 bestätigt, der Eintrag sagt aber 09:29, korrigieren Sie den Eintrag, und jede daraus abgeleitete Messung bewegt sich mit. Der Eintrag davor endet dann zur neuen Zeit, die zwischen den Anfängen der Einträge davor und danach liegen muss.
 
 ### Diagramme, API und Terraform
 
@@ -511,18 +513,18 @@ Wenn Sie von einem Werkzeug mit deklarativen Messdefinitionen kommen, lassen sic
 | Time to Mitigate        | **Etwas anderes**: **Der Vorfall wird gemeldet** → **Der Vorfall erreicht einen von Ihnen gewählten Status**, ein Status **Eingedämmt**, den Sie zwischen Bestätigt und Behoben einfügen |
 | Time to Resolve         | Die vorgefertigte **Zeit bis zur Behebung**                                                         |
 
-Time to Mitigate braucht einen Status, den es standardmäßig nicht gibt. Fügen Sie ihn unter **Vorfälle → Einstellungen → Vorfallsstatus** hinzu – ein neuer Status wird direkt über dem behobenen Status eingefügt, und Sie können ihn an jede Stelle zwischen den anderen ziehen.
+Time to Mitigate braucht einen Status, den es standardmäßig nicht gibt. Fügen Sie ihn unter **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** hinzu – ein neuer Status wird direkt über dem behobenen Status eingefügt, und Sie können ihn an jede Stelle zwischen den anderen ziehen.
 
 > [!NOTE]
 > **Eine Sache zur Historie.** Eine Messung, die Sie heute anlegen, wird im Hintergrund auch für vergangene Vorfälle berechnet: der Wert an jedem Vorfall und sein Punkt im Diagramm. Wer ändert, wo eine Messung beginnt oder endet, oder ihre Einheit, lässt sie für jeden Vorfall neu berechnen. Um die alten Zahlen zu behalten, legen Sie stattdessen eine neue Messung an.
 
 ## Vorfallsrollen
 
-Vorfallsrollen sind die benannten Aufgaben, denen Sie während einer Reaktion Personen zuweisen. Definieren Sie sie unter **Vorfälle → Einstellungen → Vorfallsrollen** (`/dashboard/{projectId}/incidents/settings/roles`). Die Tabelle listet Name und Beschreibung jeder Rolle.
+Vorfallsrollen sind die benannten Aufgaben, denen Sie während einer Reaktion Personen zuweisen. Definieren Sie sie unter **Vorfälle → Einstellungen → Felder & Workflow → Vorfallsrollen** (`/dashboard/{projectId}/incidents/settings/roles`). Die Tabelle listet Name und Beschreibung jeder Rolle.
 
 Ein neues Projekt beginnt mit einer Rolle, **Vorfall-Kommandant**, der Person, die die Reaktion leitet. OneUptime besetzt sie für Sie: Melden Sie einen Vorfall aus dem Dashboard, ohne jemanden für die Rolle zu wählen, werden Sie sein Vorfall-Kommandant, und ein Vorfall, der noch keinen hat, bekommt die erste Person, die seinen Status ändert, sofern sie nicht schon eine andere Rolle darin hat. Vorfall-Kommandant lässt sich umbenennen, aber nicht löschen, und wird immer von einer Person besetzt. Sein **Löschen** ist gesperrt und sagt warum.
 
-Fügen Sie mit **Vorfallsrolle erstellen** die anderen Rollen hinzu, die Ihr Team verwendet, etwa Responder, Kommunikationsverantwortlicher oder Protokollführer. Das Formular ist eine Seite: ein Name und eine Beschreibung, dann **Weitere Felder**, eingeklappt, mit **Mehrere Benutzer zulassen**, dem Symbol der Rolle und ihrer Farbe. Die Farbe einer neuen Rolle ist bereits gewählt, eine, die die Rollen der Liste noch nicht verwenden, und das Symbol ist optional; Sie öffnen **Weitere Felder** also nur, um sie zu ändern. Eine Rolle wird pro Vorfall von einer Person besetzt, sofern Sie nicht **Mehrere Benutzer zulassen** einschalten. Projekte, die mit früheren Versionen von OneUptime angelegt wurden, begannen außerdem mit Responder, Communications Lead und Observer. Sie behalten diese, bis Sie sie löschen.
+Fügen Sie mit **Vorfallsrolle erstellen** die anderen Rollen hinzu, die Ihr Team verwendet, etwa Responder, Kommunikationsverantwortlicher oder Protokollführer. Das Formular ist eine Seite: ein Name und eine Beschreibung, dann **Weitere Felder**, eingeklappt, mit **Mehrere Benutzer zulassen**, dem Symbol der Rolle und ihrer Farbe. Die Farbe einer neuen Rolle ist bereits gewählt, eine, die die Rollen der Liste noch nicht verwenden, und das Symbol ist optional; Sie öffnen **Weitere Felder** also nur, um sie zu ändern. Eine Rolle wird pro Vorfall von einer Person besetzt, sofern Sie nicht **Mehrere Benutzer zulassen** einschalten. Solange jemand sie innehat, wird eine zweite Person abgelehnt, auch über die API und in einem Workflow, mit dem Namen der Person, die sie innehat: Übergeben Sie die Rolle stattdessen mit **Neu zuweisen**. Projekte, die mit früheren Versionen von OneUptime angelegt wurden, begannen außerdem mit Responder, Communications Lead und Observer. Sie behalten diese, bis Sie sie löschen. In OneUptime Cloud braucht das Hinzufügen oder Ändern einer Rolle den Plan **Growth** oder höher.
 
 Rollen sind nur Definitionen. Personen weisen Sie ihnen pro Vorfall zu – der Meldeassistent fragt im Schritt **Bereitschaft & Rollen** mit einem Feld **Vorfallrollen zuweisen**, und jeder Vorfall hat eine Seite **Rollen** in seinem Seitenmenü. Die Kriterien eines Monitors und eine Gruppierungsregel für Vorfälle können vorab Personen dafür wählen. Jedes dieser Formulare fragt mit denselben Karten, eine pro Rolle: Eine als **Primär** markierte Rolle ist Vorfall-Kommandant oder eine andere primäre Rolle, und eine Rolle für eine Person blendet ihre Auswahl aus, sobald sie eine hat. Auf der Karte **Rollen** eines Vorfalls bietet eine Rolle für mehrere Personen **Weitere hinzufügen** an. **Neu zuweisen** übergibt eine Rolle in einem Schritt von der Person, die sie innehat, an jemand anderen und braucht die Berechtigung, die Rollen des Vorfalls zu ändern (**Edit Incident Member** in einer benutzerdefinierten Rolle); **Entfernen** nimmt jemandem eine Rolle ab und braucht **Delete Incident Member**. Auf einem Vorfall, den Ihre Berechtigung nicht erreicht, weil sie auf einige Beschriftungen oder auf Ihre eigenen Vorfälle beschränkt ist, sind sie gesperrt und sagen, warum.
 
@@ -584,7 +586,7 @@ Warnungen und Wartungsereignisse haben dieselbe Karte auf ihren Seiten **Nummeri
 
 ## Schalter für verknüpfte Warnungen
 
-Warnungen mit einem Vorfall zu verknüpfen ändert für sich allein nie ihren Status. Drei Projektschalter auf der Karte **Verknüpfte Warnungen** unter **Vorfälle → Einstellungen → Verknüpfte Warnungen** (`/dashboard/{projectId}/incidents/settings/linked-alerts`) halten den Vorfall und seine verknüpften Warnungen im Gleichschritt: Die ersten beiden lassen den Vorfall seine verknüpften Warnungen mitnehmen, und der dritte lässt die Warnungen den Vorfall beheben:
+Warnungen mit einem Vorfall zu verknüpfen ändert für sich allein nie ihren Status. Drei Projektschalter auf der Karte **Verknüpfte Warnungen** unter **Vorfälle → Einstellungen → Felder & Workflow → Verknüpfte Warnungen** (`/dashboard/{projectId}/incidents/settings/linked-alerts`) halten den Vorfall und seine verknüpften Warnungen im Gleichschritt: Die ersten beiden lassen den Vorfall seine verknüpften Warnungen mitnehmen, und der dritte lässt die Warnungen den Vorfall beheben:
 
 - **Verknüpfte Warnungen bestätigen, wenn der Vorfall bestätigt wird** – das Bestätigen des Vorfalls bestätigt jede noch nicht bestätigte verknüpfte Warnung, was die Bereitschaftseskalationen dieser Warnungen stoppt.
 - **Verknüpfte Warnungen beheben, wenn der Vorfall behoben wird** – das Beheben des Vorfalls behebt jede noch nicht behobene verknüpfte Warnung, außer einer Warnung, die noch mit einem anderen, nicht behobenen Vorfall verknüpft ist.
@@ -594,7 +596,7 @@ Die ersten beiden sind in neuen Projekten an; ein Projekt, das angelegt wurde, b
 
 ## Episodenzugehörigkeit
 
-Ein Vorfall kann gleichzeitig in mehreren Episoden sein. **Vorfälle → Einstellungen → Episodenzugehörigkeit** (`/dashboard/{projectId}/incidents/settings/episode-membership`) hat einen Schalter, **Ein Vorfall kann nur in einer Episode sein**: Solange er an ist, wird ein Vorfall, der in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis er aus dieser Episode entfernt ist. Er ist aus, bis Sie ihn einschalten, und speichert beim Umlegen sofort. Nur Projektinhaber und Projektadministratoren können ihn ändern; für alle anderen ist der Schalter gesperrt und nennt die nötige Berechtigung. Das Einschalten nimmt keinen Vorfall aus einer Episode heraus. [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall) beschreibt, was jeder Weg zum Hinzufügen tut, solange er an ist.
+Ein Vorfall kann gleichzeitig in mehreren Episoden sein. **Vorfälle → Einstellungen → Felder & Workflow → Episodenzugehörigkeit** (`/dashboard/{projectId}/incidents/settings/episode-membership`) hat einen Schalter, **Ein Vorfall kann nur in einer Episode sein**: Solange er an ist, wird ein Vorfall, der in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis er aus dieser Episode entfernt ist. Er ist aus, bis Sie ihn einschalten, und speichert beim Umlegen sofort. Nur Projektinhaber und Projektadministratoren können ihn ändern; für alle anderen ist der Schalter gesperrt und nennt die nötige Berechtigung. Das Einschalten nimmt keinen Vorfall aus einer Episode heraus. [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall) beschreibt, was jeder Weg zum Hinzufügen tut, solange er an ist.
 
 ## Bereitschaftsrichtlinie
 
@@ -699,7 +701,7 @@ Auch eine Eigentümerregel für Vorfälle kann Teams gehören: **Zuständige Tea
 
 Alles andere, was eine Regel kann, ist am Ende des Schritts **Gruppierung** unter **Weitere Felder** eingeklappt, in drei Gruppen: **Bereitschaft & Eigentümerschaft** (die Bereitschaftsrichtlinien, die laufen, wenn die Regel eine Episode öffnet, **Episoden-Eigentümer** und Rollenzuweisungen der Episode), **Episodenlebenszyklus** (vor dem Öffnen einer Episode auf weitere Vorfälle warten – ein Schalter mit einer Anzahl –, dann kürzlich behobene Episoden wiedereröffnen, vor dem Beheben einer Episode warten und ruhige Episoden beheben – jeweils ein Schalter mit seinen Minuten) und **Details** (die Beschreibung der Regel, die Vorlagen für Episodentitel und -beschreibung, das Anzeigen von Episoden auf Statusseiten und Episodenbeschriftungen). Eingeklappt nennt seine Überschrift, was es enthält, und jede Einstellung, die eine Regel nutzt, sagt, worauf sie steht – "Bereitschaftsrichtlinien: 2", "Kürzlich behobene Episoden wieder öffnen: 30 Minuten" –, sodass das Bearbeiten einer Regel nie verbirgt, was sie tut. Das Öffnen fügt keinen Schritt hinzu: **Gruppierungsregel für Vorfälle erstellen** steht auf **Welche Vorfälle**, dem letzten Schritt. Das Warnungsformular hat keine Statusseiten- oder Episodenrollen-Einstellungen.
 
-Das Wiedereröffnen kürzlich behobener Episoden ist der einzige Weg, auf dem eine Episode in der Liste ihrer Status wieder nach oben rückt. Trifft innerhalb der eingestellten Minuten ein passender Vorfall ein, verschiebt OneUptime die behobene Episode zurück in Ihren Erstellungsstatus und fügt ihr den Vorfall hinzu. Niemand sonst kann das: Ein Statuswechsel einer Episode ist genau wie der eines Vorfalls an die Reihenfolge Ihrer Vorfallstatus gebunden, ob im Dashboard, in Slack, in Microsoft Teams, über die API oder über Terraform (siehe [Die Reihenfolge ist eine echte Einschränkung](/docs/incidents/states-and-severities#die-reihenfolge-ist-eine-echte-einschränkung-keine-anzeigevorliebe)). Das Wiedereröffnen verschiebt auch die Vorfälle der Episode nicht zurück: Bereits behobene bleiben behoben. Gruppierungsregeln für Warnungen eröffnen Warnungsepisoden auf dieselbe Weise wieder.
+Das Wiedereröffnen kürzlich behobener Episoden ist der einzige Weg, auf dem eine Episode in der Liste ihrer Status wieder nach oben rückt. Trifft innerhalb der eingestellten Minuten ein passender Vorfall ein, verschiebt OneUptime die behobene Episode zurück in Ihren Erstellungsstatus und fügt ihr den Vorfall hinzu. Niemand sonst kann das: Ein Statuswechsel einer Episode ist genau wie der eines Vorfalls an die Reihenfolge Ihrer Vorfallstatus gebunden, ob im Dashboard, in Slack, in Microsoft Teams, über die API oder über Terraform (siehe [Die Reihenfolge ist eine echte Einschränkung](/docs/incidents/states-and-severities#die-reihenfolge-ist-eine-echte-einschränkung-keine-anzeigevorliebe)). Das Wiedereröffnen verschiebt auch die Vorfälle der Episode nicht zurück: Bereits behobene bleiben behoben. Gruppierungsregeln für Warnungen eröffnen Warnungsepisoden auf dieselbe Weise wieder. Eine wieder geöffnete Episode führt ihre Bereitschaftsrichtlinien erneut aus, so wie eine neue.
 
 **Vorfälle, die eine Regel hinzufügt, werden gemeinsam gemeldet.** Die Vorfälle, die eine Gruppierungsregel einer Episode in den 10 Sekunden nach dem Hinzukommen eines Vorfalls hinzufügt, werden in einem Eintrag im Feed der Episode genannt, der auf den Zeitpunkt datiert ist, zu dem der erste von ihnen hinzukam, und dieser Eintrag wird einmal in den Slack- oder Microsoft-Teams-Kanal der Episode gepostet. Ein Sturm von tausend Vorfällen ist eine Nachricht, nicht tausend. Vorfälle, die Sie selbst, über die API oder einen Workflow hinzufügen, werden gepostet, sobald Sie sie hinzufügen. Gruppierungsregeln für Warnungen melden die Warnungen, die sie hinzufügen, auf dieselbe Weise.
 

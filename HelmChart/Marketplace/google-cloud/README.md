@@ -35,7 +35,7 @@ the version and its track (such as `15.0.0` and `15.0`).
 | `<name>-nginx`             | Deployment, and a `LoadBalancer` Service | `.../nginx`             | The ingress: terminates TLS and routes every request to the app                      |
 | `<name>-app`               | Deployment                               | the primary image       | The Dashboard, status pages, API, ingest endpoints and background jobs               |
 | `<name>-migrate-1`         | Job                                      | the primary image       | Migrates the database to the version installed                                       |
-| `<name>-probe-one`         | Deployment                               | `.../probe`             | Runs monitor checks                                                                  |
+| `<name>-probe-one`         | Deployment                               | `.../probe`, `.../browser-runner` | Runs monitor checks, with the browser runner sidecar for synthetic checks     |
 | `<name>-global-runner`     | Deployment                               | `.../runner`            | Runs the JavaScript steps of projects that have no Runner of their own, in a sandbox |
 | `<name>-postgresql`        | StatefulSet, with a 25 GiB volume        | `.../postgres`          | PostgreSQL: projects, monitors, incidents, users and settings                        |
 | `<name>-clickhouse-shard0` | StatefulSet, with a 25 GiB volume        | `.../clickhouse-server` | ClickHouse: logs, metrics, traces and monitor logs                                   |
@@ -157,6 +157,7 @@ digest() {
 export IMAGE_APP="$(digest "$REGISTRY")"
 export IMAGE_NGINX="$(digest "$REGISTRY/nginx")"
 export IMAGE_PROBE="$(digest "$REGISTRY/probe")"
+export IMAGE_BROWSER_RUNNER="$(digest "$REGISTRY/browser-runner")"
 export IMAGE_RUNNER="$(digest "$REGISTRY/runner")"
 export IMAGE_POSTGRES="$(digest "$REGISTRY/postgres")"
 export IMAGE_CLICKHOUSE="$(digest "$REGISTRY/clickhouse-server")"
@@ -209,6 +210,7 @@ helm template "$APP_INSTANCE_NAME" "oneuptime-google-cloud-$TAG/chart/oneuptime"
   --set image.overrides.app="$IMAGE_APP" \
   --set image.overrides.nginx="$IMAGE_NGINX" \
   --set image.overrides.probe="$IMAGE_PROBE" \
+  --set image.overrides.browser-runner="$IMAGE_BROWSER_RUNNER" \
   --set image.overrides.runner="$IMAGE_RUNNER" \
   --set image.overrides.postgres="$IMAGE_POSTGRES" \
   --set image.overrides.clickhouse="$IMAGE_CLICKHOUSE" \

@@ -91,9 +91,11 @@ A gravidade é dada para os dados de sensibilidade Restrito, Confidencial, Inter
 | Há números de cartão armazenados de forma legível (`card-numbers-readable`) | Todo repositório, exceto telemetria | Foram encontrados números de cartão completos em forma legível. O PCI DSS exige que eles sejam ilegíveis onde quer que sejam armazenados. | Alto / Alto / Alto / Alto | Tokenize os números de cartão com o seu provedor de pagamentos, ou criptografe-os no nível do campo, e exclua as cópias legíveis. |
 | Há senhas armazenadas em texto simples (`plaintext-passwords`) | Todo repositório, exceto telemetria | Um campo de senha contém valores que não são hashes de senha (bcrypt, argon2, scrypt ou PBKDF2). | Crítico / Crítico / Crítico / Crítico | Faça o hash das senhas com bcrypt, scrypt ou argon2, migre as armazenadas e faça todas as contas redefinirem a senha. |
 | Dados de produção foram copiados para um repositório que não é de produção (`production-data-in-non-production`) | Todo repositório, exceto telemetria | Valores encontrados em um repositório de produção também foram encontrados aqui, em um repositório de desenvolvimento, teste ou staging. | Alto / Médio / — / — | Substitua a cópia por dados mascarados ou sintéticos, e exclua os dados reais do repositório que não é de produção. |
-| Dados sensíveis que ninguém usou em 90 dias (`stale-sensitive-data`) | Todo repositório, exceto telemetria | O repositório contém dados sensíveis e não teve leituras nem gravações por 90 dias. | Médio / Baixo / — / — | Confirme que os dados não são mais necessários, e depois arquive-os com uma data de retenção, ou exclua-os. |
+| Dados sensíveis que ninguém usou em 90 dias (`stale-sensitive-data`) | Todo repositório, exceto telemetria | O repositório contém dados sensíveis, e nenhum serviço foi visto usando-o em 90 dias. | Médio / Baixo / — / — | Confirme que os dados não são mais necessários, e depois arquive-os com uma data de retenção, ou exclua-os. |
 | Uma nova coluna contém dados pessoais (`new-personal-data-column`) | Todo repositório, exceto telemetria | Uma coluna adicionada nos últimos 14 dias tem um nome que diz que ela contém dados pessoais. | Alto / Alto / Médio / Médio | Confirme que a coluna deve conter esses dados, e registre o motivo. Se não deve, exclua a coluna ou pare de escrever nela. |
 | Este repositório sensível não tem proprietário (`no-owner`) | Todo repositório | O repositório contém dados sensíveis e não tem proprietário. | Médio / Baixo / — / — | Adicione um proprietário na página **Proprietários** do repositório, ou uma regra de proprietário que corresponda às tags dele. |
+
+Os traces dos seus serviços dizem se um repositório ainda é usado: a última chamada a ele que mostram é a **Última Atividade** na **Visão geral** do repositório. `stale-sensitive-data` não consegue determinar isso para um repositório que nenhum serviço jamais foi visto chamando, nem para nenhum repositório quando os seus traces não mostram, há uma semana, nenhuma chamada a um banco de dados ou a um host externo.
 
 ### Telemetria
 
@@ -250,7 +252,7 @@ São os fatos que formam um grupo, nunca o OneUptime AI. Problemas de uma mesma 
 | Quem os criou | A identidade que os criou segundo o log de alterações da nuvem, para repositórios cujas tags não nomeiam nada do que os criou |
 | Um padrão de nome | Uma parte dos nomes deles que poucos outros repositórios têm, como `static-site-*` |
 
-Um grupo tem pelo menos dois problemas, um problema está em no máximo um grupo, e um problema fica no seu grupo enquanto seu repositório de dados compartilha o fato do grupo. Enquanto **Trabalhar em problemas novos** estiver ativado em **Segurança de dados → IA**, o OneUptime AI dá nome a cada grupo a partir dos seus fatos, como "o módulo static-site desativa os logs de acesso", e um nome que diz algo que os fatos não dizem não é mantido. Caso contrário, o grupo leva o nome do seu fato.
+Um grupo tem pelo menos dois problemas, um problema está em no máximo um grupo, e um problema fica no seu grupo enquanto seu repositório de dados compartilha o fato do grupo. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Enquanto **Trabalhar em problemas novos** estiver ativado em **Segurança de dados → IA**, o OneUptime AI dá nome a cada grupo a partir dos seus fatos, como "o módulo static-site desativa os logs de acesso", e um nome que diz algo que os fatos não dizem não é mantido. Caso contrário, o grupo leva o nome do seu fato.
 
 **Corrigir a causa** em um grupo diz o que muda, o que fica de fora e por quê, antes que algo mude:
 
@@ -283,7 +285,7 @@ A lista contém as descobertas que a verificação conta: as de confiança pelo 
 **Segurança de dados → Configurações → Verificações** lista cada verificação por grupo, com o que ela procura e a gravidade que uma falha recebe para cada sensibilidade. Cada verificação pode ser ajustada para o projeto, e cada mudança é salva na hora:
 
 - **O interruptor dela** desativa a verificação, quando ela não se encaixa na sua forma de trabalhar. Os problemas abertos e aceitos dela são resolvidos, e dizem que a verificação não é mais executada.
-- **A gravidade dela** é **Por sensibilidade**, como vem por padrão, ou uma única gravidade que toda falha da verificação recebe, seja o que for que o repositório dela contenha.
+- **A gravidade dela** é **Por sensibilidade**, como vem por padrão, ou uma única gravidade que toda falha da verificação recebe, seja o que for que o repositório dela contenha. Ela vale também para os problemas abertos da verificação, e um que se torna Crítico por causa dela inicia então o caso e o alerta dele (veja [Integrações da Segurança de dados](/docs/data-security/integrations)).
 
 Para silenciar uma verificação em um único repositório, aceite o risco no problema desse repositório, ou marque o problema como não sendo um problema. Para uma descoberta que está errada, e não um problema que não importa, marque a descoberta como não sensível (veja [Tipos de dados sensíveis](/docs/data-security/data-types#não-sensível-e-nunca-sensível)).
 

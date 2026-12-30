@@ -1,6 +1,6 @@
 # Logs de notificação
 
-Os logs de notificação listam cada mensagem que o OneUptime enviou para o seu projeto, uma aba por canal, e o que aconteceu com cada uma: se saiu, se chegou e, se não, por quê. Abra-os em **Configurações do projeto → Notificações → Logs de notificação**, ou em **Logs de notificação** de um incidente, um alerta, um evento de manutenção, uma página de status ou uma política de plantão, para ver o que foi enviado sobre ele.
+Os logs de notificação listam cada mensagem que o OneUptime enviou para o seu projeto, uma aba por canal, e o que aconteceu com cada uma: se saiu, se chegou e, se não, por quê. Abra-os em **Configurações do projeto → Notificações → Logs de notificação**, ou em **Logs de notificação** de um incidente, um alerta, um evento de manutenção, uma página de status ou uma política de plantão, para ver o que foi enviado sobre ele. Na mensagem de um acionamento, `[link]` fica no lugar dos links que o confirmam e o escalonam, que são só para a pessoa a quem ele foi enviado.
 
 :::cards
 - [Como ler um status](#como-ler-um-status): A cor diz onde a mensagem está, e apontar para ele diz o que significa.
@@ -83,8 +83,8 @@ Um código que não é do Twilio, como o status HTTP com que o seu gateway de SM
 
 | Status | O que significa |
 | --- | --- |
-| **Chamando** | O Twilio fez a chamada. Muda assim que o Twilio informar como a chamada terminou. |
-| **Sucesso** | A chamada foi atendida, e **Ver mensagem de status** informa quanto tempo ela durou. Uma chamada que o próprio gateway de SMS e chamadas do servidor aceitou fica em **Sucesso** assim que o gateway a aceita. |
+| **Chamando** | O provedor fez a chamada. Muda assim que o provedor informar como a chamada terminou. |
+| **Sucesso** | A chamada foi atendida, e **Ver mensagem de status** informa quanto tempo ela durou. Uma chamada que o próprio gateway de SMS e chamadas do servidor aceitou fica em **Sucesso** assim que o gateway a aceita, a menos que o gateway informe como as chamadas terminam. |
 | **Chamada perdida** | A chamada tocou sem resposta: ninguém atendeu. |
 | **Ocupado** | A linha estava ocupada, ou a chamada foi recusada. |
 | **Caixa postal** | A caixa postal atendeu uma chamada de plantão. **Ver mensagem de status** informa se uma mensagem foi deixada. |
@@ -101,7 +101,7 @@ O Telegram não informa mais nada depois de aceitar uma mensagem, então o statu
 
 Estas abas dizem **Sucesso** ou **Erro**, e um e-mail pode dizer mais, como abaixo. **Sucesso** significa que o servidor de e-mail aceitou o e-mail, o serviço de push aceitou a notificação, o endereço do webhook respondeu que recebeu a solicitação, ou o espaço de trabalho fez o que foi pedido, e uma notificação push muda para **Erro** se o serviço de push informar depois que ela não foi entregue.
 
-Onde o servidor lê as devoluções e as denúncias de spam do serviço de e-mail dele (veja [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam)), um e-mail enviado pelas configurações do próprio servidor passa de **Sucesso**: para **Entregues** assim que o servidor de e-mail do destinatário o aceita, para **Devolvido** se esse servidor o recusou de vez, ou para **Marcado como spam** se o destinatário o marcou assim. Em outros casos, e para um e-mail enviado pelo servidor de e-mail próprio do seu projeto, **Sucesso** é o último status dele.
+Onde o servidor lê as devoluções e as denúncias de spam do serviço de e-mail dele (veja [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam)), um e-mail enviado pelas configurações do próprio servidor passa de **Sucesso**: para **Entregues** assim que o servidor de e-mail do destinatário o aceita, para **Devolvido** se esse servidor o recusou de vez, ou para **Marcado como spam** se o destinatário o marcou assim. Um e-mail que o serviço de e-mail não enviou, ou que parou de tentar entregar, passa para **Erro**. Em outros casos, e para um e-mail enviado pelo servidor de e-mail próprio do seu projeto, **Sucesso** é o último status dele.
 
 **Ver mensagem de status** informa por que uma mensagem está em **Erro** ou **Devolvido**, assim como **Motivo** na aba **Espaço de trabalho**.
 

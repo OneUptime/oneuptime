@@ -13,10 +13,17 @@ import API from "../../../App/FeatureSet/PublicDashboard/src/Utils/API";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import JSONFunctions from "Common/Types/JSONFunctions";
-import { METRIC_TYPES, buildConfig, getScenario, seriesFor } from "./Boards";
+import {
+  METRIC_TYPES,
+  boardMetrics,
+  buildConfig,
+  getScenario,
+  seriesFor,
+} from "./Boards";
 
 const record = {
   aggregates: [],
+  boardMetrics: boardMetrics(),
   requests: [],
   unexpected: [],
 };
@@ -56,8 +63,8 @@ const answer = (route, dashboardId, body) => {
           pageTitle: scenario.name,
           pageDescription: "Requests, latency and errors across the fleet",
           description: "Requests, latency and errors across the fleet",
-          faviconFile: null,
-          logoFile: null,
+          faviconFileId: null,
+          logoFileId: null,
           theme: "Light",
         },
       };

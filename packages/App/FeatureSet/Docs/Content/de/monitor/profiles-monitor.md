@@ -82,7 +82,7 @@ Setzen Sie die ID des Dienstes in `telemetryServiceIds`, oder lassen Sie die Lis
 | `telemetryServiceIds` | Profile von einem dieser Telemetrie-Dienste. | Leer: jeder Dienst |
 | `entityKeys` | Profile von einem dieser Hosts, Pods, Container und anderer Infrastruktur-Entitäten. | Leer: jede Entität |
 | `attributes` | Profile, deren Attribute diese Werte haben. | Leer: keine Bedingung |
-| `lastXSecondsOfProfiles` | Profile, die innerhalb dieser Anzahl Sekunden vor der Auswertung begonnen haben. | Keiner: immer setzen, sonst wird jedes gespeicherte Profil gezählt und die Anzahl fällt nie auf 0 |
+| `lastXSecondsOfProfiles` | Profile, die innerhalb dieser Anzahl Sekunden vor der Auswertung begonnen haben. | `300`: die letzten fünf Minuten |
 
 Alle Filter, die Sie setzen, müssen passen, damit ein Profil gelesen wird. Im Formular setzt **Funktion** den Wert `functionName`, **Was analysiert werden soll** setzt `profileTypes` (**Jede Profilart** lässt es leer), **Profile überwachen für (Zeit)** setzt `lastXSecondsOfProfiles`, und **Nach Dienst filtern** und **Nach Infrastruktur-Entität filtern** setzen `telemetryServiceIds` und `entityKeys`.
 
@@ -90,7 +90,7 @@ Alle Filter, die Sie setzen, müssen passen, damit ein Profil gelesen wird. Im F
 
 - **Jede Minute.** Ein Profile-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
 - **Zwei Zahlen pro Auswertung.** Der Monitor zählt die Profile, die zu jedem Filter passen und innerhalb von `lastXSecondsOfProfiles` begonnen haben, und misst den Anteil der Funktion an denselben Profilen. Ein Profiler lädt in regelmäßigen Abständen hoch; lassen Sie dem Fenster also Raum für mehrere Uploads.
-- **Eine Einheit auf einmal.** Ein Anteil summiert Samples einer Einheit: Mischen die gelesenen Arten Einheiten, etwa CPU-Zeit in Nanosekunden aus einem SDK und Sample-Anzahlen aus eBPF, liest er die Einheit mit den meisten Samples im Fenster.
+- **Eine Einheit auf einmal.** Ein Anteil summiert Samples einer Einheit: Mischen die gelesenen Arten Einheiten, etwa CPU-Zeit in Nanosekunden aus einem SDK und Sample-Anzahlen aus eBPF, liest er die Einheit mit den meisten Samples im Fenster. What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **Keine Profile ergeben die Anzahl 0 und keinen Anteil.** Ein Dienst, dessen Profiler nicht mehr hochlädt, liefert die Anzahl 0, und ein Kriterium **Funktionsanteil (in %)** passt nicht auf ein Fenster, in dem nichts liegt: Warnen Sie bei der **Anzahl der Profile**, um zu erfahren, dass das Profiling aufgehört hat.
 - **Die eigene Ausfallzeit von OneUptime ist keine Stille.** Solange das Zeitfenster Zeit enthält, in der OneUptime selbst keine Daten empfangen hat – weil es neu startete, aktualisiert wurde oder einen Rückstand aufholte –, wartet die Prüfung: Der Status ändert sich nicht, und kein Vorfall und keine Warnung wird eröffnet oder behoben. Siehe [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterien von oben nach unten.** Das erste passende Kriterium entscheidet; stellen Sie also das schwerwiegendste nach oben.

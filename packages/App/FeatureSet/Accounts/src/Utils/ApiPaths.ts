@@ -14,6 +14,7 @@ import {
 import { SECURITY_KEY_SIGN_IN_OPTIONS_ROUTE } from "Common/Types/Accounts/SecurityKeySignIn";
 import { SEND_SSO_SIGN_IN_LINKS_ROUTE } from "Common/Types/Accounts/SsoSignInLinks";
 import { getProjectSignInMethodsRoute } from "Common/Types/SSO/SignInMethods";
+import { EnterpriseLicensePageApiRoutes } from "Common/Types/EnterpriseLicense/EnterpriseLicensePage";
 
 export const SIGNUP_API_URL: URL = URL.fromURL(IDENTITY_URL).addRoute(
   new Route("/signup"),
@@ -290,3 +291,24 @@ export const MARKETPLACE_PURCHASE_COMPLETE_API_URL: URL = URL.fromURL(
 export const MARKETPLACE_PURCHASE_DISMISS_API_URL: URL = URL.fromURL(
   APP_API_URL,
 ).addRoute(new Route("/marketplace/purchase/dismiss"));
+
+/*
+ * The Enterprise license page's own calls (Pages/EnterpriseLicense, #13779),
+ * to the license server on OneUptime Cloud. Each sends the page's token in
+ * its body, never in its address.
+ */
+export const ENTERPRISE_LICENSE_PAGE_DETAILS_API_URL: URL = URL.fromURL(
+  APP_API_URL,
+).addRoute(new Route(EnterpriseLicensePageApiRoutes.details));
+
+export const ENTERPRISE_LICENSE_PAGE_LICENSE_KEY_API_URL: URL = URL.fromURL(
+  APP_API_URL,
+).addRoute(new Route(EnterpriseLicensePageApiRoutes.licenseKey));
+
+export const ENTERPRISE_LICENSE_PAGE_OFFLINE_TOKEN_API_URL: URL = URL.fromURL(
+  APP_API_URL,
+).addRoute(new Route(EnterpriseLicensePageApiRoutes.offlineToken));
+
+export const ENTERPRISE_LICENSE_PAGE_REQUEST_LINK_API_URL: URL = URL.fromURL(
+  APP_API_URL,
+).addRoute(new Route(EnterpriseLicensePageApiRoutes.requestLink));

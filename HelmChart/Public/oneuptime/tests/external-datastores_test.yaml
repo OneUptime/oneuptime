@@ -161,8 +161,6 @@ tests:
       valkey.enabled: false
       externalValkey.host: cache.example.com
       externalValkey.existingSecret.name: own-cache
-      externalValkey.queue.host: queue.example.com
-      externalValkey.queue.existingSecret.name: own-queue
     documentSelector:
       path: kind
       value: Deployment
@@ -207,14 +205,6 @@ tests:
             valueFrom:
               secretKeyRef:
                 name: own-cache
-                key: password
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: VALKEY_QUEUE_PASSWORD
-            valueFrom:
-              secretKeyRef:
-                name: own-queue
                 key: password
 
   - it: gives pgbouncer the same key of your PostgreSQL's Secret
@@ -367,14 +357,3 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: 'externalValkey.password and externalValkey.existingSecret.name are both set. Set one of them: to read the password from the Secret own-cache, clear password (--set externalValkey.password="").'
-
-  - it: refuses externalValkey.queue.password with externalValkey.queue.existingSecret.name
-    templates:
-      - templates/nginx.yaml
-    set:
-      externalValkey.queue.host: queue.example.com
-      externalValkey.queue.password: queue-password-in-the-values
-      externalValkey.queue.existingSecret.name: own-queue
-    asserts:
-      - failedTemplate:
-          errorMessage: 'externalValkey.queue.password and externalValkey.queue.existingSecret.name are both set. Set one of them: to read the password from the Secret own-queue, clear password (--set externalValkey.queue.password="").'

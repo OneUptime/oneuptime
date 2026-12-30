@@ -56,6 +56,8 @@ Ognuna di queste azioni si può anche concedere singolarmente, dalla creazione d
 
 Ogni origine apre casi per impostazione predefinita, tranne il rischio delle entità nei progetti creati prima che esistesse: lì attiva prima **Casi di rischio** ([Rischio delle entità](/docs/telemetry/security-entity-risk)). Una connessione apre casi per **Alta e superiori** a meno che tu non scelga un altro livello; gli avvisi al di sotto vengono comunque importati come eventi. **I tuoi log** fa lo stesso per le minacce nei tuoi log.
 
+Quando arrivano insieme più minacce di quante possano aprire subito un caso, le più gravi aprono il loro per prime e le altre attendono. OneUptime le smaltisce minuto per minuto, e **Connessioni** indica quante sono ancora in attesa e da quando, sotto l'**Integrità** di un prodotto o in **I tuoi log**. Ne attendono al massimo 10.000 per una connessione o per **I tuoi log**: oltre, le meno gravi non aprono alcun caso e restano solo come eventi. Degli avvisi che un prodotto aveva già quando lo hai connesso, solo i 200 più gravi aprono casi. Su una connessione abilitata, **Importa questo intervallo di tempo** apre casi per gli avvisi che nessuna interrogazione ha ancora letto; i più vecchi restano solo come eventi.
+
 ### Come vengono raggruppati i rilevamenti
 
 Un rilevamento riguarda un'entità: il valore per cui raggruppa la sua regola, come l'indirizzo IP di una regola sugli attacchi a forza bruta, o l'indicatore nominato da una corrispondenza di threat intelligence. Un rilevamento senza entità resta a sé.
@@ -287,10 +289,10 @@ OneUptime avvisa le persone di sette cose su un caso. Nessuno deve configurare n
 | Nuovo caso di sicurezza | Tutti coloro che possono vedere i casi del progetto, quando un caso si apre o sale di priorità, a partire dalla priorità che hanno scelto | Email e push, per i casi con priorità Alta e Critica |
 | Caso di sicurezza assegnato a me | La persona a cui è assegnato il caso e i membri del team a cui è assegnato | Email e push |
 | Passaggio di playbook in attesa della mia approvazione | Le persone del caso che possono approvare il passo: la persona a cui è assegnato e i membri del suo team. Se nessuno di loro può approvarlo, tutti coloro nel progetto che possono farlo | Email e push |
-| Obiettivo di risposta di un caso di sicurezza | Le persone che si occupano del caso: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, le persone avvisate dei nuovi casi della sua priorità | Email e push |
+| Obiettivo di risposta di un caso di sicurezza | Le persone che si occupano del caso: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, o nessuna di loro può vederlo, le persone avvisate dei nuovi casi della sua priorità | Email e push |
 | Attività di un caso di sicurezza assegnata a me | La persona a cui viene affidata un'attività del caso, a meno che non l'abbia presa da sé | Email e push |
-| Passaggio di un caso di sicurezza che non regge più | Le persone che si occupano del caso, quando un passaggio che OneUptime ha visto fatto non regge più: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, le persone avvisate dei nuovi casi con la sua priorità | Email e push |
-| OneUptime AI ha affidato un caso di sicurezza alle persone | Le persone che si occupano del caso, quando OneUptime AI smette di gestirlo e dice perché: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, le persone avvisate dei nuovi casi con la sua priorità | Email e push |
+| Passaggio di un caso di sicurezza che non regge più | Le persone che si occupano del caso, quando un passaggio che OneUptime ha visto fatto non regge più: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, o nessuna di loro può vederlo, le persone avvisate dei nuovi casi con la sua priorità | Email e push |
+| OneUptime AI ha affidato un caso di sicurezza alle persone | Le persone che si occupano del caso, quando OneUptime AI smette di gestirlo e dice perché: la persona a cui è assegnato e i membri del suo team. Se nessuno se ne occupa, o nessuna di loro può vederlo, le persone avvisate dei nuovi casi con la sua priorità | Email e push |
 
 - Vengono avvisate solo le persone che possono vedere il caso: Proprietario del progetto, Amministratore del progetto e i ruoli Amministratore della sicurezza, Membro della sicurezza e Visualizzatore della sicurezza. Un ruolo limitato ad alcune etichette viene avvisato solo dei casi con quelle etichette.
 - Nessuno viene avvisato di ciò che ha fatto: chi apre un caso a mano, lo assegna o avvia un'esecuzione non riceve una notifica al riguardo.
@@ -355,6 +357,8 @@ Qualsiasi playbook abilitato si può anche eseguire a mano, con **Esegui il play
 - **Solo per queste regole di rilevamento**: solo quando proviene da una di queste regole.
 
 Un playbook disabilitato non viene eseguito né da solo né a mano.
+
+OneUptime conserva insieme al caso ciò che il caso deve avviare. Se proprio in quel momento il database non risponde o il server si riavvia, riprova per circa 40 minuti, e ogni playbook parte comunque una volta sola. Un playbook che non è stato possibile avviare è indicato nella **Cronologia** del caso: avvialo con **Esegui il playbook**.
 
 ### Passi
 
@@ -428,6 +432,8 @@ Un passo può attendere fino a cinque risultati: scegli ciascuno in **Esegui que
 ### Inviare un webhook
 
 **Invia un webhook** invia il caso come JSON al suo **URL del webhook**, firmato perché il destinatario possa verificare che arriva da OneUptime. Un destinatario il cui certificato è autofirmato, o firmato dalla tua CA, viene rifiutato finché il passo non se ne fida: non viene inviato nulla, e il passo fallisce dicendo cosa cambiare. Apri **Altri campi** e incolla il certificato che lo ha firmato in **Certificato della CA**: quello della CA, o quello del destinatario stesso se è autofirmato. Il passo controlla allora il certificato del destinatario con esso, nome host e date di validità compresi, quindi un server che si spaccia soltanto per il destinatario viene comunque rifiutato. Attiva **Consenti certificati autofirmati** solo se non puoi incollarne uno: il passo allora non controlla alcun certificato, quindi chiunque sul percorso di rete potrebbe leggere il caso e modificare la risposta. Entrambi sono disattivati per impostazione predefinita, e l'uno e l'altro valgono solo per la richiesta di questo passo, mai per un altro passo, un'altra richiesta di OneUptime o la connessione a un proxy in uscita. Un destinatario con un certificato del genere di solito è sulla tua rete, che un playbook raggiunge solo quando un amministratore self-hosted consente gli indirizzi di rete privata per i webhook: vedi [Webhook e flussi di lavoro](/docs/self-hosted/private-network-access#webhook-e-flussi-di-lavoro).
+
+Ogni richiesta porta `X-OneUptime-Signature`: `sha256=` seguito dall'HMAC-SHA256 del corpo grezzo, in esadecimale, calcolato con il segreto del passo stesso. Vedi quel segreto una sola volta: quando salvi un nuovo passo, o la prima volta che apri **Segreto di firma** nel menu del passo. Dallo al destinatario e fagli controllare l'header prima che si fidi di una richiesta: [Webhook](/docs/notifications/notification-methods#webhook) mostra il controllo in codice. In seguito, **Segreto di firma** dice come termina il segreto, e **Ruota il segreto** ne crea uno nuovo, che firma tutte le richieste da quel momento. Solo chi può modificare il playbook può aprirlo o ruotarlo.
 
 ### Rispondere con OneUptime
 
@@ -574,7 +580,7 @@ Il passaggio dice perché, accanto. Il più delle volte la tua app non invia a O
 :::
 
 :::details Un playbook non è stato eseguito
-Controlla che sia abilitato, che la sua impostazione **Trigger** sia quella giusta (Case Opened si esegue una volta sola, all'apertura di un caso) e che il caso soddisfi le sue impostazioni **Per casi di almeno**, **Solo per rilevamenti da** e **Solo per queste regole di rilevamento**. Un caso aperto a mano non ha rilevamenti, quindi un playbook limitato a un'origine o a determinate regole non viene eseguito su di esso.
+Guarda prima la **Cronologia** del caso: lì è indicato il playbook che OneUptime non è riuscito ad avviare, e lo avvii con **Esegui il playbook**. Controlla che sia abilitato, che la sua impostazione **Trigger** sia quella giusta (Case Opened si esegue una volta sola, all'apertura di un caso) e che il caso soddisfi le sue impostazioni **Per casi di almeno**, **Solo per rilevamenti da** e **Solo per queste regole di rilevamento**. Un caso aperto a mano non ha rilevamenti, quindi un playbook limitato a un'origine o a determinate regole non viene eseguito su di esso.
 :::
 
 :::details Un passo di contenimento non è riuscito

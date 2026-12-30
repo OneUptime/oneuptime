@@ -86,7 +86,7 @@ const NOTICES: Record<string, NoticeEntry> = {
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/CallAndSmsGatewayCard.tsx":
     { count: 1, why: WHY.testRun },
   // Send Test on the Outage Notifications card: what each way did (#12787).
-  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard.tsx":
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard.tsx":
     { count: 1, why: WHY.testRun },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx":
     { count: 1, why: WHY.copy },
@@ -296,7 +296,7 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 2,
     why: WHY.report,
   },
-  "packages/Common/UI/Components/DuplicateModel/DuplicateModel.tsx": {
+  "packages/Common/UI/Components/DuplicateModel/useDuplicateDialog.tsx": {
     count: 1,
     why: WHY.error,
   },

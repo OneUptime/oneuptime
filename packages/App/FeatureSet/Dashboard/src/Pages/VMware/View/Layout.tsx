@@ -34,10 +34,9 @@ const VMwareVCenterViewLayout: FunctionComponent<
         /*
          * Reads counts from the VMwareResource inventory table — the
          * same source the overview page and the list pages use, so the
-         * sidebar badges can never drift from them. The cached count
-         * columns on the vCenter row (hostCount/vmCount/...) are
-         * written by the ingest path from the SAME inventory buffer
-         * (single-source rule), so no write-back is needed here.
+         * sidebar badges can never drift from them. The server counts
+         * the cached columns on the vCenter row (hostCount/vmCount/...)
+         * from the same rows, so no write-back is needed here.
          */
         const summary: VMwareInventorySummary | null =
           await fetchVMwareInventorySummary(modelId);

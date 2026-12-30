@@ -15,6 +15,10 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.FEEDBACK]: new Route(`/admin/feedback`),
   [PageMap.HEALTH]: new Route(`/admin/health`),
   [PageMap.HEALTH_HISTORY]: new Route(`/admin/health/history`),
+  // The server setup checklist and the weekly digest link here (SERVER_SETUP_ADMIN_PATHS).
+  [PageMap.HEALTH_OUTAGE_NOTIFICATIONS]: new Route(
+    `/admin/health/outage-notifications`,
+  ),
   [PageMap.HEALTH_CAPACITY]: new Route(`/admin/health/capacity`),
   [PageMap.HEALTH_QUEUES]: new Route(`/admin/health/queues`),
   // InstallationHealth's process findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).

@@ -7,16 +7,17 @@ import {
 import ClosedLoopOverviewView, {
   ClosedLoopOverviewRoutes,
 } from "../../Components/AI/ClosedLoop/ClosedLoopOverviewView";
+import { decidePendingApproval } from "../../Components/AI/ClosedLoop/PendingApprovalsSource";
 import ProjectAiNotice from "../../Components/AISettings/ProjectAiNotice";
 import { ProjectAiNoticeContext } from "../../Components/AISettings/ProjectAiSettingsCopy";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
   CLOSED_LOOP_OVERVIEW_AUTONOMY_PATH,
   CLOSED_LOOP_OVERVIEW_SUMMARY_PATH,
   ClosedLoopAutonomyAdjustmentResponse,
   ClosedLoopAutonomyLaneSummary,
+  ClosedLoopAutonomyLevel,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
   parseClosedLoopAutonomyAdjustmentResponse,
@@ -55,8 +56,6 @@ import React, {
 } from "react";
 
 export type ComponentProps = PageComponentProps;
-
-const UNIFIED_APPROVAL_DECIDE_ROUTE: string = "/unified-approval/decide";
 
 const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
   _props: ComponentProps,
@@ -149,11 +148,11 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
 
   const handleAdjustAutonomy: (
     lane: ClosedLoopAutonomyLaneSummary,
-    targetLevel: AutonomyTrustLevel,
+    targetLevel: ClosedLoopAutonomyLevel,
   ) => void = useCallback(
     (
       lane: ClosedLoopAutonomyLaneSummary,
-      targetLevel: AutonomyTrustLevel,
+      targetLevel: ClosedLoopAutonomyLevel,
     ): void => {
       setUpdatingLaneTaskType(lane.taskType);
       setActionError(null);
@@ -201,11 +200,6 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
                       : existing;
                   },
                 ),
-                advancedSettings: {
-                  ...current.advancedSettings,
-                  projectAutoMergeOptIn: updated.projectAutoMergeOptIn,
-                  optedInTaskTypes: updated.optedInTaskTypes,
-                },
               };
             },
           );
@@ -213,16 +207,23 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
           const laneNameKey: string =
             CLOSED_LOOP_LANE_LABELS_COPY[updated.lane.taskType] ||
             updated.lane.label;
+          const isLetGoOf: boolean =
+            lane.heldLevel !== null && updated.lane.heldLevel === null;
           Toast.success(
-            translator.translateTemplate(
-              CLOSED_LOOP_COPY.autonomyUpdatedToastTemplate,
-              {
-                lane: translatableTerm(laneNameKey),
-                level: translatableTerm(
-                  CLOSED_LOOP_LEVEL_LABELS[updated.lane.activeLevel],
+            isLetGoOf
+              ? translator.translateTemplate(
+                  CLOSED_LOOP_COPY.autonomyLetGoToastTemplate,
+                  { lane: translatableTerm(laneNameKey) },
+                )
+              : translator.translateTemplate(
+                  CLOSED_LOOP_COPY.autonomyUpdatedToastTemplate,
+                  {
+                    lane: translatableTerm(laneNameKey),
+                    level: translatableTerm(
+                      CLOSED_LOOP_LEVEL_LABELS[updated.lane.activeLevel],
+                    ),
+                  },
                 ),
-              },
-            ),
           );
         })
         .catch((err: unknown) => {
@@ -246,33 +247,8 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
       setDecidingApprovalId(item.id);
       setActionError(null);
 
-      API.post<JSONObject>({
-        url: URL.fromString(APP_API_URL.toString()).addRoute(
-          UNIFIED_APPROVAL_DECIDE_ROUTE,
-        ),
-        data: {
-          engine: item.engine,
-          sourceRecordId: item.sourceRecordId,
-          action,
-          ...(item.planFingerprint
-            ? { planFingerprint: item.planFingerprint }
-            : {}),
-          ...(item.expectedApprovalStep
-            ? { expectedApprovalStep: item.expectedApprovalStep }
-            : {}),
-        },
-        headers: ModelAPI.getCommonHeaders(),
-      })
-        .then((response: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
-          if (response instanceof HTTPErrorResponse) {
-            throw response;
-          }
-
-          const toastCopy: string =
-            action === UnifiedApprovalDecisionAction.Approve
-              ? CLOSED_LOOP_COPY.approvalApprovedToast
-              : CLOSED_LOOP_COPY.approvalDismissedToast;
-          Toast.success(translator.translateText(toastCopy) || toastCopy);
+      decidePendingApproval(item, action)
+        .then(() => {
           setRefreshTick((tick: number): number => {
             return tick + 1;
           });
@@ -284,7 +260,7 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
           setDecidingApprovalId(null);
         });
     },
-    [translator],
+    [],
   );
 
   let body: ReactElement;

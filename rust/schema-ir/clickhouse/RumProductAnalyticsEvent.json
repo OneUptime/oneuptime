@@ -1,0 +1,470 @@
+{
+  "className": "RumProductAnalyticsEvent",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/RumProductAnalyticsEvent.ts",
+  "tableName": "RumProductAnalyticsEventV1",
+  "singularName": "Product Analytics Event",
+  "pluralName": "Product Analytics Events",
+  "tableEngine": "MergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMM(time)",
+  "primaryKeys": [
+    "projectId",
+    "rumApplicationId",
+    "kind",
+    "name",
+    "time"
+  ],
+  "sortKeys": [
+    "projectId",
+    "rumApplicationId",
+    "kind",
+    "name",
+    "time"
+  ],
+  "shardingKey": "cityHash64(projectId, sessionId)",
+  "defaultSortColumn": "time",
+  "ttlExpression": "toStartOfMonth(time) + INTERVAL 25 MONTH DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1, materialize_ttl_recalculate_only = 1",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "ReadRumSessionReplay",
+      "ReadRumSessionReplayPayload",
+      "RumAdmin"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "rumApplicationId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "RUM Application ID",
+      "description": "RUM application the event belongs to"
+    },
+    {
+      "key": "kind",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Kind",
+      "description": "session (a session started), page (a page or screen was viewed) or custom (the application called track())"
+    },
+    {
+      "key": "name",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Name",
+      "description": "The event's name as track() gave it, the page's path for a page view, '' for a session start"
+    },
+    {
+      "key": "time",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Time",
+      "description": "When the event happened, on the server's clock (the recorder's time moved by its clock's offset)"
+    },
+    {
+      "key": "sessionId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_sessionid",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Session ID",
+      "description": "Client-generated 32-hex session identifier"
+    },
+    {
+      "key": "visitorId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_visitorid",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Visitor ID",
+      "description": "The recorder's random per-browser anonymous visitor id; '' when the event carried none"
+    },
+    {
+      "key": "identifiedUserKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_identifieduserkey",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Identified User Key",
+      "description": "HMAC of the signed-in user's reference under the project's salt, as the event was sent; '' when nobody was signed in or the application does not capture identity. The erasure subject key."
+    },
+    {
+      "key": "page",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Page",
+      "description": "Path of the page (a mobile app's screen) the event happened on, without its query or fragment"
+    },
+    {
+      "key": "deviceType",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Device Type",
+      "description": "desktop, mobile or tablet; '' when not reported"
+    },
+    {
+      "key": "browserName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Browser",
+      "description": "Browser family; '' for a mobile app or an unknown browser"
+    },
+    {
+      "key": "osName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Operating System",
+      "description": "Operating system family, without its version"
+    },
+    {
+      "key": "countryCode",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Country Code",
+      "description": "ISO country derived at ingest; the IP itself is never stored"
+    },
+    {
+      "key": "appVersion",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "App Version",
+      "description": "The app's version: a mobile app's own, or the web page's appVersion recorder option; '' when not reported"
+    },
+    {
+      "key": "properties",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Properties",
+      "description": "The properties track() gave the event, as strings, under the track() caps"
+    },
+    {
+      "key": "userProperties",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "User Properties",
+      "description": "The identify() traits the application listed for product analytics, and no others; empty when nobody was signed in"
+    }
+  ],
+  "projections": [
+    "proj_session_user"
+  ],
+  "materializedViews": []
+}

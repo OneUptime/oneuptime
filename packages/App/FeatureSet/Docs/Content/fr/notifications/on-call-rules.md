@@ -25,7 +25,7 @@ flowchart TB
     ack["Vous prenez en compte"] -.->|"arrête le reste"| third
 ```
 
-La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
+La plupart des messages peuvent prendre en compte l'alerte : les e-mails, les SMS et les messages WhatsApp, Telegram, Slack, Microsoft Teams et Mattermost contiennent un lien de prise en compte, et un appel vous demande d'appuyer sur 1. Si vous ne pouvez pas prendre une alerte, les mêmes messages vous permettent de l'escalader, et un appel vous demande d'appuyer sur 2 : la politique alerte tout de suite son niveau suivant, et vous n'êtes plus alerté à ce sujet. Voir [Escalader une alerte](/docs/on-call/escalation-rules#escalader-une-alerte). Chaque alerte reçue figure dans **Paramètres utilisateur → Alertes d'astreinte et appels → Journaux d'astreinte**, où **Voir la chronologie** montre chaque message envoyé et ce qu'il est devenu, tel que son journal de notification le dit : **Livrés** pour un SMS que son opérateur a livré, **Lu** pour un message WhatsApp que vous avez ouvert, et **Appel en cours** tant qu'un appel sonne encore.
 
 ### Ce que dit un appel
 
@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours.
+Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours. Un appel passé par votre propre [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propose aussi la touche 3, qui résout ce dont parle l'alerte.
 
 L'appel nomme votre projet. Un appel qui ne concerne aucun projet, comme un code de vérification, nomme OneUptime, ou le nom que porte votre installation auto-hébergée. Un titre de plus d'environ 100 caractères est coupé après un mot entier, et OneUptime conserve le titre complet. Les lettres d'un numéro comme `INC-42` sont prononcées une à une, pour que la voix ne les lise jamais comme un mot.
 
@@ -72,7 +72,7 @@ Cliquez sur le moment d'une étape, par exemple **Tout de suite**, et choisissez
 Cliquez sur **Enregistrer les modifications**, qui apparaît dès que quelque chose a changé. Les mêmes règles sont écrites dans chaque carte de chaque onglet : celles que vous ajouteriez à la main à chaque carte.
 :::
 
-**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles.
+**Tester vos appels**, au pied de la page, vous envoie un appel de test à travers elles. Sous **Gravité**, choisissez lesquelles tester : celles des incidents, des épisodes d'incident, des alertes ou des épisodes d'alerte d'une gravité.
 
 Quand votre serveur ne peut pas envoyer d'e-mails, de SMS ou d'appels téléphoniques pour le moment, une étape de ce type est marquée **Non envoyé pour le moment**, et la page dit une seule fois qui peut le configurer.
 
@@ -97,7 +97,7 @@ Une gravité que votre projet a archivée vient après les autres, marquée **Ar
 
 ## Les règles de départ
 
-Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
+Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Une gravité que vous avez désactivée exprès le reste. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
 
 C'est un départ sûr, et en général trop. Réduisez-le à ce que chaque gravité mérite :
 
@@ -167,7 +167,7 @@ Une gravité que votre projet ajoute plus tard reçoit des règles en quelques m
 Une alerte qui ne trouve toujours pas de règle est quand même envoyée à vos méthodes vérifiées, et vous recevez un e-mail à ce sujet ; voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
 
 :::details Désactiver une gravité exprès
-L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
+L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Tant que vous ne l'avez pas supprimée, une méthode que vous vérifiez plus tard n'y reçoit aucune règle. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
 :::
 
 :::details Désactiver le repli pour tout un projet

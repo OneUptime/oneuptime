@@ -1,0 +1,258 @@
+[
+ {
+  "entry": "",
+  "problem": "An allowlist entry cannot be blank."
+ },
+ {
+  "entry": "   ",
+  "problem": "An allowlist entry cannot be blank."
+ },
+ {
+  "entry": "kubectl get pods xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "problem": "An allowlist entry can be at most 500 characters long."
+ },
+ {
+  "entry": "kubectl",
+  "problem": "\"kubectl\" names no kubectl command: write out the command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "KUBECTL",
+  "problem": "\"KUBECTL\" names no kubectl command: write out the command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl get pods\nx",
+  "problem": "\"kubectl get pods\nx\" cannot be read as one kubectl command: A kubectl command must be a single line."
+ },
+ {
+  "entry": "kubectl get 'pods",
+  "problem": "\"kubectl get 'pods\" cannot be read as one kubectl command: Unbalanced quotes in the command."
+ },
+ {
+  "entry": "kubectl label pod web k0=v k1=v k2=v k3=v k4=v k5=v k6=v k7=v k8=v k9=v k10=v k11=v k12=v k13=v k14=v k15=v k16=v k17=v k18=v k19=v k20=v k21=v k22=v k23=v k24=v k25=v k26=v k27=v k28=v k29=v k30=v k31=v k32=v k33=v k34=v k35=v k36=v k37=v k38=v k39=v k40=v k41=v k42=v k43=v k44=v k45=v k46=v k47=v k48=v k49=v k50=v k51=v k52=v k53=v k54=v k55=v k56=v k57=v k58=v k59=v k60=v k61=v",
+  "problem": "\"kubectl label pod web k0=v k1=v k2=v k3=v k4=v k5=v k6=v k7=v k8=v k9=v k10=v k11=v k12=v k13=v k14=v k15=v k16=v k17=v k18=v k19=v k20=v k21=v k22=v k23=v k24=v k25=v k26=v k27=v k28=v k29=v k30=v k31=v k32=v k33=v k34=v k35=v k36=v k37=v k38=v k39=v k40=v k41=v k42=v k43=v k44=v k45=v k46=v k47=v k48=v k49=v k50=v k51=v k52=v k53=v k54=v k55=v k56=v k57=v k58=v k59=v k60=v k61=v\" cannot be read as one kubectl command: A kubectl command may have at most 64 arguments."
+ },
+ {
+  "entry": "scale",
+  "problem": "\"scale\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "'kubectl delete pod web'",
+  "problem": "\"'kubectl delete pod web'\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
+ },
+ {
+  "entry": "kubectl -n web",
+  "problem": "\"kubectl -n web\" names no kubectl command: write out the command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "'set image' deployment/web *",
+  "problem": "\"'set image' deployment/web *\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
+ },
+ {
+  "entry": "kubectl * pod web",
+  "problem": "\"kubectl * pod web\" has a * where the kubectl verb goes. A * stands for exactly one word, and the first word is the verb (the leading \"kubectl\" is optional and never needs a wildcard), so write the verb out, as in \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl Scale deployment/web --replicas 3",
+  "problem": "\"kubectl Scale deployment/web --replicas 3\" can never match a command that runs: kubectl matches commands case-sensitively, so \"Scale\" is not kubectl scale (write the verb in lowercase)."
+ },
+ {
+  "entry": "kubectl Get pods",
+  "problem": "\"kubectl Get pods\" can never match a command that runs: kubectl matches commands case-sensitively, so \"Get\" is not kubectl get (write the verb in lowercase)."
+ },
+ {
+  "entry": "kubectl exec -it web -- sh",
+  "problem": "\"kubectl exec -it web -- sh\" can never match a command that runs: kubectl exec is not a command OneUptime AI may run."
+ },
+ {
+  "entry": "kubectl frobnicate web now",
+  "problem": "\"kubectl frobnicate web now\" can never match a command that runs: kubectl frobnicate is not a command OneUptime AI may run."
+ },
+ {
+  "entry": "kubectl run web --image nginx",
+  "problem": "\"kubectl run web --image nginx\" can never match a command that runs: kubectl run is not a command OneUptime AI may run."
+ },
+ {
+  "entry": "kubectl apply -f x.yaml",
+  "problem": "\"kubectl apply -f x.yaml\" can never match a command that runs: kubectl apply is not a command OneUptime AI may run."
+ },
+ {
+  "entry": "kubectl edit deployment web",
+  "problem": "\"kubectl edit deployment web\" can never match a command that runs: kubectl edit is not a command OneUptime AI may run."
+ },
+ {
+  "entry": "kubectl rollout",
+  "problem": "\"kubectl rollout\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl top",
+  "problem": "\"kubectl top\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl auth",
+  "problem": "\"kubectl auth\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl create",
+  "problem": "\"kubectl create\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl rollout -n web",
+  "problem": "\"kubectl rollout -n web\" names no kubectl rollout subcommand: write it out, as in \"kubectl rollout restart deployment/web -n web\"."
+ },
+ {
+  "entry": "kubectl set -n web",
+  "problem": "\"kubectl set -n web\" names no kubectl set subcommand: write it out, as in \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl create -f x.yaml",
+  "problem": "\"kubectl create -f x.yaml\" can never match a command that runs: the -f flag is not allowed: it makes kubectl read a file on the Runner (write templates and patches inline instead)."
+ },
+ {
+  "entry": "kubectl top -n web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl top pod -n web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl set * deployment/web",
+  "problem": "\"kubectl set * deployment/web\" has a * where the kubectl set subcommand goes: a * stands for exactly one word, and the subcommand decides what kind of change runs, so write it out, as in \"kubectl set image deployment/web * -n web\"."
+ },
+ {
+  "entry": "kubectl auth * pods",
+  "problem": "\"kubectl auth * pods\" has a * where the kubectl auth subcommand goes: a * stands for exactly one word, and the subcommand decides what kind of change runs, so write it out, as in \"kubectl auth can-i get pods\"."
+ },
+ {
+  "entry": "kubectl rollout Restart deployment/web",
+  "problem": "\"kubectl rollout Restart deployment/web\" can never match a command that runs: kubectl matches commands case-sensitively, so \"Restart\" is not the kubectl rollout restart command (write the subcommand in lowercase)."
+ },
+ {
+  "entry": "kubectl 'rollout restart' deployment/web",
+  "problem": "\"kubectl 'rollout restart' deployment/web\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
+ },
+ {
+  "entry": "kubectl rollout 'restart now' deployment/web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods --as admin",
+  "problem": "\"kubectl get pods --as admin\" can never match a command that runs: the --as flag is not allowed: OneUptime AI may only use the cluster access it was given, never other credentials, another identity or another cluster."
+ },
+ {
+  "entry": "kubectl delete pod web --bogus-flag",
+  "problem": "\"kubectl delete pod web --bogus-flag\" can never match a command that runs: the --bogus-flag flag is not a kubectl flag OneUptime AI may use (an unknown flag could hide the verb or the resource behind its value, so it is refused rather than guessed)."
+ },
+ {
+  "entry": "kubectl expose deployment web --overrides {}",
+  "problem": "\"kubectl expose deployment web --overrides {}\" can never match a command that runs: the --overrides flag is never allowed for OneUptime AI, because --overrides lets kubectl expose create an object of any kind, in any namespace, instead of the Service the command names."
+ },
+ {
+  "entry": "kubectl expose deployment web --port 80 --override-type json",
+  "problem": "\"kubectl expose deployment web --port 80 --override-type json\" can never match a command that runs: the --override-type flag is never allowed for OneUptime AI, because --overrides lets kubectl expose create an object of any kind, in any namespace, instead of the Service the command names."
+ },
+ {
+  "entry": "kubectl get pods x",
+  "problem": "\"kubectl get pods x\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
+ },
+ {
+  "entry": "kubectl get pods | wc",
+  "problem": null
+ },
+ {
+  "entry": "kubectl set image deployment/web * -n web",
+  "problem": null
+ },
+ {
+  "entry": "rollout restart deployment/web -n web",
+  "problem": null
+ },
+ {
+  "entry": "Kubectl scale deployment/web --replicas *",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods",
+  "problem": null
+ },
+ {
+  "entry": "kubectl auth can-i get pods",
+  "problem": null
+ },
+ {
+  "entry": "kubectl create job manual-run --from=cronjob/nightly -n web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl cluster-info dump",
+  "problem": null
+ },
+ {
+  "entry": "kubectl delete pod web --grace-period=0",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods -o json",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods --watch",
+  "problem": null
+ },
+ {
+  "entry": "kubectl drain node-1",
+  "problem": null
+ },
+ {
+  "entry": "kubectl cordon node-1",
+  "problem": null
+ },
+ {
+  "entry": "kubectl scale deployment/web --replicas=0 -n kube-system",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods \"a b\"",
+  "problem": null
+ },
+ {
+  "entry": "kubectl rollout status deployment/web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl set env deployment/web A=1",
+  "problem": null
+ },
+ {
+  "entry": "kubectl patch deployment web -p '{\"spec\":{}}'",
+  "problem": null
+ },
+ {
+  "entry": "kubectl label pod web a=b --overwrite",
+  "problem": null
+ },
+ {
+  "entry": "kubectl --namespace web get pods",
+  "problem": null
+ },
+ {
+  "entry": "kubectl -n web rollout restart deployment/web",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods -n",
+  "problem": null
+ },
+ {
+  "entry": "kubectl\tget\tpods",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get pods\\",
+  "problem": null
+ },
+ {
+  "entry": "kubectl get \"pods\\\"x\"",
+  "problem": null
+ }
+]

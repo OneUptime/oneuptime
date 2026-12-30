@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import {
+  addToOwnList,
   assignOwnValues,
   copyOwnValues,
   mergeOwnValues,
@@ -129,6 +130,35 @@ describe("copyOwnValues", () => {
       expect(ownEntries(copy)).toEqual(ownEntries({ ...record }));
       expect(JSON.stringify(copy)).toBe(JSON.stringify({ ...record }));
     }
+  });
+});
+
+describe("addToOwnList", () => {
+  test("starts a list of its own under every name an object inherits, and adds to it", () => {
+    const lists: Record<string, Array<string>> = {};
+
+    for (const name of [...INHERITED_PROPERTY_NAMES, "http.route"]) {
+      addToOwnList(lists, name, "one");
+      addToOwnList(lists, name, "two", "three");
+    }
+
+    expect(Object.entries(lists)).toEqual(
+      [...INHERITED_PROPERTY_NAMES, "http.route"].map(
+        (name: string): [string, Array<string>] => {
+          return [name, ["one", "two", "three"]];
+        },
+      ),
+    );
+  });
+
+  test("the list it starts is not the caller's", () => {
+    const lists: Record<string, Array<string>> = {};
+    const values: Array<string> = ["one"];
+
+    addToOwnList(lists, "http.route", ...values);
+    addToOwnList(lists, "http.route", "two");
+
+    expect(values).toEqual(["one"]);
   });
 });
 

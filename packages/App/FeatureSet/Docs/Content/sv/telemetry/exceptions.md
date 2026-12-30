@@ -169,12 +169,12 @@ AI behöver tre saker först: en LLM-leverantör, ett anslutet förråd (på Git
 
 ## Hitta och åtgärda nya och ökande undantag med AI
 
-Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request för vart och ett den kan åtgärda när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request för vart och ett den kan åtgärda när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
-| **Nytt undantag** | Ett undantag som sågs första gången under de senaste 24 timmarna och som redan har inträffat 3 gånger eller fler. | Rättar undantaget, eller hanterar det bättre. |
-| **Topp i undantag** | Ett undantag som har inträffat 10 gånger eller fler under den senaste timmen, med 5 gånger eller mer sin timtakt under de 24 timmarna innan. | Rättar undantaget, eller hanterar det bättre. |
+| **Nytt undantag** | Ett undantag som sågs första gången under de senaste 48 timmarna, som har inträffat 3 gånger eller fler och fortfarande inträffar. Under en tjänsts första 24 timmar, när ingen ännu kan säga vilka av dess fel som är nya, krävs 50 eller fler. Ett undantag som kommer tillbaka efter att OneUptime har stängt dess fynd får ett nytt. | Rättar undantaget, eller hanterar det bättre. |
+| **Topp i undantag** | Ett undantag som sågs första gången för mer än 48 timmar sedan och som har inträffat 10 gånger eller fler under den senaste timmen, med 5 gånger eller mer sin timtakt under de 24 timmarna innan. | Rättar undantaget, eller hanterar det bättre. |
 | **Saknad stack trace** | De undantag som en tjänst registrerade under det senaste dygnet saknar stack trace och har tillsammans inträffat 20 gånger eller fler. | Får tjänsten att registrera en stack trace med varje undantag. |
 
 Pull requesten för ett nytt eller ökande undantag är undantagets egen AI-uppgift, den som undantagets sida **Åtgärda med AI** startar, och den väntar tills OneUptime AI har undersökt fyndet. Hittar den den skyldiga koden (`code-fault`), rättar pull requesten den, som **Åtgärda koden** gör. Hittar den ett förväntat fel (`user-error` eller `expected-denial`), hanterar pull requesten felet bättre, som **Hantera felet bättre** gör. Varje annan slutsats öppnar ingen pull request av sig själv. Med **Arkivera förväntade undantag** påslaget arkiveras ett förväntat nekande i stället och får ingen pull request.
@@ -185,11 +185,11 @@ OneUptime AI öppnar bara själv en för ett undantag som kastats i din egen kod
 
 **Undantag → AI → Inställningar** har två reglage: **Hitta nya och ökande undantag**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda nya och ökande undantag med pull requests**, av tills du slår på det. Så länge **Hitta nya och ökande undantag** är av hör nya och ökande undantag som förut till AI-insikter: se [AI SRE](/docs/ai/ai-sre#insikter-proaktiv-upptäckt). När **Aktivera AI** är av hittas de fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
-OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
+OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |
@@ -197,7 +197,7 @@ Utan regler undersöker OneUptime AI direkt varje undantag den hittar och öppna
 | **Utreda** | **Direkt**, eller **Bara om fortfarande hittad efter en väntetid**: ett undantag som försvinner under väntetiden undersöks inte. |
 | **Åtgärd** | **Åtgärda inte**, **Fråga innan något åtgärdas** eller **Åtgärda utan att fråga**. Att fråga först lämnar pull requesten till en person: fyndet erbjuder **Åtgärda med AI**. |
 
-Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör.
+Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LLM-leverantör som OneUptime AI får använda för den. Är inget valt får den använda alla, och projektets standard-LLM-leverantör. Regelns **AI-kontext** är [anteckningar om det den matchar](/docs/ai/ai-context#en-ai-regels-egna-anteckningar), som OneUptime AI läser efter projektets.
 
 ### Se vad den gjorde
 
@@ -226,7 +226,7 @@ När OneUptime inte kan läsa vilket undantag en förekomst hör till försöker
 :::
 
 :::details Ett undantags fingeravtryck ändrades
-När en scrub-regel döljer en del av det som ett undantags fingeravtryck skapades av, till exempel ett kortnummer i dess meddelande, skulle alla som läser undantaget kunna hasha gissningar om det dolda värdet och jämföra dem med fingeravtrycket. Därför flyttar OneUptime undantaget vid nästa förekomst som regeln ändrar till ett fingeravtryck med en nyckel som hör till ditt projekt. Det förblir samma undantag, med sin status, tilldelning, historik och sina räknare. Förekomsterna som registrerades före behåller det gamla fingeravtrycket tills deras lagringstid går ut, och undantagets sida visar dem fortfarande; sedan tas det gamla fingeravtrycket bort. Ett värde som OneUptime tar bort innan fingeravtrycket skapas, till exempel en e-postadress, ändrar ingenting.
+När en scrub-regel döljer en del av det som ett undantags fingeravtryck skapades av, till exempel ett kortnummer i dess meddelande, skulle alla som läser undantaget kunna hasha gissningar om det dolda värdet och jämföra dem med fingeravtrycket. Därför flyttar OneUptime undantaget vid nästa förekomst som regeln ändrar till ett fingeravtryck med en nyckel som hör till ditt projekt. Det förblir samma undantag, med sin status, tilldelning, historik och sina räknare. Förekomsterna som registrerades före behåller det gamla fingeravtrycket tills deras lagringstid går ut, och undantagets sida visar dem fortfarande; sedan tas det gamla fingeravtrycket bort. Ett värde som OneUptime tar bort innan fingeravtrycket skapas, till exempel en e-postadress, ändrar ingenting. Ett undantag från ett Java-program som en tidigare version av OneUptime grupperade efter en klass som JVM:en skapar medan programmet körs, till exempel `$Proxy45`, flyttas på samma sätt vid sin nästa förekomst: sådana namn är nya efter varje omstart, så de räknas inte längre.
 :::
 
 :::details Ett löst undantag kommer tillbaka hela tiden

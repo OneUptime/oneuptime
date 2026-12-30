@@ -169,7 +169,7 @@ Se abre un panel **Ejecución del flujo de trabajo** que sigue la ejecución. Ab
 Activa **Habilitado** en la parte superior del **Constructor**.
 :::
 
-A partir de ahora, cada incidente nuevo del proyecto inicia una ejecución. Las encontrarás todas en las [Ejecuciones](/docs/workflows/runs-and-logs) del flujo de trabajo.
+A partir de ahora, cada incidente nuevo del proyecto inicia una ejecución, salvo que sea privado. Las encontrarás todas en las [Ejecuciones](/docs/workflows/runs-and-logs) del flujo de trabajo.
 
 > [!NOTE]
 > La solicitud sale de OneUptime. En OneUptime Cloud, la URL debe ser accesible desde internet. Una instalación autoalojada rechaza las direcciones de red privada a menos que un administrador las permita — consulta [Acceso de red saliente](/docs/workflows/configuration#acceso-de-red-saliente).
@@ -178,7 +178,7 @@ A partir de ahora, cada incidente nuevo del proyecto inicia una ejecución. Las 
 
 - Los **monitores** detectan el problema. Los **incidentes** y las **alertas** lo registran. Los **flujos de trabajo** reaccionan a él.
 - Los **runbooks** son procedimientos de respuesta que tu equipo sigue ante un incidente, una alerta o un evento de mantenimiento: pasos manuales, aprobaciones y scripts, con personas en el proceso. Los flujos de trabajo se ejecutan sin supervisión. Usa un [runbook](/docs/runbooks/index) cuando una persona tenga que tomar decisiones por el camino, y un flujo de trabajo cuando todos los pasos sean automáticos.
-- Las **conexiones del espacio de trabajo** vinculan un proyecto con Slack y Microsoft Teams para los canales de incidentes y las notificaciones. Los bloques de Slack y Microsoft Teams de los flujos de trabajo no las usan: cada bloque publica a través de su propia URL de webhook entrante.
+- Las **conexiones del espacio de trabajo** vinculan un proyecto con Slack y Microsoft Teams para los canales de incidentes y las notificaciones. Los bloques de Slack y Microsoft Teams de los flujos de trabajo también publican a través de ellas cuando eliges un canal conectado y, si no, a través de su propia URL de webhook entrante.
 
 ## Siguientes pasos
 

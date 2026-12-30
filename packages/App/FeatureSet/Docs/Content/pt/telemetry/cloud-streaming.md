@@ -30,7 +30,7 @@ flowchart TB
 ## Antes de começar
 
 - **Uma conta da AWS conectada.** Conecte-a primeiro em **Nuvem → Conectar**: veja [Conectar uma conta de nuvem](/docs/telemetry/cloud-accounts).
-- **Um Proprietário do projeto ou um Administrador do projeto.** Só eles podem criar uma chave de fluxo e parar a transmissão.
+- **Um Proprietário do projeto, um Administrador do projeto ou um Administrador da nuvem.** Só eles podem criar uma chave de fluxo e parar a transmissão.
 - **AWS CloudShell nessa conta**, conectado como alguém que possa criar pilhas do CloudFormation e funções do IAM.
 - **Um endereço HTTPS, em um OneUptime auto-hospedado.** O Firehose só entrega a endereços `https://` na porta 443, com um certificado em que a AWS confie, e o endereço precisa estar acessível a partir da AWS.
 
@@ -163,11 +163,11 @@ O OneUptime responde a cada entrega como o Firehose espera:
 | Resposta | Quando | O que o Firehose faz |
 | --- | --- | --- |
 | `200` | A entrega foi aceita, ou já tinha sido aceita antes | Segue em frente |
-| `400` | Não é uma entrega do Firehose que o OneUptime consiga ler, como uma com mais de 10.000 registros | Reenvia por até uma hora |
+| `400` | Não é uma entrega do Firehose que o OneUptime consiga ler, como uma cujo corpo não é o JSON do Firehose | Reenvia por até uma hora |
 | `401` | A chave não é uma das chaves da conexão | Reenvia por até uma hora |
 | `402` | O projeto não pode ser cobrado pela telemetria | Reenvia por até uma hora |
 | `403` | A conexão está desativada, ou o projeto não pode aceitar telemetria | Reenvia por até uma hora |
-| `413` | A solicitação passa de 4 MiB, ou descompactada passa de 32 MiB | Guarda no bucket |
+| `413` | A solicitação passa de 4 MiB, descompactada passa de 32 MiB, ou os seus registros ocupam mais de 256 MiB de memória | Guarda no bucket |
 | `429` | Os fluxos da conexão enviaram mais de 600 entregas em um minuto, ou o OneUptime ainda está armazenando a telemetria enviada antes | Reenvia mais tarde |
 
 ## Solução de problemas

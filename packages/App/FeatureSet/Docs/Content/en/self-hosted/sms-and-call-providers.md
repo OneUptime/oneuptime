@@ -69,17 +69,17 @@ Use **Send Test SMS** and **Make Test Call** on the page to confirm end-to-end d
 
 ### Per-Project Overrides
 
-Projects can bring their own SMS or voice provider credentials without affecting other projects on the same server. Open **Project Settings > Notifications > Notification Channels**, add a provider configuration, and assign **Use For** to **SMS Only**, **Calls Only**, or **Calls and SMS**.
+Projects can bring their own SMS or voice provider credentials without affecting other projects on the same server. Open **Project Settings > Notifications > Notification Channels**, add a provider configuration, and assign **Use For** to **SMS Only**, **Calls Only**, or **Calls and SMS**. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ## Environment and Helm Overrides
 
-For GitOps, Terraform, or Kubernetes deployments that store credentials in Secrets rather than PostgreSQL, set `GLOBAL_SMS_PROVIDER` and `GLOBAL_CALL_PROVIDER` independently. When set, the Admin Dashboard displays the active provider as managed by environment configuration.
+For GitOps, Terraform, or Kubernetes deployments that store credentials in Secrets rather than PostgreSQL, set `GLOBAL_SMS_PROVIDER` and `GLOBAL_CALL_PROVIDER` independently. While one is set, the Admin Dashboard shows the provider it names and anything wrong with its settings. It is not changed there: change the variable and restart OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Cloud and local providers report asynchronous delivery status and interactive ke
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Not applicable | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+The Admin Dashboard reads these reports for the server's own provider. When five SMS within an hour, to three or more numbers, were not delivered although the provider took them, it says that SMS is failing, until one from the same number is delivered. Calls that could not be connected count the same way. For Twilio, the error code counts too: see [Test delivery and callbacks separately](/docs/self-hosted/twilio-integration#4-test-delivery-and-callbacks-separately).
 
 ## Next steps
 

@@ -181,7 +181,6 @@ function getViewFiles(directories) {
 const COMMON_PARTIALS_DIRECTORY = path.resolve(
   __dirname,
   "..",
-  "Server",
   "Views",
   "Partials",
 );

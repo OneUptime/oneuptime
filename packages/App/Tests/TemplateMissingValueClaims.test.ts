@@ -35,7 +35,6 @@ const CLAIMS: Array<RegExp> = [
 const SCANNED_ROOTS: Array<string> = [
   "packages/Common/UI",
   "packages/Common/Types",
-  "packages/Common/Server",
   "packages/Common/Utils",
   "packages/App/FeatureSet",
 ];
@@ -117,7 +116,6 @@ describe("no template help says a missing value renders empty", () => {
       "packages/Common/UI/Components/MonitorTemplateVariables/TemplateVariablesModal.tsx",
       "packages/Common/UI/Components/MonitorTemplateVariables/TemplateVariablesCatalog.ts",
       "packages/Common/Types/StatusPage/SubscriberNotificationTemplateVariables.ts",
-      "packages/Common/Server/Utils/VM/VMAPI.ts",
       `${ENGLISH_DOCS}/integrations/zabbix.md`,
       `${ENGLISH_DOCS}/monitor/incident-alert-templating.md`,
       `${ENGLISH_DOCS}/workflows/variables.md`,

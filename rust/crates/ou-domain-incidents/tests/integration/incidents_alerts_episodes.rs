@@ -1,0 +1,683 @@
+//! Wave 3 tests: SLA computation, postmortem CRDT & compaction, and the Wave 3 HTTP routes but
+//! those that approve public notes (`incidents::public_note_approvals`).
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use chrono::{Duration, TimeZone, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_incidents::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
+use ou_domain_incidents::state::{
+    AffectedResourceEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeRecord, FileRecord,
+    IncidentRecord, IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJ_ID: &str = "11111111-1111-4111-8111-111111111111";
+const USER_OWNER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const USER_OTHER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const ST_CREATED: &str = "c1111111-1111-4111-8111-111111111111";
+const ST_ACK: &str = "c2222222-2222-4222-8222-222222222222";
+const ST_RES: &str = "c3333333-3333-4333-8333-333333333333";
+const INC_1: &str = "d1111111-1111-4111-8111-111111111111";
+const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
+const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
+const ALERT_EP_1: &str = "f2222222-2222-4222-8222-222222222222";
+const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
+const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
+const CALL_1: &str = "91111111-1111-4111-8111-111111111111";
+const MON_1: &str = "81111111-1111-4111-8111-111111111111";
+const SP_1: &str = "71111111-1111-4111-8111-111111111111";
+const SEV_1: &str = "61111111-1111-4111-8111-111111111111";
+const ACTION_1: &str = "51111111-1111-4111-8111-111111111111";
+
+fn build_wave3_auth() -> Result<(Arc<InMemoryAuthResolver>, String), Box<dyn std::error::Error>> {
+    let resolver = Arc::new(InMemoryAuthResolver::new("test-jwt-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJ_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        USER_OWNER,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ_ID.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        USER_OWNER,
+        PROJ_ID,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: USER_OWNER.to_string(),
+        session_id: Some("sess-owner".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    Ok((resolver, owner_jwt))
+}
+
+async fn req_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    auth: Option<&str>,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(tok) = auth {
+        b = b.header("authorization", format!("Bearer {tok}"));
+        b = b.header(HEADER_PROJECT_ID, PROJ_ID);
+    }
+    let req = if let Some(v) = body {
+        b = b.header("content-type", "application/json");
+        b.body(Body::from(serde_json::to_vec(&v)?))?
+    } else {
+        b.body(Body::empty())?
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    Ok((status, val))
+}
+
+fn default_states() -> Vec<StateDefinition> {
+    vec![
+        StateDefinition {
+            id: ST_CREATED.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Investigating".to_string(),
+            order: Some(1),
+            is_created_state: true,
+            is_acknowledged_state: false,
+            is_resolved_state: false,
+        },
+        StateDefinition {
+            id: ST_ACK.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Acknowledged".to_string(),
+            order: Some(2),
+            is_created_state: false,
+            is_acknowledged_state: true,
+            is_resolved_state: false,
+        },
+        StateDefinition {
+            id: ST_RES.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Resolved".to_string(),
+            order: Some(3),
+            is_created_state: false,
+            is_acknowledged_state: false,
+            is_resolved_state: true,
+        },
+    ]
+}
+
+async fn seed_states(
+    store: &dyn IncidentsStore,
+    kind: StateTimelineRecordKind,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for st in default_states() {
+        store.upsert_state(kind, st).await?;
+    }
+    Ok(())
+}
+
+#[test]
+fn incident_sla_computation_at_risk_and_precedence() -> TestResult {
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
+        .single()
+        .ok_or("dt")?;
+    let start = IncidentSlaEngine::compute_start(Some(t0), t0, Some(10), Some(60), None, None, t0);
+    assert_eq!(start.sla_started_at, t0);
+    assert_eq!(start.response_deadline, Some(t0 + Duration::minutes(10)));
+    assert_eq!(start.resolution_deadline, Some(t0 + Duration::minutes(60)));
+    assert_eq!(start.status, IncidentSlaStatus::OnTrack);
+
+    let mut sla = IncidentSlaRecord {
+        id: "sla-1".to_string(),
+        project_id: PROJ_ID.to_string(),
+        incident_id: INC_1.to_string(),
+        incident_sla_rule_id: "sla-rule-1".to_string(),
+        sla_started_at: start.sla_started_at,
+        response_deadline: start.response_deadline,
+        resolution_deadline: start.resolution_deadline,
+        responded_at: None,
+        resolved_at: None,
+        status: start.status,
+    };
+
+    // At 8 minutes (80% of 10m response budget) -> AtRisk!
+    let at_8m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(8))
+        .ok_or("at_risk")?;
+    assert_eq!(at_8m.new_status, IncidentSlaStatus::AtRisk);
+
+    // At 12m -> ResponseBreached.
+    let at_12m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(12))
+        .ok_or("resp_breached")?;
+    assert_eq!(at_12m.new_status, IncidentSlaStatus::ResponseBreached);
+
+    // At 65m -> ResolutionBreached overrides ResponseBreached!
+    let at_65m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(65))
+        .ok_or("res_breached")?;
+    assert_eq!(at_65m.new_status, IncidentSlaStatus::ResolutionBreached);
+
+    // Responded at 5m + Resolved at 30m -> Met!
+    assert!(IncidentSlaEngine::mark_responded(
+        &mut sla,
+        t0 + Duration::minutes(5)
+    ));
+    let final_status = IncidentSlaEngine::mark_resolved(&mut sla, t0 + Duration::minutes(30));
+    assert_eq!(final_status, IncidentSlaStatus::Met);
+    Ok(())
+}
+
+// In memory only: it reads who was told and AI activity, which the Rust store does not read
+// from Node's tables yet.
+#[tokio::test]
+async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
+    let (resolver, owner_jwt) = build_wave3_auth()?;
+    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
+        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
+    // What a public note reaches, and what OneUptime AI did, is read from PostgreSQL alone.
+    let reach_status = match ou_domain_incidents::testing::pool() {
+        Some(_) => StatusCode::OK,
+        None => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let owner = Some(owner_jwt.as_str());
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
+        .single()
+        .ok_or("dt")?;
+    clock.set(t0);
+
+    inc_store
+        .upsert_project(ProjectRecord::new(PROJ_ID, "Prod"))
+        .await?;
+    seed_states(inc_store.as_ref(), StateTimelineRecordKind::Incident).await?;
+    seed_states(inc_store.as_ref(), StateTimelineRecordKind::Alert).await?;
+    seed_states(inc_store.as_ref(), StateTimelineRecordKind::IncidentEpisode).await?;
+    seed_states(inc_store.as_ref(), StateTimelineRecordKind::AlertEpisode).await?;
+
+    inc_store
+        .upsert_file(FileRecord {
+            id: FILE_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "diagram.png".to_string(),
+            file_type: "image/png".to_string(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        })
+        .await?;
+    inc_store
+        .upsert_incident(IncidentRecord {
+            id: INC_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            title: "Checkout outage".to_string(),
+            description: "500s on checkout".to_string(),
+            current_incident_state_id: ST_CREATED.to_string(),
+            incident_severity_id: Some(SEV_1.to_string()),
+            incident_number: 1,
+            incident_number_with_prefix: "INC-1".to_string(),
+            declared_at: Some(t0),
+            created_at: t0,
+            root_cause: None,
+            postmortem_note: "# Initial".to_string(),
+            postmortem_attachment_ids: vec![FILE_1.to_string()],
+            monitor_ids: vec![MON_1.to_string()],
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            status_page_ids: vec![SP_1.to_string()],
+            status_pages_notified_on_creation: Vec::new(),
+            privacy: PrivacyScope::default(),
+            is_visible_on_status_page: true,
+        })
+        .await?;
+    inc_store
+        .upsert_alert(AlertRecord {
+            id: ALERT_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            title: "High CPU".to_string(),
+            description: "CPU > 95%".to_string(),
+            current_alert_state_id: ST_CREATED.to_string(),
+            alert_severity_id: Some(SEV_1.to_string()),
+            alert_number: 1,
+            alert_number_with_prefix: "ALT-1".to_string(),
+            monitor_id: Some(MON_1.to_string()),
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            affected_resource_id: None,
+            series_fingerprint: None,
+            privacy: PrivacyScope::default(),
+            created_at: t0,
+        })
+        .await?;
+    inc_store
+        .upsert_episode(EpisodeRecord {
+            id: EP_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            kind: EpisodeKind::Incident,
+            title: "Checkout Episode".to_string(),
+            description: None,
+            title_template: None,
+            description_template: None,
+            current_state_id: ST_CREATED.to_string(),
+            episode_number: 1,
+            episode_number_with_prefix: "IE-1".to_string(),
+            grouping_key: None,
+            grouping_rule_id: None,
+            postmortem_note: String::new(),
+            status_page_ids: vec![SP_1.to_string()],
+            is_visible_on_status_page: true,
+            last_activity_at: t0,
+            resolved_at: None,
+            reopen_timestamps: Vec::new(),
+            is_flapping: false,
+            privacy: PrivacyScope::default(),
+            created_at: t0,
+        })
+        .await?;
+    inc_store
+        .upsert_episode(EpisodeRecord {
+            id: ALERT_EP_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            kind: EpisodeKind::Alert,
+            title: "Alert Episode".to_string(),
+            description: None,
+            title_template: None,
+            description_template: None,
+            current_state_id: ST_CREATED.to_string(),
+            episode_number: 1,
+            episode_number_with_prefix: "AE-1".to_string(),
+            grouping_key: None,
+            grouping_rule_id: None,
+            postmortem_note: String::new(),
+            status_page_ids: Vec::new(),
+            is_visible_on_status_page: false,
+            last_activity_at: t0,
+            resolved_at: None,
+            reopen_timestamps: Vec::new(),
+            is_flapping: false,
+            privacy: PrivacyScope::default(),
+            created_at: t0,
+        })
+        .await?;
+    inc_store
+        .upsert_note(NoteRecord {
+            id: NOTE_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            kind: NoteKind::IncidentPublicNote,
+            parent_id: INC_1.to_string(),
+            note: "We are investigating.".to_string(),
+            pending_edit_note: None,
+            attachment_ids: vec![FILE_1.to_string()],
+            is_published: false,
+            created_by_user_id: Some(USER_OTHER.to_string()),
+        })
+        .await?;
+    inc_store
+        .upsert_action_item(PostmortemActionItemRecord {
+            id: ACTION_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            incident_id: INC_1.to_string(),
+            title: "Add circuit breaker".to_string(),
+            due_date: None,
+            is_completed: false,
+        })
+        .await?;
+    inc_store
+        .upsert_video_call(IncidentVideoCallRecord {
+            id: CALL_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            incident_id: INC_1.to_string(),
+            provider: "Zoom".to_string(),
+            title: "Bridge Call".to_string(),
+            transcript: None,
+            transcript_source: None,
+            call_summary_status: CallSummaryStatus::NotStarted,
+            call_summary: None,
+            call_summary_text: None,
+            suggested_root_cause: None,
+            root_cause_suggestion_status: None,
+            root_cause_suggestion_reviewed_at: None,
+            root_cause_suggestion_reviewed_by_user_id: None,
+            posted_channel_names: Vec::new(),
+            undeletable_channel_names: Vec::new(),
+        })
+        .await?;
+    inc_store
+        .upsert_monitor(MonitorSummary {
+            id: MON_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Checkout API".to_string(),
+            monitor_type: "API".to_string(),
+            monitor_group_ids: Vec::new(),
+            on_call_policy_ids: Vec::new(),
+            default_severity_id: Some(SEV_1.to_string()),
+            status_page_ids: vec![SP_1.to_string()],
+            monitor_steps: None,
+        })
+        .await?;
+    inc_store
+        .upsert_status_page(StatusPageSummary {
+            id: SP_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Public Status".to_string(),
+            email_subscriber_count: 40,
+            sms_subscriber_count: 2,
+            webhook_subscriber_count: 0,
+            enable_notifications: true,
+        })
+        .await?;
+    inc_store
+        .upsert_affected_resource(AffectedResourceEntry {
+            id: MON_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            kind: "monitor".to_string(),
+            name: "Checkout API".to_string(),
+            subtitle: Some("https://api.example.com".to_string()),
+        })
+        .await?;
+
+    // Exercise all Wave 3 HTTP routes via Axum router!
+    let app = ou_domain_incidents::build_router(Arc::clone(&state));
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/incident/postmortem/attachment/{PROJ_ID}/{INC_1}/{FILE_1}"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, pm) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(pm["postmortemNote"].as_str().is_some());
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident/generate-note-from-ai/{INC_1}"),
+        owner,
+        Some(json!({ "noteType": "public" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, aud) = req_json(
+        &app,
+        Method::POST,
+        "/incident/subscriber-audience",
+        owner,
+        Some(json!({ "monitorIds": [MON_1] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(aud.is_object());
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/incident/public-note-reach",
+        owner,
+        Some(json!({ "eventId": INC_1 })),
+    )
+    .await?;
+    assert_eq!(st, reach_status);
+
+    let (st, active_list) = req_json(
+        &app,
+        Method::POST,
+        "/incident/active/get-list",
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(active_list["count"], 1);
+
+    let (st, active_count) = req_json(
+        &app,
+        Method::POST,
+        "/incident/active/count",
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(active_count["count"], 1);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/incident-episode-member/add-incidents",
+        owner,
+        Some(json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/alert/generate-note-from-ai/{ALERT_1}"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/alert-episode-member/add-alerts",
+        owner,
+        Some(json!({ "alertEpisodeId": ALERT_EP_1, "alertIds": [ALERT_1] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/incident-public-note/attachment/{PROJ_ID}/{NOTE_1}/{FILE_1}"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/track-from-postmortem",
+        owner,
+        Some(json!({ "incidentId": INC_1, "items": [{ "title": "Add alerts" }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        owner,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": ACTION_1,
+            "repositoryId": "41111111-1111-4111-8111-111111111111"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident-video-call/{CALL_1}/transcript"),
+        owner,
+        Some(json!({ "text": "Root cause: database connection pool exhaustion at 10:02 UTC." })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident-video-call/{CALL_1}/call-summary"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident-video-call/{CALL_1}/root-cause-suggestion"),
+        owner,
+        Some(json!({ "decision": "Accepted", "rootCause": "Database connection pool exhaustion" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        &format!("/incident-video-call/{CALL_1}/transcript"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor/{MON_1}"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, wwt_val) = req_json(
+        &app,
+        Method::GET,
+        &format!("/who-was-told/incident/{INC_1}"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wwt_val["recordKind"], "Incident");
+    assert!(wwt_val["people"].is_array());
+    assert!(wwt_val["channels"].is_array());
+    assert!(wwt_val["notPaged"].is_array());
+    assert!(wwt_val["runs"].is_array());
+    assert!(wwt_val["checkedAt"].is_string());
+    assert_eq!(wwt_val["hiddenNotificationCount"], 0);
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/who-was-told/alert/{ALERT_1}"),
+        owner,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/who-is-told/draft",
+        owner,
+        Some(json!({ "monitorType": "API", "monitorSteps": { "onCallPolicyIds": [] } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/incident-episode/public-note-reach",
+        owner,
+        Some(json!({ "eventId": EP_1 })),
+    )
+    .await?;
+    assert_eq!(st, reach_status);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/incident-video-call/{CALL_1}/transcript/from-provider"),
+        owner,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    for (path, payload) in [
+        ("/ai-activity/incident/logs", json!({ "incidentId": INC_1 })),
+        ("/ai-activity/alert/logs", json!({ "alertId": ALERT_1 })),
+        (
+            "/ai-activity/incident/insights",
+            json!({ "incidentId": INC_1 }),
+        ),
+        ("/ai-activity/alert/insights", json!({ "alertId": ALERT_1 })),
+        ("/ai-activity/outcomes", json!({})),
+        (
+            "/ai-activity/outcomes/records",
+            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 0, "limit": 10 }),
+        ),
+    ] {
+        let (st, _) = req_json(&app, Method::POST, path, owner, Some(payload)).await?;
+        assert_eq!(st, reach_status, "failed route {path}");
+    }
+
+    Ok(())
+}

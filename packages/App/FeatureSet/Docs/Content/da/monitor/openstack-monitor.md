@@ -84,7 +84,7 @@ Klik på **Opret monitor**. OneUptime åbner monitorens side og evaluerer den hv
 
 Et filter afgrænser kun en serie, der har dets label: `openstack_nova_up` har intet projekt, så et projektfilter lader den være uændret.
 
-Hold vinduet på tre indsamlinger eller flere af det, du læser: 6 minutter for compute, netværk, volumen og placement, 15 for identitet og image. Et kortere vindue rummer ikke nok indsamlinger til, at **Alle værdier** kan betyde en varighed.
+Hold vinduet på tre indsamlinger eller flere af det, du læser: 6 minutter for compute, netværk, volumen og placement, 15 for identitet og image. Et kortere vindue rummer ikke nok indsamlinger til, at **Alle værdier** kan betyde en varighed. Når en [sonde indsamler clouden](/docs/telemetry/openstack-agentless) sjældnere end hvert 5. minut, ændrer et tjek mellem to indsamlinger intet, og **Cloud Stopped Reporting** udløses, når to indsamlinger i træk mangler.
 
 ## Identitetsattributter
 
@@ -308,7 +308,10 @@ En hændelse, en skabelon åbner, fortæller, hvad du skal køre for den del, de
 | En router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Et netværk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Et projekt | `openstack limits show --absolute --project <project>` |
-| En bare metal-node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` når den er færdig |
+| En Kubernetes-klynge | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| En bare metal-node | `openstack baremetal node show <node>` |
+
+Når arbejdet på en node er færdigt, tager `openstack baremetal node maintenance unset <node>` den ud af vedligeholdelse. Det ændrer noden, så ingen hændelse foreslår det.
 
 ## Indsamlede metrikker
 
@@ -735,7 +738,9 @@ Alle tjenester kan melde sunde, mens ingen kan starte en instans. `oslo.middlewa
 
 En livscyklus-kørsel rapporterer en gang hvert 30. minut, og en skabelon læser flere indsamlinger. Så det, den seneste kørsel fandt, siges igen med hvert minuts API-tjek, så længe den er den seneste. En hændelse åbner inden for få minutter efter en mislykket kørsel og lukker inden for få minutter efter næste kørsel, der består, uanset intervallet. En mislykket kørsels hændelse nævner trinnet og den fejl, Nova eller Cinder gav, læst fra det, kørslen rapporterede. En fejl er fri tekst, så den er ikke en label: en start, der fejler på en anden måde næste gang, er stadig den samme hændelse.
 
-Tavshed er ikke genopretning. En dom, der er ældre end to en halv interval, siges ikke længere, og det samme gælder alt, når sonden stopper, så en åben hændelse forbliver åben frem for at vise som løst.
+Tavshed er ikke genopretning. En dom, der er ældre end to en halv interval, siges ikke længere, og det samme gælder alt, når sonden stopper, så en åben hændelse forbliver åben frem for at vise som løst. Et nyt interval regnes fra den seneste kørsel, og det, den fandt, siges, indtil den næste har haft tid til at blive færdig.
+
+Så længe Keystone ikke udsteder et token, kan et tjek ikke læse kataloget, som er det, der nævner cloudens regioner og tjenester. `openstack_check_token_success` er da 0 for hver region, som kataloget sidst nævnte, eller, hvis intet tjek har haft et token endnu, for hver region i cloudens inventar. Indtil en region er kendt, er det én serie uden `openstack.region.name`, og den åbner én hændelse. En tjeneste, der ikke svarede, bliver ved med at vise 0, og et certifikat tæller videre ned, så det, der er åbent for dem, forbliver åbent, indtil et tjek har et token igen.
 
 ### Byg videre på disse serier
 
@@ -778,7 +783,7 @@ En monitor, du ikke bygger ud fra en skabelon, starter med to kriterier:
 | 2 | Tjek, om _monitornavn_ er online | Den første forespørgsel har data | Markerer monitoren **I drift**. |
 
 > [!IMPORTANT]
-> En værdi på `0` er data, så en metrik, der ofte er nul, såsom genstarter eller fejl, gør ikke monitoren offline. Hvis du vil advare om en værdi, så start fra en skabelon eller tilføj et kriterium med en tærskel. Når der slet ingen data kommer, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: tavshed er ikke genopretning. Tid, hvor OneUptime selv ikke modtog, er aldrig ingen data: et tjek, hvis vindue rummer den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+> En værdi på `0` er data, så en metrik, der ofte er nul, såsom genstarter eller fejl, gør ikke monitoren offline. Hvis du vil advare om en værdi, så start fra en skabelon eller tilføj et kriterium med en tærskel. Når der slet ingen data kommer, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: tavshed er ikke genopretning. Det samme gælder én ressource, der bliver tavs, mens andre rapporterer, indtil den rapporterer igen, arkiveres eller har været tavs i 24 timer. Tid, hvor OneUptime selv ikke modtog, er aldrig ingen data: et tjek, hvis vindue rummer den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
 ## Terraform
 

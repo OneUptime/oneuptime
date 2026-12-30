@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Ja"| E404
     IP -->|"Ja"| P{"Ist die Seite<br/>öffentlich?"}
     IP -->|"Nein"| E403["403: IP-Adresse<br/>gesperrt"]
-    P -->|"Nein"| S{"Angemeldet oder<br/>mit dem Passwort<br/>entsperrt?"}
+    P -->|"Nein"| S{"Angemeldet, Passwort<br/>oder API-Schlüssel?"}
     P -->|"Ja"| OK["200 mit JSON"]
     S -->|"Ja"| OK
     S -->|"Nein"| E401["401: nicht<br/>authentifiziert"]
 ```
 
-Eine private Seite antwortet nur einem Browser, der sich bei ihr angemeldet oder sie mit ihrem Passwort entsperrt hat: Die API liest dieselbe Sitzung wie die Seite. Für ein Skript verwenden Sie eine öffentliche Seite. Siehe [Einschränken, wer die Seite sehen darf](/docs/status-pages/index#einschränken-wer-die-seite-sehen-darf).
+Eine private Seite antwortet einem Browser, der sich bei ihr angemeldet oder sie mit ihrem Passwort entsperrt hat, oder einer serverseitigen Anfrage mit einem Projekt-API-Schlüssel im `ApiKey`-Header. Siehe [Einschränken, wer die Seite sehen darf](/docs/status-pages/index#einschränken-wer-die-seite-sehen-darf).
 
 Eine gültig geformte ID, zu der es keine Statusseite gibt, nimmt denselben Weg wie eine private Seite und wird mit `401` beantwortet. Antwortet eine öffentliche Seite mit `401`, prüfen Sie die ID.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Bevor Sie beginnen
 
@@ -65,12 +76,12 @@ Wo ein Pfad unten `{statusPageIdOrDomain}` sagt, können Sie die ID der Seite od
 Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre Statusseite zeigt** (siehe [Auswählen, was auf der Seite erscheint](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint)):
 
 - Eine ausgeschaltete Liste verweigert ihren Endpunkt, zum Beispiel mit `Incidents are not enabled on this status page.`
-- Jede Liste reicht so weit zurück, wie ihre Einstellung **Die letzten … Tage anzeigen** sagt (standardmäßig 14). Die Vorfallliste enthält außerdem jeden noch nicht behobenen Vorfall, die Liste der geplanten Wartung jedes Ereignis, das noch bevorsteht oder gerade läuft.
-- Über seine ID wird ein Vorfall, eine Episode, ein Ereignis oder eine Ankündigung unabhängig vom Alter geliefert, sodass ein Link auf einen älteren Eintrag weiter funktioniert. Einer, den die Seite überhaupt nicht zeigt, etwa ein Vorfall an einem Monitor, der nicht auf der Seite ist, kommt als leere Liste zurück, eine Episode als `404`.
+- Jede Liste reicht so weit zurück, wie ihre Einstellung **Die letzten … Tage anzeigen** sagt (standardmäßig 14). Die Vorfallliste enthält außerdem jeden noch nicht behobenen Vorfall, die Episodenliste jede noch nicht behobene Episode und die Liste der geplanten Wartung jedes Ereignis, das noch bevorsteht oder gerade läuft.
+- Über seine ID wird ein Vorfall, eine Episode, ein Ereignis oder eine Ankündigung unabhängig vom Alter geliefert, sodass ein Link auf einen älteren Eintrag weiter funktioniert. Einer, den die Seite überhaupt nicht zeigt, etwa ein Vorfall an einem Monitor, der nicht auf der Seite ist, kommt als leere Liste zurück, ebenso eine Episode, die privat oder auf Statusseiten ausgeblendet ist. Eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet.
 
 **Welche Vorfälle eine Seite liefert.** Der Vorfall-Endpunkt liefert die Vorfälle an den Monitoren der Seite, ohne die auf andere Statusseiten beschränkten, und ohne jeden nicht auf diese Seite beschränkten Vorfall, wenn die Seite nur auf sie beschränkte Vorfälle zeigt (siehe [Eine Statusseite pro Zielgruppe](/docs/status-pages/one-status-page-per-audience)). Auf welche Seiten ein Vorfall beschränkt ist, steht nie in der Antwort.
 
-**Wie eine Seite ihre Vorfälle anordnet.** Die Übersicht und die Vorfall- und Episodenlisten nennen den Modus der Seite in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` oder `None` in der Übersicht einer Seite, die weder Vorfälle noch Episoden zeigt. Solange die Seite sowohl Vorfälle als auch Episoden zeigt, hat jede Episode in `episodes` und `activeEpisodes` den Schlüssel `incidents`: diejenigen ihrer Vorfälle, die die Seite zeigt, die neuesten zuerst, jeder mit `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` und `monitors`. Ein über seine ID gelesener Vorfall hat dann `partOfEpisodes`: jede Episode, zu der er gehört, mit ihrer `_id` und ihrem `title`. Gruppiert die Seite nach Episode, weil **Vorfälle nach Episode gruppiert anzeigen** an ist, zeichnet sie eine Episode als eine Karte und lässt ihre Vorfälle bei den Vorfallkarten weg, und eine Episode, von deren Vorfällen die Seite keinen zeigt, fehlt in den Listen; `incidents` und `activeIncidents` enthalten trotzdem jeden Vorfall, den die Seite zeigt, und wer Episoden ignoriert, verpasst so keinen. Wo immer ein Vorfall oder eine Episode `monitors` nennt, sind es nur die Monitore der Seite. Ist **Zugehörige Vorfälle bei Episoden anzeigen** aus, entfällt `incidents` (es werden keine einzelnen Vorfalltitel an der Episode gesendet); solange **Vorfälle nach Episode gruppiert anzeigen** an ist, trägt jede Episode stattdessen `incidentIds`, damit Leser diese Vorfälle weiterhin in die Episodenkarte einklappen können.
+**Wie eine Seite ihre Vorfälle anordnet.** Die Übersicht und die Vorfall- und Episodenlisten nennen den Modus der Seite in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` oder `None` in der Übersicht einer Seite, die weder Vorfälle noch Episoden zeigt. Solange die Seite sowohl Vorfälle als auch Episoden zeigt und **Zugehörige Vorfälle bei Episoden anzeigen** an ist, hat jede Episode in `episodes` und `activeEpisodes` den Schlüssel `incidents`: diejenigen ihrer Vorfälle, die die Seite zeigt, die neuesten zuerst, jeder mit `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` und `monitors`. Ein über seine ID gelesener Vorfall hat dann `partOfEpisodes`: jede Episode, zu der er gehört, mit ihrer `_id` und ihrem `title`. Gruppiert die Seite nach Episode, weil **Vorfälle nach Episode gruppiert anzeigen** an ist, zeichnet sie eine Episode als eine Karte und lässt ihre Vorfälle bei den Vorfallkarten weg, und eine Episode, von deren Vorfällen die Seite keinen zeigt, fehlt in den Listen; `incidents` und `activeIncidents` enthalten trotzdem jeden Vorfall, den die Seite zeigt, und wer Episoden ignoriert, verpasst so keinen. Wo immer ein Vorfall oder eine Episode `monitors` nennt, sind es nur die Monitore der Seite. Ist **Zugehörige Vorfälle bei Episoden anzeigen** aus, entfällt `incidents` (es werden keine einzelnen Vorfalltitel an der Episode gesendet); solange **Vorfälle nach Episode gruppiert anzeigen** an ist, trägt jede Episode stattdessen `incidentIds`, damit Leser diese Vorfälle weiterhin in die Episodenkarte einklappen können.
 
 ## Die Übersicht lesen
 
@@ -407,10 +418,12 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 
 | Status | Wann |
 | ------ | ---- |
-| `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, oder der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt. |
-| `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
+| `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt, oder der `ApiKey`-Header ist ungültig, abgelaufen oder deaktiviert. |
+| `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort oder einen `ApiKey`-Header dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | Die IP-Freigabeliste der Seite enthält die Adresse des Aufrufers nicht. |
-| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, oder die Seite ist archiviert. Auch eine Episode, die die Seite nicht zeigt, wird mit `404` beantwortet. |
+| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, die Seite ist archiviert, oder der `ApiKey`-Header gehört zu einem anderen Projekt. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andere Wege, eine Statusseite zu lesen
 

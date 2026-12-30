@@ -26,7 +26,7 @@ flowchart TB
 Cuando una comprobación falla, la sonda también traza la ruta hasta el host y busca su nombre, y adjunta lo que encontró al resultado como **Ruta de red en el momento del fallo**, para que vea dónde se cortó la ruta.
 
 > [!NOTE]
-> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto comprueba en su lugar el puerto TCP `80` del host, para que el monitor siga diciendo si el host es accesible. La pérdida de paquetes y el jitter no se miden entonces.
+> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto se conecta en su lugar al puerto TCP `80` del host. Un host que acepta o rechaza la conexión está en línea, y uno que deja de responder ahí está sin conexión. La pérdida de paquetes y el jitter no se miden entonces.
 
 Una sonda que ha perdido su propia conexión de red no informa de ningún resultado, así que no puede marcar su host como sin conexión.
 
@@ -85,7 +85,7 @@ Los criterios deciden cuándo el host cuenta como en línea, degradado o sin con
 | **Tiempo de respuesta (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | El tiempo medio de ida y vuelta de las respuestas. |
 | **Pérdida de paquetes (en %)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La parte de las cinco solicitudes de eco que no recibió respuesta. |
 | **Jitter (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La desviación estándar de los tiempos de ida y vuelta entre los paquetes enviados en una comprobación. |
-| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si el ping agotó el tiempo de espera en todos los intentos. |
+| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si el ping agotó el tiempo de espera en todos los intentos. Esto incluye un host que se notifica como inaccesible, pero no un ping que la sonda no pudo enviar. |
 
 Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir **Todos** o basta con **Cualquiera**. Las **Acciones** de un criterio deciden qué hace: cambiar el estado del monitor, crear una alerta, declarar un incidente, o varias de estas cosas.
 
@@ -97,6 +97,8 @@ Un monitor de ping nuevo empieza con dos criterios:
 - **En línea** — el host responde. El monitor se marca como **Operativo**.
 
 Los criterios se comprueban de arriba abajo, y el primero que coincide decide qué ocurre. Cuando ninguno coincide, el monitor muestra su estado predeterminado: **Operativo**, salvo que elija otro en **Más campos**, debajo de los criterios.
+
+Un host que no responde a ninguna de las solicitudes de eco tiene una pérdida de paquetes del 100 %, así que un criterio sobre **Pérdida de paquetes (en %)** también coincide. Póngalo debajo del criterio sobre **En línea**, para que el host se marque como sin conexión y no solo como degradado. Si está encima, OneUptime comprueba igualmente primero el criterio sobre **En línea** cuando no vuelve ninguna respuesta.
 
 ### Evaluar durante un periodo de tiempo
 
@@ -140,7 +142,11 @@ Para alertar solo cuando la latencia se mantiene alta, active **Evaluar estos cr
 :::details El host funciona, pero el monitor dice que está sin conexión
 El host, o un cortafuegos delante de él, no responde a las solicitudes de eco ICMP de la sonda. Muchos servidores y redes en la nube descartan el ping de forma predeterminada. Permita las solicitudes de eco ICMP desde las sondas, o vigile en su lugar un servicio del host con un [monitor de puerto](/docs/monitor/port-monitor). **Ruta de red en el momento del fallo**, en la comprobación fallida, muestra hasta dónde llegó la ruta.
 
-Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y comprobó en su lugar el puerto TCP `80`, así que un host que responde a los pings pero no tiene nada en el puerto `80`, como un router, aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
+Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y se conectó en su lugar al puerto TCP `80`. Un host que antes respondía ahí y ahora calla aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
+:::
+
+:::details Ninguna sonda puede comprobar este monitor
+Ninguna de sus sondas puede enviar pings, y el host tampoco responde en el puerto TCP `80`, así que nada dice si está en línea. El estado del monitor sigue siendo el último registrado, y a los 15 minutos se avisa a sus propietarios. La página de la sonda dice, en **Autocomprobaciones**, por qué no puede enviar pings. Ejecute el monitor en una sonda que pueda, o devuélvale a esta sus pings: vea [qué necesita una sonda para enviar pings](/docs/probe/custom-probe#qué-necesita-una-sonda-para-hacer-ping).
 :::
 
 :::details La comprobación falla con «This probe could not resolve» para el host
@@ -148,9 +154,11 @@ El servidor DNS de la sonda no conoce el nombre de host. Revise el nombre, o int
 :::
 
 :::details La pérdida de paquetes y el jitter están vacíos
-La sonda que ejecutó la comprobación no puede enviar pings, así que comprobó en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
+Si solo está vacío el jitter, el host no respondió a ninguna de las solicitudes de eco: la pérdida de paquetes es del 100 %, y sin respuestas no hay jitter.
 
-El resultado de la comprobación lo indica en **Comprobado con**, con el motivo de la sonda. Para devolver los pings a una [sonda personalizada](/docs/probe/custom-probe), conceda a su contenedor `CAP_NET_RAW` o defina `net.ipv4.ping_group_range` y, después, reiníciela; donde su red bloquee ICMP, permita el ICMP saliente desde ella. La página de la sonda muestra en **Autocomprobaciones** si puede enviar pings. Una sonda global la ejecuta quien administra su servidor de OneUptime, no su proyecto, así que su resultado no da ningún motivo: elija otra sonda en **Configuración → Sondas e intervalo**, como una sonda personalizada que pueda enviar pings.
+Si ambos están vacíos, la sonda no envió ningún ping. Una sonda que no puede enviar pings comprueba en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
+
+El resultado de la comprobación lo indica en **Comprobado con**, con el motivo de la sonda. Para devolver los pings a una [sonda personalizada](/docs/probe/custom-probe#qué-necesita-una-sonda-para-hacer-ping), conceda a su contenedor `CAP_NET_RAW` o defina `net.ipv4.ping_group_range` y, después, reiníciela; donde su red bloquee ICMP, permita el ICMP saliente desde ella. La página de la sonda muestra en **Autocomprobaciones** si puede enviar pings. Una sonda global la ejecuta quien administra su servidor de OneUptime, no su proyecto, así que su resultado no da ningún motivo: elija otra sonda en **Configuración → Sondas e intervalo**, como una sonda personalizada que pueda enviar pings.
 :::
 
 ## Próximos pasos

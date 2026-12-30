@@ -91,13 +91,13 @@ Cuando estás en una política de guardia y tu configuración no está terminada
 
 ## Cuando ninguna regla coincide
 
-Un aviso puede llegarte para un tipo y una gravedad para los que no tienes regla: por ejemplo, una gravedad añadida después de que te unieras. OneUptime te avisa igualmente, por lo que tienes verificado:
+Un aviso puede llegarte para un tipo y una gravedad para los que no tienes regla: por ejemplo, una gravedad añadida después de que te unieras. O cada una de tus reglas para ella usa un canal desactivado, como los SMS en un proyecto que los tiene desactivados, o indica un método que ya no se puede usar, como un teléfono que ya no recibe notificaciones. OneUptime te avisa igualmente, por lo que tienes verificado:
 
 1. Cada método gratuito que tengas: dispositivos push, direcciones de correo, Slack, Microsoft Teams y Mattermost. Slack y Microsoft Teams solo se usan mientras la conexión del proyecto con ellos funcione.
 2. Si no tienes ninguno, un método de pago, en este orden: SMS, una llamada, WhatsApp, Telegram. Es el primero que tengas verificado, en un canal que el proyecto ha activado.
 3. Si tampoco tienes ninguno de esos, un webhook.
 
-Recibes un correo avisándote, y también los propietarios de la política de guardia, o los Propietarios del proyecto si la política no tiene. Si no hay nada verificado, el aviso no se puede entregar, y el correo dice eso. Estos correos se retienen mientras siguen llegando avisos, para que una tormenta de avisos no sea una tormenta de correos. Para añadir la regla que falta, consulta [Cómo contactarme](/docs/notifications/on-call-rules#cuando-una-gravedad-no-tiene-regla).
+Recibes un correo avisándote, y también los propietarios de la política de guardia, o los Propietarios del proyecto si la política no tiene. Si no hay nada verificado, el aviso no se puede entregar, y el correo dice eso. También lo dice, y por qué, cuando ninguno de estos métodos aceptó el aviso. Estos correos se retienen mientras siguen llegando avisos, para que una tormenta de avisos no sea una tormenta de correos. Para añadir la regla que falta, consulta [Cómo contactarme](/docs/notifications/on-call-rules#cuando-una-gravedad-no-tiene-regla).
 
 ## El idioma de tus avisos
 

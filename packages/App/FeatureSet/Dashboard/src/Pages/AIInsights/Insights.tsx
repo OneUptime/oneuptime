@@ -42,18 +42,23 @@ import InsightFilterBar, {
   InsightFilterOption,
 } from "../../Components/AIInsights/InsightFilterBar";
 import {
-  DEFAULT_INSIGHT_SORT,
+  ALL_FILTER_VALUE,
   INSIGHT_SEEN_WITHIN_OPTIONS,
   INSIGHT_SORT_OPTIONS,
+  InsightFirstView,
   InsightSeenWithinValue,
   InsightSortValue,
+  PRODUCT_FIRST_VIEW,
+  WHAT_ASKS_FIRST_VIEW,
   getInsightSeenWithinFilter,
   getInsightSort,
+  getUnsaidStatus,
   parseInsightSeenWithin,
   parseInsightSort,
 } from "../../Components/AIInsights/InsightListOrdering";
 import InsightHighlights from "../../Components/AIInsights/InsightHighlights";
 import InsightListItem from "../../Components/AIInsights/InsightListItem";
+import { countRelatedInsights } from "../../Components/AIInsights/RelatedInsights";
 import {
   applyOptimisticInsightAction,
   BulkInsightTriageProgress,
@@ -88,7 +93,7 @@ import {
   getStatusDotClasses,
 } from "../../Components/AIInsights/InsightPresentation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
@@ -98,19 +103,13 @@ const INSIGHTS_PER_PAGE: number = 20;
 
 const SKELETON_ROW_COUNT: number = 6;
 
-const ALL_FILTER_VALUE: string = "All";
-
 interface StatusSummaryDefinition {
   label: string;
   value: string;
   dotClassName: string;
 }
 
-/*
- * The lifecycle states worth their own tile. Detected is deliberately absent:
- * the scanner routes every insight out of it in the same tick, so a tile for
- * it would read zero forever (those rows are still in the All total).
- */
+// Every insight, and how many of them each status holds.
 const STATUS_SUMMARY_DEFINITIONS: Array<StatusSummaryDefinition> = [
   {
     label: "All insights",
@@ -121,6 +120,11 @@ const STATUS_SUMMARY_DEFINITIONS: Array<StatusSummaryDefinition> = [
     label: STATUS_LABELS[AIInsightStatus.ActionRequired],
     value: AIInsightStatus.ActionRequired,
     dotClassName: getStatusDotClasses(AIInsightStatus.ActionRequired),
+  },
+  {
+    label: STATUS_LABELS[AIInsightStatus.Detected],
+    value: AIInsightStatus.Detected,
+    dotClassName: getStatusDotClasses(AIInsightStatus.Detected),
   },
   {
     label: STATUS_LABELS[AIInsightStatus.FixOpened],
@@ -192,24 +196,37 @@ export interface AIInsightsPageProps extends PageComponentProps {
 type ReadFilterParamFunction = (
   paramName: string,
   validValues: Array<string>,
+  otherwise?: string,
 ) => string;
 
 const readFilterParam: ReadFilterParamFunction = (
   paramName: string,
   validValues: Array<string>,
+  otherwise: string = ALL_FILTER_VALUE,
 ): string => {
   const value: string | null = Navigation.getQueryStringByName(paramName);
   if (value && validValues.includes(value)) {
     return value;
   }
-  return ALL_FILTER_VALUE;
+  return otherwise;
 };
 
+// What the address says of the list beside its status.
+const OTHER_PARAMS: Array<string> = [
+  "severity",
+  "type",
+  "seen",
+  "sort",
+  "search",
+];
+
 /*
- * The AI insights inbox. It leads with what to look at first — the open
- * finding that matters most, with what OneUptime AI's triage concluded, the
- * service behind most of them, and what is new this week
- * (InsightHighlights) — then a triage strip of per-status counts (which is
+ * The AI insights inbox. It opens with what asks for attention, the most
+ * severe first; what is only noted is one click away and says why. It leads
+ * with what to look at first — the finding that matters most, with what
+ * OneUptime AI's triage concluded, the service behind most of them, and what
+ * is new this week (InsightHighlights) — then a triage strip of per-status
+ * counts (which is
  * also the status filter), one search/type/severity toolbar, and a single
  * aligned list where every finding reads as title-first with its status,
  * detection count and freshness in fixed right-hand columns.
@@ -228,6 +245,9 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     scope?.insightTypes;
   const insightTypes: ReadonlyArray<AIInsightType> =
     scopeInsightTypes || ALL_INSIGHT_TYPES;
+  const firstView: InsightFirstView = scope
+    ? PRODUCT_FIRST_VIEW
+    : WHAT_ASKS_FIRST_VIEW;
   const settingsRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[scope?.settingsPage || PageMap.AI_INSIGHTS_SETTINGS] as Route,
   );
@@ -241,6 +261,10 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     insights.map((insight: AIInsight): string | undefined => {
       return insight.fixAiRunId?.toString();
     }),
+  );
+  // How many insights wait behind each of the rows, by the row's id.
+  const [relatedCounts, setRelatedCounts] = useState<Map<string, number>>(
+    new Map(),
   );
   const [totalCount, setTotalCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -271,7 +295,16 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
   const [isLoadingCounts, setIsLoadingCounts] = useState<boolean>(true);
 
   const [statusFilter, setStatusFilter] = useState<string>(() => {
-    return readFilterParam("status", Object.values(AIInsightStatus));
+    const isOtherwiseSet: boolean = OTHER_PARAMS.some(
+      (paramName: string): boolean => {
+        return Boolean(Navigation.getQueryStringByName(paramName));
+      },
+    );
+    return readFilterParam(
+      "status",
+      [ALL_FILTER_VALUE, ...Object.values(AIInsightStatus)],
+      getUnsaidStatus(firstView, isOtherwiseSet),
+    );
   });
   const [severityFilter, setSeverityFilter] = useState<string>(() => {
     return readFilterParam("severity", Object.values(AIInsightSeverity));
@@ -288,7 +321,10 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
       return parseInsightSeenWithin(Navigation.getQueryStringByName("seen"));
     });
   const [sortValue, setSortValue] = useState<InsightSortValue>(() => {
-    return parseInsightSort(Navigation.getQueryStringByName("sort"));
+    return parseInsightSort(
+      Navigation.getQueryStringByName("sort"),
+      firstView.sort,
+    );
   });
   const [searchText, setSearchText] = useState<string>(() => {
     return Navigation.getQueryStringByName("search") || "";
@@ -300,18 +336,26 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
 
   // Reflect the current filters back into the URL (see readFilterParam).
   useEffect(() => {
-    Navigation.setQueryString({
-      status: statusFilter === ALL_FILTER_VALUE ? null : statusFilter,
+    const others: Record<string, string | null> = {
       severity: severityFilter === ALL_FILTER_VALUE ? null : severityFilter,
       type: typeFilter === ALL_FILTER_VALUE ? null : typeFilter,
       seen:
         seenWithinFilter === InsightSeenWithinValue.AnyTime
           ? null
           : seenWithinFilter,
-      sort: sortValue === DEFAULT_INSIGHT_SORT ? null : sortValue,
+      sort: sortValue === firstView.sort ? null : sortValue,
       search: debouncedSearchText || null,
+    };
+    const unsaidStatus: string = getUnsaidStatus(
+      firstView,
+      Object.values(others).some(Boolean),
+    );
+    Navigation.setQueryString({
+      status: statusFilter === unsaidStatus ? null : statusFilter,
+      ...others,
     });
   }, [
+    firstView,
     statusFilter,
     severityFilter,
     typeFilter,
@@ -330,9 +374,12 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     };
   }, [searchText]);
 
-  // The order is not a filter: it narrows nothing, and Clear keeps it.
+  /*
+   * The order is not a filter: it narrows nothing, and Clear keeps it. Nor
+   * is the status the page opens with, until a person adds to it.
+   */
   const hasActiveFilters: boolean = Boolean(
-    statusFilter !== ALL_FILTER_VALUE ||
+    ![ALL_FILTER_VALUE, firstView.status].includes(statusFilter) ||
       severityFilter !== ALL_FILTER_VALUE ||
       typeFilter !== ALL_FILTER_VALUE ||
       seenWithinFilter !== InsightSeenWithinValue.AnyTime ||
@@ -440,11 +487,17 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
               title: true,
               serviceName: true,
               telemetryServiceId: true,
+              resourceType: true,
+              resourceId: true,
               telemetryExceptionId: true,
               metricName: true,
               severity: true,
               status: true,
               humanVerdict: true,
+              // Why it is only noted.
+              classification: true,
+              humanVerdictAt: true,
+              evidence: true,
               firstSeenAt: true,
               lastSeenAt: true,
               occurrenceCount: true,
@@ -499,6 +552,16 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
         });
         setError(null);
         setLoadMoreError(null);
+
+        countRelatedInsights(result.data)
+          .then((counts: Map<string, number>) => {
+            setRelatedCounts((current: Map<string, number>) => {
+              return new Map([...current, ...counts]);
+            });
+          })
+          .catch(() => {
+            // A row says nothing of what waits behind it.
+          });
       } catch (err) {
         if (generation === fetchGenerationRef.current) {
           if (options.append) {
@@ -987,6 +1050,58 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     );
   };
 
+  /*
+   * An empty state that stays inside the list's frame, rather than the tall
+   * shared one, so that the tiles and filters above it do not jump when the
+   * list empties out.
+   */
+  type GetEmptyFrameFunction = (content: {
+    icon: IconProp;
+    title: string;
+    description: string;
+    button: ReactElement | undefined;
+  }) => ReactElement;
+
+  const getEmptyFrame: GetEmptyFrameFunction = (content: {
+    icon: IconProp;
+    title: string;
+    description: string;
+    button: ReactElement | undefined;
+  }): ReactElement => {
+    return (
+      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div className="flex flex-col items-center px-6 py-16 text-center">
+          <span className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-400">
+            <Icon icon={content.icon} className="h-6 w-6" />
+          </span>
+          <h3 className="mt-4 text-sm font-semibold text-gray-900">
+            {translator.translateText(content.title)}
+          </h3>
+          <p className="mt-1 max-w-sm text-sm text-gray-500">
+            {translator.translateText(content.description)}
+          </p>
+          {content.button ? (
+            <div className="mt-5">{content.button}</div>
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  /*
+   * The page as it opens, with no insight in it: nothing asks for attention,
+   * or there is no insight at all, which the counts say (isFirstRun). Until
+   * they are read the list is still loading.
+   */
+  const isNothingAsking: boolean =
+    insights.length === 0 &&
+    !hasActiveFilters &&
+    statusFilter !== ALL_FILTER_VALUE;
+  const isFirstRunUnknown: boolean =
+    isNothingAsking && isLoadingCounts && statusCounts === null;
+
   type GetContentFunction = () => ReactElement;
 
   const getContent: GetContentFunction = (): ReactElement => {
@@ -1001,7 +1116,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
      * skeleton itself is aria-hidden, so without this a screen reader user
      * would get no word that anything was happening (WCAG 4.1.3).
      */
-    if (isLoading) {
+    if (isLoading || isFirstRunUnknown) {
       return (
         <div
           role="status"
@@ -1015,6 +1130,26 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
           <InsightListSkeleton rowCount={SKELETON_ROW_COUNT} />
         </div>
       );
+    }
+
+    if (isNothingAsking) {
+      return getEmptyFrame({
+        icon: IconProp.CheckCircle,
+        title: translationKey("Nothing needs your attention"),
+        description: translationKey(
+          "Problems that last come here, the most severe first. What can wait, and what came and went, is under Noted.",
+        ),
+        button: statusCounts?.[AIInsightStatus.Detected] ? (
+          <Button
+            title="Show Noted"
+            buttonStyle={ButtonStyleType.OUTLINE}
+            buttonSize={ButtonSize.Small}
+            onClick={() => {
+              setStatusFilter(AIInsightStatus.Detected);
+            }}
+          />
+        ) : undefined,
+      });
     }
 
     if (insights.length === 0 && !hasActiveFilters) {
@@ -1053,38 +1188,23 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
       );
     }
 
-    /*
-     * The no-match state stays inside the list frame (rather than using the
-     * tall shared EmptyState) so the filters above it do not jump when the
-     * result set empties out.
-     */
     if (insights.length === 0) {
-      return (
-        <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-          <div className="flex flex-col items-center px-6 py-16 text-center">
-            <span className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-400">
-              <Icon icon={IconProp.Search} className="h-6 w-6" />
-            </span>
-            <h3 className="mt-4 text-sm font-semibold text-gray-900">
-              {translator.translateText("No insights match your filters")}
-            </h3>
-            <p className="mt-1 max-w-sm text-sm text-gray-500">
-              {translator.translateText(
-                "Try a different status or severity, or clear your search to see everything OneUptime AI has found.",
-              )}
-            </p>
-            <div className="mt-5">
-              <Button
-                title="Clear Filters"
-                icon={IconProp.Close}
-                buttonStyle={ButtonStyleType.OUTLINE}
-                buttonSize={ButtonSize.Small}
-                onClick={clearFilters}
-              />
-            </div>
-          </div>
-        </div>
-      );
+      return getEmptyFrame({
+        icon: IconProp.Search,
+        title: translationKey("No insights match your filters"),
+        description: translationKey(
+          "Try a different status or severity, or clear your search to see everything OneUptime AI has found.",
+        ),
+        button: (
+          <Button
+            title="Clear Filters"
+            icon={IconProp.Close}
+            buttonStyle={ButtonStyleType.OUTLINE}
+            buttonSize={ButtonSize.Small}
+            onClick={clearFilters}
+          />
+        ),
+      });
     }
 
     return (
@@ -1222,6 +1342,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                         )
                       : undefined
                   }
+                  relatedCount={relatedCounts.get(itemId)}
                   viewPage={scope?.viewPage}
                   // One kind of insight here: no row says its kind.
                   isTypeShown={insightTypes.length > 1}
@@ -1387,7 +1508,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
         sortOptions={INSIGHT_SORT_OPTIONS}
         sortValue={sortValue}
         onSortChange={(value: string) => {
-          setSortValue(parseInsightSort(value));
+          setSortValue(parseInsightSort(value, firstView.sort));
         }}
         unfilteredValue={ALL_FILTER_VALUE}
         hasActiveFilters={hasActiveFilters}

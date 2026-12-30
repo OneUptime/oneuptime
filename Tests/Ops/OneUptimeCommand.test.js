@@ -786,6 +786,29 @@ describe("./oneuptime config get and set", () => {
     );
   });
 
+  test("set of a starting value says the Admin Dashboard's page changes it: once it is saved, or as soon as the server is no longer new (#20666)", () => {
+    const signup = config(["set", "DISABLE_SIGNUP", "true"], RENDERED);
+
+    expect(signup).toEqual({
+      code: 0,
+      said: "DISABLE_SIGNUP=true in config.env. Only a new server reads it, once: on one that has started before, change it in the Admin Dashboard, at /admin/settings/authentication.",
+      ran: [],
+    });
+    expect(config(["get", "DISABLE_SIGNUP"])).toEqual({
+      code: 0,
+      said: "true",
+      ran: [],
+    });
+
+    const products = config(["set", "SERVER_PRODUCTS", "monitors"], {
+      services: { app: { environment: { SERVER_PRODUCTS: "monitors" } } },
+    });
+
+    expect(products.said).toBe(
+      "SERVER_PRODUCTS=monitors in config.env. It applies once OneUptime starts with it: run ./oneuptime start, which recreates the app service, as it reads it. Once it is saved in the Admin Dashboard, at /admin/settings/products, change it there.",
+    );
+  });
+
   test("set refuses a name no part of OneUptime reads, with the one probably meant", () => {
     const result = config(["set", "PROVISON_SSL", "true"]);
 
@@ -834,7 +857,7 @@ describe("npm run logs names services after --, never --services= (#13162)", () 
       ...filesUnder("packages/Common/Types/InstallationHealth"),
       ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Pages/Health"),
       ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Locales"),
-      ...filesUnder("packages/Common/Server/Locales"),
+      ...filesUnder("rust/locales"),
       ...filesUnder("Scripts/Install").filter((file) => {
         // Keeps SERVICES_PATTERN to translate text from older servers.
         return file !== "Scripts/Install/OneUptimeCommand.js";

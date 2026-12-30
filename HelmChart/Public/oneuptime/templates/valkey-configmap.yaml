@@ -1,16 +1,15 @@
-{{- define "oneuptime.valkey.configMapFor" }}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml }}
 {{- if $valkey.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $.ValkeyBase }}-config
+  name: {{ .Release.Name }}-valkey-config
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ $.ValkeyBase }}
+    app: {{ .Release.Name }}-valkey
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: {{ $.ValkeyComponent }}
+    app.kubernetes.io/component: valkey
     appname: oneuptime
 data:
   valkey.conf.template: |
@@ -32,16 +31,16 @@ data:
     io-threads-do-reads yes
 {{- end }}
 
-    # Non-blocking background freeing so deleting large BullMQ payloads or
-    # expired cache keys does not stall Valkey's command thread.
+    # Non-blocking background freeing so deleting large or expired cache keys
+    # does not stall Valkey's command thread.
     lazyfree-lazy-eviction yes
     lazyfree-lazy-expire yes
     lazyfree-lazy-server-del yes
     lazyfree-lazy-user-del yes
     lazyfree-lazy-user-flush yes
 
-    # Active defragmentation prevents BullMQ + telemetry-body key churn from
-    # inflating RSS far above used_memory and tripping the container OOM limit.
+    # Active defragmentation prevents key churn from inflating RSS far above
+    # used_memory and tripping the container OOM limit.
     activedefrag yes
     active-defrag-ignore-bytes 100mb
     active-defrag-threshold-lower 10
@@ -52,12 +51,11 @@ data:
     # Security
     requirepass ${VALKEY_PASSWORD}
 
-    # Memory. At maxmemory a write is refused with an OOM error - telemetry
-    # the app cannot queue is answered with a retryable 503 - while reads,
-    # deletes and the workers draining the queue keep working. noeviction
-    # because BullMQ needs it: evicting a queue's keys corrupts the queue.
-    # Without a cap, one flood of queued telemetry grows Valkey until the
-    # node is out of memory (values.yaml, valkey.maxmemory).
+    # Memory. At maxmemory a write is refused with an OOM error, while reads
+    # and deletes keep working. noeviction because locks and rate limit
+    # counters are kept here, and an evicted one would be missed. Without a
+    # cap, Valkey grows until the node is out of memory (values.yaml,
+    # valkey.maxmemory).
 {{- with (include "oneuptime.valkey.maxmemory" .) }}
     maxmemory {{ . }}
 {{- end }}
@@ -82,20 +80,4 @@ data:
     # same setting above.
 {{ . | indent 4 }}
 {{- end }}
-{{- end }}
-{{- end }}
-{{- /*
-  The cache Valkey, then the dedicated queue Valkey (valkey.queue), from one
-  definition: the queue's root carries oneuptime.valkeyQueue as .Values.valkey,
-  so every helper reads its settings, and its objects are named
-  <release>-valkey-queue.
-*/}}
-{{- include "oneuptime.valkey.configMapFor" (dict "Values" .Values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey" .Release.Name) "ValkeyComponent" "valkey" "ValkeyVolume" "valkey") }}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
-{{- if $queueValkey.enabled }}
-{{- $queueValues := deepCopy .Values }}
-{{- $_ := set $queueValues "valkey" $queueValkey }}
-{{- $_ := set $queueValues "redis" dict }}
----
-{{- include "oneuptime.valkey.configMapFor" (dict "Values" $queueValues "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey-queue" .Release.Name) "ValkeyComponent" "valkey-queue" "ValkeyVolume" "valkey-queue") }}
 {{- end }}

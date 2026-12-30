@@ -92,7 +92,7 @@ Open the vCenter's **Settings** page. Its **Data Collection** card offers **Coll
 
 | Setting | Default | Notes |
 |---|---|---|
-| Collect every | 2 minutes | From 1 to 60 minutes. Collect a large vCenter less often to go easier on it. |
+| Collect every | 2 minutes | From 1 to 60 minutes. Collect a large vCenter less often to go easier on it. A vCenter collected less often than every 5 minutes turns **Disconnected** only once two collections in a row are missing, not after 15 minutes, and its [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) monitor waits as long. |
 | Collections at once | 4 per probe | A collection slower than its interval is skipped, never stacked. |
 | Largest collection | About 48 MiB | Larger vCenters need the VMware Agent. |
 | Connection test | 90 seconds to start | A test no probe picks up in time, or that runs longer than 2 minutes, is answered as failed. |

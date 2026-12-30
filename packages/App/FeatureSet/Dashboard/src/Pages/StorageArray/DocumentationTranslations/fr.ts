@@ -88,8 +88,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Chaque tâche étiquette ses séries `scrape_endpoint: <endpoint>`**, pour que OneUptime sache de quels objets un lot est la liste complète : c'est ainsi qu'un objet supprimé quitte l'inventaire. Gardez les labels tels qu'ils sont livrés.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **La latence par volume et par hôte garde trois dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`) ; une règle `metric_relabel_configs` écarte la ventilation par QoS, file d'attente, SAN et temps de service, qui multiplie le nombre de séries d'une grande baie. La ventilation à l'échelle de la baie est conservée.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Pas de `send_batch_max_size`.** OneUptime reconstruit l'inventaire à partir d'une collecte entière, donc le processeur `batch` n'en découpe jamais une.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Aucune limite de taille de lot (`max_size: 0`).** OneUptime reconstruit l'inventaire à partir d'une collecte entière, donc `sending_queue.batch` de l'exportateur n'en découpe jamais une.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Voici le `otel-collector-config.yaml` complet qu'exécute l'agent ; le fichier `.env` fournit les valeurs `${env:...}` :",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

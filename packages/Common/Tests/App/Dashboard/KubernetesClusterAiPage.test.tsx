@@ -3935,6 +3935,32 @@ describe("Test connection", () => {
     ).not.toBeInTheDocument();
   });
 
+  test("a test that nothing answers shows the commands to run as they are typed", async () => {
+    const message: string =
+      "The previous in-cluster Runner is offline. Upgrade the Kubernetes agent chart:\n\nhelm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --set aiAgent.enabled=true";
+    serve(makeStatus(), {
+      test: (): Promise<HTTPResponse<JSONObject>> => {
+        return Promise.resolve(
+          new HTTPResponse<JSONObject>(
+            200,
+            { ok: false, message, results: [] },
+            {},
+          ),
+        );
+      },
+    });
+    openAgentPage();
+
+    await pickAgentAction(TEST_ACTION_TEST_ID);
+
+    const results: HTMLElement = await findTestId("ai-agent-test-results");
+    expect(results.textContent).toContain(message);
+    expect(results.querySelector(".alert-text")).toHaveClass(
+      "whitespace-pre-wrap",
+      "break-words",
+    );
+  });
+
   test("a new test clears the last result while it runs", async () => {
     let calls: number = 0;
     let answerSecond: (value: HTTPResponse<JSONObject>) => void = (): void => {

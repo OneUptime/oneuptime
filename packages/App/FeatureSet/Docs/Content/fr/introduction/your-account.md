@@ -77,9 +77,11 @@ Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La sect
 3. Cliquez sur **Mettre à jour le mot de passe**.
 :::
 
-Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout lien de réinitialisation ou de connexion déjà envoyé cesse de fonctionner.
+Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout lien de réinitialisation ou de connexion déjà envoyé cesse de fonctionner. Il annule aussi un changement d'adresse dont le lien n'a pas encore été ouvert : si ce changement venait de vous, refaites-le.
 
 Toutes les pages qui définissent un mot de passe demandent la même chose : l'inscription, le lien de réinitialisation de **Mot de passe oublié ?**, cette page et **Définir le mot de passe** d'un administrateur du serveur. Un mot de passe défini avant cette règle continue de fonctionner jusqu'à ce que vous le changiez.
+
+Tant que l'adresse d'un nouveau compte n'est pas confirmée, personne ne peut se connecter avec son mot de passe. Si vous vous connectez d'abord autrement, par exemple avec Google, Microsoft, le SSO ou un lien de connexion, cela confirme votre adresse et supprime le mot de passe, car quelqu'un d'autre a pu le choisir. OneUptime vous envoie alors un e-mail, et **Mot de passe oublié ?** permet d'en définir un nouveau.
 
 ### Ajouter une clé d'accès
 
@@ -159,7 +161,7 @@ Certaines modifications vous demandent d'abord de confirmer que c'est bien vous,
 - désactiviez l'authentification à deux facteurs ;
 - supprimiez votre compte.
 
-La fenêtre **Confirmez que c'est bien vous** demande votre mot de passe et, tant que l'authentification à deux facteurs est activée, votre deuxième étape : un code de votre application d'authentification, votre clé de sécurité ou l'un de vos codes de secours. Avec une clé d'accès, cliquez plutôt sur **Utiliser une clé d'accès**. Si vous vous connectez uniquement par authentification unique, Google ou Microsoft, cliquez sur **Se reconnecter** : OneUptime fait en sorte que votre fournisseur d'identité vous demande de vous reconnecter, puis vous ramène à la page. La modification est alors effectuée. Si vous vous connectez uniquement avec Vercel, qui ne peut pas confirmer que c'est bien vous, choisissez plutôt **Se connecter autrement** et connectez-vous avec un lien envoyé par e-mail.
+La fenêtre **Confirmez que c'est bien vous** demande votre mot de passe et, tant que l'authentification à deux facteurs est activée, votre deuxième étape : un code de votre application d'authentification, votre clé de sécurité ou l'un de vos codes de secours. Chaque code d'une application d'authentification ne fonctionne qu'une fois : si vous venez de vous connecter avec l'un d'eux, attendez le suivant. Avec une clé d'accès, cliquez plutôt sur **Utiliser une clé d'accès**. Si vous vous connectez uniquement par authentification unique, Google ou Microsoft, cliquez sur **Se reconnecter** : OneUptime fait en sorte que votre fournisseur d'identité vous demande de vous reconnecter, puis vous ramène à la page. La modification est alors effectuée. Si vous vous connectez uniquement avec Vercel, qui ne peut pas confirmer que c'est bien vous, choisissez plutôt **Se connecter autrement** et connectez-vous avec un lien envoyé par e-mail.
 
 Une fois que vous avez confirmé, la question ne vous est plus posée pendant 10 minutes dans ce navigateur. Cinq tentatives erronées déconnectent ce navigateur, mais ne verrouillent jamais votre compte : reconnectez-vous et réessayez. OneUptime vous envoie un e-mail quand cela arrive, et chaque fois qu'un code de secours confirme que c'est bien vous.
 
@@ -229,8 +231,12 @@ Votre adresse ne change qu'une fois ouvert le lien envoyé par OneUptime à la n
 OneUptime écrit à l'adresse qu'avait votre compte chaque fois que cette adresse change : quand vous ouvrez le lien envoyé à une nouvelle adresse, quand un administrateur du serveur la modifie, ou quand le fournisseur d'identité de votre organisation la modifie. Si c'est vous qui l'avez modifiée, il n'y a rien à faire. Sinon, une personne qui pouvait se connecter à votre compte l'a transféré vers une adresse qui lui appartient : depuis votre ancienne adresse, contactez l'administrateur de votre serveur ou, sur OneUptime Cloud, support@oneuptime.com, qui peuvent le rétablir. L'e-mail ne montre qu'une partie de la nouvelle adresse et ne contient aucun lien pour annuler la modification : un tel lien fonctionnerait pour quiconque lit votre ancienne boîte mail.
 :::
 
+:::details J'ai reçu un e-mail à propos d'une nouvelle connexion
+Quand quelqu'un se connecte avec votre seul mot de passe, depuis un appareil ou un pays d'où votre compte n'a pas été utilisé récemment, OneUptime vous indique par e-mail quand, d'où et sur quel appareil. Si c'était vous, avec un nouveau téléphone ou en voyage, il n'y a rien à faire. Sinon, quelqu'un d'autre connaît votre mot de passe : réinitialisez-le avec le bouton de l'e-mail, ce qui déconnecte tous les appareils de votre compte. Ouvrez ensuite **Sécurité → Authentification à deux facteurs** et ajoutez une deuxième étape, pour que votre mot de passe seul n'ouvre plus votre compte. Une connexion qui a demandé plus que votre mot de passe, comme une deuxième étape, une clé d'accès, un lien reçu par e-mail ou l'authentification unique, n'envoie pas d'e-mail de ce type.
+:::
+
 :::details J'ai perdu mon application d'authentification
-À la deuxième étape de la connexion, choisissez **Vous avez perdu l'accès à votre application d'authentification ?** et saisissez l'un de vos codes de secours. Ouvrez ensuite **Sécurité → Authentification à deux facteurs** et ajoutez votre nouvelle application. Sans codes de secours, demandez à un administrateur de votre installation OneUptime de réinitialiser l'authentification à deux facteurs de votre compte.
+À la deuxième étape de la connexion, choisissez **Vous avez perdu l'accès à votre application d'authentification ?** et saisissez l'un de vos codes de secours. Ouvrez ensuite **Sécurité → Authentification à deux facteurs** et ajoutez votre nouvelle application. Sans codes de secours, demandez à un administrateur de votre installation OneUptime de réinitialiser l'authentification à deux facteurs de votre compte. Si vous êtes le seul, consultez [Laisser rentrer un administrateur principal](/docs/self-hosted/hardening#laisser-rentrer-un-administrateur-principal).
 :::
 
 :::details La connexion me demande d'attendre avant d'essayer un autre code

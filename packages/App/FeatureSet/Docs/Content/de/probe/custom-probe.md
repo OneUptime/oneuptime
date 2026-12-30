@@ -156,7 +156,9 @@ Jede Einrichtung startet die Sonde aus dem Image des Releases, das dieses OneUpt
 
 Ohne Host-Netzwerk, wie im Kubernetes-Deployment oben oder mit Docker in einem Bridge-Netzwerk, verlassen die Prüfungen der Sonde den Rechner über die eigene Adresse des Hosts, die die Sonde aus ihrem Container heraus nicht sehen kann. `PROBE_HOST_IP_ADDRESSES` teilt ihr diese Adresse mit, damit [Sicherheitsereignisse](/docs/telemetry/security-events) die Abfragen, Erkennungsscans und Monitorprüfungen der Sonde als ihre eigene Arbeit erkennt. Das Kubernetes-Deployment setzt sie aus `status.hostIPs`, das beide Adressen eines Dual-Stack-Knotens enthält; unter Kubernetes vor 1.29 verwenden Sie `status.hostIP`. In einem Docker-Bridge-Netzwerk geben Sie die Adresse des Hosts selbst an, etwa `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
-Das Kubernetes-Deployment setzt außerdem `enableServiceLinks: false`. Sonst gibt Kubernetes der Sonde eine Variable für jeden Service in ihrem Namespace, und einer namens `redis`, `database` oder `clickhouse` gibt ihr einen Wert wie `REDIS_PORT=tcp://10.96.12.7:6379` unter dem Namen einer OneUptime-Einstellung: Die Sonde ignoriert ihn und schreibt das in ihr Log. Mit ihrem Speicherlimit von 2Gi führt die Sonde eine synthetische Prüfung nach der anderen aus: [Synthetische Überwachung](/docs/monitor/synthetic-monitor) sagt, was mehr gleichzeitige Prüfungen brauchen. Kubernetes startet die Sonde neu, wenn `/status/live` nicht mehr antwortet, und zählt sie als bereit, sobald `/status/ready` sagt, dass sie mit OneUptime verbunden ist.
+Das Kubernetes-Deployment setzt außerdem `enableServiceLinks: false`. Sonst gibt Kubernetes der Sonde eine Variable für jeden Service in ihrem Namespace, und einer namens `redis`, `database` oder `clickhouse` gibt ihr einen Wert wie `REDIS_PORT=tcp://10.96.12.7:6379` unter dem Namen einer OneUptime-Einstellung: Die Sonde ignoriert ihn und schreibt das in ihr Log. Kubernetes startet die Sonde neu, wenn `/status/live` nicht mehr antwortet, und zählt sie als bereit, sobald `/status/ready` sagt, dass sie mit OneUptime verbunden ist.
+
+Damit laufen alle Arten von Monitoren außer den synthetischen. Für diese braucht die Sonde einen `browser-runner` neben sich, den das Installationsskript ebenfalls startet: siehe [Synthetische Monitore ausführen](#synthetische-monitore-ausführen).
 
 ### Prüfen, ob sie sich verbindet
 
@@ -168,7 +170,7 @@ Eine Sonde prüft nur die Monitore, denen sie hinzugefügt ist. Ein neuer Monito
 
 - **Überwachungsintervall**: wie oft jede Sonde des Monitors ihn prüft. Wählen Sie ein Intervall, und es wird sofort gespeichert. Synthetische, Custom-Code- und SSL-Zertifikat-Monitore werden alle 5 Minuten oder seltener angeboten; einer, der schon auf einem kürzeren Intervall oder einem per API gesetzten Zeitplan läuft, behält ihn und zeigt ihn in der Liste.
 - **Sonden**: Klicken Sie auf **Sonde hinzufügen** und wählen Sie Ihre benutzerdefinierte Sonde. Damit eine Sonde diesen Monitor nicht mehr prüft, schalten Sie sie mit **Bearbeiten** im Menü der Zeile aus oder löschen die Zeile.
-- **Sondenübereinstimmung**: wie viele Sonden des Monitors dasselbe Ergebnis sehen müssen, bevor sich sein Status ändert, eingetragen in den Satz „Status dieses Monitors ändern, wenn ... Sonden übereinstimmen“. Lassen Sie das Feld leer für alle. Nur eingeschaltete und verbundene Sonden zählen, daher bedeutet eine größere Zahl ebenfalls alle. Die Zahl wird gespeichert, wenn Sie das Feld verlassen oder **Enter** drücken.
+- **Sondenübereinstimmung**: wie viele Sonden des Monitors dasselbe Ergebnis sehen müssen, bevor sich sein Status ändert, eingetragen in den Satz „Status dieses Monitors ändern, wenn ... Sonden übereinstimmen“. Lassen Sie das Feld leer für alle. Nur eingeschaltete und verbundene Sonden zählen, daher bedeutet eine größere Zahl ebenfalls alle. Eine Sonde, die diesen Monitor seit 15 Minuten oder länger nicht prüfen konnte, etwa eine ohne Browser bei einem synthetischen Monitor, zählt erst wieder, wenn sie den Monitor erneut prüft. Die Zahl wird gespeichert, wenn Sie das Feld verlassen oder **Enter** drücken.
 
 Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Mail, Server, Netzwerkgerät und die Telemetrie-Monitore), haben keine Seite Sonden & Intervall.
 :::
@@ -176,11 +178,160 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 > [!TIP]
 > Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). Wenn Sie keine passive Syslog- oder Flow-Erfassung auf Host-Ports benötigen, setzen Sie `PROBE_SYSLOG_RECEIVER_ENABLED=false` und `PROBE_NETFLOW_RECEIVER_ENABLED=false` (oder nutzen Sie das `/install/probe`-Skript Ihres Servers, das sie standardmäßig deaktiviert).
 
+## Synthetische Monitore ausführen
+
+Die Sonde hat keine eigenen Browser. [Synthetische Monitore](/docs/monitor/synthetic-monitor) laufen in einem zweiten Container neben ihr, dem `browser-runner` (`oneuptime/browser-runner`), der Chromium und Firefox enthält. Ohne ihn prüft die Sonde alle anderen Arten von Monitoren, aber ein synthetischer Monitor, den keine andere Sonde prüft, wird gar nicht geprüft: Seine Seite sagt das, und seine Eigentümer erfahren es einmal. Das Installationsskript startet einen `browser-runner` neben der Sonde. Auf den anderen Wegen richten Sie die Sonde so ein:
+
+:::tabs
+@tab Docker
+Starten Sie den `browser-runner`:
+
+```bash
+docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
+  --user 65532:65532 \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner \
+  -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+```
+
+Entfernen Sie dann die Sonde mit `docker rm -f oneuptime-probe`, und starten Sie sie mit drei weiteren Zeilen wieder:
+
+```bash
+docker run --name oneuptime-probe --network host --restart unless-stopped \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner:ro \
+  -e PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100 \
+  -e PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key \
+  -e PROBE_KEY=<probe-key> \
+  -e PROBE_ID=<probe-id> \
+  -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
+```
+@tab Docker Compose
+```yaml title="docker-compose.yml"
+services:
+  oneuptime-probe:
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
+    container_name: oneuptime-probe
+    environment:
+      - PROBE_KEY=<probe-key>
+      - PROBE_ID=<probe-id>
+      - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
+      - PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100
+      - PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner:ro
+    network_mode: host
+    restart: unless-stopped
+
+  browser-runner:
+    image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+    user: "65532:65532"
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+    network_mode: host
+    restart: unless-stopped
+
+volumes:
+  browser-runner-key:
+```
+
+Starten Sie dann beide mit `docker compose up -d`.
+@tab Kubernetes
+Fügen Sie den `browser-runner` in `oneuptime-probe.yaml` dem Pod der Sonde hinzu und diese Zeilen dem eigenen Container der Sonde:
+
+```yaml title="oneuptime-probe.yaml"
+spec:
+  template:
+    spec:
+      containers:
+        - name: oneuptime-probe
+          env:
+            - name: PROBE_BROWSER_RUNNER_URL
+              value: "http://127.0.0.1:4100"
+            - name: PROBE_BROWSER_RUNNER_KEY_FILE
+              value: "/run/oneuptime-browser-runner/key"
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+              readOnly: true
+        - name: browser-runner
+          image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+          resources:
+            requests:
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+      volumes:
+        - name: browser-runner-key
+          emptyDir:
+            medium: Memory
+```
+
+Wenden Sie sie dann mit `kubectl apply -f oneuptime-probe.yaml` an. Mit seinem Speicherlimit von 2Gi führt `browser-runner` eine synthetische Prüfung nach der anderen aus: [Synthetische Überwachung](/docs/monitor/synthetic-monitor#grenzen) sagt, was mehr Prüfungen gleichzeitig brauchen.
+@tab install.sh
+Das Installationsskript startet beide. Für eine Sonde, die vor OneUptime 18.8 installiert wurde, führen Sie `install.sh` mit derselben ID und demselben Schlüssel erneut aus: Es fügt den `browser-runner` hinzu und behält die Einstellungen in der `.env` der Sonde.
+:::
+
+Der `browser-runner` lauscht nur auf `127.0.0.1` und nimmt eine Prüfung nur mit dem Schlüssel an, den er bei jedem Start in den gemeinsamen Ordner schreibt. So nutzt ihn nur die Sonde. Er läuft als der Benutzer der Sonde, `65532`, damit die Sonde den Schlüssel lesen kann.
+
+Belegt ein anderes Programm Port 4100, wie auf einem Server, auf dem OneUptime selbst läuft, setzen Sie `PORT` am `browser-runner` auf einen freien Port und denselben Port in `PROBE_BROWSER_RUNNER_URL`. Das Installationsskript nimmt `PROBE_BROWSER_RUNNER_PORT`. Geht die Sonde [über einen Proxy](#über-einen-proxy-verbinden), geben Sie dem `browser-runner` dieselben `HTTP_PROXY_URL`, `HTTPS_PROXY_URL` und `NO_PROXY`: Auch seine Browser gehen über den Proxy.
+
+:::details Eine zweite globale Sonde mit Docker Compose
+Docker Compose startet einen `browser-runner`, für `probe-1`. Wenn Sie auch `probe-2` aus `docker-compose.base.yml` betreiben, geben Sie ihr in `docker-compose.override.yml` einen eigenen und führen dann `npm start` aus:
+
+```yaml title="docker-compose.override.yml"
+services:
+  probe-2:
+    image: oneuptime/probe:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: probe-2
+    environment:
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4101
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+  browser-runner-2:
+    image: oneuptime/browser-runner:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: browser-runner
+    environment:
+      PORT: 4101
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+volumes:
+  browser-runner-2-key:
+```
+:::
+
+## Was eine Sonde zum Pingen braucht
+
+Das Image der Sonde läuft als Benutzer `65532`, nicht als root. Docker, und Kubernetes mit den meisten Container-Runtimes, gibt einem Container die Capability `NET_RAW`, und das Image reicht sie an `ping`, die Netzwerkerkennung und Paketmitschnitte weiter. Eine Sonde, die mit einem der Befehle oben gestartet wurde, braucht nichts weiter.
+
+Eine Sonde, die nicht pingen kann, sagt das auf ihrer Seite unter **Selbstprüfungen**, mit dem Grund. Sie braucht eines davon:
+
+- **Die Capability `NET_RAW`.** Fügen Sie sie mit `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose oder `securityContext.capabilities.add` in Kubernetes hinzu. Lassen Sie mit einem Docker-Release vor 26 `no-new-privileges` weg: Es hält die Capability von jedem Benutzer außer root fern.
+- **Eine `net.ipv4.ping_group_range`, die ihren Benutzer einschließt.** Mit Host-Networking zählt der Wert des Hosts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes setzen Sie sie unter `securityContext.sysctls` des Pods der Sonde. Das reicht für Ping- und IP-Monitore und für die Erkennung, nicht für Paketmitschnitte.
+
+Ein Empfänger auf einem Port unter 1024, etwa UDP 162 für SNMP-Traps, braucht ebenso die Capability `NET_BIND_SERVICE` oder einen `net.ipv4.ip_unprivileged_port_start`, der nicht höher ist als der Port.
+
 ## Eine Sonde aktualisieren
 
 Eine Sonde betreibt das Release des Images, aus dem sie gestartet wurde. Um sie zu aktualisieren, starten Sie sie mit derselben Sonden-ID und demselben Schlüssel erneut aus dem Image des Releases, das OneUptime betreibt, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Das Image `oneuptime/probe:release` ist immer das neueste Release, das neuer sein kann als ein selbst gehostetes OneUptime.
 
 Eine Sonde eines Servers, der dem stabilen Kanal folgt, kann stattdessen `oneuptime/probe:stable` betreiben, das neueste stabile Release: siehe [Release-Kanäle](/docs/installation/upgrading#release-kanäle).
+
+Der [`browser-runner`](#synthetische-monitore-ausführen) neben einer Sonde stammt aus demselben Release: Aktualisieren Sie `oneuptime/browser-runner` zusammen mit der Sonde und auf dieselbe Weise. `update.sh` aktualisiert beide.
 
 :::tabs
 @tab Docker
@@ -214,7 +365,7 @@ Tragen Sie dasselbe Image in `oneuptime-probe.yaml` ein, damit es beim erneuten 
 Damit die Sonde auf dem Release von OneUptime bleibt, ohne dass jemand `update.sh` ausführt, setzen Sie `ONEUPTIME_PROBE_DAILY_UPDATE=true`, wenn Sie `install.sh` ausführen: Es trägt `update.sh` in die Crontab des Benutzers ein, der es ausführt, einmal am Tag.
 :::
 
-Die Seite der Sonde zeigt unter **Sondenstatus** die Version, mit der sie läuft. Eine Sonde, die älter als 17.1.0 ist, kann die Codes eines [Einmalcode-Geheimnisses](/docs/monitor/monitor-secrets#mit-einem-einmalcode-anmelden) nicht erzeugen: Ihre Seite sagt das, und ebenso das Formular eines Monitors, den sie prüft. Dasselbe gilt für eine Sonde, die zu alt ist, um den Request-Body eines API-Monitors zu senden, der ein JSON-Array, ein einzelner Wert oder Text ist.
+Die Seite der Sonde zeigt unter **Sondenstatus** die Version, mit der sie läuft. Eine Sonde, die älter als 17.1.0 ist, kann die Codes eines [Einmalcode-Geheimnisses](/docs/monitor/monitor-secrets#mit-einem-einmalcode-anmelden) nicht erzeugen: Ihre Seite sagt das, und ebenso das Formular eines Monitors, den sie prüft. Dasselbe gilt für eine Sonde, die zu alt ist, um den Request-Body eines API-Monitors zu senden, der ein JSON-Array, ein einzelner Wert oder Text ist, oder um nach der [LDAP-Antwort](/docs/monitor/port-monitor#verzeichnisserver) zu fragen, die ein Port-Monitor verlangt.
 
 Eine Sonde auf einem neueren Release als OneUptime, etwa eine, die aus `oneuptime/probe:release` gestartet wurde, bevor ein selbst gehostetes OneUptime darauf aktualisiert wurde, meldet das ebenfalls auf ihrer Seite, mit dem Image des Releases von OneUptime, aus dem sie zu starten ist.
 
@@ -223,6 +374,8 @@ Fällt eine Sonde eine Hauptversion oder mehr hinter OneUptime zurück, werden i
 ## Was eine Sonde bei ihrer Meldung sendet
 
 Jede Anfrage der Sonde enthält ihre ID und ihren Schlüssel, die Version, die sie ausführt, und was sie kann, und einmal pro Minute meldet sie sich mit den Adressen, unter denen sie sich selbst kennt, und mit dem, was seit ihrer letzten Rückmeldung auf ihr schiefgelaufen ist. Sonst wird über Ihr Netzwerk nichts gesendet, außer den Ergebnissen ihrer Prüfungen und dem, was ihre Warnungen und Fehler sagen.
+
+Jede Anfrage nennt außerdem die Sonde und ihr Release im Header `User-Agent`, zum Beispiel `OneUptime-Probe/19.0.0`. Eine Firewall vor einem selbst gehosteten OneUptime kann Sonden an diesem Namen erkennen und durchlassen: siehe [Sonden, Agenten und die CLI durch eine Firewall lassen](/docs/installation/docker-compose#sonden-agenten-und-die-cli-durch-eine-firewall-lassen).
 
 | Feld | Gesendet | Was OneUptime damit macht |
 | --- | --- | --- |
@@ -338,7 +491,7 @@ spec:
 Was über den Proxy läuft:
 
 - **Die eigenen Anfragen der Sonde an OneUptime.**
-- **Die HTTP-Prüfungen von Monitoren**: Website-, API-, External-Status-Page-, Custom-Code-, SSL-Zertifikat-, synthetische und Domain-Monitore. SSL-Zertifikat- und synthetische Monitore nutzen `HTTPS_PROXY_URL`, oder `HTTP_PROXY_URL`, wenn nur diese gesetzt ist.
+- **Die HTTP-Prüfungen von Monitoren**: Website-, API-, External-Status-Page-, SSL-Zertifikat-, synthetische und Domain-Monitore. SSL-Zertifikat- und synthetische Monitore nutzen `HTTPS_PROXY_URL`, oder `HTTP_PROXY_URL`, wenn nur diese gesetzt ist. Die Anfragen von Custom-Code-Monitoren gehen direkt hinaus, ohne den Proxy.
 - **Nicht die übrigen Prüfungen.** Ping, Port, DNS, SNMP und die anderen Prüfungen, die kein HTTP sind, verbinden sich direkt.
 
 Ein Eintrag in `NO_PROXY` ist ein Hostname (`api.internal`), eine Domain mit führendem Punkt oder `*.` für jeden Namen darunter (`.internal.example.com`), beides auch mit `:port`, eine Adresse (`10.0.0.5`, `fd00::5`), ein Adressbereich (`10.0.0.0/8`, `fd00::/8`) oder `*` für alles. Ein Bereich trifft auf einen Monitor zu, dessen URL eine Adresse darin enthält, nicht auf einen Hostnamen, der in ihn aufgelöst wird: Führen Sie solche Namen ebenfalls auf. Jeder Monitor liest die Liste auf dieselbe Weise, und die Sonde schreibt beim Start für jeden Eintrag, den sie nicht lesen kann, eine Warnung ins Log und ignoriert ihn. Die kleingeschriebenen Namen `http_proxy`, `https_proxy` und `no_proxy` sowie `HTTP_PROXY` und `HTTPS_PROXY` funktionieren ebenfalls.
@@ -395,7 +548,7 @@ Docker Engine 27 und neuer wählt ein IPv6-Subnetz für das Netzwerk und maskier
 
 Ein [Netzwerk-Discovery-Scan](/docs/monitor/network-device-monitor) mit eingeschaltetem **Windows-Namen nachschlagen (NetBIOS)** sendet NetBIOS-Namensabfragen (NBSTAT) von der Sonde an jeden Host ohne SNMP-Systemnamen. Für Scans, die das nutzen, lassen Sie diesen Verkehr zu:
 
-- **Welche Hosts abgefragt werden:** gefundene Hosts, die weder einen SNMP-Systemnamen noch einen Reverse-DNS-Namen (PTR) haben, und nur unter privaten Adressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) oder Carrier-Grade-NAT-Adressen (`100.64.0.0/10`). Öffentliche Adressen werden nie abgefragt, und ein Host, dessen Reverse-DNS-Abfrage von der Sonde aus einen Namen lieferte, bekommt nie eine Abfrage. Ein Host, dessen Abfrage fehlschlug, in eine Zeitüberschreitung lief oder übersprungen wurde, als das Zeitbudget der Abfragen aufgebraucht war, kann trotzdem abgefragt werden, selbst wenn er einen PTR-Eintrag hat.
+- **Welche Hosts abgefragt werden:** alle gefundenen Hosts ohne SNMP-Systemnamen, und nur unter privaten Adressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) oder Carrier-Grade-NAT-Adressen (`100.64.0.0/10`). Öffentliche Adressen werden nie abgefragt. Hosts, die auch keinen Reverse-DNS-Namen (PTR) haben, sind zuerst an der Reihe, danach die Hosts, die einen haben.
 - **Ausgehend:** UDP von einem flüchtigen (zufälligen, hohen) Quellport der Sonde an UDP-Port 137 dieser Hosts. Die Proxy-Einstellungen oben gelten dafür nicht.
 - **Eingehend:** die Antworten, von UDP-Port 137 jedes Hosts zurück an diesen flüchtigen Port. Eine zustandsbehaftete Firewall lässt sie automatisch zu. Ohne sie werden die Hosts weiter nach ihrer IP-Adresse benannt.
 
@@ -420,9 +573,12 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 | `PROBE_MONITORING_WORKERS` | `10` | Wie viele Stapel von Monitoren die Sonde gleichzeitig prüft. |
 | `PROBE_MONITOR_FETCH_LIMIT` | `50` | Wie viele Monitore in einem Stapel sind. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Wiederholungen nach dem ersten Versuch einer fehlgeschlagenen Monitorprüfung, wenn ein Schritt keine eigene Anzahl setzt, also bis zu 4 Versuche. `0` schaltet Wiederholungen aus. |
-| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist für die Prüfung eines Monitors, nach der die Prüfung aufgegeben und im nächsten Zyklus wiederholt wird. Der Standard wächst, wenn das Zeitlimit für synthetische Skripte erhöht wird, damit ein Skript nie abgeschnitten wird. |
+| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist für die Prüfung eines Monitors. Eine Prüfung, die bis dahin nicht beendet ist, ist fehlgeschlagen, und der Monitor wird im nächsten Zyklus erneut geprüft. Der Standard wächst, wenn das Zeitlimit für synthetische Skripte erhöht wird, damit ein Skript nie abgeschnitten wird. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte synthetischer Monitore, in Millisekunden. |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Auf `true` setzen, damit Chromium in synthetischen Monitoren in seiner eigenen Sandbox läuft. Schalten Sie es nur ein, wenn der Container der Sonde mit einem seccomp-Profil läuft, das die Sandbox erlaubt, etwa dem von Playwright: ohne ein solches kann Chromium nicht starten. Solange es aus ist, schreibt die Sonde beim Start eine Warnung ins Log. |
+| `PROBE_BROWSER_RUNNER_URL` | keiner | Wo der `browser-runner` der Sonde antwortet, zum Beispiel `http://127.0.0.1:4100`. Ohne diese Angabe führt die Sonde keine synthetischen Monitore aus. Siehe [Synthetische Monitore ausführen](#synthetische-monitore-ausführen). |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | keiner | Die Datei, in die der `browser-runner` seinen Schlüssel schreibt. Die Sonde sendet den Schlüssel mit jeder Prüfung. |
+| `PROBE_BROWSER_RUNNER_KEY` | keiner | Der Schlüssel selbst, für eine Sonde und einen `browser-runner`, die sich keinen Ordner teilen: Setzen Sie bei beiden denselben. |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Eine Einstellung von `browser-runner`: dort auf `true` setzen, damit Chromium in synthetischen Monitoren in seiner eigenen Sandbox läuft. Schalten Sie es nur ein, wenn dessen Container mit einem seccomp-Profil läuft, das die Sandbox erlaubt, etwa dem von Playwright: ohne ein solches kann Chromium nicht starten. Solange es aus ist, schreibt `browser-runner` beim Start eine Warnung ins Log. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Maximale Anzahl synthetischer Monitor-Ausführungen, die auf dieser Sonde auf einen freien Browser-Platz warten, bevor sie keine weiteren mehr abruft, mindestens 1. Standardmäßig das Vierfache der synthetischen Parallelität der Sonde (mindestens 4). |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte von Custom-Code-Monitoren, in Millisekunden. |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Auf `true` setzen, damit Website-, API-, External-Status-Page- und Custom-Code-Monitore auf dieser Sonde private Adressen erreichen dürfen. Siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). |
@@ -444,13 +600,13 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_HOST_IP_ADDRESSES` | keiner | Die IP-Adressen des Hosts, durch Kommas getrennt, für eine Sonde ohne Host-Netzwerk: bei jeder Meldung neben den eigenen Adressen der Sonde aufgelistet. Siehe [Die Sonde starten](#die-sonde-starten). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximale Anzahl an Prüfergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch sendet, von 0 bis 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 50000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximale Anzahl ungesendeter Prüfergebnisse im Speicher der Sonde solange OneUptime ausgelastet oder nicht erreichbar ist, von 1 bis 50000. Zusammen belegen sie höchstens 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximale Anzahl an Netzwerkgeräte-Abfrageergebnissen, die die Sonde in einer Batch-Anfrage an OneUptime bündelt, von 1 bis 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale Wartezeit in Millisekunden, bevor die Sonde einen Teil-Batch von Netzwerkgeräte-Abfrageergebnissen sendet, von 0 bis 10000. |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. Zusammen belegen sie höchstens 256 MB. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Auf `false` setzen, um weder die Warnungen und Fehler, die die Sonde protokolliert, noch die Zeitpunkte, zu denen sie OneUptime nicht erreichen konnte, noch ihre Starteinstellungen mit ihren Rückmeldungen zu senden: Diese Angaben bleiben im eigenen Log der Sonde. Siehe [Was eine Sonde bei ihrer Meldung sendet](#was-eine-sonde-bei-ihrer-meldung-sendet). |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+Für die Sonden, die ein selbst gehostetes OneUptime betreibt, ist `PROBE_SEND_RECENT_LOGS` mit Docker Compose `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` für die Sonde mit dem Namen aus `GLOBAL_PROBE_2_NAME`) oder `probes.<name>.sendRecentLogs` in den Werten des Helm-Charts.
 
 ### Netzwerk-Discovery
 
@@ -493,9 +649,13 @@ Eine Sonde baut nur ausgehende Verbindungen auf, es sei denn, Sie schalten einen
 
 In einem Container ist ein Port von anderen Maschinen aus nur mit Host-Networking erreichbar oder wenn Sie ihn veröffentlichen.
 
-Der Syslog-Empfänger leitet höchstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` Nachrichten pro Minute weiter, standardmäßig `600`. Darüber hinaus leitet er weiterhin die Nachrichten weiter, die er als Netzwerkereignisse liest, noch einmal so viele, verwirft den Rest und schreibt ins Log, wie viele er verworfen hat.
+Der Syslog-Empfänger leitet höchstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` Nachrichten pro Minute weiter, standardmäßig `600`. Darüber hinaus leitet er weiterhin die Nachrichten eines Geräts weiter, das weniger als ein Zehntel davon gesendet hat, noch einmal so viele, und die Nachrichten, die er als Netzwerkereignisse liest, noch einmal so viele. Den Rest verwirft er und schreibt ins Log, wie viele er verworfen hat und welche Adresse am meisten gesendet hat.
 
-`PROBE_NAME` und `PROBE_DESCRIPTION` werden nur von Sonden gelesen, die sich mit `REGISTER_PROBE_KEY` selbst registrieren, etwa die Sonden, die eine selbst gehostete Installation für jedes Projekt betreibt. Eine benutzerdefinierte Sonde übernimmt Name und Beschreibung aus dem Dashboard.
+Solange OneUptime nicht erreichbar ist, auch wenn die Sonde vor OneUptime startet, behält die Sonde die SNMP-Traps, Syslog-Nachrichten und Flow-Datensätze, die hereinkommen, und sendet sie, sobald OneUptime antwortet, die ältesten zuerst. Sie behält bis zu 2.000 Traps, 5.000 Nachrichten und 15.000 Flow-Datensätze, weniger, wenn sie groß sind; darüber hinaus verwirft sie die ältesten und schreibt ins Log, wie viele es waren. Sie liegen nur im Speicher der Sonde, gehen also verloren, wenn die Sonde neu gestartet wird.
+
+Die Sonde behält auch, was ihre Prüfungen in dieser Zeit finden, und sendet es mit dem Zeitpunkt der jeweiligen Prüfung. Ein Ergebnis wartet, bis die nächste Prüfung seines Monitors fällig ist, höchstens einen Tag, und entfällt, wenn ein neueres folgt. Es warten höchstens `PROBE_INGEST_MAX_QUEUE_SIZE` Ergebnisse, auch sie nur im Speicher der Sonde.
+
+`PROBE_NAME` und `PROBE_DESCRIPTION` werden nur von Sonden gelesen, die sich mit `REGISTER_PROBE_KEY` selbst registrieren, etwa die Sonden, die eine selbst gehostete Installation für jedes Projekt betreibt. Eine solche Sonde setzt ihren Namen und ihre Beschreibung bei jedem Start neu; geändert werden sie deshalb in diesen Variablen und nicht im Admin Dashboard. Eine benutzerdefinierte Sonde übernimmt Name und Beschreibung aus dem Dashboard.
 
 ## Fehlerbehebung
 
@@ -508,11 +668,11 @@ Sobald die Sonde OneUptime wieder erreicht, können Sie dasselbe auf ihrer Seite
 :::steps
 #### Den beim Start ausgegebenen Umgebungsblock lesen
 
-Jede Sonde gibt beim Start einen JSON-Block aus, mit der verwendeten OneUptime-URL, ihrer Anfragefrist, ihren Proxy-Einstellungen, den geerbten DNS-Resolvern, der Node- und OS-Version und der Angabe, ob die TLS-Prüfung abgeschaltet wurde. Die Seite der Sonde zeigt ihn unter **Starteinstellungen**. Fügen Sie diesen Block jeder Problemmeldung bei.
+Jede Sonde gibt beim Start ihre Einstellungen aus, in einer Zeile, die mit `Settings of this probe` beginnt: die verwendete OneUptime-URL, ihre Anfragefrist, ihre Proxy-Einstellungen, die geerbten DNS-Resolver, ihre Version und das Betriebssystem, auf dem sie läuft. Die Seite der Sonde zeigt sie unter **Starteinstellungen**. Fügen Sie sie jeder Problemmeldung bei.
 
 #### Den Fehlerbericht finden
 
-Jede fehlgeschlagene Anfrage an OneUptime protokolliert einen Block mit `stalledAt` und `whatThisMeans`. `stalledAt` ist die Phase, über die die Anfrage nie hinauskam:
+Jede fehlgeschlagene Anfrage an OneUptime protokolliert eine Zeile mit `stalledAt` und dem, was das bedeutet. `stalledAt` ist die Phase, über die die Anfrage nie hinauskam:
 
 | `stalledAt` | Was es bedeutet |
 | --- | --- |
@@ -523,8 +683,6 @@ Jede fehlgeschlagene Anfrage an OneUptime protokolliert einen Block mit `stalled
 | `WaitingForServerResponse` | Die Anfrage wurde zugestellt, und der Server hat nichts zurückgeschickt. **Das Netzwerk der Sonde ist in Ordnung** – prüfen Sie den OneUptime-Server, seinen Load Balancer und seinen Reverse Proxy. |
 | `ResponseBody` | Der Server hat zu antworten begonnen und ist mittendrin stehen geblieben. |
 | `Unknown` | Die Sonde konnte nicht feststellen, wo die Anfrage stehen geblieben ist. Als Nächstes lesen Sie den Konnektivitäts-Selbsttest unten. |
-
-Derselbe Block meldet auch `deadlineOverrunInMs`. Hat eine Frist von 45000ms deutlich länger als 45000ms Echtzeit gedauert, war der Prozess der Sonde selbst blockiert – prüfen Sie `probeProcess.eventLoopMaxDriftInMs` im Block, bevor Sie das Netzwerk untersuchen.
 
 #### Den Konnektivitäts-Selbsttest lesen
 
@@ -543,7 +701,7 @@ Eine Sonde ist **Im Rückstand**, wenn ihre Monitore mehr als eine Minute über 
 
 Eine Sonde kann auch in Rückstand geraten, weil OneUptime ihr ihre Arbeit nicht übergibt: Die App-Replikate von OneUptime lehnen die meisten Arbeitsanfragen der Sonden als ausgelastet ab, und alle Sonden geraten zugleich in Rückstand. Ihre Seite sagt das dann, dazu seit wann, statt was an der Sonde zu ändern ist. An der Sonde muss nichts geändert werden, und sie holt auf, sobald OneUptime die Arbeit wieder verteilt. Bei einem selbst gehosteten OneUptime nennt OneUptime-Zustand im Admin-Dashboard diese App-Replikate und sagt, was zu tun ist, zuerst, sie neu zu starten. Master-Administratoren werden über ihre [Ausfallbenachrichtigungen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen) benachrichtigt, und jedes dieser Replikate schreibt eine Zeile `Probe alarm:` in sein Log.
 
-Eine Sonde prüft bis zu `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore gleichzeitig, mit ihren Standardwerten 10, und fragt nach weiteren, sobald sie Platz hat. Sie fragt jede Minute zum selben Zeitpunkt nach ihren Monitoren, und wenn das Abarbeiten des Fälligen bis in die nächste Minute reicht, fragt sie von da an früher in der Minute, sodass ihre Monitore weiterhin jede Minute geprüft werden. Sie gerät in Rückstand, wenn mehr Monitore fällig sind, als sie prüfen kann, etwa wenn viele ihrer Prüfungen bis zum Timeout laufen. So holt sie auf:
+Eine Sonde prüft bis zu `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore gleichzeitig, mit ihren Standardwerten 500, und fragt nach weiteren, sobald sie Platz hat. Sie fragt jede Minute zum selben Zeitpunkt nach ihren Monitoren, und wenn das Abarbeiten des Fälligen bis in die nächste Minute reicht, fragt sie von da an früher in der Minute, sodass ihre Monitore weiterhin jede Minute geprüft werden. Sie gerät in Rückstand, wenn mehr Monitore fällig sind, als sie prüfen kann, etwa wenn viele ihrer Prüfungen bis zum Timeout laufen. So holt sie auf:
 
 - Aktualisieren Sie die Sonde. Eine ältere Sonde fragt nur einmal pro Minute nach ihren Monitoren und prüft daher höchstens `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` Monitore pro Minute.
 - Lassen Sie sie mehr Monitore gleichzeitig prüfen: Erhöhen Sie `PROBE_MONITORING_WORKERS` und starten Sie die Sonde neu. Für die Sonden, die ein selbst gehostetes OneUptime betreibt, ist das `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` mit Docker Compose (`GLOBAL_PROBE_2_MONITORING_WORKERS` für die Sonde mit dem Namen aus `GLOBAL_PROBE_2_NAME`) oder `monitoringWorkers` der Sonde in den Werten des Helm-Charts.
@@ -563,11 +721,11 @@ Solange sie mit ihren Geräten in Rückstand ist, sagt ihre Seite, wie viele sie
 Eine Sonde, die das Internet erreicht, prüft beim Start und alle zehn Minuten, ob sie es noch tut: Sie fragt google.com, facebook.com, microsoft.com, youtube.com und apple.com über HTTPS an, mit ihren Proxy-Einstellungen. Hat sie eine davon erreicht und erreicht nun keine mehr, hat sie ihren Weg nach draußen verloren (eine Änderung an Firewall oder Proxy, ein DNS-Resolver, der auf ihrem Host ausfällt, ein Ausfall des NAT-Gateways), und jede Prüfung einer öffentlichen Adresse schlägt damit fehl. Die Sonde tut dann Folgendes:
 
 - Sie schreibt eine Zeile darüber ins Log und meldet mit ihren Rückmeldungen, wann und warum: „OneUptime-Zustand“ im Admin-Dashboard nennt sie, und die Seite einer benutzerdefinierten Sonde sagt es unter **Internetzugang**;
-- Sie hält die Ergebnisse ihrer fehlgeschlagenen Prüfungen öffentlicher Adressen zurück, bis sie die Websites wieder erreicht, wie es die Sonden von OneUptime Cloud tun, sodass deren Monitore ihren Status behalten, statt alle auf einmal auszufallen. Eine fehlgeschlagene Prüfung fragt die Websites erneut an, sodass das Zurückhalten mit der ersten beginnt. Prüfungen privater Adressen (RFC 1918, CGNAT und IPv6-Unique-Local-Adressen, einteilige Namen, Namen, die auf `.local` oder `.internal` enden, und Namen, die in solche Adressen aufgelöst werden) werden weiterhin gemeldet, ebenso jeder Lauf von „Monitor testen“.
+- Sie hält die Ergebnisse ihrer fehlgeschlagenen Prüfungen öffentlicher Adressen zurück, bis sie die Websites wieder erreicht, wie es die Sonden von OneUptime Cloud tun, sodass deren Monitore ihren Status behalten, statt alle auf einmal auszufallen. Eine fehlgeschlagene Prüfung fragt die Websites erneut an, sodass das Zurückhalten mit der ersten beginnt. Prüfungen privater Adressen (RFC 1918, CGNAT und IPv6-Unique-Local-Adressen, einteilige Namen, Namen, die auf `.local` oder `.internal` enden, und Namen, die in solche Adressen aufgelöst werden) werden weiterhin gemeldet, ebenso jeder Lauf von „Monitor testen“. Auch fehlgeschlagene Prüfungen eines synthetischen oder Custom-Code-Monitors werden zurückgehalten, wenn alle Adressen, die in seinem Skript stehen, öffentlich sind.
 
 Setzen Sie `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`, um jede fehlgeschlagene Prüfung so zu melden, wie sie ist. Eine Sonde, die seit ihrem Start keine dieser Websites erreicht hat, etwa eine in einem Netzwerk ohne Internetzugang, hält nie ein Ergebnis zurück: Sie meldet jede Prüfung so, wie sie es immer getan hat.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+Für die Sonden, die ein selbst gehostetes OneUptime betreibt, setzen Sie mit Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` für die Sonde mit dem Namen aus `GLOBAL_PROBE_2_NAME`) und führen `npm start` aus, oder Sie setzen `probes.<name>.holdResultsWhenOffline: false` in den Werten des Helm-Charts und führen `helm upgrade` aus.
 
 Wenn mehr als eine Sonde dieselben Monitore prüft, nennt OneUptime außerdem eine Sonde, bei der fehlschlägt, was die anderen bestehen: mehr als 80 % ihrer Prüfungen von mindestens 10 Monitoren, die eine andere Sonde in den letzten 10 Minuten als erreichbar sah. „OneUptime-Zustand“ sagt das, und die Seite einer benutzerdefinierten Sonde unter **Andere Sonden**.
 
@@ -580,7 +738,7 @@ Gehört die ID zu einer Sonde, der Schlüssel aber nicht zu ihr, sagt das auch d
 :::
 
 :::details Die Sonde wurde gestartet, während OneUptime nicht erreichbar war
-Sie versucht es weiter und verbindet sich, sobald OneUptime antwortet: 30 Sekunden nach dem ersten Fehlschlag, danach jeweils doppelt so lange, bis zu alle 5 Minuten. Jeder Fehlschlag wird mit dem, was schiefging, und dem Zeitpunkt des nächsten Versuchs protokolliert, beginnend mit `Failed to register probe`. Bis sie verbunden ist, antwortet `/status/ready`, dass sie noch nicht registriert ist.
+Sie versucht es weiter und verbindet sich, sobald OneUptime antwortet: 30 Sekunden nach dem ersten Fehlschlag, danach etwa einmal pro Minute. Jeder Fehlschlag wird mit dem, was schiefging, und dem Zeitpunkt des nächsten Versuchs protokolliert, beginnend mit `Failed to register probe`. Bis sie verbunden ist, antwortet `/status/ready`, dass sie noch nicht registriert ist.
 :::
 
 :::details Die Sonde steht nach einem Neustart ihres Hosts auf Getrennt

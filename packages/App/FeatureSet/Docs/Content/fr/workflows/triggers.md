@@ -55,6 +55,8 @@ Les heures sont en UTC : convertissez depuis votre propre fuseau horaire quand v
 
 Rien n'est planifié tant que le flux de travail est désactivé. Une planification **Variable** lit une variable de flux de travail ou une variable globale, comme `{{local.variables.schedule}}`. Une nouvelle valeur enregistrée dans la variable change aussitôt la planification, sans que le flux de travail soit enregistré. Si elle ne donne pas une expression cron valide, le flux de travail garde la planification qu'il avait, et une ligne **Non planifiée** dans sa liste d'exécutions explique pourquoi. Une variable supprimée laisse la planification telle quelle.
 
+Une heure planifiée qui arrive pendant que OneUptime est arrêté, ou que sa file est pleine, n'est pas perdue : le flux de travail s'exécute une fois dès qu'il le peut, quel que soit le nombre d'heures passées. Un flux de travail qui était désactivé à ce moment-là, ou qui avait une autre planification, ne s'exécute pas pour elle.
+
 Pour tester le flux de travail sans attendre la planification, cliquez sur **Exécuter le flux de travail** dans le **Constructeur** : une exécution démarre aussitôt.
 
 ## Webhook

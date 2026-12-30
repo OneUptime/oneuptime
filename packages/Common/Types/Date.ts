@@ -3994,6 +3994,16 @@ export default class OneUptimeDate {
     return this.userTimezone;
   }
 
+  /*
+   * Whether `timezone` names a zone: in any case, and by a name it had once.
+   * The server reads one that does not in UTC.
+   */
+  public static isKnownTimezone(timezone: Timezone | string): boolean {
+    return Boolean(
+      moment.tz.zone(TimezoneAlias.getCanonicalTimezone(timezone).toString()),
+    );
+  }
+
   /**
    * The zone every "local" helper reads: the user's own, else the one the
    * browser / process reports, in its current name. Chromium reports the

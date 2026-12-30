@@ -48,7 +48,7 @@ import React, {
  * checks, retention, certificate renewal, backups - with its schedule, its
  * last run, how that ended, how long it took and how many runs in a row
  * failed, the ones that need a look first. Read from the record each run
- * leaves in Valkey (GET /api/admin/health/scheduled-jobs), so it needs no
+ * leaves in PostgreSQL (GET /api/admin/health/scheduled-jobs), so it needs no
  * OpenTelemetry exporter. A job that keeps failing has its last error
  * under its row. The doctor's findings about scheduled jobs link here.
  */
@@ -79,7 +79,7 @@ const NOT_CHECKED_WORDS: Record<ScheduledJobsNotCheckedReason, string> = {
   [ScheduledJobsNotCheckedReason.NoJobsHere]:
     "The server that answered does not run the background jobs' code, so it cannot list them. Open OneUptime Health on a server that runs every feature, such as the app.",
   [ScheduledJobsNotCheckedReason.RecordsUnreadable]:
-    "Valkey, which keeps the record of each run, could not be read. Check that Valkey is running, then refresh.",
+    "PostgreSQL, which keeps the record of each run, could not be read. Check that PostgreSQL is running, then refresh.",
 };
 
 export const getScheduledJobStatus: (job: ScheduledJobsAnswerJob) => {

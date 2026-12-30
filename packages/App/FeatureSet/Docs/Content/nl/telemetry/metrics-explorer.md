@@ -115,13 +115,13 @@ Sleep over een grafiek om op een moment in te zoomen, en dubbelklik om weer uit 
 
 ## Inzichten in metrieken
 
-Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrieken**, **Rapporterende services** en het gemiddelde per service. Het deelt de metrieken in categorieën in en toont de services die ze melden.
+Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrieken**, **Rapporterende services** en het gemiddelde per service. Het deelt de metrieken in categorieën in en toont de services die ze melden. Bevat een tijdsbereik te veel om in één keer te tellen, dan beschrijft het tabblad het nieuwste deel en vermeldt het vanaf wanneer.
 
 ## Metrieken verbeteren en ontbrekende toevoegen met AI
 
 Elk uur doorzoekt OneUptime de metrieken die uw services in het afgelopen uur hebben verstuurd op metrieken die te veel waarden vastleggen, histogrammen waarvan de buckets niet passen en drukke services die geen metrieken voor hun verzoeken versturen. Wat het vindt, legt het vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
-OneUptime leest de 10 metrieken waarvoor uw services in dat uur de meeste datapunten verstuurden nauwkeurig, elk met minstens 1.000 datapunten, en legt vier soorten bevindingen vast:
+Elk uur leest OneUptime tot 10 van de metrieken grondig waarvoor uw services minstens 1.000 datapunten verstuurden, en legt vier soorten bevindingen vast:
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime leest de 10 metrieken waarvoor uw services in dat uur de meeste datapu
 | **Ontbrekende metrieken** | Een service verstuurde in het uur 1.000 of meer spans en heeft nog nooit een metriek verstuurd. | Voegt het aantal verzoeken, de fouten en de duur van de drukste bewerkingen toe als metrieken. |
 | **Ontbrekende verzoekmetrieken** | Een service verstuurde in het uur 1.000 of meer spans, en ook metrieken, maar heeft nog nooit een verzoekmetriek verstuurd voor de HTTP-verzoeken, RPC-aanroepen of berichten die ze afhandelt, zoals `http.server.request.duration`. | Voegt die verzoekmetrieken toe, met de OpenTelemetry-instrumentatie van haar framework. |
 
+Hebben meer metrieken zoveel datapunten, dan gaan de volgende uren verder met de metrieken die het langst geleden zijn gelezen, en een metriek die nog niet is gelezen komt eerst. Metrieken waarvan de namen alleen in een ID verschillen, worden als één gelezen. **Ontbrekende metrieken** en **Ontbrekende verzoekmetrieken** worden elk voor hoogstens drie services per uur vastgelegd, en de volgende uren gaan verder met de andere.
+
 Een bevinding slaat nooit de waarden van een attribuut op: alleen de naam van het attribuut, hoeveel waarden het kreeg en hoe ze eruitzien.
 
 ### Inschakelen
 
 **Metrieken → AI → Instellingen** bevat twee schakelaars: **Metriekproblemen en ontbrekende metrieken vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Metrieken verbeteren en ontbrekende toevoegen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden problemen in uw metrieken nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
@@ -148,7 +150,7 @@ Zonder regel onderzoekt OneUptime AI elk probleem in uw metrieken meteen en open
 | **Onderzoeken** | **Meteen**, of **Alleen als het na een wachttijd nog gevonden wordt**: een probleem dat tijdens de wachttijd verdwijnt, wordt niet onderzocht. |
 | **Herstel** | **Niet herstellen**, **Eerst om goedkeuring vragen** of **Herstellen zonder te vragen**. Eerst vragen laat de pull request aan een persoon over: de bevinding biedt **Oplossen met AI** aan. |
 
-Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project.
+Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de LLM-provider die OneUptime AI ervoor mag gebruiken. Is er niets gekozen, dan mag het ze allemaal gebruiken, en de standaard-LLM-provider van het project. De **AI-context** van de regel bevat [notities over waar hij op van toepassing is](/docs/ai/ai-context#de-eigen-notities-van-een-ai-regel), die OneUptime AI na die van het project leest.
 
 ### Zien wat het deed
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 
 ## Wat er met metrieken gebeurt als ze binnenkomen
 
-**Metrieken → Instellingen → Pipelineregels** wijzigt metrieken als ze binnenkomen, voordat ze worden opgeslagen. Regels lopen in de volgorde van de lijst, die u wijzigt door te slepen; een regel voor één service loopt vóór de regels voor alle services.
+**Metrieken → Instellingen → Pipelineregels** wijzigt metrieken als ze binnenkomen, voordat ze worden opgeslagen. Regels lopen in de volgorde van de lijst, die u wijzigt door te slepen; een regel voor één service loopt vóór de regels voor alle services. Noem een attribuut zoals het wordt verzonden, ook een attribuut dat de resource verzendt, zoals `deployment.environment`. Met `resource.` ervoor, zoals in `resource.deployment.environment`, wordt alleen dat van de resource bedoeld.
 
 | Regeltype | Wat het doet |
 | --- | --- |
 | Filter (allowlist) | Houdt alleen de overeenkomende datapunten en gooit de rest weg. |
 | Verwijderen | Gooit de overeenkomende datapunten weg. |
-| Metriek hernoemen | Geeft de metriek een andere naam. |
+| Metriek hernoemen | Geeft de metriek die bij **Hernoemen vanaf** is ingevuld een andere naam, en geen andere. Een regel zonder die naam hernoemt waarop zijn filters passen, en niets als hij er geen heeft. |
 | Kenmerk hernoemen | Geeft de sleutel van een attribuut op overeenkomende datapunten een andere naam. |
 | Attribuut toevoegen | Voegt een attribuut toe aan overeenkomende datapunten. |
 | Kenmerk verwijderen | Haalt een attribuut weg, zoals een met te veel waarden om nuttig te zijn. |
@@ -198,7 +198,7 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 
 Een regel werkt op elk datapunt, of alleen op de datapunten waarop zijn filters passen. Een filter vergelijkt de naam van de metriek of één attribuut met een waarde of een reguliere expressie, of vraagt met **Komt overeen met patroontype** of het een e-mailadres, een creditcardnummer, een socialezekerheidsnummer, een telefoonnummer, een IP-adres, een postcode of een coördinaat bevat, gevonden zoals een opschoonregel voor logs of traces met dat **Patroontype** het vindt, onder de sleutel van het attribuut: een nationaal telefoonnummer alleen onder `user.phone` is er een, en net zo een Amerikaanse ZIP-code alleen onder `address.zip`. Een attribuut dat een lijst of een map bevat, wordt gelezen als de JSON-tekst waarin het is opgeslagen, door **Komt overeen met patroontype** en door een reguliere expressie, zodat een telefoonnummer dat als getal is verzonden in `[{"system": "phone", "value": 2012345678}]` er een is. De regel **Kenmerk weglakken** die [Gegevensbeveiliging](/docs/data-security/telemetry) maakt voor een IP-adres, een e-mailadres, een kaartnummer, een telefoonnummer, een socialezekerheidsnummer, een postcode of een precieze locatie in een attribuut, gebruikt het. Een regel Verwijderen, Kenmerk verwijderen of Kenmerk weglakken, die gegevens verbergt, past zijn reguliere expressie ook toe op een waarde die gelezen wordt zoals Gegevensbeveiliging haar leest: met de procent-escapes gelezen, zoals een formulier de querystring van een URL schrijft, met een plusteken voor elke spatie, met de cijfers van elk schrift gelezen als ASCII-cijfers, met de tekens en scheidingstekens op volle breedte van een nummer en de andere streepjes tussen zijn cijfers gelezen als ASCII-tekens, en met letters op volle breedte gelezen als ASCII-tekens. De andere regels passen hem toe op de waarde zoals ze geschreven is.
 
-**Metrieken → Instellingen → Opnameregels** berekent elke minuut nieuwe metrieken uit andere metrieken. Zie [Opnameregels voor logboeken](/docs/telemetry/log-recording-rules) voor hoe opnameregels werken.
+**Metrieken → Instellingen → Opnameregels** berekent elke minuut nieuwe metrieken uit andere metrieken. Zie [Opnameregels voor logboeken](/docs/telemetry/log-recording-rules) voor hoe opnameregels werken. Een regel leest een histogram, een exponentieel histogram of een summary aan de hand van de afzonderlijke metingen, net als een grafiek van dezelfde metriek: **Aantal** is hoeveel het er waren, **Gemiddelde** is hun som gedeeld door hun aantal, en **Minimum** en **Maximum** zijn de kleinste en de grootste ervan, voor zover de datapunten die noemen. Een regel die via de API is gemaakt, kan ook een percentiel vastleggen, `P50`, `P75`, `P90`, `P95` of `P99`, dat wordt berekend uit de buckets of uit de kwantielen van een summary.
 
 ## Problemen oplossen
 

@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bestätigt** | 2 | Gelb (`#ffbf53`) | Jemand hat den Vorfall übernommen und arbeitet daran. |
 | **Behoben** | 3 | Grün (`#2ab57d`) | Der Vorfall ist vorbei. Erst das Beheben nimmt ihn von Ihrer Statusseite. |
 
-Die Namen sind nur Beschriftungen – was das Verhalten tatsächlich steuert, sind drei boolesche Werte am Status: `isCreatedState`, `isAcknowledgedState` und `isResolvedState`. Pro Projekt soll jeweils nur ein Status jedes Flag tragen.
+Die Namen sind nur Beschriftungen – was das Verhalten tatsächlich steuert, sind drei boolesche Werte am Status: `isCreatedState`, `isAcknowledgedState` und `isResolvedState`. Ein Projekt hat zu jedem Flag genau einen Status.
 
 Diese Unterscheidung ist wichtiger, als sie klingt:
 
@@ -133,7 +133,7 @@ Diese Unterscheidung ist wichtiger, als sie klingt:
 > [!NOTE]
 > Der erste vorangelegte Status heißt **Identifiziert**, auch wenn einige Beschreibungen im Produkt ihn noch Erstellungsstatus („created“) nennen. Wenn Sie in der Statusliste Ihres Projekts „Created“ suchen: Es ist die Zeile namens **Identifiziert**.
 
-Eigene Status legen Sie unter **Vorfälle → Einstellungen → Vorfallsstatus** an. Ein neuer Status wird direkt über dem behobenen Status eingefügt, und Sie ordnen die Zeilen per Ziehen um; die Spalte **Zählt als** zeigt, was ein Vorfall in jedem Status zählt – nicht bestätigt, bestätigt oder behoben. Die drei markierten Status tragen das Etikett **Vordefiniert**: Sie behalten ihre Reihenfolge und lassen sich nicht löschen, aber Sie können sie umbenennen, umfärben und verschieben – deshalb liest die Oberfläche Statusnamen dynamisch.
+Eigene Status legen Sie unter **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** an. Ein neuer Status wird direkt über dem behobenen Status eingefügt, und Sie ordnen die Zeilen per Ziehen um; die Spalte **Zählt als** zeigt, was ein Vorfall in jedem Status zählt – nicht bestätigt, bestätigt oder behoben. Die drei markierten Status tragen das Etikett **Vordefiniert**: Sie behalten ihre Reihenfolge und lassen sich nicht löschen, aber Sie können sie umbenennen, umfärben und verschieben – deshalb liest die Oberfläche Statusnamen dynamisch.
 
 Die Reihenfolge wird durchgesetzt, sie ist keine Kosmetik: Ein Vorfall kann nicht in einen Status wechseln, der in der Reihenfolge vor seinem aktuellen liegt. Alle Einzelheiten stehen unter [Vorfallstatus & Schweregrade](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Jedes neue Projekt erhält außerdem drei Schweregrade:
 
 Schweregrade haben `name`, `description`, `color` und `order` – und sonst nichts. Es gibt keine Flags, und kein Codepfad behandelt „Kritischer Vorfall“ anders als eine andere Zeile. Der Schweregrad ist das Mittel der Menschen zur Priorisierung und steht als Kriterium zur Verfügung, wenn Sie Bereitschaftsregeln schreiben – aber die Wahl eines Schweregrads alarmiert für sich genommen niemanden.
 
-Schweregrade bearbeiten oder ergänzen Sie unter **Vorfälle → Einstellungen → Vorfallsschweregrad**. Die vollständigen vorangelegten Beschreibungen stehen unter [Vorfallstatus & Schweregrade](/docs/incidents/states-and-severities).
+Schweregrade bearbeiten oder ergänzen Sie unter **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsschweregrad**. Die vollständigen vorangelegten Beschreibungen stehen unter [Vorfallstatus & Schweregrade](/docs/incidents/states-and-severities).
 
 ## Wo Vorfälle im Dashboard liegen
 

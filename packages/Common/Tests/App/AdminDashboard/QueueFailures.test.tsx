@@ -257,7 +257,7 @@ describe("Why jobs failed", () => {
     );
   });
 
-  test("says when Valkey does not answer", async () => {
+  test("says when PostgreSQL, which keeps the failed jobs, does not answer (#17287)", async () => {
     mockGet.mockResolvedValue(
       answer({ checked: false, queues: [], unreadQueues: [] }),
     );
@@ -265,7 +265,7 @@ describe("Why jobs failed", () => {
     await renderCard();
 
     expect(screen.getByTestId("queue-failures-not-checked")).toHaveTextContent(
-      "Valkey does not answer, so the failed jobs could not be read.",
+      "PostgreSQL does not answer, so the failed jobs could not be read.",
     );
   });
 

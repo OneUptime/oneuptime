@@ -208,7 +208,7 @@ oneuptime whoami --check
 OneUptime Cloud पर, प्रोजेक्ट **Growth** प्लान से नीचे है, इसलिए उसकी API कुंजियों ने काम करना बंद कर दिया। प्रोजेक्ट अपग्रेड करें, और वही कुंजी फिर काम करती है: CLI में कुछ बदलने की ज़रूरत नहीं।
 :::
 
-:::details "API error (422): You do not have permissions" संदेश
+:::details "API error (422): You do not have permission to read incidents" संदेश
 कुंजी की अनुमतियाँ वहाँ तक नहीं पहुँचतीं जो कमांड माँगती है। **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में कुंजी के पेज पर उसे कोई भूमिका या अनुमति दें: संदेश उन अनुमतियों के नाम बताता है जिनसे अनुरोध आगे जा सकेगा।
 :::
 
@@ -222,6 +222,14 @@ OneUptime Cloud पर, प्रोजेक्ट **Growth** प्लान �
 
 :::details पते पर अनुरोध विफल हुआ
 `Error: Request failed to https://...` का मतलब है कि CLI उस पते पर OneUptime तक नहीं पहुँच सका। `oneuptime whoami` से URL जाँचें: यह वही पता है जिस पर आप OneUptime खोलते हैं, `https://` के साथ, जैसे `https://oneuptime.com`।
+:::
+
+:::details पते ने जवाब दिया, पर वैसे नहीं जैसे OneUptime देता है
+`Error: https://... answered with a web page, not as OneUptime does.` का मतलब है कि कमांड का जवाब किसी और ने दिया: किसी दूसरी वेबसाइट ने, या OneUptime के आगे लगे किसी प्रॉक्सी ने जो पहले साइन-इन माँगता है। OneUptime ने कमांड देखी ही नहीं, इसलिए कुछ भी सहेजा, बदला या हटाया नहीं गया, और एग्ज़िट कोड `1` है। `oneuptime whoami` से URL जाँचें। अगर कोई प्रॉक्सी साइन-इन माँगता है, तो CLI के अनुरोधों को उसके बिना जाने दें: उनमें मौजूद कुंजी बताती है कि उन्हें किसने भेजा। अगर पते से पहले `API error (502)`, `(503)` या `(504)` लिखा है, तो OneUptime के आगे लगे प्रॉक्सी को उससे कोई जवाब नहीं मिला: हो सकता है OneUptime शुरू हो रहा हो या बंद हो। एक मिनट बाद फिर कोशिश करें।
+:::
+
+:::details सर्वर का प्रमाणपत्र स्वीकार नहीं हुआ
+`Error: Request failed to https://... The server's certificate was not accepted` का मतलब है कि सर्वर ने जो प्रमाणपत्र दिखाया, उस पर CLI भरोसा नहीं करता: अक्सर ऐसा प्रमाणपत्र जिसे आपकी कंपनी के अपने प्रमाणपत्र प्राधिकरण ने हस्ताक्षरित किया है, या जिसे TLS की जाँच करने वाला कोई प्रॉक्सी दिखाता है। प्राधिकरण का प्रमाणपत्र एक PEM फ़ाइल में रखें और `NODE_EXTRA_CA_CERTS` को उसके पथ पर सेट करें: CLI सिस्टम के प्रमाणपत्रों के साथ उस पर भी भरोसा करता है। `NODE_TLS_REJECT_UNAUTHORIZED=0` जाँच बंद कर देता है, जो आपको केवल कुछ आज़माने के लिए करना चाहिए। The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## अगले कदम

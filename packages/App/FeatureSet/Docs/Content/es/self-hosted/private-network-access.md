@@ -62,6 +62,7 @@ Estos destinos están cubiertos, porque el destino es una URL que escribió un m
 - Las notificaciones de webhook del proyecto (incidentes, alertas, monitores, guardia, mantenimiento programado, eventos de páginas de estado)
 - Los **webhooks de usuario** de guardia
 - Los suscriptores por webhook de páginas de estado que añade tu equipo, desde el panel, con una clave de API o mediante un workflow
+- Form **On Submit** webhooks
 
 **No** están cubiertos, ni lo estarán nunca: los **suscriptores por webhook que se registran en una página de estado**. Cualquier visitante de una página de estado pública puede registrar uno, así que relajar ese destino permitiría a cualquiera en internet hacer que tu servidor envíe POST a tu red privada. Sus webhooks solo llegan a direcciones públicas, incluso después de que alguien de tu equipo edite uno. Esto no es configurable.
 
@@ -99,7 +100,7 @@ Las entradas de la lista de permitidos pueden separarse con comas, espacios o sa
 - una dirección IPv4 o IPv6 – `10.20.30.40`, `fd00::1`
 - un CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-El esquema, el puerto, la ruta o la información de usuario de una entrada se eliminan, así que pegar la URL de webhook que ya tienes funciona.
+El esquema, el puerto, la ruta o la información de usuario de una entrada se eliminan, así que pegar la URL de webhook que ya tienes funciona. Una entrada que no es ni un nombre de host ni una dirección, como `10.0.0.256`, no permite nada: el servidor la nombra en su registro al iniciarse.
 
 Un nombre de host incluido en la lista de permitidos se acepta **sin comprobación DNS**: ese es precisamente el motivo de nombrarlo, ya que se espera que se resuelva en algo que la lista de bloqueo rechazaría. Una entrada de dirección se compara con el literal de la URL y con cada dirección que el DNS devuelve para ella.
 
@@ -168,6 +169,8 @@ En Docker Compose, los usan la aplicación y el Runner global, y también el wor
 
 Los servicios propios de OneUptime siempre se alcanzan directamente, diga lo que diga `NO_PROXY`, así que no hace falta incluirlos ahí. Son los hosts que nombran `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` y `TELEMETRY_WRITER_URL`, y cada Service de Kubernetes: un nombre que termina en `.svc`, o en `.svc.cluster.local` (`.svc.` y el dominio de tu clúster, cuando tiene otro). Esta máquina (`localhost`, `127.0.0.1` y `::1`) también se alcanza directamente, salvo que el proxy se ejecute en ella. Incluye tus otros hosts internos en `NO_PROXY`, como una API a la que llama un webhook o un paso HTTP de un runbook.
 
+Al propio proxy se puede llegar por TLS: su URL empieza entonces por `https://`. OneUptime comprueba también el certificado de un proxy así. **Permitir certificados autofirmados** y el **Certificado de la CA** de un paso se refieren al servidor al que va una solicitud, nunca al proxy. Si tu propia autoridad de certificación firmó el certificado del proxy, haz que OneUptime confíe en esa autoridad, como dice la sección siguiente.
+
 Para ver qué usa el servidor, abre el Paquete de soporte en el Admin Dashboard. Su `outboundProxy` nombra el proxy por host y puerto, nunca su nombre de usuario ni su contraseña, y lista los hosts que se alcanzan directamente diga lo que diga `NO_PROXY`.
 
 Para ver qué pasa, abre **Red y dominios** en **Estado de OneUptime**, en el Admin Dashboard, y elige **Volver a ejecutar**. Su tarjeta **Saliente** se conecta a cada servicio que usan tus ajustes, como lo hacen las propias solicitudes de OneUptime, y dice para cada uno si fue directamente o a través del proxy, y qué lo detuvo: un nombre que no se resuelve, un cortafuegos que rechaza o descarta la conexión, el proxy que rechaza el túnel (`407` cuando no aceptó el nombre de usuario y la contraseña) o un certificado firmado por una autoridad en la que el servidor no confía.
@@ -223,14 +226,14 @@ Las sondas incluidas son **sondas globales**: se registran con el `REGISTER_PROB
 
 Hay una excepción. Una sonda que se registra con `REGISTER_PROBE_KEY` y tiene `BILLING_ENABLED=true` en su propio entorno – una sonda global del producto alojado con registro abierto, donde cualquiera puede registrarse y todos los proyectos comparten las sondas globales – sigue siendo solo pública incluso con el interruptor activado, y registra al arrancar una advertencia de que no lo tiene en cuenta. Las sondas incluidas con Docker Compose y el chart de Helm reciben automáticamente el `BILLING_ENABLED` de la instancia; dáselo a cualquier otra sonda `REGISTER_PROBE_KEY` que ejecutes para una instancia así. Una sonda no puede saber de ninguna otra forma que es global, así que una sonda global creada en el Panel de administración y ejecutada con `PROBE_ID` y `PROBE_KEY` respeta el interruptor como una privada: no lo actives allí si los proyectos no deben compartir la red de esa sonda. Una sonda privada respeta el interruptor en cualquier instancia.
 
-Cada sonda registra al arrancar su política efectiva de red privada: si la supervisión de red privada está activada o desactivada, y por qué. Un valor que no se tiene en cuenta, y una sonda global que el interruptor abre a todos los proyectos, se registran como advertencias con cualquier `LOG_LEVEL`. La línea habitual de activado o desactivado, y el JSON «Probe environment» que registra la misma decisión bajo `privateNetworkMonitors`, se registran con `LOG_LEVEL=INFO`, el valor predeterminado de Docker Compose y del chart de Helm. Una instalación de Docker Compose hecha antes de ese valor predeterminado puede seguir funcionando con `LOG_LEVEL=ERROR`, que no los muestra: define `LOG_LEVEL=INFO` para verlos allí. Revisa primero ese registro cuando un monitor en una sonda que acabas de cambiar sigue siendo rechazado.
+Cada sonda registra al arrancar su política efectiva de red privada: si la supervisión de red privada está activada o desactivada, y por qué. Un valor que no se tiene en cuenta, y una sonda global que el interruptor abre a todos los proyectos, se registran como advertencias con cualquier `LOG_LEVEL`. La línea habitual de activado o desactivado, y el JSON `Settings of this probe` que registra la misma decisión bajo `allowPrivateNetworkMonitors`, se registran con `LOG_LEVEL=INFO`, el valor predeterminado de Docker Compose y del chart de Helm. Una instalación de Docker Compose hecha antes de ese valor predeterminado puede seguir funcionando con `LOG_LEVEL=ERROR`, que no los muestra: define `LOG_LEVEL=INFO` para verlos allí. Revisa primero ese registro cuando un monitor en una sonda que acabas de cambiar sigue siendo rechazado.
 
 Activarlo **no** abre el loopback, el link-local ni el endpoint de metadatos de la nube. Esos siguen rechazados en todas las sondas, lo que importa sobre todo en las sondas que se ejecutan en una red que no pertenece al autor del monitor.
 
 > [!WARNING]
 > Déjalo desactivado en las sondas que operas en nombre de otras personas.
 
-Detrás de un proxy de salida (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), una sonda envía a través de él las solicitudes HTTP de sus monitores, salvo las de los hosts que nombra su `NO_PROXY`, y un proxy fuera de tu red normalmente no puede llegar a una dirección privada. Enumera esos hosts en el `NO_PROXY` de la sonda como los enumeras para el servidor: por nombre, por un sufijo como `.corp.example` o por un rango de direcciones como `10.0.0.0/8`. Un rango coincide con un monitor cuya URL contiene una dirección de ese rango, no con un nombre de host que se resuelve a una de ellas. Todos los monitores de la sonda leen la lista de la misma manera: consulta [Conectarse a través de un proxy](/docs/probe/custom-probe#conectarse-a-través-de-un-proxy).
+Detrás de un proxy de salida (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), una sonda envía a través de él las solicitudes HTTP de sus monitores, salvo las de los hosts que nombra su `NO_PROXY`, y un proxy fuera de tu red normalmente no puede llegar a una dirección privada. Enumera esos hosts en el `NO_PROXY` de la sonda como los enumeras para el servidor: por nombre, por un sufijo como `.corp.example` o por un rango de direcciones como `10.0.0.0/8`. Un rango coincide con un monitor cuya URL contiene una dirección de ese rango, no con un nombre de host que se resuelve a una de ellas. Todos los monitores de la sonda leen la lista de la misma manera: consulta [Conectarse a través de un proxy](/docs/probe/custom-probe#conectarse-a-través-de-un-proxy). Las solicitudes de los monitores Custom Code van directamente, sin el proxy.
 
 ## Comprobar que funciona
 

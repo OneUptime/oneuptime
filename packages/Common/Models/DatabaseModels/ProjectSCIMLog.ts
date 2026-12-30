@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import SCIMLogStatus from "../../Types/SCIM/SCIMLogStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -35,16 +32,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/project-scim-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "ProjectSCIMLog",
-})
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once
  * purged pages are written again, a BRIN range keeps its oldest minimum and
  * the read visits it anyway (#12736).
  */
-@Index(["createdAt"])
 @TableMetadata({
   tableName: "ProjectSCIMLog",
   singularName: "SCIM Log",
@@ -72,18 +65,6 @@ export default class ProjectSCIMLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -97,18 +78,12 @@ export default class ProjectSCIMLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,18 +105,6 @@ export default class ProjectSCIMLog extends BaseModel {
     title: "Project SCIM",
     description: "Relation to ProjectSCIM Resource in which this log belongs",
   })
-  @ManyToOne(
-    () => {
-      return ProjectSCIM;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectScimId" })
   public projectScim?: ProjectSCIM = undefined;
 
   @ColumnAccessControl({
@@ -155,18 +118,12 @@ export default class ProjectSCIMLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project SCIM ID",
     description: "ID of your Project SCIM configuration",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectScimId?: ObjectID = undefined;
 
@@ -189,11 +146,6 @@ export default class ProjectSCIMLog extends BaseModel {
       "Type of SCIM operation (e.g., CreateUser, UpdateUser, DeleteUser, ListUsers, GetUser, CreateGroup, UpdateGroup, DeleteGroup, ListGroups, GetGroup, BulkOperation)",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public operationType?: string = undefined;
 
   @ColumnAccessControl({
@@ -215,11 +167,6 @@ export default class ProjectSCIMLog extends BaseModel {
     description: "Status of the SCIM operation",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: SCIMLogStatus = undefined;
 
   @ColumnAccessControl({
@@ -239,11 +186,6 @@ export default class ProjectSCIMLog extends BaseModel {
     title: "Status Message",
     description: "Short error or status description",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -265,10 +207,6 @@ export default class ProjectSCIMLog extends BaseModel {
     description: "Detailed JSON with request/response data",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public logBody?: string = undefined;
 
   @ColumnAccessControl({
@@ -288,11 +226,6 @@ export default class ProjectSCIMLog extends BaseModel {
     title: "HTTP Method",
     description: "HTTP method used (GET, POST, PUT, PATCH, DELETE)",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public httpMethod?: string = undefined;
 
@@ -314,11 +247,6 @@ export default class ProjectSCIMLog extends BaseModel {
     description: "The SCIM endpoint path",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public requestPath?: string = undefined;
 
   @ColumnAccessControl({
@@ -339,10 +267,6 @@ export default class ProjectSCIMLog extends BaseModel {
     description: "Response HTTP status code",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public httpStatusCode?: number = undefined;
 
   @ColumnAccessControl({
@@ -356,18 +280,12 @@ export default class ProjectSCIMLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Email,
     title: "Affected User Email",
     description: "Email of the user affected by this operation",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
   })
   public affectedUserEmail?: string = undefined;
 
@@ -382,18 +300,12 @@ export default class ProjectSCIMLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "Affected Group Name",
     description: "Name of the group/team affected by this operation",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public affectedGroupName?: string = undefined;
 }

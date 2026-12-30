@@ -7,7 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -19,9 +18,7 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Color from "../../Types/Color";
-import ColumnLength from "../../Types/Database/ColumnLength";
 
 export enum MonitorFeedEventType {
   OwnerNotificationSent = "OwnerNotificationSent",
@@ -71,9 +68,6 @@ export enum MonitorFeedEventType {
 @CrudApiEndpoint(new Route("/monitor-feed"))
 @OwnedThrough("monitorId", Monitor)
 @TimeOrderedIds()
-@Entity({
-  name: "MonitorFeed",
-})
 @TableMetadata({
   tableName: "MonitorFeed",
   singularName: "Monitor Feed",
@@ -82,7 +76,7 @@ export enum MonitorFeedEventType {
   tableDescription:
     "Log of the entire monitor state change. This is a log of all the monitor state changes, public notes, more etc.",
 })
-@Index(["monitorId", "postedAt"]) // Monitor detail page: feed sorted by postedAt
+// Monitor detail page: feed sorted by postedAt
 /*
  * The daily purge by age (OlderRowsPurge) reads every project's items
  * written before its cutoff - three years on OneUptime Cloud, a server's
@@ -92,7 +86,6 @@ export enum MonitorFeedEventType {
  * until purged space is written again (its ranges never narrow), so this
  * is a B-tree: new items are appended to its last leaf (#12733).
  */
-@Index(["createdAt"])
 export default class MonitorFeed extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -123,18 +116,6 @@ export default class MonitorFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -158,7 +139,6 @@ export default class MonitorFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -166,11 +146,6 @@ export default class MonitorFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -203,18 +178,6 @@ export default class MonitorFeed extends BaseModel {
     description: "Relation to Monitor in which this resource belongs",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -244,11 +207,6 @@ export default class MonitorFeed extends BaseModel {
     title: "Monitor ID",
     description: "Relation to Monitor ID in which this resource belongs",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -282,17 +240,6 @@ export default class MonitorFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -322,11 +269,6 @@ export default class MonitorFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -359,11 +301,6 @@ export default class MonitorFeed extends BaseModel {
     example:
       "**Monitor Status Changed**: Status changed from `Operational` to `Degraded` - Response time exceeded threshold",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -394,11 +331,6 @@ export default class MonitorFeed extends BaseModel {
     description: "More information in Markdown",
     example:
       "### Additional Context\n\nAverage response time: 2500ms (threshold: 2000ms)\nAffected endpoints: `/api/users`, `/api/products`",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public moreInformationInMarkdown?: string = undefined;
 
@@ -431,11 +363,6 @@ export default class MonitorFeed extends BaseModel {
     description: "Monitor Feed Event",
     example: "MonitorStatusChanged",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public monitorFeedEventType?: MonitorFeedEventType = undefined;
 
   @ColumnAccessControl({
@@ -465,13 +392,6 @@ export default class MonitorFeed extends BaseModel {
     title: "Color",
     description: "Display color for the monitor log",
     example: "#3498db",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -505,17 +425,6 @@ export default class MonitorFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -546,11 +455,6 @@ export default class MonitorFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -579,11 +483,6 @@ export default class MonitorFeed extends BaseModel {
     description: "Date and time when the feed was posted",
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public postedAt?: Date = undefined;
 }

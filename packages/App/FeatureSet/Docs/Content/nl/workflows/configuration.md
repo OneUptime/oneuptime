@@ -133,8 +133,8 @@ Zie [Toegang tot privénetwerken](/docs/self-hosted/private-network-access) voor
 Wat de provider ontvangt, en wat het model ermee kan:
 
 - **Alleen wat jij in het blok zet.** OneUptime stuurt een vaste veiligheidsinstructie en daarna de **Systeeminstructies**, de **Prompt** en de **Context** van het blok, met hun verwijzingen ingevuld. **Context** komt als laatste, na een markering, en de veiligheidsinstructie vertelt het model dat alles na de markering onbetrouwbare gegevens zijn, ook tekst die op instructies lijkt.
-- **Verder niets.** De gegevens van de trigger, de geschiedenis van de workflow, de uitvoer van andere blokken, projectrecords, telemetrie en geheimen worden nooit meegestuurd. Ze verlaten OneUptime alleen als je er in een van die drie instellingen naar verwijst.
-- **Tekst, en geen tools.** Het model kan OneUptime niet opvragen, geen HTTP-verzoeken doen en geen gegevens wijzigen. Extra parameters van een provider laten alleen een toegestane lijst van velden voor het afstemmen van de generatie door: ze kunnen de berichten niet vervangen, geen tools, webzoekfuncties of andere gegevensbronnen toevoegen, niets anders dan tekst of meerdere antwoorden vragen, niet streamen, de provider het verzoek niet laten bewaren en de uitvoerlimiet van het blok niet verhogen. Velden die OneUptime niet kent, worden weggegooid.
+- **Verder niets.** De gegevens van de trigger, de geschiedenis van de workflow, de uitvoer van andere blokken, projectrecords, telemetrie en geheimen worden nooit meegestuurd. Ze verlaten OneUptime alleen als je er in een van die drie instellingen naar verwijst. Staat **Observability-hulpmiddelen gebruiken** aan, dan gaat ook wat het model opzoekt, zoals logboeken en incidenten, naar de provider.
+- **Tekst, en geen tools tenzij je ze aanzet.** Het model kan geen HTTP-verzoeken doen en geen gegevens wijzigen. Het kan OneUptime alleen opvragen als **Observability-hulpmiddelen gebruiken** aanstaat, en alleen lezen. Extra parameters van een provider laten alleen een toegestane lijst van velden voor het afstemmen van de generatie door: ze kunnen de berichten niet vervangen, geen tools, webzoekfuncties of andere gegevensbronnen toevoegen, niets anders dan tekst of meerdere antwoorden vragen, de provider het verzoek niet laten bewaren en de uitvoerlimiet van het blok niet verhogen. Velden die OneUptime niet kent, worden weggegooid.
 - **Het model kiest je beheerder.** Moet de generatie offline blijven, kies dan een model dat aan de kant van de provider niets uit zichzelf ophaalt.
 
 Wat er wordt gelogd:
@@ -214,7 +214,7 @@ Standaard draait een workflow met de machtigingen hierboven, en de meeste workfl
 
 - Standaard: de machtigingen hierboven.
 - Projecteigenaar: wat een **Projecteigenaar** in dit project mag, inclusief wijzigen wie in een team zit en wat een team mag. Alleen een Projecteigenaar kan dit kiezen.
-- Een aangepaste rol: precies wat een van de aangepaste rollen van het project toestaat. Alleen iemand die die rol aan een team zou kunnen geven, kan hem kiezen.
+- Een aangepaste rol: precies wat een van de aangepaste rollen van het project toestaat. Alleen iemand die die rol aan een team zou kunnen geven, kan hem kiezen. Een stap **Runbook uitvoeren** start dan alleen de runbooks die die rol mag uitvoeren, en een stap **OpenStack-oplossing voorstellen** vraagt hetzelfde als een fix goedkeuren: toestemming om runbook-uitvoeringen in het project te starten.
 
 Waarmee de workflow ook draait, een stap leest nooit instellingen met inloggegevens, ziet nooit privé-incidenten, -waarschuwingen of -episodes en wijzigt nooit API-sleutels, single sign-on of SCIM-instellingen. Als hij een team een machtiging of een rol geeft, kan hij alleen geven wat hij zelf heeft, en als hem iets ontbreekt, noemt het logboek van de uitvoering de machtiging.
 
@@ -253,6 +253,8 @@ Het venster schuift mee: elke uitvoering die het project vastlegt, handmatig of 
 | Een **Pauze**-blok                                           | Hooguit 30 dagen   | —                               |
 
 De uitvoerder controleert de deadline vóór en na elk blok en markeert een uitvoering die te laat is als **Time-out** zodra hij weer aan zet is. Hij kan een blok niet halverwege onderbreken, dus blokken die op het netwerk wachten, hebben eigen tijdslimieten: een verzoek van Generate Text with AI geeft het na hooguit 60 seconden op, en een OAuth 2.0-tokenverzoek na 20. Wachten op een **Pauze**-blok telt niet mee voor de tijd van een uitvoering: de uitvoering wordt opzijgezet en krijgt bij het ontwaken weer 2 verse minuten.
+
+Een **Eigen JavaScript uitvoeren**-blok kan tot 128 MB geheugen gebruiken. Een script dat meer dan 2 MB nodig heeft, neemt de rest uit wat de server voor alle scripts heeft, 512 MB. Als andere scripts dat in gebruik hebben, wacht het tot die klaar zijn. Het wachten telt niet mee voor de 5 seconden van het blok, maar wel voor de 2 minuten van de uitvoering.
 
 ## Limiet op het aanroepen van andere workflows
 

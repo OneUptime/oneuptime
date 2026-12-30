@@ -12,7 +12,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import {
   canRuleCreateChannel,
   ChannelRecordEventType,
-} from "./NotificationRuleOwnChannel";
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 
 /*
  * THE NAME OF THE CHANNEL A RULE CREATES, AS PEOPLE WILL SEE IT.

@@ -16,6 +16,7 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 import WeeklyWindowDays, {
   WindowToCheck,
 } from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
@@ -80,18 +81,19 @@ export interface ComponentProps {
   onChange?: ((value: RestrictionTimes) => void) | undefined;
   value?: RestrictionTimes | undefined;
   /*
-   * The schedule's IANA timezone. Restriction wall-clock times are ENFORCED by
-   * the engine in this zone, but the TimePicker captures/displays in the
-   * viewer's own zone (their User Settings zone, else the browser's). Without
-   * reconciling the two, an admin in a different zone silently configured the
-   * wrong hours (audit F1). When set, times are entered, displayed and stored
-   * as wall-clock in this zone; when omitted, the viewer's zone is used.
+   * The zone the times are in: the schedule's, or an on-call rule's.
+   * Restriction wall-clock times are ENFORCED by the engine in this zone, but
+   * the TimePicker captures/displays in the viewer's own zone (their User
+   * Settings zone, else the browser's). Without reconciling the two, an admin
+   * in a different zone silently configured the wrong hours (audit F1). So
+   * times are entered, displayed and stored as wall-clock in this zone, and in
+   * UTC while there is none (getPagedTimezone).
    */
   timezone?: string | undefined;
   /*
    * For hours that must hold a window - an on-call rule's working hours
-   * (WorkingHours) - rather than a layer's limits: "No Restrictions" is not
-   * offered, only times of the day or of the week.
+   * (WorkingHours) - rather than a layer's limits: 24/7, the presets and
+   * Custom are not offered, only times of the day or of the week.
    */
   hidesNoRestrictions?: boolean | undefined;
   /*
@@ -186,17 +188,6 @@ export const getRestrictionTimeLabelIds: (data: {
 };
 
 /*
- * The zone a window's times are shown in: the schedule's, or for a schedule
- * without one the reader's own (the TimePicker's), the one the note under
- * the times names.
- */
-export const getShownTimezone: (timezone: string | undefined) => string = (
-  timezone: string | undefined,
-): string => {
-  return timezone || OneUptimeDate.getCurrentTimezone().toString();
-};
-
-/*
  * THE DAY A WEEKLY WINDOW'S MENU SHOWS IS THE DAY IT IS ON CALL (#11455):
  * the day its time falls on in the zone it is shown in, as the engine and
  * the layer's summary read it. It showed the day the window was saved
@@ -274,7 +265,18 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
   }, [props.value]);
 
   // The zone the times are shown, picked and moved between days in.
-  const shownTimezone: string = getShownTimezone(props.timezone);
+  const shownTimezone: string = getPagedTimezone(props.timezone);
+
+  /*
+   * What the form and each clock's dialog say of it. The zone by its current
+   * name, as the rotation start and hand-off over it name it ("US/Pacific"
+   * reads America/Los_Angeles), so the form names one zone one way.
+   */
+  const zoneNote: string = translator.translateTemplate(
+    props.timezoneNoteTemplate ||
+      "These times are in the schedule's timezone: {{timezone}}.",
+    { timezone: TimezoneAlias.getCanonicalTimezone(shownTimezone) },
+  );
 
   const [useCustomWeeklySpans, setUseCustomWeeklySpans] =
     useState<boolean>(false);
@@ -318,7 +320,9 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
 
   /*
    * The windows whose times fall on other days than they were saved with,
-   * by their place: each says so under it (getWindowToCheckNote).
+   * by their place: each says so under it (getWindowToCheckNote). Read in the
+   * zone itself, not in UTC while there is none: the days could then have been
+   * named in any zone.
    */
   const windowsToCheck: Map<number, WindowToCheck> = new Map<
     number,
@@ -337,6 +341,26 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
   const activePreset: RestrictionPresetKind | null = !props.hidesNoRestrictions
     ? detectRestrictionPreset(restrictionTimes, shownTimezone)
     : null;
+
+  /*
+   * Custom, picked on a layer's hours: its times of the day or of the week
+   * open even while they still match a preset, to be changed from there.
+   */
+  const [isCustomChosen, setIsCustomChosen] = useState<boolean>(false);
+
+  /*
+   * A layer's hours are one choice (#13777): 24/7, a preset, or Custom,
+   * which opens the times of the day or of the week. They were preset
+   * buttons over radios that set the same thing - "24/7" over "No
+   * Restrictions", "Business hours" over "Specific Times of the Week" - so
+   * a click on one changed what the other showed. Hours no preset matches
+   * are Custom, and so are hours with a window to check, whose notes are
+   * under its times.
+   */
+  const isCustomSelected: boolean =
+    !props.hidesNoRestrictions &&
+    activePreset !== RestrictionPresetKind.Always &&
+    (isCustomChosen || activePreset === null || windowsToCheck.size > 0);
 
   const isSimpleWeeklyActive: boolean =
     !props.hidesNoRestrictions &&
@@ -369,13 +393,9 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     if (!stored) {
       return OneUptimeDate.toString(stored as any);
     }
-    const display: Date = props.timezone
-      ? OneUptimeDate.getLocalDateFromWallClockInTimezone(
-          stored,
-          props.timezone,
-        )
-      : stored;
-    return OneUptimeDate.toString(display);
+    return OneUptimeDate.toString(
+      OneUptimeDate.getLocalDateFromWallClockInTimezone(stored, shownTimezone),
+    );
   };
 
   /*
@@ -397,12 +417,10 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
       date = OneUptimeDate.fromString(value);
     }
 
-    return props.timezone
-      ? OneUptimeDate.getInstantFromLocalWallClockInTimezone(
-          date,
-          props.timezone,
-        )
-      : date;
+    return OneUptimeDate.getInstantFromLocalWallClockInTimezone(
+      date,
+      shownTimezone,
+    );
   };
 
   const getDailyRestriction: GetReactElementFunction = (): ReactElement => {
@@ -420,6 +438,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           </p>
           <TimePicker
             ariaLabelledby={labelIds.from}
+            timezoneNote={zoneNote}
             value={storedDateToTimePickerValue(
               restrictionTimes?.dayRestrictionTimes?.startTime,
             )}
@@ -448,6 +467,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           </p>
           <TimePicker
             ariaLabelledby={labelIds.to}
+            timezoneNote={zoneNote}
             value={storedDateToTimePickerValue(
               restrictionTimes?.dayRestrictionTimes?.endTime,
             )}
@@ -482,8 +502,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
    * boundary a differing schedule zone would still enforce the wrong day. We
    * interpret the default 00:00 / 01:00 as schedule-tz wall-clock (mirroring the
    * TimePicker onChange handlers) and move to the target weekday, so the enforced
-   * day/time exactly match the dropdown (audit M4). A no-op beyond the Common
-   * default when no schedule timezone is set.
+   * day/time exactly match the dropdown (audit M4).
    */
   const buildDefaultWeeklyRestriction: () => WeeklyResctriction =
     (): WeeklyResctriction => {
@@ -634,6 +653,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
             </p>
             <TimePicker
               ariaLabelledby={labelIds.from}
+              timezoneNote={zoneNote}
               value={clockStringToTimePickerValue(draft.from)}
               onChange={(value: any) => {
                 const stored: Date = timePickerValueToStoredDate(value);
@@ -654,6 +674,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
             </p>
             <TimePicker
               ariaLabelledby={labelIds.to}
+              timezoneNote={zoneNote}
               value={clockStringToTimePickerValue(draft.to)}
               onChange={(value: any) => {
                 const stored: Date = timePickerValueToStoredDate(value);
@@ -898,6 +919,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               <div>
                 <TimePicker
                   ariaLabelledby={labelIds.from}
+                  timezoneNote={zoneNote}
                   value={storedDateToTimePickerValue(
                     params.weeklyRestriction?.startTime,
                   )}
@@ -957,6 +979,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               <div>
                 <TimePicker
                   ariaLabelledby={labelIds.to}
+                  timezoneNote={zoneNote}
                   value={storedDateToTimePickerValue(
                     params.weeklyRestriction?.endTime,
                   )}
@@ -1013,13 +1036,25 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     restrictionTimes: RestrictionTimes,
   ) => void;
 
-  const updateRestrictionTimes: UpdateRestrictionTimesFunction = (
+  const emitRestrictionTimes: UpdateRestrictionTimesFunction = (
     restrictionTimes: RestrictionTimes,
   ): void => {
     setRestrictionTimes(RestrictionTimes.fromJSON(restrictionTimes.toJSON()));
     if (props.onChange) {
       props.onChange(restrictionTimes);
     }
+  };
+
+  /*
+   * A change made in the times of the day or of the week: they stay open,
+   * Custom, even when the change lands on a preset's hours - the editor
+   * does not close under the reader's hand.
+   */
+  const updateRestrictionTimes: UpdateRestrictionTimesFunction = (
+    restrictionTimes: RestrictionTimes,
+  ): void => {
+    setIsCustomChosen(true);
+    emitRestrictionTimes(restrictionTimes);
   };
 
   const presetButtons: Array<{
@@ -1049,11 +1084,43 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     },
   ];
 
+  // A layer's hours set to Mon–Fri, 9:00–17:00, as the times of the week.
+  const pickBusinessHours: () => void = (): void => {
+    setUseCustomWeeklySpans(false);
+    setSimpleWeeklyDraft({
+      days: [0, 1, 2, 3, 4],
+      from: "09:00",
+      to: "17:00",
+    });
+    emitRestrictionTimes(
+      buildRestrictionPreset(
+        RestrictionPresetKind.BusinessHours,
+        shownTimezone,
+      ),
+    );
+  };
+
+  // The look of a choice, as the Cadence above it draws its own.
+  const getChoiceClassName: (isSelected: boolean) => string = (
+    isSelected: boolean,
+  ): string => {
+    return `rounded-md border px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+      isSelected
+        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+        : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+    }`;
+  };
+
+  const isEditorShown: boolean =
+    Boolean(props.hidesNoRestrictions) || isCustomSelected;
+
   return (
     <div>
       {!props.hidesNoRestrictions && (
         <div
-          className="mb-3 flex flex-wrap gap-1.5"
+          className="flex flex-wrap gap-1.5"
+          role="group"
+          aria-label={translator.translateText("Active hours")}
           data-testid="restriction-presets"
         >
           {presetButtons.map(
@@ -1062,7 +1129,8 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               label: string;
               testId: string;
             }): ReactElement => {
-              const isSelected: boolean = activePreset === preset.kind;
+              const isSelected: boolean =
+                !isCustomSelected && activePreset === preset.kind;
 
               return (
                 <button
@@ -1071,18 +1139,14 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                   aria-pressed={isSelected}
                   data-testid={preset.testId}
                   onClick={() => {
-                    const built: RestrictionTimes = buildRestrictionPreset(
-                      preset.kind,
-                      shownTimezone,
-                    );
+                    setIsCustomChosen(false);
+
                     if (preset.kind === RestrictionPresetKind.BusinessHours) {
-                      setUseCustomWeeklySpans(false);
-                      setSimpleWeeklyDraft({
-                        days: [0, 1, 2, 3, 4],
-                        from: "09:00",
-                        to: "17:00",
-                      });
-                    } else if (
+                      pickBusinessHours();
+                      return;
+                    }
+
+                    if (
                       preset.kind ===
                         RestrictionPresetKind.WeeknightsAndWeekends ||
                       preset.kind === RestrictionPresetKind.WeekdaysOnly
@@ -1093,136 +1157,114 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                       setUseCustomWeeklySpans(false);
                       setSimpleWeeklyDraft(null);
                     }
-                    updateRestrictionTimes(built);
+                    emitRestrictionTimes(
+                      buildRestrictionPreset(preset.kind, shownTimezone),
+                    );
                   }}
-                  className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                    isSelected
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                      : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
+                  className={getChoiceClassName(isSelected)}
                 >
                   {translator.translateText(preset.label)}
                 </button>
               );
             },
           )}
+          <button
+            type="button"
+            aria-pressed={isCustomSelected}
+            data-testid="restriction-preset-custom"
+            onClick={() => {
+              setIsCustomChosen(true);
+
+              /*
+               * From around the clock, Custom starts from business hours,
+               * to change from there; from a preset, its own hours.
+               */
+              if (activePreset === RestrictionPresetKind.Always) {
+                pickBusinessHours();
+              }
+            }}
+            className={getChoiceClassName(isCustomSelected)}
+          >
+            {translator.translateText("Custom")}
+          </button>
         </div>
       )}
 
-      <BasicRadioButtons
-        onChange={(value: string) => {
-          /*
-           * BasicRadioButtons also reports its initialValue through onChange,
-           * on mount and whenever it changes - e.g. when the form's saved
-           * value arrives. That is the type already selected, not the user
-           * picking an option, so it must not reset the restrictions to the
-           * defaults below. It did, which replaced a layer's saved hours with
-           * 00:00-01:00 every time its edit form was opened and saved.
-           */
-          if (value === (restrictionTimes?.restrictionType ?? "")) {
-            return;
-          }
+      {isEditorShown && (
+        <div
+          className={props.hidesNoRestrictions ? undefined : "mt-4"}
+          data-testid="restriction-custom-hours"
+        >
+          <BasicRadioButtons
+            onChange={(value: string) => {
+              /*
+               * BasicRadioButtons also reports its initialValue through onChange,
+               * on mount and whenever it changes - e.g. when the form's saved
+               * value arrives. That is the type already selected, not the user
+               * picking an option, so it must not reset the restrictions to the
+               * defaults below. It did, which replaced a layer's saved hours with
+               * 00:00-01:00 every time its edit form was opened and saved.
+               */
+              if (value === (restrictionTimes?.restrictionType ?? "")) {
+                return;
+              }
 
-          const tempRestrictionTimes: RestrictionTimes =
-            getEditableRestrictionTimes();
+              const tempRestrictionTimes: RestrictionTimes =
+                getEditableRestrictionTimes();
 
-          if (value === RestrictionType.None) {
-            // remove all restrictions
-            tempRestrictionTimes.removeAllRestrictions();
-            setUseCustomWeeklySpans(false);
-            setSimpleWeeklyDraft(null);
-            updateRestrictionTimes(tempRestrictionTimes);
-          } else if (value === RestrictionType.Daily) {
-            // remove all restrictions
-            tempRestrictionTimes.removeAllRestrictions();
-            // add daily restriction
-            tempRestrictionTimes.addDefaultDailyRestriction();
-            setUseCustomWeeklySpans(false);
-            setSimpleWeeklyDraft(null);
-            updateRestrictionTimes(tempRestrictionTimes);
-          } else if (value === RestrictionType.Weekly) {
-            if (!props.hidesNoRestrictions) {
-              setUseCustomWeeklySpans(false);
-              setSimpleWeeklyDraft({
-                days: [0, 1, 2, 3, 4],
-                from: "09:00",
-                to: "17:00",
-              });
-              updateRestrictionTimes(
-                buildRestrictionPreset(
-                  RestrictionPresetKind.BusinessHours,
-                  shownTimezone,
-                ),
-              );
-            } else {
-              // remove all restrictions
-              tempRestrictionTimes.removeAllRestrictions();
-              tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
-              tempRestrictionTimes.dayRestrictionTimes = null;
-              tempRestrictionTimes.weeklyRestrictionTimes = [
-                buildDefaultWeeklyRestriction(),
-              ];
-              updateRestrictionTimes(tempRestrictionTimes);
-            }
-          }
-        }}
-        initialValue={restrictionTimes?.restrictionType}
-        /*
-         * In the reader's language: the radio draws its titles as given, so
-         * they were English in every language, beside a same-time error
-         * that names "No Restrictions" in the reader's words.
-         */
-        options={[
-          ...(props.hidesNoRestrictions
-            ? []
-            : [
-                {
-                  title:
-                    translator.translateText("No Restrictions") ||
-                    "No Restrictions",
-                  value: RestrictionType.None,
-                },
-              ]),
-          {
-            title:
-              translator.translateText("Specific Times of the Day") ||
-              "Specific Times of the Day",
-            value: RestrictionType.Daily,
-            children: getDailyRestriction(),
-          },
-          {
-            title:
-              translator.translateText("Specific Times of the Week") ||
-              "Specific Times of the Week",
-            value: RestrictionType.Weekly,
-            children: getWeeklyTimeRestrictions(),
-          },
-        ]}
-      />
+              if (value === RestrictionType.Daily) {
+                // remove all restrictions
+                tempRestrictionTimes.removeAllRestrictions();
+                // add daily restriction
+                tempRestrictionTimes.addDefaultDailyRestriction();
+                setUseCustomWeeklySpans(false);
+                setSimpleWeeklyDraft(null);
+                updateRestrictionTimes(tempRestrictionTimes);
+              } else if (value === RestrictionType.Weekly) {
+                if (!props.hidesNoRestrictions) {
+                  setIsCustomChosen(true);
+                  pickBusinessHours();
+                } else {
+                  // remove all restrictions
+                  tempRestrictionTimes.removeAllRestrictions();
+                  tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
+                  tempRestrictionTimes.dayRestrictionTimes = null;
+                  tempRestrictionTimes.weeklyRestrictionTimes = [
+                    buildDefaultWeeklyRestriction(),
+                  ];
+                  updateRestrictionTimes(tempRestrictionTimes);
+                }
+              }
+            }}
+            initialValue={restrictionTimes?.restrictionType}
+            /*
+             * In the reader's language: the radio draws its titles as given,
+             * so they were English in every language. Around the clock is
+             * the 24/7 choice above them (#13777), so no radio says it.
+             */
+            options={[
+              {
+                title:
+                  translator.translateText("Specific Times of the Day") ||
+                  "Specific Times of the Day",
+                value: RestrictionType.Daily,
+                children: getDailyRestriction(),
+              },
+              {
+                title:
+                  translator.translateText("Specific Times of the Week") ||
+                  "Specific Times of the Week",
+                value: RestrictionType.Weekly,
+                children: getWeeklyTimeRestrictions(),
+              },
+            ]}
+          />
+        </div>
+      )}
 
       {restrictionTimes &&
         restrictionTimes.restrictionType !== RestrictionType.None && (
-          /*
-           * The zone by its current name, as the rotation start and hand-off
-           * over it name it ("US/Pacific" reads America/Los_Angeles), so the
-           * form names one zone one way.
-           */
-          <p className={TIME_ZONE_NOTE_CLASS_NAME}>
-            {props.timezone
-              ? translator.translateTemplate(
-                  props.timezoneNoteTemplate ||
-                    "These times are in the schedule's timezone: {{timezone}}.",
-                  {
-                    timezone: TimezoneAlias.getCanonicalTimezone(
-                      props.timezone,
-                    ),
-                  },
-                )
-              : translator.translateTemplate(
-                  "These times are in your local timezone: {{timezone}}.",
-                  { timezone: OneUptimeDate.getCurrentTimezoneString() },
-                )}
-          </p>
+          <p className={TIME_ZONE_NOTE_CLASS_NAME}>{zoneNote}</p>
         )}
 
       {props.error && <FieldError message={props.error} announce="none" />}

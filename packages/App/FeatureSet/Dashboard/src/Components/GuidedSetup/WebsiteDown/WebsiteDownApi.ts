@@ -41,6 +41,8 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import UserNotificationSetting from "Common/Models/DatabaseModels/UserNotificationSetting";
+import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 import OnCallDutyPolicyEscalationRule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
@@ -995,5 +997,115 @@ export default class WebsiteDownApi {
     } catch {
       return false;
     }
+  }
+
+  /*
+   * Whether "Monitor status changed" email is turned on for this person in
+   * this project (#20954). Starts off for every new member, so the setup
+   * never promises an email unless this setting is actually on.
+   */
+  public static async isMonitorStatusEmailOn(data: {
+    userId: string;
+  }): Promise<boolean> {
+    if (!data.userId) {
+      return false;
+    }
+
+    try {
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+      const rows: ListResult<UserNotificationSetting> =
+        await ModelAPI.getList<UserNotificationSetting>({
+          modelType: UserNotificationSetting,
+          query: {
+            ...(projectId ? { projectId: projectId } : {}),
+            userId: new ObjectID(data.userId),
+            eventType:
+              NotificationSettingEventType.SEND_MONITOR_STATUS_CHANGED_OWNER_NOTIFICATION,
+          },
+          limit: 1,
+          skip: 0,
+          select: { _id: true, alertByEmail: true },
+          sort: {},
+        });
+
+      return Boolean(rows.data[0]?.alertByEmail);
+    } catch {
+      return false;
+    }
+  }
+
+  /*
+   * Turns on "Monitor status changed" email for this person when they
+   * explicitly choose to enable it in step 2 (#20954). Updates an existing
+   * row in place (preserving its other channels) or creates one with email on.
+   */
+  public static async enableMonitorStatusEmail(data: {
+    userId: string;
+  }): Promise<boolean> {
+    if (!data.userId) {
+      return false;
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    const userId: ObjectID = new ObjectID(data.userId);
+    const eventType: NotificationSettingEventType =
+      NotificationSettingEventType.SEND_MONITOR_STATUS_CHANGED_OWNER_NOTIFICATION;
+
+    const existing: ListResult<UserNotificationSetting> =
+      await ModelAPI.getList<UserNotificationSetting>({
+        modelType: UserNotificationSetting,
+        query: {
+          ...(projectId ? { projectId: projectId } : {}),
+          userId: userId,
+          eventType: eventType,
+        },
+        limit: 1,
+        skip: 0,
+        select: { _id: true, alertByEmail: true },
+        sort: {},
+      });
+
+    const row: UserNotificationSetting | undefined = existing.data[0];
+
+    if (row?._id) {
+      if (row.alertByEmail) {
+        return true;
+      }
+
+      await ModelAPI.updateById<UserNotificationSetting>({
+        modelType: UserNotificationSetting,
+        id: new ObjectID(row._id.toString()),
+        data: { alertByEmail: true },
+      });
+
+      return true;
+    }
+
+    const setting: UserNotificationSetting = new UserNotificationSetting();
+
+    if (projectId) {
+      setting.projectId = projectId;
+    }
+
+    setting.userId = userId;
+    setting.eventType = eventType;
+    setting.alertByEmail = true;
+    setting.alertBySMS = false;
+    setting.alertByCall = false;
+    setting.alertByPush = false;
+    setting.alertByWhatsApp = false;
+    setting.alertByTelegram = false;
+    setting.alertBySlack = false;
+    setting.alertByMicrosoftTeams = false;
+    setting.alertByMattermost = false;
+    setting.alertByWebhook = false;
+    setting.alertByCustomChannel = false;
+
+    await ModelAPI.create<UserNotificationSetting>({
+      model: setting,
+      modelType: UserNotificationSetting,
+    });
+
+    return true;
   }
 }

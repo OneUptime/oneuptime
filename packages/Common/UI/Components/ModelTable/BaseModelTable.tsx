@@ -173,7 +173,6 @@ import {
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import { getCreateButtonPhoneVerb } from "./CreateButtonPhoneVerb";
-import { buildDuplicateInitialValues } from "./DuplicateRowValues";
 import EmptyStateOptions from "./EmptyStateOptions";
 import {
   ModelTableEmptyState,
@@ -225,6 +224,7 @@ import useCustomFieldColumns, {
   CustomFieldColumnsResult,
 } from "./useCustomFieldColumns";
 import { getExportKeysFromColumn } from "./ExportFromColumns";
+import PartialEditForm from "./PartialEditForm";
 import {
   LIVE_ROWS_ARRIVED_IN_MS,
   LiveRowsHeard,
@@ -475,16 +475,19 @@ export interface BaseTableCallbacks<
     existingItems?: Array<TBaseModel> | undefined;
     // The Edit dialog's own title for the row it edits (editFormTitle).
     editFormTitle?: string | undefined;
-    // Prefilled values when duplicating a row into the Create modal.
-    initialValuesOverride?: FormValues<TBaseModel> | undefined;
-    // Custom dialog title when duplicating a row into the Create modal.
-    createFormTitleOverride?: string | undefined;
+    /*
+     * What the row being duplicated holds (getDuplicateValues): the Create
+     * dialog is then its copy's, filled in from it.
+     */
+    duplicateValues?: FormValues<TBaseModel> | undefined;
+    // The part of the row it edits that the Edit form offers (getPartialEditForm).
+    partialEditForm?: PartialEditForm | undefined;
   }) => ReactElement;
   /*
-   * Reads a row's form fields and prepares prefilled initial values for
-   * duplicating that row into the Create modal.
+   * Reads what a row's copy starts with (DuplicateRowValues). ModelTable
+   * passes it; a table without it offers no Duplicate of its own.
    */
-  getDuplicateInitialValues?:
+  getDuplicateValues?:
     | ((item: TBaseModel) => Promise<FormValues<TBaseModel>>)
     | undefined;
   /*
@@ -687,15 +690,18 @@ export interface BaseTableProps<
   deleteConfirmationWarning?: string | undefined;
   isEditable?: boolean | undefined;
   isCreateable: boolean;
-  /**
-   * Adds a "Duplicate" action to each row that opens a prefilled Create modal
-   * (cloning the row's fields with a " (Copy)" suffix on the name/title) or
-   * invokes `onDuplicate` when supplied.
+  /*
+   * Duplicate in each row's menu, for records that are one form each: the
+   * form opens filled in from the row (DuplicateRowValues). For records of
+   * more than one form, ModelTable's duplicatePlan is the onDuplicate.
    */
   showDuplicateButton?: boolean | undefined;
   onDuplicate?: ((item: TBaseModel) => Promise<void> | void) | undefined;
-  duplicateButtonText?: string | undefined;
-  duplicateFieldsToSelect?: Select<TBaseModel> | undefined;
+  /*
+   * What the copy's form says under its title: what stays with the original,
+   * where something does.
+   */
+  duplicateFormDescription?: string | undefined;
   /*
    * Why Create is locked for the reader although their permissions allow
    * it: a record this list makes reaches more than their permission does -
@@ -774,6 +780,13 @@ export interface BaseTableProps<
    * <singular name>" as before.
    */
   editFormTitle?: ((item: TBaseModel) => string) | undefined;
+  /*
+   * For a row of which only a part is changed here, the columns its Edit form
+   * leaves out, and why. Left out, or undefined for a row, the form is whole.
+   */
+  getPartialEditForm?:
+    | ((item: TBaseModel) => PartialEditForm | undefined)
+    | undefined;
   createFormSubmitButtonText?: string | undefined;
   /*
    * What the create dialog says over its fields, and how its submit button
@@ -858,6 +871,12 @@ export interface BaseTableProps<
   onEditFormItemFetched?:
     | ((item: TBaseModel) => Promise<TBaseModel>)
     | undefined;
+  /*
+   * What the Edit form reads of the record for onEditFormItemFetched beside
+   * its fields, without showing or sending it (ModelForm's
+   * alsoReadColumns).
+   */
+  editFormAlsoReads?: Array<string> | undefined;
   onBeforeDelete?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
   /*
    * Rows that can never be deleted - a project's built-in states, say - and
@@ -3030,7 +3049,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     useState<boolean>(false);
   const [currentEditableItem, setCurrentEditableItem] =
     useState<TBaseModel | null>(null);
-  const [duplicateInitialValues, setDuplicateInitialValues] =
+  // Whether each row's menu offers Duplicate: the page's own, or its form's.
+  const isDuplicateOffered: boolean = Boolean(
+    props.onDuplicate ||
+      (props.showDuplicateButton && props.callbacks.getDuplicateValues),
+  );
+  // What the row being duplicated holds; null while the dialog is no copy's.
+  const [duplicateValues, setDuplicateValues] =
     useState<FormValues<TBaseModel> | null>(null);
   const [currentDeleteableItem, setCurrentDeleteableItem] =
     useState<TBaseModel | null>(null);
@@ -3507,8 +3532,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const showActionsColumn: boolean = Boolean(
       (props.isDeleteable && getActionGate(ModelAction.Delete).show) ||
         (props.isEditable && getActionGate(ModelAction.Update).show) ||
-        ((props.showDuplicateButton || props.onDuplicate) &&
-          getCreateGate().show) ||
+        (isDuplicateOffered && getCreateGate().show) ||
         isViewActionShown ||
         (props.actionButtons && props.actionButtons.length > 0) ||
         props.showViewIdButton ||
@@ -4631,7 +4655,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             props.onCreateClick();
             return;
           }
-          setDuplicateInitialValues(null);
+          setDuplicateValues(null);
           setModalType(ModalType.Create);
           setShowModal(true);
         },
@@ -5286,12 +5310,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     const duplicateCreateGate: ActionGate = getCreateGate();
 
-    if (
-      (props.showDuplicateButton || props.onDuplicate) &&
-      duplicateCreateGate.show
-    ) {
+    if (isDuplicateOffered && duplicateCreateGate.show) {
       actionsSchema.push({
-        title: tx(props.duplicateButtonText || "Duplicate"),
+        title: tx("Duplicate"),
         icon: IconProp.Copy,
         buttonStyleType: ButtonStyleType.OUTLINE,
         disabled: duplicateCreateGate.disabled,
@@ -5302,24 +5323,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           onError: ErrorFunction,
         ) => {
           try {
+            /*
+             * By the page's fields of now: the row's actions may have been
+             * drawn before what they are worked out from had loaded.
+             */
+            const { getDuplicateValues }: BaseTableCallbacks<TBaseModel> =
+              callbacksRef.current;
+
             if (props.onDuplicate) {
               await props.onDuplicate(item);
-              onCompleteAction();
-              return;
+            } else if (getDuplicateValues) {
+              setDuplicateValues(await getDuplicateValues(item));
+              setModalType(ModalType.Create);
+              setShowModal(true);
             }
-
-            const clonedValues: FormValues<TBaseModel> = props.callbacks
-              .getDuplicateInitialValues
-              ? await props.callbacks.getDuplicateInitialValues(item)
-              : buildDuplicateInitialValues({
-                  model: model,
-                  item: item,
-                  formFields: props.formFields,
-                });
-
-            setDuplicateInitialValues(clonedValues);
-            setModalType(ModalType.Create);
-            setShowModal(true);
 
             onCompleteAction();
           } catch (err) {
@@ -7958,32 +7975,23 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         props.callbacks.showCreateEditModal({
           onClose: () => {
             setShowModal(false);
-            setDuplicateInitialValues(null);
+            setDuplicateValues(null);
 
             if (modalType === ModalType.Create) {
               takeCreateFormOffAddress();
             }
           },
           modalType: modalType,
-          initialValuesOverride:
-            modalType === ModalType.Create && duplicateInitialValues
-              ? {
-                  ...(props.createInitialValues || {}),
-                  ...duplicateInitialValues,
-                }
-              : undefined,
-          createFormTitleOverride:
-            modalType === ModalType.Create && duplicateInitialValues
-              ? translateNamedAction(translator, {
-                  template: "Duplicate {{itemName}}",
-                  itemName: props.singularName || model.singularName || "",
-                })
-              : undefined,
+          duplicateValues: duplicateValues || undefined,
           editFormTitle:
             modalType === ModalType.Edit &&
             currentEditableItem &&
             props.editFormTitle
               ? props.editFormTitle(currentEditableItem) || undefined
+              : undefined,
+          partialEditForm:
+            modalType === ModalType.Edit && currentEditableItem
+              ? props.getPartialEditForm?.(currentEditableItem)
               : undefined,
           onBeforeCreate: async (
             item: TBaseModel,
@@ -8003,7 +8011,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           onBeforeUpdate: props.onBeforeUpdate,
           onSuccess: async (item: TBaseModel): Promise<void> => {
             setShowModal(false);
-            setDuplicateInitialValues(null);
+            setDuplicateValues(null);
 
             /*
              * Before anything opens the new record's page: Back from it

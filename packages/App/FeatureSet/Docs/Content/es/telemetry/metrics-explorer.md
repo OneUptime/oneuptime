@@ -115,13 +115,13 @@ Arrastre sobre un gráfico para acercarse a un momento y haga doble clic para al
 
 ## Análisis de métricas
 
-La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios que envían datos** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan.
+La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios que envían datos** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan. Cuando un intervalo de tiempo contiene demasiados datos para contarlos de una vez, la pestaña describe su parte más reciente e indica desde cuándo.
 
 ## Mejorar las métricas y añadir las que faltan con IA
 
 Cada hora OneUptime revisa las métricas que sus servicios enviaron en la última hora en busca de las que registran demasiados valores, de histogramas cuyos buckets no encajan y de servicios con mucho tráfico que no envían métricas de sus solicitudes. Registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
-OneUptime lee con detalle las 10 métricas para las que sus servicios enviaron más puntos de datos en la hora, cada una con al menos 1,000 de ellos, y registra cuatro tipos de hallazgo:
+Cada hora, OneUptime lee a fondo hasta 10 de las métricas para las que sus servicios enviaron al menos 1,000 puntos de datos, y registra cuatro tipos de hallazgo:
 
 | Hallazgo | Cuándo lo registra OneUptime | La pull request |
 | --- | --- | --- |
@@ -130,13 +130,15 @@ OneUptime lee con detalle las 10 métricas para las que sus servicios enviaron m
 | **Métricas faltantes** | Un servicio envió 1,000 o más spans en la hora y nunca ha enviado una métrica. | Añade como métricas el número de solicitudes, los errores y la duración de sus operaciones más concurridas. |
 | **Métricas de solicitudes faltantes** | Un servicio envió 1,000 o más spans en la hora, y métricas, pero nunca ha enviado una métrica de solicitudes para las solicitudes HTTP, las llamadas RPC o los mensajes que atiende, como `http.server.request.duration`. | Añade esas métricas de solicitudes, con la instrumentación de OpenTelemetry de su framework. |
 
+Si más métricas tienen tantos puntos de datos, las horas siguientes continúan con las que llevan más tiempo sin leerse, y una métrica que aún no se ha leído va primero. Las métricas cuyos nombres solo se diferencian en un ID se leen como una sola. **Métricas faltantes** y **Métricas de solicitudes faltantes** se registran cada una para hasta tres servicios por hora, y las horas siguientes continúan con los demás.
+
 Un hallazgo nunca guarda los valores de un atributo: solo el nombre del atributo, cuántos valores tomó y cómo son.
 
 ### Activarlo
 
 **Métricas → IA → Ajustes** contiene dos interruptores: **Encontrar problemas de métricas y métricas faltantes**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Mejorar las métricas y añadir las que faltan con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, los problemas de sus métricas se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
+La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
@@ -148,7 +150,7 @@ Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus métric
 | **Investigar** | **De inmediato**, o **Solo si sigue encontrándose tras una espera**: un problema que desaparece durante la espera no se analiza. |
 | **Corrección** | **No corregir**, **Preguntar antes de corregir** o **Corregir sin preguntar**. Preguntar primero deja la pull request en manos de una persona: el hallazgo ofrece **Corregir con IA**. |
 
-En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto.
+En **Más campos** una regla elige los repositorios de código, los servidores MCP y el proveedor de LLM que la IA de OneUptime puede usar para ella. Si no se elige ninguno, puede usar cualquiera, y el proveedor de LLM predeterminado del proyecto. Su **Contexto de IA** contiene [notas sobre lo que coincide con ella](/docs/ai/ai-context#las-notas-propias-de-una-regla-de-ia), que OneUptime AI lee después de las del proyecto.
 
 ### Ver lo que hizo
 
@@ -171,11 +173,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp, spanmetrics]
     metrics:
       receivers: [otlp, spanmetrics]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -183,13 +183,13 @@ Reinicie el collector. Cada servicio cuyas trazas pasan por él envía entonces 
 
 ## Qué les pasa a las métricas al llegar
 
-**Métricas → Ajustes → Reglas de canalización** cambia las métricas al llegar, antes de almacenarlas. Las reglas se ejecutan en el orden de la lista, que cambia arrastrándolas; una regla para un servicio se ejecuta antes que las reglas para todos los servicios.
+**Métricas → Ajustes → Reglas de canalización** cambia las métricas al llegar, antes de almacenarlas. Las reglas se ejecutan en el orden de la lista, que cambia arrastrándolas; una regla para un servicio se ejecuta antes que las reglas para todos los servicios. Indique un atributo tal como se envía, también uno que envía el recurso, como `deployment.environment`. Con `resource.` delante, como en `resource.deployment.environment`, se refiere solo al del recurso.
 
 | Tipo de regla | Qué hace |
 | --- | --- |
 | Filtro (lista de permitidos) | Conserva solo los puntos de datos que coinciden y descarta el resto. |
 | Descartar | Descarta los puntos de datos que coinciden. |
-| Renombrar métrica | Cambia el nombre de la métrica. |
+| Renombrar métrica | Cambia el nombre de la métrica indicada en **Renombrar de** y de ninguna otra. Una regla sin ese nombre cambia el de las que coinciden con sus filtros, y ninguno si no los tiene. |
 | Renombrar atributo | Cambia la clave de un atributo en los puntos de datos que coinciden. |
 | Añadir atributo | Añade un atributo a los puntos de datos que coinciden. |
 | Eliminar atributo | Quita un atributo, como uno con demasiados valores para ser útil. |
@@ -198,7 +198,7 @@ Reinicie el collector. Cada servicio cuyas trazas pasan por él envía entonces 
 
 Una regla actúa sobre cada punto de datos, o solo sobre los que coinciden con sus filtros. Un filtro compara el nombre de la métrica o un atributo con un valor o una expresión regular, o pregunta con **Coincide con el tipo de patrón** si contiene una dirección de correo electrónico, un número de tarjeta de crédito, un número de la Seguridad Social, un número de teléfono, una dirección IP, un código postal o una coordenada, encontrados como los encuentra una regla de depuración de registros o de trazas de ese **Tipo de patrón**, bajo la clave del atributo: un número de teléfono nacional solo bajo `user.phone` es uno de ellos, y también un código ZIP de EE. UU. solo bajo `address.zip`. Un atributo que contiene una lista o un mapa se lee como el texto JSON con el que se guarda, tanto con **Coincide con el tipo de patrón** como con una expresión regular, así que un número de teléfono enviado como número en `[{"system": "phone", "value": 2012345678}]` es uno de ellos. La regla **Ocultar atributo** que [Seguridad de datos](/docs/data-security/telemetry) crea para una dirección IP, una dirección de correo electrónico, un número de tarjeta, un número de teléfono, un número de la Seguridad Social, un código postal o una ubicación precisa en un atributo lo usa. Una regla de tipo Descartar, Eliminar atributo u Ocultar atributo, que oculta datos, también aplica su expresión regular a un valor leído como lo lee Seguridad de datos: con sus escapes de porcentaje decodificados, como un formulario escribe la cadena de consulta de una URL, con un signo más por cada espacio, con los dígitos de cada escritura leídos como dígitos ASCII, con los signos y separadores de ancho completo de un número y los otros tipos de guion entre sus dígitos leídos como caracteres ASCII, y con las letras de ancho completo leídas como caracteres ASCII. Las demás reglas comparan el valor tal como está escrito.
 
-**Métricas → Ajustes → Reglas de grabación** calcula cada minuto métricas nuevas a partir de otras métricas. Consulte [Reglas de grabación de registros](/docs/telemetry/log-recording-rules) para ver cómo funcionan las reglas de grabación.
+**Métricas → Ajustes → Reglas de grabación** calcula cada minuto métricas nuevas a partir de otras métricas. Consulte [Reglas de grabación de registros](/docs/telemetry/log-recording-rules) para ver cómo funcionan las reglas de grabación. Una regla lee un histograma, un histograma exponencial o un summary por sus mediciones, igual que un gráfico de la misma métrica: **Recuento** es cuántas hubo, **Promedio** es su suma dividida entre su número, y **Mínimo** y **Máximo** son la menor y la mayor de ellas, en la medida en que los puntos de datos las indican. Una regla creada mediante la API también puede registrar un percentil, `P50`, `P75`, `P90`, `P95` o `P99`, que se calcula a partir de los buckets o de los cuantiles de un summary.
 
 ## Solución de problemas
 

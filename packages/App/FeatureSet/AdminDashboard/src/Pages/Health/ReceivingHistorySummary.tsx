@@ -114,7 +114,7 @@ export const RECEIVING_HISTORY_COPY: {
       "ClickHouse refused it until OneUptime gave up.",
     ),
     [TelemetryIngestLossReason.QueueLost]: translationKey(
-      "The queue's Valkey lost what it held.",
+      "It waited in Valkey, which lost what it held.",
     ),
     [TelemetryIngestLossReason.BodyExpired]: translationKey(
       "It waited in the queue longer than OneUptime keeps it.",

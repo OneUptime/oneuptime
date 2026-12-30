@@ -10,8 +10,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -24,15 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A DASHBOARD OF A BI TOOL, AND THE WATCHED TABLES BEHIND IT.
@@ -111,9 +100,6 @@ const hiddenColumnAccess: {
   delete: [],
 })
 @CrudApiEndpoint(new Route("/data-dashboard"))
-@Entity({
-  name: "DataDashboard",
-})
 @TableMetadata({
   tableName: "DataDashboard",
   singularName: "BI Dashboard",
@@ -122,7 +108,6 @@ const hiddenColumnAccess: {
   tableDescription:
     "A dashboard of a connected BI tool, with the watched tables its charts query.",
 })
-@Index(["dataBiConnectionId", "externalId"], { unique: true })
 export default class DataDashboard extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -133,22 +118,9 @@ export default class DataDashboard extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -156,11 +128,6 @@ export default class DataDashboard extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,18 +139,6 @@ export default class DataDashboard extends BaseModel {
     title: "BI Tool",
     description: "The BI tool the dashboard was read from.",
   })
-  @ManyToOne(
-    () => {
-      return DataBiConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataBiConnectionId" })
   public dataBiConnection?: DataBiConnection = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -193,11 +148,6 @@ export default class DataDashboard extends BaseModel {
     canReadOnRelationQuery: true,
     title: "BI Tool ID",
     description: "ID of the BI tool the dashboard was read from.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataBiConnectionId?: ObjectID = undefined;
 
@@ -210,11 +160,6 @@ export default class DataDashboard extends BaseModel {
     description: "Which BI tool the dashboard is in.",
     example: "Metabase",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public tool?: DataBiTool = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -224,11 +169,6 @@ export default class DataDashboard extends BaseModel {
     title: "ID in the Tool",
     description: "The dashboard's own ID in its tool.",
     example: "42",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public externalId?: string = undefined;
 
@@ -240,11 +180,6 @@ export default class DataDashboard extends BaseModel {
     description: "The dashboard's name, as its tool shows it.",
     example: "Revenue by region",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -254,11 +189,6 @@ export default class DataDashboard extends BaseModel {
     title: "Link",
     description: "Where the dashboard opens in its tool.",
     example: "https://metabase.acme.com/dashboard/42",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public url?: string = undefined;
 
@@ -270,11 +200,6 @@ export default class DataDashboard extends BaseModel {
     description: "The collection, project, folder or workspace it is in.",
     example: "Finance",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public folder?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -285,11 +210,6 @@ export default class DataDashboard extends BaseModel {
     description: "Who owns it in its tool.",
     example: "Ana Lima",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public owner?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -299,10 +219,6 @@ export default class DataDashboard extends BaseModel {
     title: "Changed In Tool At",
     description: "When the dashboard last changed in its tool.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public changedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -311,10 +227,6 @@ export default class DataDashboard extends BaseModel {
     required: false,
     title: "Tables",
     description: "How many watched tables its charts query.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public tableCount?: number = undefined;
 
@@ -326,10 +238,6 @@ export default class DataDashboard extends BaseModel {
     description:
       "How many times it was opened in the last 28 days, from its tool's activity log (Power BI).",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public viewCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -338,10 +246,6 @@ export default class DataDashboard extends BaseModel {
     required: false,
     title: "Viewers",
     description: "How many people opened it in the last 28 days.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public viewerCount?: number = undefined;
 
@@ -353,10 +257,6 @@ export default class DataDashboard extends BaseModel {
     title: "Last Viewed At",
     description: "When someone last opened it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastViewedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -366,10 +266,6 @@ export default class DataDashboard extends BaseModel {
     title: "Top Viewers",
     description:
       "Who opened it most in the last 28 days, with how often and when last, and since when its views are counted while the 28 days are still being read.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public usageSummary?: JSONObject = undefined;
 
@@ -381,10 +277,6 @@ export default class DataDashboard extends BaseModel {
     title: "Views Ledger",
     description:
       "Its views by day and by viewer, and the hours of its tool's activity log they were read from.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public usageLedger?: JSONObject = undefined;
 
@@ -398,11 +290,6 @@ export default class DataDashboard extends BaseModel {
       "How the last refresh of the data it charts went (Power BI): Completed, Failed, Cancelled, Disabled, In Progress or Unknown.",
     example: "Completed",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastRefreshStatus?: DataBiRefreshStatus = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -414,10 +301,6 @@ export default class DataDashboard extends BaseModel {
     description:
       "When the last refresh of the data it charts ended, or started while it runs.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRefreshAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -427,10 +310,6 @@ export default class DataDashboard extends BaseModel {
     title: "Refresh History",
     description:
       "The latest refreshes of the data it charts, each with how it went and a failed one's error, and how many ran and failed in the last seven days.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public refreshHistory?: JSONObject = undefined;
 
@@ -442,10 +321,6 @@ export default class DataDashboard extends BaseModel {
     description:
       "What its tool says it is built on (Power BI): the datasets it charts, and where their data comes from - a database, a file, a web page or a dataflow - whether or not OneUptime watches it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public upstream?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -455,23 +330,6 @@ export default class DataDashboard extends BaseModel {
     modelType: DataAsset,
     title: "Tables",
     description: "The watched tables the dashboard's charts query.",
-  })
-  @ManyToMany(
-    () => {
-      return DataAsset;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataDashboardDataAsset",
-    inverseJoinColumn: {
-      name: "dataAssetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataDashboardId",
-      referencedColumnName: "_id",
-    },
   })
   public dataAssets?: Array<DataAsset> = undefined;
 
@@ -484,17 +342,6 @@ export default class DataDashboard extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -503,11 +350,6 @@ export default class DataDashboard extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

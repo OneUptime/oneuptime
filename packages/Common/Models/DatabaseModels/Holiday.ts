@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One holiday of a holiday calendar (HolidayCalendar, #12639): a name and
@@ -91,9 +88,6 @@ const deletePermissions: Array<Permission> = [
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/holiday"))
-@Entity({
-  name: "Holiday",
-})
 @TableMetadata({
   tableName: "Holiday",
   singularName: "Holiday",
@@ -102,7 +96,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "One holiday of a holiday calendar: its name and the days it covers, from its first to its last.",
 })
-@Index(["holidayCalendarId", "startsOn"])
 export default class Holiday extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -116,18 +109,6 @@ export default class Holiday extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,7 +116,6 @@ export default class Holiday extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -143,11 +123,6 @@ export default class Holiday extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -163,18 +138,6 @@ export default class Holiday extends BaseModel {
     title: "Holiday Calendar",
     description: "The holiday calendar this holiday is one of.",
   })
-  @ManyToOne(
-    () => {
-      return HolidayCalendar;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "holidayCalendarId" })
   public holidayCalendar?: HolidayCalendar = undefined;
 
   @ColumnAccessControl({
@@ -190,11 +153,6 @@ export default class Holiday extends BaseModel {
     description: "ID of the holiday calendar this holiday is one of.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public holidayCalendarId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -209,11 +167,6 @@ export default class Holiday extends BaseModel {
     title: "Name",
     description: "What the holiday is called: Christmas Day.",
     example: "Christmas Day",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -231,11 +184,6 @@ export default class Holiday extends BaseModel {
       "The first day of the holiday, YYYY-MM-DD. It starts at midnight on the clock of the schedule or working hours that read it.",
     example: "2026-12-25",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public startsOn?: string = undefined;
 
   @ColumnAccessControl({
@@ -251,11 +199,6 @@ export default class Holiday extends BaseModel {
     description:
       "The last day of the holiday, YYYY-MM-DD: the same as its first for a holiday of one day, which it is when left out. It ends at the midnight after it.",
     example: "2026-12-26",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public endsOn?: string = undefined;
 
@@ -275,11 +218,6 @@ export default class Holiday extends BaseModel {
       "True for a holiday read from the calendar's link: it changes in the calendar the link points at, and cannot be changed or deleted here.",
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isFromCalendarLink?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -295,17 +233,6 @@ export default class Holiday extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -319,11 +246,6 @@ export default class Holiday extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

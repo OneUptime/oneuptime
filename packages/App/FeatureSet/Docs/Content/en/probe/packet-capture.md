@@ -51,6 +51,8 @@ Whoever runs the probe turns captures on where the probe runs: the dashboard can
 | Host networking | Lets the probe see the host's own interfaces, and a mirrored port. Without it, the probe sees only its container's network. |
 | The `NET_RAW` capability | Lets tcpdump capture. Docker grants it by default. Kubernetes' restricted Pod Security standard drops it, so add it. |
 
+The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+
 :::tabs
 @tab Docker
 ```bash
@@ -146,7 +148,7 @@ Fill in **Host or network**, **Port** and **Protocol** to narrow the capture dow
 
 ### Check the limits
 
-**More fields** holds **Duration**, **Packet limit** and **File size limit (MB)**. Its summary says when the capture stops: `Stops after 1 minute, 100,000 packets or 10 MB, whichever comes first.`
+**More fields** holds **Duration**, **Packet limit** and **File size limit (MB)**. Its summary says when the capture stops: "Stops after 1 minute, 100,000 packets or 10 MB, whichever comes first."
 
 ### Click Start Capture
 
@@ -188,10 +190,10 @@ A filter you write yourself is one line of at most 500 characters, made of lette
 
 | Permission | Lets someone | Who has it by default |
 | --- | --- | --- |
-| **Start Packet Capture** | Start captures, and stop them | Project Owner, Project Admin |
-| **Download Packet Capture** | Download capture files | Project Owner, Project Admin |
-| **Delete Packet Capture** | Delete captures and their files | Project Owner, Project Admin |
-| **Read Packet Capture** | See captures: when they ran, on which probe and with which filter | Project Owner, Project Admin, Project Member, Viewer |
+| **Start Packet Capture** | Start captures, and stop them | Project Owner, Project Admin, Network Admin |
+| **Download Packet Capture** | Download capture files | Project Owner, Project Admin, Network Admin |
+| **Delete Packet Capture** | Delete captures and their files | Project Owner, Project Admin, Network Admin |
+| **Read Packet Capture** | See captures: when they ran, on which probe and with which filter | Project Owner, Project Admin, Project Member, Viewer, Network Admin, Network Member, Network Viewer |
 
 To give a team **Start Packet Capture** or **Download Packet Capture**, open it under **Settings → Teams** and add the permission on its **Permissions** page. See [Permissions](/docs/permissions/index).
 
@@ -209,6 +211,8 @@ The probe runs without `PROBE_PACKET_CAPTURE_ENABLED=true`. Restart it with the 
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump could not open the interface. Give the probe's container the `NET_RAW` capability: `--cap-add NET_RAW` with Docker, `cap_add` with Docker Compose, `securityContext.capabilities.add` with Kubernetes.
+
+If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

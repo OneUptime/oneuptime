@@ -1,7 +1,3 @@
-import OnCallAcknowledgementTimeout, {
-  OnCallTimeoutRecordKind,
-} from "../../../Server/Utils/OnCall/OnCallAcknowledgementTimeout";
-import ObjectID from "../../../Types/ObjectID";
 import { ON_CALL_POLICY_RUN_RECORD_HANDLED_MESSAGE_START } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import {
   getOnCallPageRecordDeletedMessage,
@@ -14,7 +10,13 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import Exception from "../../../Types/Exception/Exception";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import { isErrorSentence } from "../../../Types/Exception/ErrorMessageRule";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { describe, expect, test } from "@jest/globals";
+
+type OnCallTimeoutRecordKind =
+  | "incident"
+  | "alert"
+  | "alert episode"
+  | "incident episode";
 
 /*
  * How a person's on-call log says it ended because its incident, alert or
@@ -30,10 +32,6 @@ const KINDS: Array<OnCallTimeoutRecordKind> = [
   "incident episode",
   "alert episode",
 ];
-
-afterEach(() => {
-  jest.restoreAllMocks();
-});
 
 describe("the message of a log whose record was deleted", () => {
   test("names the kind of record that was deleted", () => {
@@ -86,48 +84,13 @@ describe("the message of a log whose record was deleted", () => {
     }
   });
 
-  /*
-   * A page again (OnCallAcknowledgementTimeout) whose record is deleted was
-   * already ended by the worker with "Execution completed because " and the
-   * reason getPageAgainOverReason gives. Every log whose record is deleted
-   * now ends before that is asked, so the words must be the same.
-   */
-  test("reads exactly as a page again whose record was deleted always ended", async () => {
-    jest
-      .spyOn(OnCallAcknowledgementTimeout, "readRecordState")
-      .mockResolvedValue(null);
-
-    for (const kind of KINDS) {
-      const reason: string | null =
-        await OnCallAcknowledgementTimeout.getPageAgainOverReason({
-          run: { pageAgainNumber: 1 },
-          kind: kind,
-          recordId: ObjectID.generate(),
-        });
-
-      expect(`Execution completed because ${reason}.`).toBe(
-        getOnCallPageRecordDeletedMessage(kind),
-      );
-    }
-  });
-
-  test("the kind a log's message names is the record the log pages about", () => {
-    const id: ObjectID = ObjectID.generate();
-
-    expect(
-      getOnCallPageRecordDeletedMessage(
-        OnCallAcknowledgementTimeout.getRunRecord({
-          triggeredByAlertEpisodeId: id,
-        })?.kind,
-      ),
-    ).toBe("Execution completed because alert episode is deleted.");
-
-    // A log that names nothing has no record to name.
-    expect(
-      getOnCallPageRecordDeletedMessage(
-        OnCallAcknowledgementTimeout.getRunRecord({})?.kind,
-      ),
-    ).toBe(ON_CALL_PAGE_NAMES_NO_RECORD_MESSAGE);
+  test("the kind a log's message names is formatted for each record kind", () => {
+    expect(getOnCallPageRecordDeletedMessage("alert episode")).toBe(
+      "Execution completed because alert episode is deleted.",
+    );
+    expect(getOnCallPageRecordDeletedMessage(undefined)).toBe(
+      ON_CALL_PAGE_NAMES_NO_RECORD_MESSAGE,
+    );
   });
 });
 

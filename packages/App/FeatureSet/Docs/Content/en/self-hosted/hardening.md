@@ -13,7 +13,7 @@ There is no DISA STIG for OneUptime. This guide follows what STIG and SRG review
 
 ## Run the containers with least privilege
 
-The App, the worker and the telemetry writer run as the image's `node` user, UID 1000. Tell Kubernetes so, and take away what they never use:
+The App, the worker and the telemetry writer run as UID 1000, and the probe as UID 65532. Tell Kubernetes so, and take away what they never use:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Set the same under `worker` and `telemetryWriter` when you run them. Each service takes its own `podSecurityContext` and `containerSecurityContext`; the top-level ones apply to every service that sets none. Try the settings on a staging cluster first, with your own admission policies.
 
-Two containers start as root, on purpose:
+One container starts as root, on purpose:
 
 | Container | Why | What limits it |
 | --- | --- | --- |
-| Probe | It runs each synthetic browser check as a different low-privilege user, which only root can switch to. | `probeContainerSecurityContext` by default: no privilege escalation, every capability dropped but the six it needs, and the `RuntimeDefault` seccomp profile. |
 | Ingress gateway (nginx) | It is the one entry point that serves the install. | Your network policies and the Kubernetes Pod Security level you enforce on its namespace. |
 
 ## Keep traffic inside your boundary
@@ -65,11 +64,32 @@ A status page draws its biggest crowd while something is down, when the app is b
 - **Require it.** Turn on **Require SSO to Sign In** for the whole server in **Admin Dashboard > Settings > Single Sign-On**: every project then requires SSO of everyone but master admins, and the sign-in page offers SSO alone.
 - **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#sign-in-with-an-emailed-link).
 - **Two factors.** People who sign in with a password can add an authenticator app or a security key as a second factor.
-- **Two factors for master admins.** Turn on **Require two-factor authentication of every master admin** in **Admin Dashboard > Settings > Authentication**, and every master admin who signs in with a password or an emailed link takes a second step too, including one made master admin later. Turning it on signs out the master admins who have none, except in the session that turned it on, and each of them sets up an authenticator app or a security key at their next sign-in. While it is on, no master admin can turn theirs off. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
+- **Two factors for master admins.** Turn on **Require two-factor authentication of every master admin** in **Admin Dashboard > Settings > Authentication**, and every master admin who signs in with a password or an emailed link takes a second step too, including one made master admin later. Turning it on signs out the master admins who have none, except in the session that turned it on, and each of them sets up an authenticator app or a security key at their next sign-in. While it is on, no master admin can turn theirs off. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor. Only when they sign in with an emailed link do they take a second step too.
 - **Accounts.** Create and remove accounts from your identity provider with [SCIM](/docs/identity/scim) (Enterprise Edition), so someone who leaves loses access when their account goes.
 - **Invite suggestions.** As people type an address to invite, OneUptime suggests their project's own people, and offers every account on the server to master admins alone. Leave **Suggest every account on this server** off in **Admin Dashboard > Settings > Authentication** if the server hosts more than one organization: turned on, it shows anyone who may invite people to a project the name and email of every account on the server.
 - **Sessions.** Limit how long a sign-in lasts, and how long it may sit unused, with [Session Length](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Least privilege.** Give each person, team and API key only the permissions it needs, and an expiry date to each API key. See [Permissions](/docs/permissions/index).
+
+### Let a master admin back in
+
+A master admin who lost their second step or their password asks another master admin to reset it. The only one is let back in from where OneUptime runs, with one command:
+
+:::tabs
+@tab Docker Compose
+From the folder OneUptime was installed in:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+The command removes the account's authenticator apps, passkeys, security keys and backup codes, ends its sessions, and prints a link to choose a new password with. The link works once, within a day, for whoever has it. Where a second step was asked for before, it still is: the account sets up a new one at its next sign-in. The command works for master admins alone, and is recorded in the [audit log](/docs/configuration/audit-logs) (Enterprise Edition) of their projects.
+
+On the standalone quickstart, run `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
 
 ## Record what happens
 
@@ -86,7 +106,7 @@ Give the chart the passwords and keys it needs as Kubernetes secrets you create,
 Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD` and `VALKEY_SENTINEL_PASSWORD`
 - The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, as before
@@ -211,7 +231,7 @@ With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annot
 
 ## Protect data at rest
 
-OneUptime keeps configuration in PostgreSQL, telemetry in ClickHouse, and the cache and queues in Valkey. Encrypt the volumes they use with your storage platform. Back them up, and test restores: the Enterprise Edition backs up PostgreSQL and ClickHouse to S3-compatible storage you run, as [Backups](/docs/installation/backups) describes.
+OneUptime keeps configuration and the job queues in PostgreSQL, telemetry in ClickHouse, and the cache in Valkey. Encrypt the volumes they use with your storage platform. Back them up, and test restores: the Enterprise Edition backs up PostgreSQL and ClickHouse to S3-compatible storage you run, as [Backups](/docs/installation/backups) describes.
 
 ClickHouse also keeps records of its own. It writes every query it runs into `system.query_log`, with its values filled in, and at the `debug` and `trace` log levels it writes the conditions it plans into its server log and `system.text_log`. The security scans send the words they look for so that none of these records holds them, at any log level. The reads that compare a person's values send them the same way, and on a cluster they also stay out of the query each shard is sent and writes down: an address someone searches for beside the token a scrub rule hides it behind, a security case's emails, addresses, URLs and hashes, the values looked up in threat intelligence, a watchlist's entries, the addresses whose network traffic is read, a metric name that holds a value, and a data type's patterns, your own included. If you set ClickHouse to its older analyzer (`enable_analyzer = 0`), the `trace` lines of some versions, 24.8 among them, can still show a value one of these reads looks up by an index. Other reads send their values as they are, such as the text of a log search or an address typed into a filter. OneUptime's own ClickHouse logs at `warning` and keeps its system logs for a limited time. If you run your own ClickHouse, do the same: set `<logger><level>warning</level></logger>`, and a TTL on `system.query_log` and `system.text_log`, as the files in [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) do.
 
@@ -274,7 +294,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## Cryptography and FIPS 140
 
-OneUptime's images are not FIPS 140-validated builds. Its services run on Node.js, whose cryptography comes from the OpenSSL it is built with: Node.js uses a FIPS 140-validated module only when it is built against one and started in FIPS mode, and OneUptime's images are not built that way. PostgreSQL, ClickHouse and Valkey use their own cryptographic libraries. Running your nodes in FIPS mode does not change what runs inside the containers.
+OneUptime's images are not FIPS 140-validated builds. Its services are built with the cryptographic libraries they use, such as OpenSSL and AWS-LC, and none of these is a FIPS 140-validated module. PostgreSQL, ClickHouse and Valkey use their own cryptographic libraries. Running your nodes in FIPS mode does not change what runs inside the containers.
 
 Where FIPS 140-validated cryptography is required:
 
@@ -287,7 +307,7 @@ Where FIPS 140-validated cryptography is required:
 When OneUptime's nginx ingress terminates TLS (for custom-domain status pages, or for your install's address with `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), it defaults to `TLSv1.2 TLSv1.3` and prioritizes post-quantum hybrid ML-KEM key-exchange groups ahead of classical ECDHE fallback:
 
 - **Default hybrid groups:** `X25519MLKEM768`, `SecP256r1MLKEM768`, and `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combined with classical X25519 / NIST P-256 / P-384), with automatic fallback to `X25519`, `prime256v1`, `secp384r1`, and `secp521r1` for clients that do not advertise hybrid groups.
-- **Strict TLS 1.3 or custom groups:** Set `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) to disallow TLS 1.2, or override `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) to customize the OpenSSL group list. Deprecated protocols (`TLSv1`, `TLSv1.1`, `SSLv3`) are never accepted.
+- **Strict TLS 1.3 or custom groups:** Set `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) to disallow TLS 1.2, or override `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) to customize the OpenSSL group list. Deprecated protocols (`TLSv1`, `TLSv1.1`, `SSLv3`) are never accepted. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
 - **Observability and verification:** Every HTTPS line in the ingress access log records `tls_proto`, `tls_cipher`, and `tls_group` (`$ssl_curve`), so you can audit how much traffic negotiates hybrid ML-KEM versus classical ECDHE. You can also test a live endpoint with OpenSSL 3.5+:
 
 ```bash

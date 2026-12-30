@@ -141,11 +141,37 @@ const whyNotRunOf = (result) => {
   return `it ended with exit code ${result.status}`;
 };
 
+const isMissingCommand = (result) => {
+  if (!result || result.status === 0) {
+    return false;
+  }
+
+  const stderr = String(result.stderr || "");
+
+  return (
+    result.status === 126 ||
+    result.status === 127 ||
+    /executable file not found|not found|no such file/i.test(stderr)
+  );
+};
+
 /*
  * The app's own diagnosis, asked inside its container: as appAnswerOf. The
- * command line holds the script, never the key.
+ * distroless Rust app image runs `oneuptime in-container doctor` directly
+ * (no Node.js or shell); falls back to `node -e` only on older Node images
+ * that lack the `oneuptime` binary. The command line never holds the key.
  */
 const askTheApp = (runCommand) => {
+  const rustResult = runCommand(
+    "docker",
+    execIn(APP_SERVICE, ["oneuptime", "in-container", "doctor"]),
+  );
+  const answer = appAnswerOf(rustResult);
+
+  if (answer || !isMissingCommand(rustResult)) {
+    return answer;
+  }
+
   return appAnswerOf(
     runCommand(
       "docker",
@@ -467,7 +493,7 @@ const valkeyFindings = (answer, finding) => {
       finding(
         "valkey",
         "fix",
-        "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
+        "Valkey does not answer inside its container, so nobody can sign in, and open pages no longer update by themselves.",
         "Read its log with npm run logs -- valkey.",
         answer.said ? [answer.said] : [],
       ),
@@ -479,7 +505,7 @@ const valkeyFindings = (answer, finding) => {
       finding(
         "valkey-memory",
         "fix",
-        `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.`,
+        `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so OneUptime refuses telemetry, and nobody can sign in once the rest is used.`,
         `If the server has memory to spare, raise VALKEY_MAX_MEMORY in ${CONFIG_FILE}, then run npm start.`,
       ),
     ];
@@ -627,6 +653,7 @@ const volumeDisksOf = (runCommand, runningServices) => {
         service,
         "df",
         "-Pk",
+        "--",
         DATA_DIRECTORIES[service],
       ]);
 

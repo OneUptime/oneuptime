@@ -932,8 +932,8 @@ export class ModelSchema extends BaseSchema {
    * at plan time, a plan that changes it alone (#9814).
    *
    * A column OneUptime keeps once the record exists (TableColumnMetadata
-   * .serverOwned) says so, and how (`x-oneuptime-server-owned`: "always" or
-   * "after-create"), so the Terraform and Crossplane providers leave it to
+   * .serverOwned) says so, and how (`x-oneuptime-server-owned`, the values
+   * of ServerOwned), so the Terraform and Crossplane providers leave it to
    * OneUptime (#9985).
    *
    * A column OneUptime rewrites as the record runs (TableColumnMetadata

@@ -29,7 +29,7 @@ Klicka på **Skapa Runbook**, ange ett **Namn** och eventuellt en **Beskrivning*
 
 ### Lägg till steg
 
-Under **Kom igång med din runbook** väljer du typen för det första steget; under det sista steget erbjuder **Lägg till ett steg till** samma sju typer. Varje steg öppnas med sin **Titel** och det som dess typ behöver; resten, till exempel dess **Beskrivning** och tidsgränser, är hopfällt under **Fler fält**. När runbooket har ett steg lägger **Lägg till steg** högst upp på kortet till ett Manual-steg.
+Under **Kom igång med din runbook** väljer du typen för det första steget. När runbooket har ett steg öppnar **Lägg till steg** under det sista steget samma sju typer, var och en med vad den gör: välj en för att lägga till den sist. Varje steg öppnas med sin **Titel** och det som dess typ behöver; resten, till exempel dess **Beskrivning** och tidsgränser, är hopfällt under **Fler fält**.
 
 ### Ordna stegen
 
@@ -74,7 +74,7 @@ Använd det för det som bara en människa kan kontrollera eller göra: "Bekräf
 
 ### JavaScript
 
-Ett stycke JavaScript som körs i en `isolated-vm`-sandlåda på en [runbook-agent](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
+Ett stycke JavaScript som körs i JavaScript-sandlådan på en [runbook-agent](/docs/runbooks/agents), inte på OneUptime Worker: på en av dina egna, eller på en [global Runner](/docs/runbooks/agents#globala-runners) när steget inte väljer någon.
 
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Ett bash-skript som körs med `bash -c <script>` på en [runbook-agent](/docs/ru
 | **Tidsgräns för körning** | Hur länge Runnern låter skriptet köra innan den dödar det med `SIGKILL`. Höj den för steg som av goda skäl tar minuter. | 30 sekunder |
 | **Tidsgräns för övertagande** | Hur länge Workern väntar på att Runnern tar jobbet. | 2 minuter |
 
-Skriptet körs i Runnerns container med de verktyg som dess image levereras med, som `curl`, `wget` och `ssh`-klienten, och med nätverksåtkomsten från den värd det körs på. Till exempel för att kontrollera en tjänst som bara ditt nätverk kan nå:
+Skriptet körs i Runnerns container med nätverksåtkomsten från den värd det körs på. Till exempel för att kontrollera en tjänst som bara ditt nätverk kan nå:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Ett steg körs som imagens användare `node` (UID 1000), vars hemmapp är `/home/node`: montera nycklarna och den kubeconfig som dina steg använder på `/home/node/.ssh` och `/home/node/.kube`, läsbara för den användaren. Imagen har Debians grundläggande kommandon samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` och `xz`.
 
 Om den valda Runnern är offline när körningen når det här steget väntar steget upp till **claim timeout** (2 minuter som standard) och misslyckas sedan på grund av tidsgräns. Lägg till en agent under **Runbooks → Runbook-agenter** innan du räknar med ett Bash-steg.
 

@@ -27,6 +27,8 @@ sequenceDiagram
 
 Die Sonde öffnet nur TCP-Verbindungen: Ein Dienst, der ausschließlich auf UDP lauscht, etwa ein SNMP-Agent, lässt sich mit einem Port-Monitor nicht prüfen.
 
+Ein Verzeichnisserver, der hängt, nimmt weiterhin Verbindungen an. Bei Active Directory, OpenLDAP und anderen Verzeichnissen kann der Monitor zusätzlich [eine LDAP-Antwort verlangen](#verzeichnisserver).
+
 Schlägt eine Prüfung fehl, verfolgt die Sonde außerdem die Route zum Host, schlägt seinen Namen nach und hängt das Gefundene als **Netzwerkpfad zum Zeitpunkt des Fehlers** an das Ergebnis an, damit Sie sehen, wo die Route abgebrochen ist. Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebnis und kann Ihren Dienst daher nicht als offline markieren.
 
 ## Bevor Sie beginnen
@@ -68,6 +70,7 @@ Behalten oder ändern Sie die **Sonden** und das **Überwachungsintervall** (es 
 | --- | --- | --- |
 | **Hostname oder IP-Adresse** | Keiner | Der Host, etwa `example.com`, `192.168.1.1` oder `2001:db8::1`. Geben Sie nur den Host ein, ohne `http://`. |
 | **Port** | Keiner | Der TCP-Port, zu dem verbunden wird, von `1` bis `65535`. |
+| **LDAP-Antwort verlangen** | Aus | Ob das [Verzeichnis hinter dem Port](#verzeichnisserver) antworten muss. Wird bei den Ports `389`, `636`, `3268` und `3269` angezeigt. |
 | **Anfrage-Zeitlimit (Sekunden)** (unter **Weitere Felder**) | `60` | Wie lange ein Versuch dauern darf, das DNS-Nachschlagen und die TCP-Verbindung zusammen. Das Maximum sind 60 Sekunden. |
 | **Wiederholungen bei Fehlschlag** (unter **Weitere Felder**) | Standard der Sonde, meist `3` | Wie oft ein fehlgeschlagener Versuch wiederholt wird. Das Maximum ist 3. |
 
@@ -80,14 +83,30 @@ Gängige Ports:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP über TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Viele Hosting-Anbieter blockieren ausgehendes SMTP. Auf einer Sonde, die keine Pings senden kann (daran erkennt eine Sonde, dass sie bei einem solchen Anbieter läuft), zählt eine Prüfung von Port `25`, die in ein Zeitlimit läuft, als online. Um Port `25` eines Mailservers zuverlässig zu prüfen, führen Sie den Monitor auf einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) aus, die sich damit verbinden darf.
+> Viele Hosting-Anbieter blockieren ausgehendes SMTP, und hinter einer solchen Sperre sieht jeder Mailserver aus, als wäre er ausgefallen. Läuft eine Prüfung von Port `25` einer öffentlichen Adresse auf einer Sonde, die keine Pings senden kann, in ein Zeitlimit, versucht die Sonde deshalb, die Mailserver von Google, Microsoft und Apple zu erreichen. Die Prüfung zählt nur dann als online, wenn auch von diesen keiner antwortet und die Sonde seit ihrem Start keinen öffentlichen Mailserver erreicht hat. Um Port `25` eines Mailservers zuverlässig zu prüfen, führen Sie den Monitor auf einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) aus, die sich damit verbinden darf.
+
+## Verzeichnisserver
+
+Ein Verzeichnisserver, der hängt, nimmt weiterhin Verbindungen an: Sein Port sieht online aus, während sich niemand anmelden kann. Ist **LDAP-Antwort verlangen** eingeschaltet, ist der Port erst online, wenn das Verzeichnis dahinter geantwortet hat. Das Kontrollkästchen erscheint unter dem Port bei `389` und `636` sowie bei `3268` und `3269`, den Ports des globalen Katalogs eines Active Directory.
+
+Sobald der Port die Verbindung angenommen hat, fragt die Sonde nach dem Wurzeleintrag des Verzeichnisses, wofür keine Anmeldung nötig ist. Auch eine Ablehnung zählt als Antwort, etwa von einem Verzeichnis, das vor einer Anmeldung nichts zeigt. Die Prüfung schlägt fehl, wenn:
+
+- Innerhalb von **Anfrage-Zeitlimit (Sekunden)** keine Antwort kommt. Das Zeitlimit umfasst das DNS-Nachschlagen, die Verbindung und die Antwort zusammen. Dann ist auch **Zeitüberschreitung der Anfrage** wahr.
+- Der Server die Verbindung ohne Antwort schließt oder etwas sendet, das kein LDAP ist.
+- Das Verzeichnis antwortet, dass es überlastet oder nicht verfügbar ist.
+
+Auf den Ports `636` und `3269` fragt die Sonde über TLS 1.2 oder neuer, auf jedem anderen Port ohne TLS. Das Zertifikat prüft sie nicht: Das macht ein [SSL-Zertifikat-Monitor](/docs/monitor/ssl-certificate-monitor). Die [Verbindungszeiten](#verbindungszeiten) enthalten die Antwort nicht.
+
+Eine benutzerdefinierte Sonde, die zu alt ist, um zu fragen, lässt die Prüfung fehlschlagen und sagt das: [Aktualisieren Sie sie](/docs/probe/custom-probe#eine-sonde-aktualisieren).
 
 ## Verbindungszeiten
 
@@ -108,7 +127,7 @@ Kriterien entscheiden, wann der Port als online, beeinträchtigt oder offline gi
 
 | Filter | Bedingungen | Was er prüft |
 | --- | --- | --- |
-| **Ist online** | **Wahr**, **Falsch** | Ob der Port eine Verbindung angenommen hat. |
+| **Ist online** | **Wahr**, **Falsch** | Ob der Port eine Verbindung angenommen hat und das Verzeichnis dahinter geantwortet hat, falls der Monitor [das verlangt](#verzeichnisserver). |
 | **Gesamte Verbindungszeit (DNS + TCP) (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Die gesamte Verbindungszeit, einschließlich des DNS-Nachschlagens bei einem Hostnamen. |
 | **DNS-Abfragezeit des Ports (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Das DNS-Nachschlagen vor dem ersten TCP-Versuch. Es hat keinen Wert, wenn das Ziel eine IP-Adresse ist. |
 | **TCP-Verbindungszeit des Ports (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Vom ersten TCP-Versuch bis zur Annahme der Verbindung, einschließlich des Wechsels zwischen IPv6 und IPv4. |

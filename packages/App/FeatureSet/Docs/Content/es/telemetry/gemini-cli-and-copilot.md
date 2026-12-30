@@ -1,6 +1,6 @@
 # Gemini CLI y GitHub Copilot
 
-Gemini CLI y GitHub Copilot exportan OpenTelemetry por sí mismos: apúntalos a OneUptime y sus llamadas al modelo, tokens, costes y llamadas a herramientas llegan a [IA / LLM](/docs/telemetry/ai-llm-observability), junto a las llamadas de IA de tus propias apps. Se diferencian en lo que más importa para repercutir costes: Gemini CLI nombra a la persona en cada registro y Copilot no nombra a nadie, así que nombras tú a cada desarrollador.
+Gemini CLI y GitHub Copilot exportan OpenTelemetry por sí mismos: apúntalos a OneUptime y sus llamadas al modelo, tokens, costes y llamadas a herramientas llegan a [IA / LLM](/docs/telemetry/ai-llm-observability), junto a las llamadas de IA de tus propias apps. Se diferencian en lo que más importa para repercutir costes: Gemini CLI nombra a quien ha iniciado sesión y Copilot no nombra a nadie, así que nombras tú a cada desarrollador.
 
 :::cards
 - [Gemini CLI](#configura-gemini-cli): Activa la telemetría, con trazas, y envíala directamente a OneUptime.
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | Envía | Trazas, métricas y registros | Trazas, métricas y eventos, solo desde sus superficies de agente |
-| Nombra a la persona | `user.email`, con la sesión iniciada | A nadie: tú defines `enduser.id` y `user.email` |
+| Nombra a la persona | `user.email` en sus métricas y eventos de registro, con la sesión iniciada | A nadie: tú defines `enduser.id` y `user.email` |
 | Texto de los prompts | Enviado salvo que desactives `logPrompts` | No enviado salvo que actives `captureContent` |
 | De fábrica envía a | `http://localhost:4317`, sobre gRPC | `http://localhost:4318`, sobre HTTP |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Configura Gemini CLI
 
-Gemini CLI envía trazas, métricas y eventos de registro, y pone `user.email` en cada registro cuando alguien ha iniciado sesión. OneUptime lee `user.email` como el empleado, así que el gasto de cada persona aparece sin tablas de correspondencia y sin configurar cada máquina.
+Gemini CLI envía trazas, métricas y eventos de registro, y pone `user.email` en sus métricas y eventos de registro cuando alguien ha iniciado sesión con una cuenta de Google. OneUptime lee `user.email` como el empleado, y cuenta las llamadas de una sesión, que no nombran a nadie, para la persona que nombran sus métricas. Así el gasto de cada persona aparece en la pestaña **Uso** sin tablas de correspondencia y sin configurar cada máquina.
 
 :::steps
 ### Activa la telemetría
@@ -70,11 +70,11 @@ Abre **Productos → IA / LLM → Llamadas**: las llamadas aparecen bajo el serv
 Tres ajustes de ese bloque importan más que el resto:
 
 - `otlpProtocol: "http"`. Gemini CLI usa gRPC si no se le indica otra cosa. Sobre HTTP añade por su cuenta `/v1/traces`, `/v1/metrics` y `/v1/logs` a la URL base. OneUptime también acepta gRPC en el puerto 443 (consulta [OTLP sobre gRPC](/docs/telemetry/open-telemetry#otlp-sobre-grpc)), pero HTTP es más sencillo.
-- `traces: true`. Está desactivado por defecto, y sin él los spans de Gemini CLI no llevan ni modelo ni recuentos de tokens, así que no se puede poner precio a nada. Gemini CLI tampoco envía una métrica de coste: activa las trazas para ver lo que cuestan sus llamadas.
+- `traces: true`. Está desactivado por defecto, y sin él los spans de Gemini CLI no llevan ni modelo ni recuentos de tokens, así que no se puede poner precio a nada. Gemini CLI tampoco envía una métrica de coste: activa las trazas para ver lo que cuestan sus llamadas. Ese coste es una estimación con los precios de lista de Google: las llamadas de Gemini CLI no dicen cuántos tokens vinieron de la caché de prompts, así que esos cuentan al precio completo, ni cuántos se dedicaron al razonamiento, que quedan fuera.
 - `logPrompts: false`. Lee la advertencia de abajo.
 
 > [!WARNING]
-> `logPrompts` es `true` por defecto, así que activar la telemetría envía el texto que escriben tus ingenieros: a menudo código fuente, datos de clientes y credenciales pegadas. Ponlo en `false` en el mismo cambio que activa la telemetría. Si quieres prompts para depurar, decídelo a propósito, y enmascara lo necesario con reglas de depuración en **Trazas → Ajustes**.
+> `logPrompts` es `true` por defecto, así que activar la telemetría envía el texto que escriben tus ingenieros: a menudo código fuente, datos de clientes y credenciales pegadas. Ponlo en `false` en el mismo cambio que activa la telemetría. Si quieres prompts para depurar, decídelo a propósito, y enmascara lo necesario con reglas de depuración: en **Registros → Ajustes** para los eventos de log y en **Trazas → Ajustes** para los spans, que también llevan el texto cuando `traces` está activado. Una regla de un lado no toca el otro: consulta [Depurar datos sensibles](/docs/telemetry/drop-filters-and-scrub-rules#depurar-datos-sensibles).
 
 ### Ajustes para una flota
 
@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` o `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | Ninguno | Cabeceras en cada exportación: un objeto en el archivo, pares `key=value` o JSON en la variable |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | Pone el modelo, los tokens y los contenidos en los spans |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Pone el texto de los prompts en los eventos de registro |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Pone el texto de los prompts en los eventos de registro y, con `traces` activado, el de los prompts y las respuestas en los spans |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | Ninguno | Escribe la telemetría en un archivo en su lugar, para ver lo que se enviaría |
 
 Los flags de la línea de comandos prevalecen sobre las variables `GEMINI_TELEMETRY_*`, que prevalecen sobre las variables estándar `OTEL_EXPORTER_OTLP_*`, que prevalecen sobre `settings.json`. Gemini CLI también lee `OTEL_EXPORTER_OTLP_HEADERS`, así que una cabecera que ya hayas definido para otras herramientas le llega.
@@ -149,7 +149,7 @@ Consulta [OpenTelemetry](/docs/telemetry/open-telemetry) para ejecutar un collec
 | `gemini_cli.session.count` | Sesiones iniciadas |
 | `gemini_cli.lines.changed` | Líneas que cambió el agente |
 
-Entre sus eventos de registro están `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` y `gemini_cli.file_operation`. Cada registro lleva `session.id`, `installation.id`, `active_approval_mode` y, cuando alguien ha iniciado sesión, `user.email`. OneUptime lee `session.id` como ID de conversación, así que una sesión entera de Gemini CLI aparece como una sola conversación en **Conversaciones**, por muchas trazas que haya necesitado.
+Entre sus eventos de registro están `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` y `gemini_cli.file_operation`. Cada métrica y cada evento de registro lleva `session.id`, `installation.id`, `active_approval_mode` y, cuando alguien ha iniciado sesión, `user.email`. Los spans llevan el ID de la sesión como `gen_ai.conversation.id`, así que una sesión entera de Gemini CLI aparece como una sola conversación en **Conversaciones**, por muchas trazas que haya necesitado. Con `logPrompts` activado, la conversación muestra también lo que se dijo. Lo que el propio Gemini CLI añade a una pregunta, como la lista de archivos de la carpeta, aparece debajo como **Contexto que añadió la aplicación**. Gemini CLI envía con cada llamada solo los primeros 10 000 caracteres del chat. Una pregunta posterior se lee de su evento de registro `gemini_cli.user_prompt`, así que la ve quien puede leer esos registros. Gemini CLI puede omitir ese evento, por ejemplo en una pregunta que nombra un archivo con `@`: entonces la conversación dice dónde puede faltar un mensaje.
 
 Las métricas son métricas de OpenTelemetry corrientes: representa cualquiera de ellas en un dashboard, o alerta sobre una con un [monitor de métricas](/docs/monitor/metrics-monitor).
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | El email del empleado: el nombre que muestra la pestaña **Uso** |
 | `team.id`, `team`, `cost_center`, `department` | El equipo o el centro de coste |
 
-Son atributos de recurso, así que llegan como `resource.enduser.id`, `resource.user.email` y demás: OneUptime lee cada clave de identidad y de equipo con o sin el prefijo `resource.`. Gemini CLI ya envía `user.email`; dale `OTEL_RESOURCE_ATTRIBUTES` solo para el equipo.
+Son atributos de recurso, así que llegan como `resource.enduser.id`, `resource.user.email` y demás: OneUptime lee cada clave de identidad y de equipo con o sin el prefijo `resource.`. Gemini CLI ya envía `user.email` en sus métricas. Dale `OTEL_RESOURCE_ATTRIBUTES` para el equipo, para quien lo use con una clave de API en lugar de una cuenta de Google, y para ver a la persona también en **Llamadas** y **Conversaciones**, que solo muestran a quien nombra la propia llamada.
 
 - Define la identidad antes de la primera llamada: las llamadas que llegaron sin ella no se pueden atribuir después.
 - Deja `resourceAttributes` fuera de los ajustes administrados de Copilot: prevalecen sobre `OTEL_RESOURCE_ATTRIBUTES` y sustituirían la identidad que defines en cada máquina.

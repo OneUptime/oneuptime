@@ -914,6 +914,179 @@ detection:
   condition: selection and not filter_private and not filter_none
 `,
     },
+    {
+      id: "97facb6a-5281-478e-bbfc-2888c3c3a80d",
+      title: "Password hashes of a Windows domain requested",
+      description:
+        "Somebody asked a domain controller for a copy of the directory with the password hashes of every account, as domain controllers do among themselves (DCSync).",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 1,
+      groupByField: "principalUser",
+      matchCountThreshold: 1,
+      sigmaRuleYaml: `title: Password hashes of a Windows domain requested
+id: 97facb6a-5281-478e-bbfc-2888c3c3a80d
+description: An account that is no domain controller asked for a copy of the directory with its password hashes.
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1003.006
+detection:
+  selection:
+    EventID: 4662
+    Properties|contains: 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2
+  condition: selection
+`,
+    },
+    {
+      id: "2a65699c-0048-4ce0-b4ee-17d031da125b",
+      title: "Crackable Kerberos tickets requested for many services",
+      description:
+        "One account asked for the tickets of five or more different service accounts within ten minutes, in RC4: the password of each can be cracked from its ticket (Kerberoasting).",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 10,
+      groupByField: "principalUser",
+      distinctCountField: "targetUser",
+      matchCountThreshold: 5,
+      sigmaRuleYaml: `title: Crackable Kerberos tickets requested for many services
+id: 2a65699c-0048-4ce0-b4ee-17d031da125b
+description: One account asked for tickets in RC4 for many different service accounts in a short time.
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1558.003
+detection:
+  selection:
+    EventID: 4769
+    TicketEncryptionType: '0x17'
+  condition: selection
+`,
+    },
+    {
+      id: "93c72130-6790-4ebe-a5f3-09529006ad3b",
+      title: "Group policy of a Windows domain changed",
+      description:
+        "Somebody created, changed, deleted or linked a group policy, which decides what runs and what is allowed on every machine it reaches.",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 5,
+      groupByField: "principalUser",
+      matchCountThreshold: 1,
+      sigmaRuleYaml: `title: Group policy of a Windows domain changed
+id: 93c72130-6790-4ebe-a5f3-09529006ad3b
+description: A group policy, or what one is linked to, was changed by an account that is no computer.
+level: medium
+tags:
+  - attack.privilege_escalation
+  - attack.defense_impairment
+  - attack.t1484.001
+detection:
+  selection_event:
+    EventID:
+      - 5136
+      - 5137
+      - 5141
+  selection_policy:
+    ObjectClass: groupPolicyContainer
+  selection_link:
+    AttributeLDAPDisplayName: gPLink
+  filter_computer:
+    SubjectUserName|endswith: '$'
+  condition: selection_event and (selection_policy or selection_link) and not filter_computer
+`,
+    },
+    {
+      id: "6fe2a30c-3dad-4eac-bb37-528209241f0a",
+      title: "Windows account policy changed",
+      description:
+        "Somebody changed the rules for the accounts of a Windows domain or of one machine, such as how strong passwords have to be or when an account is locked.",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 5,
+      groupByField: "principalUser",
+      matchCountThreshold: 1,
+      sigmaRuleYaml: `title: Windows account policy changed
+id: 6fe2a30c-3dad-4eac-bb37-528209241f0a
+description: The account policy of a domain or a machine was changed by an account that is no computer.
+level: medium
+tags:
+  - attack.privilege_escalation
+  - attack.defense_impairment
+  - attack.t1484
+detection:
+  selection:
+    EventID: 4739
+  filter_computer:
+    SubjectUserName|endswith: '$'
+  condition: selection and not filter_computer
+`,
+    },
+    {
+      id: "cd91b4ae-65af-4937-a775-77990a108c4b",
+      title: "Trust of a Windows domain changed",
+      description:
+        "Somebody added, removed or changed a trust, which lets the accounts of another domain in.",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 5,
+      groupByField: "principalUser",
+      matchCountThreshold: 1,
+      sigmaRuleYaml: `title: Trust of a Windows domain changed
+id: cd91b4ae-65af-4937-a775-77990a108c4b
+description: A trust to another domain was added, removed or changed by a person.
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.defense_impairment
+  - attack.t1484.002
+detection:
+  selection:
+    EventID:
+      - 4706
+      - 4707
+      - 4716
+  filter_system:
+    SubjectUserName|endswith: '$'
+  filter_password_renewed:
+    SubjectUserName: ANONYMOUS LOGON
+  condition: selection and not filter_system and not filter_password_renewed
+`,
+    },
+    {
+      id: "c22ed24c-6b07-42c4-b6d4-99a497c3d963",
+      title: "Windows auditing turned off",
+      description:
+        "Somebody turned off some of what a Windows machine records in its Security log: what they do next may leave no trace there.",
+      category: DetectionRuleLibraryCategory.Identity,
+      dataSource: "Windows Security log",
+      dataKind: DetectionRuleDataKind.WindowsEvents,
+      evaluationIntervalInMinutes: 5,
+      groupByField: "principalHost",
+      matchCountThreshold: 1,
+      sigmaRuleYaml: `title: Windows auditing turned off
+id: c22ed24c-6b07-42c4-b6d4-99a497c3d963
+description: An account that is no computer turned off the auditing of successes or failures.
+level: high
+tags:
+  - attack.defense_impairment
+  - attack.t1685
+detection:
+  selection:
+    EventID: 4719
+    AuditPolicyChanges|contains:
+      - '%%8448'
+      - '%%8450'
+  filter_computer:
+    SubjectUserName|endswith: '$'
+  condition: selection and not filter_computer
+`,
+    },
 
     // Endpoint
     {

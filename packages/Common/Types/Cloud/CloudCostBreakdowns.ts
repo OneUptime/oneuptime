@@ -1,5 +1,5 @@
 import CloudCost from "../../Models/AnalyticsModels/CloudCost";
-import GroupBy from "../../Server/Types/Database/GroupBy";
+import GroupBy from "../BaseDatabase/GroupBy";
 import AggregateBy from "../BaseDatabase/AggregateBy";
 import AggregatedModel from "../BaseDatabase/AggregatedModel";
 import AggregatedResult from "../BaseDatabase/AggregatedResult";

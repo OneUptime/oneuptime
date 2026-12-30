@@ -53,7 +53,7 @@ I **Vad som händer** väljer du **Skapa ett larm**, **Deklarera en incident** e
 
 ### Skapa monitorn
 
-Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och dess första utvärdering körs inom en minut.
+Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och dess första utvärdering körs inom en minut. Kortet högst upp på sidan visar det monitorn kontrollerar, så som den läser det, under de senaste tre timmarna: varje kriteriums värde är en linje över frågan eller formeln som det jämför, sidan som larmar är skuggad, och monitorns statusändringar och de incidenter och larm den öppnar är markerade på tidslinjen, så att du ser hur nära mätvärdet är att larma. Välj ett annat tidsintervall, dra över ett diagram för att zooma in, eller ändra och lägg till mätvärden direkt där; ett värde på en summa eller ett antal ritas på intervall vars punkter är en minut långa, så som monitorn räknar dem.
 :::
 
 ## Vad den frågar efter
@@ -67,7 +67,7 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | **Filtrera på attribut** (under **Filter och gruppering**) | Bara serier vars attribut uppfyller dessa villkor. | Inget filter |
 | **Gruppera efter** (under **Filter och gruppering**) | En serie per unikt värde av dessa attribut (se [Larm per serie](#larm-per-serie-group-by)). | En serie |
 
-Varje fråga och formel får en variabel (`a`, `b`, `c` och så vidare) i den ordning du lägger till dem.
+Varje fråga och formel får en variabel (`a`, `b`, `c` och så vidare) i den ordning du lägger till dem. Ett kriterium anger frågan eller formeln som det jämför med den här variabeln, och sparas inte om monitorn saknar en med det namnet. En monitor som sparades innan OneUptime kontrollerade detta kan fortfarande ha ett sådant kriterium: det bedöms i stället efter den första frågan, och monitorns sida och loggen över dess kontroller säger det tills du väljer en annan.
 
 ### Formler
 
@@ -110,7 +110,7 @@ Ju längre fönstret är, desto bredare är varje tidsintervall, så en datapunk
 | Något värde (vid någon tidpunkt) | Any Value | varje datapunkt: det räcker att en av dem uppfyller villkoret |
 
 - **Kriterier uppifrån och ned.** På en monitor utan Group By avgör det första kriteriet som matchar, så lägg det allvarligaste överst. En grupperad monitor kontrollerar alla kriterier för varje serie (se [Utvärderingen av kriterier skiljer sig](#utvärderingen-av-kriterier-skiljer-sig)).
-- **Ingen data är inte noll.** När frågan inte returnerar några datapunkter i tidsintervallet gör regeln det som **Om det inte finns några data** säger, under **Fler fält** i **När det ska larmas**: **Ingenting** (standard: regeln matchar inte), **Räkna det som noll** eller **Larma, som om den matchade**.
+- **Ingen data är inte noll.** När frågan inte returnerar några datapunkter i tidsintervallet gör regeln det som **Om det inte finns några data** säger, under **Fler fält** i **När det ska larmas**: **Ingenting** (standard: regeln matchar inte), **Räkna det som noll** eller **Larma, som om den matchade**. Ett histograms medelvärde och percentiler har ingen datapunkt så länge inget mäts: en tjänst utan förfrågningar har ingen svarstid.
 - **En serie som tar slut är ingen data.** När Prometheus-mottagaren i en collector inte längre kan läsa en serie, eftersom skrapningen misslyckades eller serien har försvunnit, skickar den en staleness-markör: en datapunkt utan värde. Serien slutar där. En markör är aldrig ett värde på 0: ett intervall som bara innehåller markörer har ingen datapunkt, och en markör bredvid verkliga värden ändrar inget av dem. Därför utlöser en misslyckad skrapning aldrig en regel som larmar under ett tröskelvärde, och en regel som larmar om tystnad utlöses så snart tidsintervallet inte innehåller något annat än markörer.
 - **Varje värde behöver hela tidsintervallet.** En serie uppfyller en regel mätt som **Varje värde (hela fönstret)** först när dess datapunkter täcker tidsintervallet, från början till nu, utan en lucka på mer än en saknad datapunkt. Data som fortsätter att komma fram försenade – CloudWatchs, eller data från en collector vars klocka går efter – räknas så långt de räcker, och larmet eller incidenten visar hur försenade de kommer fram. En värd, container eller deployment som just har börjat skicka data, eller som har varit tyst en stund, väntar tills den har data för ett helt tidsintervall, och utvärderingsloggen visar hur långt den har kommit: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. En serie vars larm eller incident redan är öppen bedöms bara på sina datapunkter, så en kort lucka i dess data löser den inte. När mätvärdet rapporteras mer sällan än tidsintervallet är långt, räknas en enstaka datapunkt för hela intervallet när den är några minuter gammal; för att bedöma hur länge ett värde varar bör tidsintervallet vara minst två rapporteringsintervall långt.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsintervallet innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses, oavsett vad **Om det inte finns några data** säger. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -143,14 +143,14 @@ Vad en datapunkt jämförs med beror på frågan:
 
 - **Dess tjänster.** En monitor som namnger tjänster jämförs bara med de tjänsterna. En som inte namnger någon jämförs med alla tjänster som rapporterar metriken.
 - **Ett medelvärde, minimum, maximum eller percentil av en vanlig metrik** jämförs med metrikens mätvärden, så långt tillbaka som **Baslinjefönster** räcker.
-- **En summa eller ett antal, och varje fråga på ett histogram,** jämförs med frågans egna datapunkter. De sparas lika länge som dina metriker, så jämförelsen räcker inte längre tillbaka än så: 15 dagar, om du inte har ändrat det.
-- **En fråga som är filtrerad eller grupperad på ett attribut** jämförs med sina egna datapunkter, varje serie med sina, så att en värd bedöms utifrån vad just den värden gör. De når så långt tillbaka som dina metriker sparas. Är det under två veckor jämförs ett medelvärde, ett minimum, ett maximum eller en percentil i stället med alla serier i dess tjänster, vilket bara märker en förändring som är tillräckligt stor för att lämna allas intervall, och en summa, ett antal eller en fråga på ett histogram fortsätter att lära sig. En percentil av ett histogram fortsätter alltid att lära sig. En monitor som är uppdelad i fler än 5 000 serier behandlas som om dina metriker sparades i under två veckor.
+- **En summa eller ett antal, och varje fråga på ett histogram,** jämförs med frågans egna datapunkter, och det gör även en percentil av metriken `_bucket` från ett Prometheus-histogram. Datapunkterna sparas lika länge som dina metriker, så jämförelsen räcker inte längre tillbaka än så: 15 dagar, om du inte har ändrat det.
+- **En fråga som är filtrerad eller grupperad på ett attribut** jämförs med sina egna datapunkter, varje serie med sina, så att en värd bedöms utifrån vad just den värden gör. De når så långt tillbaka som dina metriker sparas. Är det under två veckor jämförs ett medelvärde, ett minimum, ett maximum eller en percentil i stället med alla serier i dess tjänster, vilket bara märker en förändring som är tillräckligt stor för att lämna allas intervall, och en summa, ett antal eller en fråga på ett histogram fortsätter att lära sig. En percentil av ett histogram fortsätter alltid att lära sig, om den inte är av en `_bucket`-metrik från Prometheus. En monitor som är uppdelad i fler än 5 000 serier behandlas som om dina metriker sparades i under två veckor.
 
 En summa eller ett antal räknas bara som lågt på en fullständig datapunkt med ytterligare en fullständig efter sig, eftersom de nyaste fortfarande fylls på. Ett fönster på en minut kan därför bara hitta ett som är högt.
 
 En metrikmonitor som skapats i Skapa monitor börjar med en regel på sin första fråga: **Genomsnittet** över **Senaste 5 minuterna**, **Över** det **Värde** du anger, och **Skapa ett larm**.
 
-En ny metrikmonitor som skapats via API:et eller Terraform utan kriterier börjar med två kriterier på sin första fråga, båda med aggregeringen **Minst ett värde**:
+En ny metrikmonitor som skapats via API:et eller Terraform har bara de kriterier du ger den. Utan kriterier bedöms den aldrig och stannar i den status den började i. De här två på dess första fråga är en början, båda med aggregeringen **Minst ett värde**:
 
 | Kriterium | Villkor | Effekt |
 | --- | --- | --- |
@@ -194,6 +194,10 @@ Utan Group By är samma monitor en enda skalär: frågan slår ihop alla värdar
 ### Oberoende lösning
 
 Varje larm per grupp följer sin egen grupp. När värd A sjunker under tröskelvärdet igen löses dess larm av sig själv, och larmet för värd B förblir öppen tills värd B återhämtar sig. Att en grupp återhämtar sig stänger aldrig en annan grupps larm.
+
+En grupp som inte skickar något har inte återhämtat sig. När dess etiketter namnger en värd, ett kluster, en databas eller en annan resurs som OneUptime listar, och inget hörs från den resursen medan andra rapporterar, förblir dess larm öppet och monitorn behåller den status den fått av gruppen. Utvärderingen i monitorns loggar namnger resursen och sedan när den varit tyst. Larmet löses när resursen rapporterar igen och mår bra, när den arkiveras eller när den varit tyst i 24 timmar. En grupp som upphör medan dess resurs fortfarande rapporterar, som en borttagen pod eller en avmonterad disk, löses av sig själv. Med **Om ingen data** satt till **Treat As Zero** räknas en tyst grupp som 0, så dess larm löses, om inte även 0 uppfyller kriteriet.
+
+En monitor som är grupperad efter värd, kluster eller en annan listad resurs märker också när en av dem slutar skicka, om dess kriterium säger vad data som saknas betyder. Den väntar sig data från högst 10 000 resurser, de första i namnordning. Finns det fler kan en av de andra tystna utan ett larm, och utvärderingen säger det.
 
 ### Många grupper på en gång
 
@@ -247,11 +251,11 @@ Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5
 
 ### Bestäm regeln
 
-I **När det ska larmas** väljer du under **Mätt som** hur varje serie mäts, och sedan ett **Tidsfönster**, ett **Villkor** och ett **Värde**, som för mätvärdesfrågor. Uttrycket utvärderas varje minut i fönstret, så **Varje värde (hela fönstret)** över **Senaste 5 minuterna** kräver att en serie överskrider i fem minuter, som `for: 5m` gör i en larmregel i Prometheus.
+I **När det ska larmas** väljer du under **Mätt som** hur varje serie mäts, och sedan ett **Tidsfönster**, ett **Villkor** och ett **Värde**, som för mätvärdesfrågor. Uttrycket utvärderas varje minut i fönstret, så **Varje värde (hela fönstret)** över **Senaste 5 minuterna** kräver att en serie överskrider i fem minuter, som `for: 5m` gör i en larmregel i Prometheus. Ett fönster på mer än en timme utvärderas i stället 30 till 60 gånger med lika stora mellanrum, ett dygns var 24:e minut: det som händer mellan två av dem syns inte.
 :::
 
-- **En jämförelse i uttrycket** behåller bara de serier den stämmer för: `rate(errors_total[5m]) > 0.1` returnerar serierna över 0.1 och inga andra. Klicka på **Flytta till När det ska larmas** för att göra den till regelns jämförelse, så att diagrammet visar varje serie och regeln bedömer var och en.
-- **Högst 100 serier per kontroll.** När uttrycket returnerar fler bedömer en kontroll 100: först serierna med ett öppet larm eller en öppen incident, sedan de andra i ordningen på deras etiketter. Resten bedöms inte vid den kontrollen, så inget öppnas eller löses för dem, och redigeraren säger att uttrycket returnerar för många. Aggregera det med `sum by (...)`, eller lägg till etikettmatchare.
+- **En jämförelse i uttrycket** behåller bara de serier den stämmer för: `rate(errors_total[5m]) > 0.1` returnerar serierna över 0.1 och inga andra. Klicka på **Flytta till När det ska larmas** för att göra den till regelns jämförelse, så att diagrammet visar varje serie och regeln bedömer var och en. Så länge jämförelsen står i uttrycket kräver **Varje värde (hela fönstret)** att den stämmer varje minut som utvärderas. En minut då den inte stämmer, fast data finns där, startar väntan på nytt och löser larmet, som i Prometheus, och monitorns logg nämner den minuten. En minut utan data gör ingetdera.
+- **Varje serie bedöms vid varje kontroll.** En kontroll behåller upp till 60 000 datapunkter, till exempel dem från 1 000 serier över en timme eller från 12 000 över 5 minuter. När uttrycket returnerar fler behåller den först serierna med ett öppet larm eller en öppen incident, sedan de som uppfyller ett kriterium. Bara när redan dessa är för många utelämnas några av dem: inget öppnas eller löses för dem vid den kontrollen, och monitorns logg säger hur många de är. Aggregera då uttrycket med `sum by (...)`, lägg till etikettmatchare eller gör tidsfönstret kortare.
 - **Gränserna för alla PromQL-frågor gäller**, över mätvärdena för de tjänster som monitorn nämner, eller för hela projektet när den inte nämner någon.
 - **Dess diagram ritar uttrycket.** Kortet överst på monitorns sida **Översikt** ritar varje serie som uttrycket returnerar, och en incident eller ett larm som den öppnar ritar den enda serie som öppnade det, med kriteriets värde som en linje och sidan som larmar skuggad. De läser uttrycket som du får läsa det, med samma gränser som sidan [PromQL](/docs/telemetry/promql).
 - **Dess statusändringar länkar till seriens loggar och spårningar.** **Visa orsak** på monitorns **Statustidslinje** och aviseringen om ändringen slutar med länkar till loggarna och spårningarna för den serie som satte statusen. Länkarna filtrerar efter de attribut som seriens etiketter kom från, så som loggar och spans sparar dem: `resource_host_name` är `resource.host.name`, och `job` är namnet på dess tjänst. En etikett som inte kommer från exakt ett attribut utelämnas: en som uttrycket skapade, som `label_replace` gör, en som bara mätvärden har, till exempel `le` och `quantile`, och en som två attribut med olika namn skapade. Varje länk säger vad den filtrerar efter och vad den utelämnar.
@@ -272,7 +276,7 @@ Frågan har ingen **Gruppera efter**, så alla värdar slås ihop till ett tal. 
 :::
 
 :::details Ett avvikelsekriterium utlöses aldrig
-Det lär sig fortfarande: timmen i veckan som det jämför med har ännu inte två veckors historik. En fråga som är filtrerad eller grupperad på ett attribut lär sig av sin egen serie, så en ny värd eller pod måste lära sig, oavsett hur länge metriken har rapporterats. En percentil av ett histogram fortsätter att lära sig för alltid, och det gör även en summa, ett antal eller en fråga på ett histogram som är filtrerade eller grupperade på ett attribut om dina metriker sparas i under två veckor: det finns ingen historik att jämföra dem med.
+Det lär sig fortfarande: timmen i veckan som det jämför med har ännu inte två veckors historik. En fråga som är filtrerad eller grupperad på ett attribut lär sig av sin egen serie, så en ny värd eller pod måste lära sig, oavsett hur länge metriken har rapporterats. En percentil av ett histogram, om den inte är av en `_bucket`-metrik från Prometheus, fortsätter att lära sig för alltid, och det gör även en summa, ett antal eller en fråga på ett histogram som är filtrerade eller grupperade på ett attribut om dina metriker sparas i under två veckor: det finns ingen historik att jämföra dem med.
 :::
 
 ## Nästa steg

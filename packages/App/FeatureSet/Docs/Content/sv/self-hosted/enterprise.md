@@ -47,8 +47,8 @@ Den här sidan beskriver vad varje utgåva innehåller, hur du kör Enterprise E
 | IP-tillåtelselistor för statussidor, offentliga instrumentpaneler och formulär | Nej | Ja | Planen Scale och högre |
 | Åtkomstkontroller för statussidor: hur länge läsare av en privat statussida förblir inloggade, och vem som kan prenumerera | Nej | Ja | Planen Scale och högre |
 | Dölja "Powered by OneUptime" på statussidor | Nej | Ja | Planen Scale och högre |
-| Administrationens **Health**-instrumentpaneler: översikt över instansen, bakgrundsköer, PostgreSQL, Valkey, ClickHouse-kluster, diagnostikloggar och telemetriinmatning | Nej | Ja | Inte tillämpligt |
-| Administrationens **Query Console** | Nej | Ja | Inte tillgängligt |
+| Administrationens instrumentpaneler under **OneUptime-hälsa**: översikt över instansen, bakgrundsköer, PostgreSQL, Valkey, ClickHouse-kluster och telemetriinmatning | Nej | Ja | Inte tillämpligt |
+| Administrationens **Frågekonsol** | Nej | Ja | Inte tillgängligt |
 | Hälsolarm för PostgreSQL och Valkey (Redis) | Nej | Ja | Inte tillämpligt |
 | [Säkerhetskopior](/docs/installation/backups) av PostgreSQL och ClickHouse till din egen lagring, enligt ett schema, med återställning | Nej | Ja | Inte tillämpligt |
 | [Anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels): larma personer via din egen tjänst, till exempel ditt företags app | Nej | Ja | Inte tillämpligt |
@@ -123,6 +123,14 @@ Licensen hanteras på **Admin Dashboard > Inställningar > Licens**: där lägge
 
 OneUptime Enterprise som köpts på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace behöver ingen licensnyckel: prenumerationen på marknadsplatsen är licensen och debiterar varje användare per timme. Se [Molnmarknadsplatser](/docs/installation/cloud-marketplaces).
 
+### Sidan för din licens
+
+När OneUptime utfärdar din licens skickar den ett e-postmeddelande till var och en av licensens kontakter med en länk till licensens sida. Där ser du licensen, dess användare och installationerna som använder den, kopierar eller laddar ned licensnyckeln, skapar offlinelicenstokens och hittar stegen för att tillämpa licensen.
+
+Varje länk är till för personen den skickades till och fungerar i 14 dagar. För att få en ny öppnar du [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) och anger din e-postadress: en länk skickas bara till en kontakt för en licens. För att lägga till eller ta bort en kontakt skriver du till [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Innan licensen löper ut skriver OneUptime till dess kontakter och till huvudadministratörerna för installationerna som synkroniserar med den: flera veckor i förväg, sedan 14 dagar, 7 dagar och 1 dag innan. Om den löper ut får de besked samma dag, en vecka innan fristen tar slut och när den tar slut. Varje påminnelse skickas en gång. De får också besked, högst en gång i veckan, när dina installationer har fler användare än licensen tillåter, och när licensen förnyas: en installation som aktiverats online hämtar förnyelsen själv, och en installation utan nätverksåtkomst behöver en ny offlinelicenstoken.
+
 ### Onlineaktivering (licensnyckel)
 
 :::steps
@@ -140,7 +148,7 @@ En installation utan väg till internet kan använda en **signerad licenstoken**
 
 :::steps
 1. Logga in som huvudadministratör, öppna **Admin Dashboard > Inställningar > Licens**, byt till offlineaktivering och anteckna **instans-ID:t**.
-2. Be OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) om en offlinelicenstoken för det instans-ID:t.
+2. Skapa en offlinelicenstoken för det instans-ID:t på [sidan för din licens](#sidan-för-din-licens), eller be OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) om en.
 3. Klistra in token i tokenfältet och aktivera den.
 :::
 
@@ -228,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Giltig licens** | Alla enterprise-funktioner fungerar. Nya användare kan inte läggas till utöver det licensierade antalet platser. Befintliga användare tas aldrig bort. |
 | **Provperiod eller frist** (de första 14 dagarna för en installation utan licens, eller 30 dagar efter att en licens har löpt ut), eller en installation med en licens vars utgång aldrig registrerades | Alla enterprise-funktioner fungerar, och utgåvemärket visar en varning. Under fristen efter en utgång gäller platsgränsen fortfarande. En installation med en licens utan registrerad utgång kör samma provperiod på 14 dagar som en installation utan licens, och platsgränsen upprätthålls inte, eftersom licensposten den har redan är ofullständig. |
-| **Efter provperioden eller fristen** (utgången, saknad eller ogiltig licens, eller en licens som inte omfattar funktionen) | SCIM-etablering, granskningsloggning och åsidosättningar av lagringstid **stoppas** (se nedan). Enterprise-konfigurationen blir **skrivskyddad**: du kan visa och ta bort den, men inte skapa eller ändra den. En ändring fungerar alltid, så att du kan hantera en incident: att byta ut en SCIM-bearer-token. SCIM-inställningssidorna erbjuder den medan allt annat är skrivskyddat: **Återställ Bearer-token** på en SCIM-konfiguration, som visar den nya token en gång. Via API:t skickar du `bearerToken` ensam (minst 32 tecken). Granskningsloggning kan inte slås på eller utökas. Enterprise-instrumentpanelerna under Health och Query Console är låsta. Platsgränsen upprätthålls inte längre. |
+| **Efter provperioden eller fristen** (utgången, saknad eller ogiltig licens, eller en licens som inte omfattar funktionen) | SCIM-etablering, granskningsloggning och åsidosättningar av lagringstid **stoppas** (se nedan). Enterprise-konfigurationen blir **skrivskyddad**: du kan visa och ta bort den, men inte skapa eller ändra den. En ändring fungerar alltid, så att du kan hantera en incident: att byta ut en SCIM-bearer-token. SCIM-inställningssidorna erbjuder den medan allt annat är skrivskyddat: **Återställ Bearer-token** på en SCIM-konfiguration, som visar den nya token en gång. Via API:t skickar du `bearerToken` ensam (minst 32 tecken). Granskningsloggning kan inte slås på eller utökas. Enterprise-instrumentpanelerna under OneUptime-hälsa och Frågekonsol är låsta. Platsgränsen upprätthålls inte längre. |
 
 Vad som stoppas när en licens löper ut:
 
@@ -236,14 +244,15 @@ Vad som stoppas när en licens löper ut:
 - **Granskningsloggningen slutar registrera.** Granskningsloggar som har registrerats hittills behålls.
 - **Åsidosättningar av lagringstid slutar gälla.** Ny telemetri behålls enligt projektets standardlagringstid. Telemetri som redan har lagrats behåller den lagringstid den skrevs med. Du kan fortfarande rensa en åsidosättning via API:t, men inte ställa in en.
 - **Statussidor visar Powered by OneUptime igen.** En sida som döljer raden visar den tills en licens aktiveras. Inställningen behålls.
-- **Schemalagda säkerhetskopior upphör.** Ingen ny säkerhetskopia görs. Säkerhetskopior som redan har gjorts finns kvar på sitt mål, och du kan fortfarande återställa och ta bort dem.
+- **Schemalagda säkerhetskopior och återställningsövningar upphör.** Ingen ny säkerhetskopia görs. Säkerhetskopior som redan har gjorts finns kvar på sitt mål, och du kan fortfarande återställa och ta bort dem.
 - **Anpassade kanaler upphör.** Inga larm eller aviseringar skickas till en anpassad kanal, och ingen erbjuds i jourregler. Kanalerna och reglerna som använder dem behålls, och du kan fortfarande ta bort en kanal.
+- **Hälsolarmen för PostgreSQL och Valkey upphör.** De skickas inte längre med e-post till huvudadministratörerna. Enterprise-instrumentpanelerna under OneUptime-hälsa och Frågekonsol är låsta.
 - **Hjälp och support återgår till OneUptimes standardvärden.** Varje länk och meddelande visar OneUptimes standard tills en licens aktiveras. Dina sparade inställningar behålls.
 
 Vad som **inte** stoppas:
 
 - **Enkel inloggning.** Inloggning med SAML och OIDC för projekt, privata statussidor, hela instansen (global SSO) och mobilapparna, liksom "Require SSO to sign in", ingår i alla utgåvor. En utgången licens ändrar inget av detta, och konfigurationen för enkel inloggning går fortfarande att redigera.
-- **Grundövervakningen påverkas aldrig**: monitorer, larm, incidenter, jour, statussidor och telemetri fortsätter alla att fungera.
+- **Grundövervakningen påverkas aldrig**: monitorer, larm, incidenter, jour, statussidor och telemetri fortsätter alla att fungera. Larm skickas fortfarande via e-post, SMS, samtal, pushavisering och chatt.
 - **Huvudadministratörer kan alltid logga in med sitt lösenord.**
 - **Anpassade roller, IP-tillåtelselistor och åtkomstkontroller för statussidor fortsätter att gälla.** Du kan ta bort dem, men inte skapa eller ändra dem.
 - **Sessionslängder fortsätter att gälla.** Du kan ta bort dem, men inte ange eller ändra dem.
@@ -267,7 +276,7 @@ Din konfiguration ligger kvar i databasen. Ett byte tillbaka till Enterprise-avb
 - **Sessionslängder slutar gälla.** Varje inloggning varar som i Community Edition. Längderna finns kvar i databasen och gäller igen när du byter tillbaka.
 - **Hjälp och support återgår till OneUptimes standardvärden.** Dina sparade inställningar finns kvar i databasen och börjar gälla igen när du byter tillbaka.
 - **Enterprise-inställningssidor visar en uppmaning att uppgradera.** Via API:t kan du fortfarande läsa och ta bort enterprise-konfiguration och återställa en SCIM-bearer-token, men inte skapa eller ändra något annat. Granskningsloggning kan inte slås på.
-- **Enterprise-instrumentpanelerna under Health, Query Console och hälsolarmen för PostgreSQL och Valkey stoppas.** Kapacitetsövervakning och rensning för ClickHouse, migreringsstatus och supportpaketet fortsätter att fungera.
+- **Enterprise-instrumentpanelerna under OneUptime-hälsa, Frågekonsol och hälsolarmen för PostgreSQL och Valkey stoppas.** Kapacitetsövervakning och rensning för ClickHouse, migreringsstatus och supportpaketet fortsätter att fungera.
 
 > [!CAUTION]
 > **Innan du byter en installation vars identitetsleverantör avetablerar användare via SCIM till Community-avbildningen ska du gå igenom vem som har åtkomst.** Utan SCIM behåller de personer du tar bort hos din identitetsleverantör sina OneUptime-konton, och om inte "Require SSO to sign in" gäller för dem kan vem som helst som fortfarande når en sådan kontos inkorg ange ett lösenord och logga in. Ta bort de användarna först.

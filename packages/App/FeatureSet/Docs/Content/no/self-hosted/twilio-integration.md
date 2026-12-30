@@ -238,6 +238,7 @@ Dette er de eksterne stiene gjennom OneUptimes Nginx-gateway. Plassholderne er f
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Bekreftelse med tastene |
 | POST | `/notification/incoming-call/voice` | Valgfrie instruksjoner for innkommende anrop |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Valgfrie resultater av ruting av innkommende anrop |
+| POST | `/notification/incoming-call/ended` | Valgfri slutt på et innkommende anrop |
 
 OneUptime genererer URL-ene for SMS, anropsresultater og bekreftelse automatisk. Ikke erstatt tokenene deres med en fast webhook-URL. For innkommende anrop følger du [policyer for innkommende anrop](/docs/on-call/incoming-call-policy), som konfigurerer webhooken til nummeret når du knytter til et nummer.
 

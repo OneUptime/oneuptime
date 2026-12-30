@@ -13,8 +13,6 @@ import {
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,7 +20,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * How the instance backs itself up: where the backups go (an S3 bucket,
@@ -56,9 +53,6 @@ export const BACKUP_SETTING_BOOKKEEPING_COLUMNS: Array<string> = [
   requiresEnterprise: true,
 })
 @CrudApiEndpoint(new Route("/backup-setting"))
-@Entity({
-  name: "BackupSetting",
-})
 @TableMetadata({
   tableName: "BackupSetting",
   singularName: "Backup Setting",
@@ -87,11 +81,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "Where backups go: s3, s3-compatible, google-cloud-storage or azure-blob-storage.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public destinationType?: BackupDestinationType = undefined;
 
   @ColumnAccessControl({
@@ -107,11 +96,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "The recommended destination picked, such as cloudflare-r2 or minio. Empty means the storage's own.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public destinationProvider?: BackupProvider = undefined;
 
   @ColumnAccessControl({
@@ -125,10 +109,6 @@ export default class BackupSetting extends BaseModel {
     title: "Configuration",
     description:
       "The destination's settings that are not secret, such as the bucket and the folder.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public config?: JSONObject = undefined;
 
@@ -145,10 +125,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "The destination's secrets as a JSON object. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -164,11 +140,6 @@ export default class BackupSetting extends BaseModel {
       "Whether backups run on the schedule. Off, nothing runs but Back up now.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -187,12 +158,6 @@ export default class BackupSetting extends BaseModel {
     defaultValue: DEFAULT_BACKUP_FREQUENCY,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: DEFAULT_BACKUP_FREQUENCY,
-  })
   public frequency?: BackupFrequency = undefined;
 
   @ColumnAccessControl({
@@ -209,12 +174,6 @@ export default class BackupSetting extends BaseModel {
     defaultValue: DEFAULT_BACKUP_TIME_OF_DAY,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: DEFAULT_BACKUP_TIME_OF_DAY,
-  })
   public timeOfDay?: string = undefined;
 
   @ColumnAccessControl({
@@ -229,11 +188,6 @@ export default class BackupSetting extends BaseModel {
     description: "For weekly backups: 0 (Sunday) to 6 (Saturday).",
     defaultValue: DEFAULT_BACKUP_DAY_OF_WEEK,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: DEFAULT_BACKUP_DAY_OF_WEEK,
   })
   public dayOfWeek?: number = undefined;
 
@@ -251,11 +205,6 @@ export default class BackupSetting extends BaseModel {
     defaultValue: DEFAULT_BACKUP_RETENTION_IN_DAYS,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: DEFAULT_BACKUP_RETENTION_IN_DAYS,
-  })
   public retentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -271,11 +220,6 @@ export default class BackupSetting extends BaseModel {
       "Whether backups hold ClickHouse's telemetry too. PostgreSQL is always backed up.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public includesClickhouse?: boolean = undefined;
 
@@ -298,11 +242,6 @@ export default class BackupSetting extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isDrillEnabled?: boolean = undefined;
 
   @ColumnAccessControl({ create: [], read: [], update: [] })
@@ -312,7 +251,6 @@ export default class BackupSetting extends BaseModel {
     title: "Next Backup At",
     description: "When the schedule runs the next backup.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextBackupAt?: Date = undefined;
 
   /*
@@ -328,7 +266,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "When a scheduled backup that was cut short runs again. Empty when none waits.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public retryBackupAt?: Date = undefined;
 
   // When the weekly restore drill runs next (#12907). Empty while drills are off.
@@ -340,7 +277,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "When the weekly restore drill runs next. Empty while drills are off.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextDrillAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: [], update: [] })
@@ -351,7 +287,6 @@ export default class BackupSetting extends BaseModel {
     description:
       "When master admins were last emailed that a backup failed. Cleared by the next backup that succeeds.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastFailureNotifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -366,17 +301,6 @@ export default class BackupSetting extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who set backups up.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -388,11 +312,6 @@ export default class BackupSetting extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who set backups up.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

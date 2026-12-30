@@ -399,7 +399,7 @@ Xen Orchestra がメトリクスの収集にエージェントの上限である
 :::
 
 :::details プールが切断済みになっている
-OneUptime は、15 分間何も読み取られなかったプールを切断済みとします。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。
+OneUptime は、15 分間何も読み取られなかったプールを切断済みとします。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。[プローブ](/docs/telemetry/xcp-ng-agentless)が 5 分より長い間隔で読み取るプールは、読み取りが 2 回続けて欠けたときにだけ切断済みになります。
 
 1. この Xen Orchestra のすべてのプールが切断済みなら、エージェントを確認します。エージェントのフォルダーで `docker compose ps` と `docker logs oneuptime-xcp-ng-agent` を実行します。
 2. 1 つだけなら、Xen Orchestra がそれを報告しなくなっています。Xen Orchestra の *Settings → Servers* で、プールのサーバーが接続されている必要があります。プールのホスト、VM、ストレージは、Xen Orchestra が最後に報告したままになります。

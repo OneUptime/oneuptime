@@ -347,7 +347,7 @@ OneUptime は OpenTelemetry の GenAI 規約に加えて、OpenLLMetry、OpenInf
 | 終了理由 | `gen_ai.response.finish_reasons`、`gen_ai.response.finish_reason`、`llm.response.finish_reason`、`ai.response.finishReason` |
 | エラー | `error.type` |
 
-これらの値のいずれか、または `gen_ai.`、`llm.`、`traceloop.` で始まる属性を持つスパンは、AI 呼び出しとして数えられます。合計が報告されない場合、合計トークンは入力と出力の和になります。`gen_ai.usage.total_tokens` と `gen_ai.usage.cost` のキーは規約に含まれず、規約はどちらも定義していませんが、一般的なインストルメンテーションが送るため OneUptime は読み取ります。
+これらのキーのいずれかでプロバイダー、モデル、操作、エージェント、ツールを示すスパン、または `gen_ai.`、`llm.`、`openinference.`、`traceloop.` で始まる属性を持つスパンは、AI 呼び出しとして数えられます。`session.id` や `error.type` だけでは数えられません。通常のスパンにも付くためです。合計が報告されない場合、合計トークンは入力と出力の和になります。`gen_ai.usage.total_tokens` と `gen_ai.usage.cost` のキーは規約に含まれず、規約はどちらも定義していませんが、一般的なインストルメンテーションが送るため OneUptime は読み取ります。
 
 プロバイダーは、届いた表記にかかわらず規約の名前で保存されます。`az.ai.openai` と `azure_openai` は `azure.ai.openai`、`az.ai.inference` は `azure.ai.inference`、`OpenAI` は `openai` として保存されます。OpenAI SDK が `openai` と名付けても、Azure OpenAI または Microsoft Foundry のエンドポイントに送った呼び出しは、その `server.address` か OpenLLMetry の `gen_ai.openai.api_base` から判断して `azure.ai.openai` として保存されます。 **呼び出し** ではプロバイダーが名前で表示され、Azure のデプロイの呼び出しには、要求したデプロイと、その下に呼び出しを処理して料金を決めたモデルが表示されます。
 
@@ -366,6 +366,8 @@ ID のキー (誰が呼び出したか、そのチーム) は [従業員とチ�
 - `gen_ai.prompt`、`gen_ai.completion`、`ai.prompt.messages`、`ai.response.text`、`input.value`、`output.value` 内のメッセージ配列。
 
 呼び出しのスパンにプロンプトか回答がない場合は、呼び出しのトレース ID とスパン ID を持つログ レコードから読み取ります。ログ シグナルで送られた同じイベントで、名前はレコードの `event.name` 属性かイベント名フィールドにあります。トレースの ID だけでスパン ID のないレコードは、そのトレースの唯一のモデル呼び出しか、送信中だった呼び出しに割り当てられ、それが 1 つの呼び出しに決まらない場合は除外されます。スパンの記録が優先されるため、両方の方法で記録された呼び出しでも各メッセージは 1 回だけ表示されます。
+
+`gen_ai.output.messages` にあるモデルのメッセージのうち、終了の理由を示さないものは 1 つの回答の断片で、1 つの回答として表示されます。Gemini CLI が 10,000 文字を超えた分を切り取るように、クライアントがプロンプトや回答を途中で切り取った場合、会話には切り取られる前のメッセージが表示され、残りがないことが示されます。
 
 ## トラブルシューティング
 

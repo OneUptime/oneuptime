@@ -36,7 +36,6 @@ import CriteriaFilterValues from "./CriteriaFilterValues";
 import IncidentGroupingConfig from "./IncomingMonitor/IncidentGroupingConfig";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
 import { DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS } from "./NtpMonitor/NtpMonitorDefaults";
-import { FindOperator } from "typeorm";
 
 export interface MonitorCriteriaInstanceType {
   monitorStatusId: ObjectID | undefined;
@@ -3045,10 +3044,10 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorCriteriaInstance,
+    value: MonitorCriteriaInstance | null | undefined,
     monitorType: MonitorType,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return `Monitor Step is required.`;
     }
 
@@ -3068,7 +3067,7 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
       return `Name is required for every criteria.`;
     }
 
-    if (value.data.filters.length === 0) {
+    if (!value.data.filters || value.data.filters.length === 0) {
       return `Filter is required for criteria "${value.data.name}"`;
     }
 
@@ -3891,7 +3890,7 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorCriteriaInstance | FindOperator<MonitorCriteriaInstance>,
+    value: MonitorCriteriaInstance,
   ): JSONObject | null {
     if (value && value instanceof MonitorCriteriaInstance) {
       return (value as MonitorCriteriaInstance).toJSON();

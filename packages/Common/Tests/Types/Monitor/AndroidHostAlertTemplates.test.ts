@@ -227,10 +227,10 @@ describe("the Android templates (issue #9802)", () => {
 
 describe("which templates a host is offered", () => {
   const idsFor: (host: {
-    isAndroid?: boolean;
+    osType?: string;
     reportsCpu?: boolean;
   }) => Array<string> = (host: {
-    isAndroid?: boolean;
+    osType?: string;
     reportsCpu?: boolean;
   }): Array<string> => {
     return getHostAlertTemplatesFor(host).map((template: HostAlertTemplate) => {
@@ -238,7 +238,7 @@ describe("which templates a host is offered", () => {
     });
   };
 
-  test("a server is offered every server template, as before", () => {
+  test("a host that has not said its system is offered every server template", () => {
     expect(idsFor({})).toEqual(
       getAllHostAlertTemplates().map((template: HostAlertTemplate) => {
         return template.id;
@@ -246,8 +246,51 @@ describe("which templates a host is offered", () => {
     );
   });
 
+  /*
+   * Of the server templates, the ones a system sends nothing for: their
+   * alert would never fire (#14350).
+   */
+  test.each([
+    ["linux", ["host-windows-service-stopped"]],
+    [
+      "windows",
+      [
+        "host-running-out-of-inodes",
+        "host-high-processes",
+        "host-systemd-unit-failed",
+      ],
+    ],
+    // As a collector may write it.
+    [
+      " Windows ",
+      [
+        "host-running-out-of-inodes",
+        "host-high-processes",
+        "host-systemd-unit-failed",
+      ],
+    ],
+    ["darwin", ["host-systemd-unit-failed", "host-windows-service-stopped"]],
+    ["freebsd", ["host-systemd-unit-failed", "host-windows-service-stopped"]],
+  ])(
+    "a host with %s is offered every server template but %j",
+    (osType: string, unanswered: Array<string>) => {
+      const everyServerTemplate: Array<string> = getAllHostAlertTemplates().map(
+        (template: HostAlertTemplate) => {
+          return template.id;
+        },
+      );
+      expect(everyServerTemplate).toEqual(expect.arrayContaining(unanswered));
+
+      expect(idsFor({ osType })).toEqual(
+        everyServerTemplate.filter((id: string) => {
+          return !unanswered.includes(id);
+        }),
+      );
+    },
+  );
+
   test("an Android device the server ones it answers and its own, without CPU while it reports none", () => {
-    expect(idsFor({ isAndroid: true })).toEqual([
+    expect(idsFor({ osType: "android" })).toEqual([
       "host-stopped-reporting",
       "host-restarted",
       "host-high-memory",
@@ -261,12 +304,16 @@ describe("which templates a host is offered", () => {
   });
 
   test("an Android device that reports CPU use is offered its CPU template, never the server one", () => {
-    const ids: Array<string> = idsFor({ isAndroid: true, reportsCpu: true });
+    const ids: Array<string> = idsFor({
+      osType: "android",
+      reportsCpu: true,
+    });
 
     expect(ids).toContain("android-high-cpu");
     expect(ids).not.toContain("host-high-cpu");
     expect(ids).not.toContain("host-high-filesystem");
     expect(ids).not.toContain("host-systemd-unit-failed");
+    expect(ids).not.toContain("host-windows-service-stopped");
   });
 });
 
@@ -296,11 +343,21 @@ describe("the recommendations for a host", () => {
     expect(ids).not.toContain("Host:host-high-swap");
   });
 
-  test("any other host, or one not known yet, the server set", () => {
-    expect(recommendationIds()).not.toContain("Host:android-restart-loop");
-    expect(recommendationIds({ hostOsType: "linux" })).toContain(
-      "Host:host-high-swap",
-    );
+  test("any other host the server ones its system answers, and one not known yet all of them", () => {
+    const unknown: Array<string> = recommendationIds();
+    expect(unknown).not.toContain("Host:android-restart-loop");
+    expect(unknown).toContain("Host:host-systemd-unit-failed");
+    expect(unknown).toContain("Host:host-windows-service-stopped");
+
+    const linux: Array<string> = recommendationIds({ hostOsType: "linux" });
+    expect(linux).toContain("Host:host-high-swap");
+    expect(linux).toContain("Host:host-systemd-unit-failed");
+    expect(linux).not.toContain("Host:host-windows-service-stopped");
+
+    const windows: Array<string> = recommendationIds({ hostOsType: "windows" });
+    expect(windows).toContain("Host:host-high-swap");
+    expect(windows).toContain("Host:host-windows-service-stopped");
+    expect(windows).not.toContain("Host:host-systemd-unit-failed");
   });
 
   test("every Android template is among every recommendation a host can get, so the registry's guards cover it", () => {

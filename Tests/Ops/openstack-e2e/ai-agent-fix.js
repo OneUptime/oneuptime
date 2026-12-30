@@ -6,7 +6,7 @@
  * an approval sends. What the cloud did about it is what ai-agent-record.sh checks afterwards,
  * through the admin's own client and not through this.
  *
- * Usage: node ai-agent-fix.js <agent folder> <output folder> <scene> [words...]
+ * Usage: node ai-agent-fix.js <oneuptime-agent binary> <output folder> <scene> [words...]
  *   writes-off <host>                 Nothing runs, however it is asked
  *   propose-enable <host>             What approving the re-enable of a service would touch
  *   approve-enable <host>             Re-enable it
@@ -18,37 +18,14 @@
  *   least-privilege <server id>       What the write credential itself may do, asked directly
  */
 
+const childProcess = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
-const os = require("os");
 const path = require("path");
 
-const [agentRoot, outputRoot, scene, ...words] = process.argv.slice(2);
+const [agentBin, outputRoot, scene, ...words] = process.argv.slice(2);
 
-const dist = path.join(agentRoot, "build", "dist");
-const { parseConfig } = require(path.join(dist, "Config.js"));
-const { createExecutor } = require(
-  path.join(dist, "Executors", "ExecutorFactory.js"),
-);
-const resourcePolicy = path.join(
-  dist,
-  "Common",
-  "Utils",
-  "AiRemediation",
-  "Resource",
-);
-const ResourceCommandPolicy = require(
-  path.join(resourcePolicy, "ResourceCommandPolicy.js"),
-).default;
-const { getOpenStackDryRunCommand } = require(
-  path.join(resourcePolicy, "OpenStackCommandPolicy.js"),
-);
-const { readOpenStackChangeReach } = require(
-  path.join(resourcePolicy, "OpenStackChangeReach.js"),
-);
-
-const OPENSTACK_CLOUD = "OpenStackCloud";
 const RESOURCE_ID = "99999999-9999-4999-8999-999999999999";
 
 const folder = path.join(outputRoot, "fixes");
@@ -63,28 +40,23 @@ function note(name, value) {
   );
 }
 
-const logger = {
-  info() {},
-  warn(message) {
-    console.error(`agent warned: ${message}`);
-  },
-  error(message) {
-    console.error(`agent error: ${message}`);
-  },
-  debug() {},
-};
+function invokeAgent(args, { env = process.env, input } = {}) {
+  const res = childProcess.spawnSync(agentBin, ["resource-ai", ...args], {
+    encoding: "utf8",
+    env,
+    input,
+    maxBuffer: 16 * 1024 * 1024,
+  });
 
-function executorFor(env) {
-  const { config, warnings } = parseConfig(env);
-
-  for (const warning of warnings) {
-    console.error(`settings warned: ${warning}`);
+  if (res.error) {
+    throw res.error;
   }
-
-  return {
-    config,
-    executor: createExecutor({ config, env, tmpDir: os.tmpdir(), logger }),
-  };
+  if (res.status !== 0) {
+    throw new Error(
+      `oneuptime-agent resource-ai ${args.join(" ")} exited ${res.status}: ${res.stderr}`,
+    );
+  }
+  return JSON.parse(res.stdout);
 }
 
 function tokenize(command) {
@@ -92,44 +64,56 @@ function tokenize(command) {
 }
 
 function evaluate(argv) {
-  return ResourceCommandPolicy.evaluateArgv({
-    resourceType: OPENSTACK_CLOUD,
-    argv,
-  });
+  return invokeAgent([
+    "evaluate",
+    "--resource-type",
+    "openstack",
+    "--",
+    ...argv,
+  ]);
 }
 
-function jobFor(config, argv, origin, tier) {
-  return {
-    payload: {
-      resourceType: OPENSTACK_CLOUD,
-      resourceId: RESOURCE_ID,
-      resourceIdentifier: config.resourceIdentifier,
-      program: argv[0],
-      args: argv.slice(1),
-      tier,
-    },
+function getOpenStackDryRunCommand(command) {
+  return invokeAgent(["dry-run-command", "--command", command]).dryRunCommand;
+}
+
+function readOpenStackChangeReach(output) {
+  return invokeAgent(["parse-reach"], { input: String(output || "") });
+}
+
+function execGuarded(env, argv, origin, tier, { prepareOnly = false } = {}) {
+  const args = [
+    "exec",
+    "--origin",
     origin,
-    timeoutInMs: 120_000,
-    agentResourceId: RESOURCE_ID,
-  };
+    "--tier",
+    tier,
+    "--resource-id",
+    RESOURCE_ID,
+    "--timeout-ms",
+    "120000",
+  ];
+  if (prepareOnly) {
+    args.push("--prepare-only");
+  }
+  args.push("--", ...argv);
+  return invokeAgent(args, { env });
 }
 
-async function read(context, argv) {
+async function read(env, argv) {
   const policy = evaluate(argv);
 
   if (policy.tier !== "Read") {
     throw new Error(`${argv.join(" ")} should read, and is ${policy.tier}`);
   }
 
-  const prepared = context.executor.prepare(
-    jobFor(context.config, argv, "AiInvestigation", policy.tier),
-  );
+  const executed = execGuarded(env, argv, "AiInvestigation", policy.tier);
 
-  if (prepared.refusal !== null) {
-    throw new Error(`${argv.join(" ")} was refused: ${prepared.refusal}`);
+  if (executed.refusal !== null) {
+    throw new Error(`${argv.join(" ")} was refused: ${executed.refusal}`);
   }
 
-  return prepared.run();
+  return executed.result;
 }
 
 // The rows of a list read with -f json, as a job's result hands them back: after its stream's name.
@@ -142,14 +126,14 @@ function rowsOf(output) {
 }
 
 // What the fix's card says, from the same dry run the server asks the agent for.
-async function propose(context, argv, name) {
+async function propose(env, argv, name) {
   const dryRun = getOpenStackDryRunCommand(argv.join(" "));
 
   if (!dryRun) {
     throw new Error(`${argv.join(" ")} has no dry run: is it not a change?`);
   }
 
-  const result = await read(context, tokenize(dryRun));
+  const result = await read(env, tokenize(dryRun));
   const reach = readOpenStackChangeReach(result.output);
 
   note(`${name}-proposal`, {
@@ -161,7 +145,9 @@ async function propose(context, argv, name) {
   });
 
   if (!reach) {
-    throw new Error(`the dry run of ${argv.join(" ")} said nothing: ${result.errorMessage}`);
+    throw new Error(
+      `the dry run of ${argv.join(" ")} said nothing: ${result.errorMessage}`,
+    );
   }
 
   console.log(`proposed: ${argv.join(" ")}`);
@@ -171,22 +157,20 @@ async function propose(context, argv, name) {
 }
 
 // An approved job: what RunnerJobService.enqueueAiResourceCommand would have sent.
-async function approve(context, argv, name) {
+async function approve(env, argv, name) {
   const policy = evaluate(argv);
 
   if (policy.tier === "Denied") {
     throw new Error(`${argv.join(" ")} is denied: ${policy.reason}`);
   }
 
-  const prepared = context.executor.prepare(
-    jobFor(context.config, argv, "AiRemediation", policy.tier),
-  );
+  const executed = execGuarded(env, argv, "AiRemediation", policy.tier);
 
-  if (prepared.refusal !== null) {
-    throw new Error(`${argv.join(" ")} was refused: ${prepared.refusal}`);
+  if (executed.refusal !== null) {
+    throw new Error(`${argv.join(" ")} was refused: ${executed.refusal}`);
   }
 
-  const result = await prepared.run();
+  const result = executed.result;
 
   note(`${name}-result`, { command: argv.join(" "), result });
   console.log(`${result.success ? "ran" : "FAILED"}: ${argv.join(" ")}`);
@@ -203,19 +187,29 @@ const MODES = [
   { name: "Automatic", allowlisted: false, bypassApproval: false },
   { name: "Automatic, allowlisted", allowlisted: true, bypassApproval: false },
   { name: "Bypass approval", allowlisted: false, bypassApproval: true },
-  { name: "Bypass approval, allowlisted", allowlisted: true, bypassApproval: true },
+  {
+    name: "Bypass approval, allowlisted",
+    allowlisted: true,
+    bypassApproval: true,
+  },
 ];
 
 function verdicts(command) {
   return MODES.map((mode) => {
-    const verdict = ResourceCommandPolicy.evaluateForAutoExecution({
-      resourceType: OPENSTACK_CLOUD,
-      command,
-      allowlistPatterns: mode.allowlisted ? [command] : [],
-      bypassApproval: mode.bypassApproval,
-    });
+    const args = ["auto-exec", "--command", command];
+    if (mode.allowlisted) {
+      args.push("--allowlist", command);
+    }
+    if (mode.bypassApproval) {
+      args.push("--bypass-approval");
+    }
+    const verdict = invokeAgent(args);
 
-    return { mode: mode.name, verdict: verdict.verdict, requiresHuman: verdict.requiresHuman === true };
+    return {
+      mode: mode.name,
+      verdict: verdict.verdict,
+      requiresHuman: verdict.requiresHuman === true,
+    };
   });
 }
 
@@ -269,9 +263,11 @@ async function leastPrivilege(server) {
         identity: {
           methods: ["application_credential"],
           application_credential: {
-            id: process.env.ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID,
+            id: process.env
+              .ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID,
             secret:
-              process.env.ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET,
+              process.env
+                .ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET,
           },
         },
       },
@@ -280,7 +276,9 @@ async function leastPrivilege(server) {
   const token = login.headers["x-subject-token"];
 
   if (!token) {
-    throw new Error(`the write credential did not log in: HTTP ${login.status}`);
+    throw new Error(
+      `the write credential did not log in: HTTP ${login.status}`,
+    );
   }
 
   const catalog = JSON.parse(login.body).token.catalog;
@@ -313,13 +311,49 @@ async function leastPrivilege(server) {
     };
   };
   const probes = [
-    { what: "DELETE /servers/{id}", url: `${compute}/servers/${server}`, method: "DELETE", wanted: [401, 403] },
-    { what: "GET /servers/{id}", url: `${compute}/servers/${server}`, method: "GET", wanted: [401, 403] },
-    { what: "PUT /os-services/force-down", url: `${compute}/os-services/force-down`, method: "PUT", body: { host: "x", binary: "nova-compute", forced_down: true }, wanted: [401, 403] },
-    { what: "GET Keystone users", url: `${identity}/v3/users`, method: "GET", wanted: [401, 403] },
-    { what: "GET Neutron's networks", url: `${network}/v2.0/networks`, method: "GET", wanted: [401, 403] },
-    { what: "DELETE a Neutron agent", url: `${network}/v2.0/agents/00000000-0000-4000-8000-000000000000`, method: "DELETE", wanted: [401, 403] },
-    { what: "GET Cinder's volumes", url: `${volume}/volumes`, method: "GET", wanted: [401, 403] },
+    {
+      what: "DELETE /servers/{id}",
+      url: `${compute}/servers/${server}`,
+      method: "DELETE",
+      wanted: [401, 403],
+    },
+    {
+      what: "GET /servers/{id}",
+      url: `${compute}/servers/${server}`,
+      method: "GET",
+      wanted: [401, 403],
+    },
+    {
+      what: "PUT /os-services/force-down",
+      url: `${compute}/os-services/force-down`,
+      method: "PUT",
+      body: { host: "x", binary: "nova-compute", forced_down: true },
+      wanted: [401, 403],
+    },
+    {
+      what: "GET Keystone users",
+      url: `${identity}/v3/users`,
+      method: "GET",
+      wanted: [401, 403],
+    },
+    {
+      what: "GET Neutron's networks",
+      url: `${network}/v2.0/networks`,
+      method: "GET",
+      wanted: [401, 403],
+    },
+    {
+      what: "DELETE a Neutron agent",
+      url: `${network}/v2.0/agents/00000000-0000-4000-8000-000000000000`,
+      method: "DELETE",
+      wanted: [401, 403],
+    },
+    {
+      what: "GET Cinder's volumes",
+      url: `${volume}/volumes`,
+      method: "GET",
+      wanted: [401, 403],
+    },
     action("forceDelete", null),
     action("os-resetState", { state: "error" }),
     action("createImage", { name: "ou-rig-must-not-exist" }),
@@ -342,7 +376,9 @@ async function leastPrivilege(server) {
     console.log(`${answer.status} ${probe.what}`);
 
     if (!probe.wanted.includes(answer.status)) {
-      problems.push(`${probe.what} answered ${answer.status}, and the write credential should not reach it`);
+      problems.push(
+        `${probe.what} answered ${answer.status}, and the write credential should not reach it`,
+      );
     }
   }
 
@@ -351,7 +387,7 @@ async function leastPrivilege(server) {
 
 async function main() {
   const writesOn = () => {
-    return executorFor(process.env);
+    return process.env;
   };
 
   switch (scene) {
@@ -360,31 +396,61 @@ async function main() {
 
       delete env.ONEUPTIME_AI_ALLOW_WRITES;
 
-      const { config, executor } = executorFor(env);
-      const argv = ["openstack", "compute", "service", "set", "--enable", words[0], "nova-compute"];
-      const answers = ["AiRemediation", "AiInvestigation"].map((origin) => {
-        return executor.prepare(jobFor(config, argv, origin, "SafeWrite")).refusal;
+      const argv = [
+        "openstack",
+        "compute",
+        "service",
+        "set",
+        "--enable",
+        words[0],
+        "nova-compute",
+      ];
+      const checks = ["AiRemediation", "AiInvestigation"].map((origin) => {
+        return execGuarded(env, argv, origin, "SafeWrite", {
+          prepareOnly: true,
+        });
+      });
+      const allowWrites = checks[0].allowWrites;
+      const answers = checks.map((check) => {
+        return check.refusal;
       });
 
-      note("writes-off", { allowWrites: config.allowWrites, answers });
+      note("writes-off", { allowWrites, answers });
       console.log(answers.join("\n"));
 
-      if (config.allowWrites !== false || answers.some((answer) => { return !answer; })) {
+      if (
+        allowWrites !== false ||
+        answers.some((answer) => {
+          return !answer;
+        })
+      ) {
         problems.push("with writes off, the agent did not refuse");
       }
       break;
     }
     case "propose-enable": {
       const context = writesOn();
-      const argv = ["openstack", "compute", "service", "set", "--enable", words[0], "nova-compute"];
+      const argv = [
+        "openstack",
+        "compute",
+        "service",
+        "set",
+        "--enable",
+        words[0],
+        "nova-compute",
+      ];
       const reach = await propose(context, argv, "enable");
       const host = reach.hosts[0] || {};
 
       if (host.status !== "disabled") {
-        problems.push(`the proposal does not read the service as disabled: ${JSON.stringify(host)}`);
+        problems.push(
+          `the proposal does not read the service as disabled: ${JSON.stringify(host)}`,
+        );
       }
       if (reach.wouldBeRefused) {
-        problems.push(`the agent says it would refuse this: ${reach.wouldBeRefused}`);
+        problems.push(
+          `the agent says it would refuse this: ${reach.wouldBeRefused}`,
+        );
       }
       note("enable-ladder", verdicts(argv.join(" ")));
       break;
@@ -392,7 +458,15 @@ async function main() {
     case "approve-enable": {
       await approve(
         writesOn(),
-        ["openstack", "compute", "service", "set", "--enable", words[0], "nova-compute"],
+        [
+          "openstack",
+          "compute",
+          "service",
+          "set",
+          "--enable",
+          words[0],
+          "nova-compute",
+        ],
         "enable",
       );
       break;
@@ -401,32 +475,58 @@ async function main() {
       const context = writesOn();
       const [host, names, projects] = words;
       const listed = await read(context, [
-        "openstack", "server", "list", "--all-projects", "--host", host, "--limit", "200", "-f", "json",
+        "openstack",
+        "server",
+        "list",
+        "--all-projects",
+        "--host",
+        host,
+        "--limit",
+        "200",
+        "-f",
+        "json",
       ]);
-      const ids = rowsOf(listed.output).map((row) => { return row.id; });
+      const ids = rowsOf(listed.output).map((row) => {
+        return row.id;
+      });
 
-      fs.writeFileSync(path.join(folder, "evacuate-ids.txt"), `${ids.join(" ")}\n`);
+      fs.writeFileSync(
+        path.join(folder, "evacuate-ids.txt"),
+        `${ids.join(" ")}\n`,
+      );
 
       const argv = ["openstack", "server", "evacuate", ...ids];
       const reach = await propose(context, argv, "evacuate");
-      const namesRead = reach.instances.map((row) => { return row.name; });
-      const projectsRead = reach.projects.map((row) => { return row.name; });
+      const namesRead = reach.instances.map((row) => {
+        return row.name;
+      });
+      const projectsRead = reach.projects.map((row) => {
+        return row.name;
+      });
 
       for (const name of names.split(",")) {
         if (!namesRead.includes(name)) {
-          problems.push(`the proposal does not list instance ${name}: ${namesRead.join(", ")}`);
+          problems.push(
+            `the proposal does not list instance ${name}: ${namesRead.join(", ")}`,
+          );
         }
       }
       for (const name of projects.split(",")) {
         if (!projectsRead.includes(name)) {
-          problems.push(`the proposal does not list project ${name}: ${projectsRead.join(", ")}`);
+          problems.push(
+            `the proposal does not list project ${name}: ${projectsRead.join(", ")}`,
+          );
         }
       }
       if ((reach.hosts[0] || {}).state !== "down") {
-        problems.push(`the proposal does not read ${host} as down: ${JSON.stringify(reach.hosts)}`);
+        problems.push(
+          `the proposal does not read ${host} as down: ${JSON.stringify(reach.hosts)}`,
+        );
       }
       if (reach.wouldBeRefused) {
-        problems.push(`the agent says it would refuse this: ${reach.wouldBeRefused}`);
+        problems.push(
+          `the agent says it would refuse this: ${reach.wouldBeRefused}`,
+        );
       }
 
       const ladder = verdicts(argv.join(" "));
@@ -435,7 +535,9 @@ async function main() {
 
       for (const row of ladder) {
         if (row.verdict !== "RequiresApproval" || !row.requiresHuman) {
-          problems.push(`in ${row.mode} an evacuation did not ask: ${JSON.stringify(row)}`);
+          problems.push(
+            `in ${row.mode} an evacuation did not ask: ${JSON.stringify(row)}`,
+          );
         }
       }
       break;
@@ -446,20 +548,28 @@ async function main() {
         .trim()
         .split(" ");
 
-      await approve(writesOn(), ["openstack", "server", "evacuate", ...ids], "evacuate");
+      await approve(
+        writesOn(),
+        ["openstack", "server", "evacuate", ...ids],
+        "evacuate",
+      );
       break;
     }
     case "change": {
-      await approve(writesOn(), ["openstack", ...words], words.slice(0, 3).join("-"));
+      await approve(
+        writesOn(),
+        ["openstack", ...words],
+        words.slice(0, 3).join("-"),
+      );
       break;
     }
     case "refused": {
-      const context = writesOn();
+      const env = writesOn();
       const argv = ["openstack", ...words];
       const policy = evaluate(argv);
-      const prepared = context.executor.prepare(
-        jobFor(context.config, argv, "AiRemediation", "RiskyWrite"),
-      );
+      const prepared = execGuarded(env, argv, "AiRemediation", "RiskyWrite", {
+        prepareOnly: true,
+      });
 
       if (policy.tier !== "Denied" || prepared.refusal === null) {
         problems.push(`${argv.join(" ")} was not refused`);

@@ -120,8 +120,13 @@ export interface ReadinessCoverageCell {
    */
   severityId?: ObjectID | undefined;
   severityName?: string | undefined;
+  // Whether a rule of theirs for it can page them now.
   hasRule: boolean;
   isOptOut: boolean;
+  // Whether they have rules for it and none of them can page them now (#18293). Said only when it is so.
+  hasUnusableRule?: boolean | undefined;
+  // The channels, switched off now, that those rules go through: "SMS". Absent when none is.
+  channelsOff?: Array<string> | undefined;
 }
 
 /**

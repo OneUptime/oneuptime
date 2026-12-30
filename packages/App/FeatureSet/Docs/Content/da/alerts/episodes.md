@@ -123,10 +123,10 @@ En variabel, som den første advarsel ikke har en værdi for, eller en, der ikke
 
 En episode går gennem dine advarselstilstande, den samme liste, som advarsler bruger, og har sine egne ejere, noter, grundårsag og afhjælpningsnoter.
 
-- **Dens alvorsgrad stiger med dens advarsler.** Den starter med den første advarsels alvorsgrad og overtager alvorsgraden fra enhver mere alvorlig advarsel, der slutter sig til den, hvor "mere alvorlig" betyder højere oppe under **Advarsler → Indstillinger → Advarselsalvor**.
+- **Dens alvorsgrad stiger med dens advarsler.** Den starter med den første advarsels alvorsgrad og overtager alvorsgraden fra enhver mere alvorlig advarsel, der slutter sig til den, hvor "mere alvorlig" betyder højere oppe under **Advarsler → Indstillinger → Tilstande og alvorlighed → Advarselsalvor**.
 - **Dens tilstand flytter dens advarsler.** Bekræft eller løs en episode, eller flyt den til en af dine egne tilstande, og hver advarsel i den flytter med, undtagen en advarsel, der allerede er i den tilstand eller efter den. Hver advarsels flytning står i dens egen tidslinje og feed. I Slack og Microsoft Teams siger episodens egen tilstandsændring, hvor mange af dens advarsler der flyttede med: én besked, ikke én pr. advarsel. En advarsel med sin egen kanal får også besked om flytningen dér, som når den flytter alene. En kanal, dine advarselsregler slår op i, og som ikke hører om episoden, får én gang besked om de advarsler, den flyttede, i én besked, der nævner dem.
 - **Den løser sig selv**, når hver advarsel i den er løst. **Vent, før en episode løses** holder den åben i så mange minutter først, hvis nu en advarsel kommer tilbage. Den bekræfter også sig selv, når hver advarsel i den er bekræftet eller løst, hvilket stopper dens vagtpolitikker.
-- **Den kan genåbne.** Med **Genåbn nyligt løste episoder** slået til genåbner en matchende advarsel, der kommer inden for minutterne efter, at episoden blev løst, den i stedet for at åbne en ny. Det er det eneste skift tilbage op ad listen over tilstande, og det genåbner ikke episodens advarsler.
+- **Den kan genåbne.** Med **Genåbn nyligt løste episoder** slået til genåbner en matchende advarsel, der kommer inden for minutterne efter, at episoden blev løst, den i stedet for at åbne en ny. Det er det eneste skift tilbage op ad listen over tilstande, og det genåbner ikke episodens advarsler. Dens vagtpolitikker kører så igen som for en ny episode, medmindre den flapper.
 - **Advarsler, der kommer til, meldes samlet.** De advarsler, en grupperingsregel føjer til episoden i de 10 sekunder efter, at én kom til, nævnes i én post i dens feed, dateret til da den første af dem kom til, og den post slås op én gang i episodens Slack- eller Microsoft Teams-kanal. En storm af tusind advarsler er én besked, ikke tusind. Advarsler, du selv tilføjer, eller som tilføjes via API'et eller en arbejdsgang, slås op, i det øjeblik de tilføjes.
 - **Dens tilkald kommer først.** En ny episodes regler og tilkald kører med det samme på den server, der åbnede den. Dens Slack- og Microsoft Teams-kanaler og dens besked **Episode oprettet** kører efter dem i et baggrundsjob, og hver worker kører et fast antal af disse jobs ad gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm af advarsler venter de på deres tur i køen, mens tilkald aldrig venter der. En episode, der er løst, før dens job kører, får ingen egen kanal; dens besked **Episode oprettet** går stadig til de kanaler, dine regler nævner. Stopper serveren undervejs (en udrulning eller et nedbrud), overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og en politik, der allerede har tilkaldt, tilkalder ikke igen.
 
@@ -135,18 +135,18 @@ En episode går gennem dine advarselstilstande, den samme liste, som advarsler b
 
 ## Hvem en episode tilkalder
 
-En advarsels egne vagtpolitikker kører, når den oprettes, før gruppering, uanset om den slutter sig til en episode. En episode tilføjer sine egne:
+En ny advarsel grupperes først. Dens egne vagtpolitikker kører lige efter, uanset om den slutter sig til en episode. En episode tilføjer sine egne:
 
 ```mermaid title="En advarsel, der åbner en episode, tilkalder to gange; en, der slutter sig til, én gang"
 flowchart TB
-    alert["Ny advarsel"] --> own["Advarslens egne<br/>politikker kører"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Åbner en episode"| ep["Episodens politikker<br/>kører også"]
-    grouped -->|"Slutter sig til en episode"| none["Intet mere kører"]
+    alert["Ny advarsel"] --> grouped{"Gruppering"}
+    grouped -->|"Åbner en episode"| ep["Episodens<br/>politikker kører"]
+    grouped -->|"Slutter sig til en episode"| own["Advarslens egne<br/>politikker kører"]
+    ep --> own
 ```
 
 - **En ny episode** kører reglens **Vagtpolitikker** plus dem fra enhver matchende regel på fanen **Episoderegler** under **Advarsler → Regler → Vagtregler**.
-- **En advarsel, der slutter sig til en åben episode**, kører kun sine egne politikker. Episodens kører ikke igen.
+- **En advarsel, der slutter sig til en åben episode**, kører kun sine egne politikker. Episodens kører ikke igen. Med **Giv besked om episoden i stedet for hver advarsel** slået til kører hverken den eller den advarsel, der åbnede episoden, sine egne politikker: kun episoden tilkalder.
 - **En advarsel, der venter på flere advarsler**, kører også kun sine egne politikker. Når **Vent på flere advarsler** er slået til, og reglens politikker er de eneste, der tilkalder, tilkalder en enkelt advarsel ingen, indtil nok af dem er i gang.
 - **Svarer man på en episodes tilkaldelse**, bekræftes episoden og dermed hver advarsel i den.
 

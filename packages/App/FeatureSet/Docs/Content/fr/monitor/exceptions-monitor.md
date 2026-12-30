@@ -120,6 +120,7 @@ Via l'API, **Uniquement les exceptions non gérées** est `unhandledOnly` et **E
 
 - **Chaque minute.** Un moniteur d'exceptions n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
 - **Des occurrences, pas des types d'exception.** Le moniteur compte chaque fois qu'une exception correspondante s'est produite dans la **Fenêtre de temps**. Une exception levée 40 fois compte pour 40.
+- **Le plantage d'une application mobile compte à son arrivée.** Une application qui plante envoie le plantage à sa prochaine ouverture, souvent des heures plus tard, avec l'heure à laquelle il s'est produit. Ses plantages, ANR et blocages comptent donc dans la fenêtre où ils arrivent, chacun une fois, aussi pour **Nouvelles exceptions** et pour les parts des sessions et des installations, et l'alerte dit quand ils se sont produits. Ce qui arrive plus d'un jour après s'être produit n'est pas compté : un tiroir d'anciens appareils que l'on rallume n'alerte personne. Il en va de même pour les plantages que signalent [les SDK Sentry](/docs/telemetry/compatible-endpoints#sdk-sentry).
 - **Les exceptions résolues et archivées sont écartées.** Sauf si vous activez **Inclure les exceptions résolues** ou **Inclure les exceptions archivées**, les occurrences d'une exception que vous avez marquée comme résolue ou archivée ne comptent pas. Marquer une exception comme résolue peut donc fermer l'incident qu'elle a ouvert. Quand une exception résolue se reproduit, elle repasse automatiquement en non résolue et est de nouveau comptée.
 - **Aucune exception, c'est un décompte de 0.**
 - **L'indisponibilité d'OneUptime lui-même n'est pas un silence.** Tant que la fenêtre de temps contient une période où OneUptime lui-même ne recevait pas de données – il redémarrait, était mis à jour ou rattrapait un retard –, la vérification attend : le statut ne change pas, et aucun incident ni aucune alerte n'est ouvert ni résolu. Voir [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -155,7 +156,7 @@ Un moniteur d'exceptions créé dans « Créer un moniteur » commence avec la r
 | **Une exception résolue revient** | **Exceptions revenues**: **Plus de** `0` sur **Dernières 10 minutes** | Crée une alerte, qui se résout d'elle-même |
 | **Pic d'exceptions** | **Anormalement haut** sur **Dernières 15 minutes** | Crée une alerte, qui se résout d'elle-même |
 
-Un moniteur d'exceptions créé via l'API ou Terraform sans critères commence avec ces critères :
+Un moniteur d'exceptions créé via l'API ou Terraform n'a que les critères que vous lui donnez. Sans critère, il n'est jamais évalué et garde le statut avec lequel il a commencé. Ces deux-ci sont un point de départ :
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
@@ -170,7 +171,7 @@ Au-delà du nombre d'exceptions, un moniteur d'exceptions peut alerter sur ce qu
 | --- | --- |
 | **Nouvelles exceptions** | Les exceptions correspondantes vues pour la première fois, ni résolues ni archivées. |
 | **Exceptions en régression** | Les exceptions correspondantes que vous avez résolues, revenues et toujours ouvertes. |
-| **Augmentation des exceptions (en %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. Une exception qui parvient à OneUptime plus de dix minutes après s'être produite, comme un plantage qu'une app envoie à sa prochaine ouverture, entre dans l'habitude en moins d'une heure. |
+| **Augmentation des exceptions (en %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. |
 
 Les exceptions nouvelles et revenues sont filtrées par service, type d'exception, environnement et message, et aussi par entité d'infrastructure : une exception compte quand l'une de ses occurrences dans la fenêtre vient de l'une des entités choisies.
 

@@ -201,7 +201,7 @@ Laat de array weg of zet hem op `[]` om elke ondersteunde stapinstelling te sync
 | Website, API, Ping, IP, Poort, SSL-certificaat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Alleen API | `requestHeaders`, `requestType`, `requestBody` |
 | Website en API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (het clientcertificaat, de sleutel en de wachtwoordzin samen) |
-| Poort, NTP | `monitorDestinationPort` |
+| Poort, NTP | `monitorDestinationPort` (de poort van een poortmonitor en de LDAP-controle ervan samen) |
 | Synthetische monitor, Aangepaste JavaScript-code | `customCode` |
 | Synthetische monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (de DNS-server en de poort samen), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Laat de array weg of zet hem op `[]` om elke ondersteunde stapinstelling te sync
 | Logboeken, Beveiligingsgebeurtenissen, Traces, AI / LLM, Metrieken, Uitzonderingen, Profielen | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (de hele configuratie van de monitor) |
 | Sondestatus | `probeStatusMonitor.probeIds` |
 
-Infrastructuurmonitoren (Kubernetes, Docker-container, Host, Podman-container, Proxmox, Docker Swarm, Ceph, Opslagarray, IoT-apparaat) bieden hun resourceselector, filters (alle behalve Host), metriekquery's en het tijdvenster van de query. Hun namen staan onder **Instellingen voor sjabloonsynchronisatie** op een sjabloon van dat type.
+Infrastructuurmonitoren (Kubernetes, Docker-container, Host, Podman-container, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Opslagarray, IoT-apparaat) bieden hun resourceselector, filters (alle behalve Host), metriekquery's en het tijdvenster van de query. Hun namen staan onder **Instellingen voor sjabloonsynchronisatie** op een sjabloon van dat type.
 :::
 
 ## Problemen oplossen

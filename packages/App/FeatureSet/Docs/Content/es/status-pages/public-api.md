@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Sí"| E404
     IP -->|"Sí"| P{"¿La página<br/>es pública?"}
     IP -->|"No"| E403["403: dirección IP<br/>bloqueada"]
-    P -->|"No"| S{"¿Con sesión iniciada,<br/>o desbloqueada<br/>con la contraseña?"}
+    P -->|"No"| S{"¿Sesión iniciada, contraseña<br/>o clave API?"}
     P -->|"Sí"| OK["200 con JSON"]
     S -->|"Sí"| OK
     S -->|"No"| E401["401: no<br/>autenticado"]
 ```
 
-Una página privada solo responde a un navegador que ha iniciado sesión en ella o que la ha desbloqueado con su contraseña: la API lee la misma sesión que la página. Para un script, usa una página pública. Consulta [Restringir quién puede ver la página](/docs/status-pages/index#restringir-quién-puede-ver-la-página).
+Una página privada responde a un navegador que ha iniciado sesión en ella o que la ha desbloqueado con su contraseña, o a una solicitud del lado del servidor que lleve una clave API de proyecto en el encabezado `ApiKey`. Consulta [Restringir quién puede ver la página](/docs/status-pages/index#restringir-quién-puede-ver-la-página).
 
 Un ID bien formado que no pertenece a ninguna página de estado sigue el mismo camino que una página privada, y recibe `401`. Si una página pública responde `401`, revisa el ID.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Antes de empezar
 
@@ -65,12 +76,12 @@ Donde una ruta de abajo diga `{statusPageIdOrDomain}`, puedes enviar el ID de la
 Los endpoints siguen los propios ajustes de la página, en la tarjeta **Lo que muestra tu página de estado** (consulta [Elegir qué se muestra en la página](/docs/status-pages/index#elegir-qué-se-muestra-en-la-página)):
 
 - Una lista desactivada rechaza su endpoint, por ejemplo con `Incidents are not enabled on this status page.`
-- Cada lista llega hasta donde indica su ajuste **Mostrar … días de historial** (14 de forma predeterminada). La lista de incidentes incluye además cada incidente que aún no está resuelto, y la de mantenimiento programado cada evento que está por llegar o en curso.
-- Por su ID, un incidente, episodio, evento o anuncio se devuelve sea cual sea su antigüedad, así que un enlace a uno más antiguo sigue funcionando. Uno que la página no muestra en absoluto, como un incidente en un monitor que no está en la página, vuelve como una lista vacía, y un episodio como `404`.
+- Cada lista llega hasta donde indica su ajuste **Mostrar … días de historial** (14 de forma predeterminada). La lista de incidentes incluye además cada incidente que aún no está resuelto, la de episodios cada episodio que aún no está resuelto, y la de mantenimiento programado cada evento que está por llegar o en curso.
+- Por su ID, un incidente, episodio, evento o anuncio se devuelve sea cual sea su antigüedad, así que un enlace a uno más antiguo sigue funcionando. Uno que la página no muestra en absoluto, como un incidente en un monitor que no está en la página, vuelve como una lista vacía, igual que un episodio privado u oculto en las páginas de estado. Un episodio del que ningún incidente está en la página recibe `404`.
 
 **Qué incidentes devuelve una página.** El endpoint de incidentes devuelve los incidentes de los monitores de la página, menos los limitados a otras páginas de estado, y menos cada incidente no limitado a esta página si la página solo muestra los incidentes limitados a ella (consulta [Una página de estado por audiencia](/docs/status-pages/one-status-page-per-audience)). A qué páginas está limitado un incidente nunca forma parte de la respuesta.
 
-**Cómo organiza una página sus incidentes.** La vista general y las listas de incidentes y de episodios indican el modo de la página en `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, o `None` en la vista general de una página que no muestra ni incidentes ni episodios. Mientras la página muestra tanto incidentes como episodios, cada episodio de `episodes` y `activeEpisodes` incluye `incidents`: aquellos de sus incidentes que muestra la página, del más reciente al más antiguo, cada uno con su `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` y `monitors`. Un incidente leído por su ID incluye entonces `partOfEpisodes`: cada episodio del que forma parte, con su `_id` y su `title`. En el modo agrupado por episodio, con **Mostrar incidentes agrupados por episodio** activado, la página dibuja un episodio como una sola tarjeta y deja sus incidentes fuera de las tarjetas de incidentes, y un episodio del que la página no muestra ningún incidente se queda fuera de las listas; `incidents` y `activeIncidents` siguen conteniendo todos los incidentes que muestra la página, así que quien ignore los episodios no se pierde ninguno. Siempre que un incidente o un episodio nombra sus `monitors`, son solo los de la página. Cuando **Mostrar incidentes relacionados en episodios** está desactivado, se omite `incidents` (no se envían títulos de incidentes individuales en el episodio); mientras **Mostrar incidentes agrupados por episodio** esté activado, cada episodio incluye `incidentIds` en su lugar para que los lectores sigan pudiendo agrupar esos incidentes en la tarjeta del episodio.
+**Cómo organiza una página sus incidentes.** La vista general y las listas de incidentes y de episodios indican el modo de la página en `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, o `None` en la vista general de una página que no muestra ni incidentes ni episodios. Mientras la página muestra tanto incidentes como episodios y **Mostrar incidentes relacionados en episodios** está activado, cada episodio de `episodes` y `activeEpisodes` incluye `incidents`: aquellos de sus incidentes que muestra la página, del más reciente al más antiguo, cada uno con su `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` y `monitors`. Un incidente leído por su ID incluye entonces `partOfEpisodes`: cada episodio del que forma parte, con su `_id` y su `title`. En el modo agrupado por episodio, con **Mostrar incidentes agrupados por episodio** activado, la página dibuja un episodio como una sola tarjeta y deja sus incidentes fuera de las tarjetas de incidentes, y un episodio del que la página no muestra ningún incidente se queda fuera de las listas; `incidents` y `activeIncidents` siguen conteniendo todos los incidentes que muestra la página, así que quien ignore los episodios no se pierde ninguno. Siempre que un incidente o un episodio nombra sus `monitors`, son solo los de la página. Cuando **Mostrar incidentes relacionados en episodios** está desactivado, se omite `incidents` (no se envían títulos de incidentes individuales en el episodio); mientras **Mostrar incidentes agrupados por episodio** esté activado, cada episodio incluye `incidentIds` en su lugar para que los lectores sigan pudiendo agrupar esos incidentes en la tarjeta del episodio.
 
 ## Leer la vista general
 
@@ -407,10 +418,12 @@ Un error responde con un código de estado y un cuerpo JSON que explica el motiv
 
 | Estado | Cuándo |
 | ------ | ---- |
-| `400` | La solicitud pide algo que la página no muestra, como una lista desactivada, o el intervalo de disponibilidad supera los 90 días o termina antes de empezar. |
-| `401` | La página es privada y la solicitud no tiene sesión iniciada ni contraseña para ella. Un ID bien formado que no pertenece a ninguna página de estado también recibe `401`. |
+| `400` | La solicitud pide algo que la página no muestra, como una lista desactivada, el intervalo de disponibilidad supera los 90 días o termina antes de empezar, o el encabezado `ApiKey` no es válido, ha caducado o está desactivado. |
+| `401` | La página es privada y la solicitud no tiene sesión iniciada, contraseña ni encabezado `ApiKey` para ella. Un ID bien formado que no pertenece a ninguna página de estado también recibe `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | La lista de IP permitidas de la página no incluye la dirección del cliente. |
-| `404` | El ID no está bien formado, ningún dominio personalizado verificado coincide, o la página está archivada. Un episodio que la página no muestra también recibe `404`. |
+| `404` | El ID no está bien formado, ningún dominio personalizado verificado coincide, la página está archivada o el encabezado `ApiKey` pertenece a un proyecto diferente. Un episodio del que ningún incidente está en la página también recibe `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Otras formas de leer una página de estado
 

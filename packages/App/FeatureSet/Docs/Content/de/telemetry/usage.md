@@ -30,7 +30,7 @@ flowchart TB
 - **Die eigene Telemetrie von OneUptime wird nicht gezählt.** Messwerte von Monitoren, Warnungen, Vorfällen und SLOs, Messwerte von Data Observability und die Budgetmetriken der Sitzungswiedergabe schreibt OneUptime selbst.
 - **In OneUptime Cloud wird Telemetrie nach diesen Zeilen abgerechnet.** Auf einer Installation ohne Abrechnung wird die Nutzung kostenlos gezählt, und es wird nichts dafür berechnet, auch wenn die Abrechnung später eingeschaltet wird.
 - **Ausnahmen werden mit dem abgerechnet, worin sie gefunden wurden.** In OneUptime Cloud wird eine in einem Span gefundene Ausnahme mit **Traces** abgerechnet und eine in einem Protokolleintrag gefundene mit **Protokolle**. Protokolle und Traces kosten pro GB dasselbe, daher wird jede Ausnahme einmal und zum selben Preis abgerechnet, und einem Projekt, das nur Protokolle sendet, werden nie Traces berechnet. Ein Tag, der gezählt wurde, bevor in Protokollen gefundene Ausnahmen zu **Protokolle** wechselten, führt sie weiterhin unter **Traces**.
-- **Ein Budget wird getrennt von der Nutzung gezählt.** Ein [Ingestion-Budget](/docs/telemetry/ingestion-budgets) zählt Telemetrie beim Eintreffen, dekomprimiert, und kann daher die Telemetrie eines Tages noch am selben Tag stoppen. Solange eines festgelegt ist, öffnet diese Seite mit den heutigen Budgets. Ausnahmen haben kein eigenes Budget, sondern zählen zum Budget der Traces oder Protokolle, in denen sie eintreffen.
+- **Ein Budget zählt dieselben Bytes, noch am selben Tag.** Ein [Ingestion-Budget](/docs/telemetry/ingestion-budgets) zählt Telemetrie mit der Größe, in der sie gespeichert wird, sobald sie gespeichert ist, und kann daher die Telemetrie eines Tages noch am selben Tag stoppen. Solange eines festgelegt ist, öffnet diese Seite mit den heutigen Budgets. Ausnahmen haben kein eigenes Budget, sondern zählen zum Budget der Traces oder Protokolle, in denen sie eintreffen.
 
 ## Bevor Sie beginnen
 
@@ -96,7 +96,7 @@ Jeder Punkt trägt diese Attribute:
 | `resourceId` | Die ID des Dienstes oder der Ressource. |
 | `resourceName` | Ihr Name, als der Punkt geschrieben wurde. |
 
-- **Gezählt beim Eintreffen.** Jeder Punkt ist der Anteil der Ressource an dem, was eintraf, dekomprimiert, so wie Ingestion-Budgets es zählen, und kann daher mehr zeigen als die Nutzungszeilen, die zählen, was gespeichert wurde.
+- **Gezählt wird, was gespeichert wird.** Jeder Punkt ist die Größe der Zeilen, in denen die Telemetrie der Ressource gespeichert wurde, so wie Ingestion-Budgets und die Nutzungszeilen sie zählen.
 - **Was gezählt wird.** Gezählt werden die Protokolle, Traces, Metriken und Profile, die über OTLP gesendet werden, und ebenso die Protokolle von Fluent Bit, Fluentd oder Syslog, einschließlich des Syslogs, das Netzwerkgeräte an eine Sonde senden. Sicherheitsereignisse und Sitzungswiedergaben nicht.
 - **Jeder Punkt gehört seiner Ressource.** Wer die Telemetrie eines Dienstes oder einer Ressource lesen darf, liest ihre Punkte: Eine auf einige Beschriftungen beschränkte Rolle sieht nur deren Punkte.
 - **Sie kosten nichts.** Diese Punkte werden auf kein Budget angerechnet und nicht als Nutzung gezählt, und sie werden so lange aufbewahrt wie Monitor-Metriken: 30 Tage, sofern der Instanzadministrator das nicht ändert. Metriknamen, die mit `oneuptime.telemetry.usage.` beginnen, sind ihnen vorbehalten: Metriken, die Ihre Anwendungen unter einem solchen Namen senden, werden verworfen.

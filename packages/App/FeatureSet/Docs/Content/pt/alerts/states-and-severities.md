@@ -48,7 +48,7 @@ Todo projeto novo começa com três estados de alerta, nesta ordem:
 | **Confirmado**   | `2`     | `isAcknowledgedState` | `#ffbf53` | Alguém está cuidando, e os acionamentos param.    |
 | **Resolvido**    | `3`     | `isResolvedState`     | `#2ab57d` | O alerta terminou e não conta mais como ativo.    |
 
-Os três estados com sinalizador têm a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm a ordem, criação antes de confirmação antes de resolução, e não podem ser excluídos: o **Excluir** deles fica bloqueado e explica o motivo.
+Os três estados com sinalizador têm a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm a ordem, criação antes de confirmação antes de resolução, e não podem ser excluídos: o **Excluir** deles fica bloqueado e explica o motivo. Eles também mantêm seus sinalizadores: uma alteração enviada pela API, pelo Terraform ou por um workflow que tiraria um sinalizador, ou o daria a um segundo estado, é recusada, com o motivo.
 
 ## O que cada sinalizador faz
 
@@ -65,7 +65,7 @@ Um estado que você adiciona é uma etapa pela qual sua equipe passa e que os tr
 :::steps
 ### Abrir a lista de estados
 
-Vá para **Alertas → Configurações → Estado do alerta**. O cartão **Estados do alerta** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
+Vá para **Alertas → Configurações → Estados e gravidades → Estado do alerta**. O cartão **Estados do alerta** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
 
 ### Criar o estado
 
@@ -91,7 +91,7 @@ Cada mudança de estado de um alerta é verificada contra a lista, seja quem for
 - **Mudar para o estado em que ele já está é recusado**: "Alert state cannot be same as previous state."
 - **Os seletores só oferecem os estados posteriores ao atual**, para que ninguém receba uma mudança que seria recusada.
 
-Os episódios de alertas seguem a mesma lista, com suas próprias mensagens ("Episode cannot transition to …"). O único passo de volta para cima na lista é do próprio OneUptime: uma regra de agrupamento que reabre um episódio resolvido recentemente. Para corrigir um estado definido por engano, exclua a linha dele na página **Linha do tempo de estado** do alerta; o alerta volta ao estado da sua linha restante mais recente.
+Os episódios de alertas seguem a mesma lista, com suas próprias mensagens ("Episode cannot transition to …"). O único passo de volta para cima na lista é do próprio OneUptime: uma regra de agrupamento que reabre um episódio resolvido recentemente. Para corrigir um estado definido por engano, exclua a linha dele na página **Linha do tempo de estado** do alerta; o alerta volta ao estado da sua linha restante mais recente. Se então o alerta não estiver mais confirmado, os acionamentos continuam de onde pararam: cada política de plantão aciona seu próximo nível, e as pessoas cujas regras ainda têm algo a enviar o recebem.
 
 ## As gravidades predefinidas
 
@@ -106,7 +106,7 @@ Os incidentes começam com três gravidades e os alertas com duas. Quando o mode
 
 ## Editar as gravidades
 
-Vá para **Alertas → Configurações → Severidade do alerta**. O cartão **Severidades dos alertas** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
+Vá para **Alertas → Configurações → Estados e gravidades → Severidade do alerta**. O cartão **Severidades dos alertas** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
 
 A posição decide qual gravidade prevalece onde o OneUptime as compara: a gravidade de um episódio sobe até a do alerta mais grave que entra nele. As gravidades não têm sinalizadores nem bloqueio de exclusão: qualquer gravidade pode ser excluída, inclusive as duas predefinidas.
 
@@ -142,7 +142,7 @@ O cabeçalho oferece **Confirmar** e **Resolver** enquanto o alerta ainda não f
 Um alerta está confirmado a partir do momento em que passa para o seu estado confirmado, ou para qualquer estado posterior, inclusive um resolvido. Então:
 
 - **O plantão deixa de acionar por ele.** Suas políticas de plantão não acionam o próximo nível.
-- **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde confirmá-lo de novo é recusado com "Alert is already acknowledged." ou "Alert is already resolved." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
+- **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde um botão usado tarde demais diz quem foi mais rápido e quando, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
 - **O tempo até a confirmação é fixado**, a partir da primeira mudança desse tipo: o primeiro bloco da **Visão geral** e uma medição que termina quando **O alerta é confirmado**.
 
 ## O que resolver faz

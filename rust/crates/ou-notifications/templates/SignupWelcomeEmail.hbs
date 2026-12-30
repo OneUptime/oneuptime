@@ -1,0 +1,31 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{#if isExistingAccount}}
+{{> EmailTitle title=(concat "Verify your email address for " (brandName)) }}
+
+{{> InfoBlock info=(concat "Please verify your email address for your " (brandNameHtml) " account by clicking the button below.")}}
+{{else}}
+{{> EmailTitle title=(concat "Welcome to " (brandName) "!") }}
+
+{{> InfoBlock info="Thank you for signing up! To get started, please verify your email address by clicking the button below."}}
+{{/if}}
+
+{{> ButtonBlock buttonUrl=tokenVerifyUrl buttonText="Verify Email Address"}}
+
+{{> VerticalSpace this}}
+
+{{> LinkBlock linkUrl=tokenVerifyUrl linkLabel="Or copy and paste this link into your browser:"}}
+
+{{> VerticalSpace this}}
+
+{{#if ignoreNote}}
+{{> InfoBlock info=ignoreNote}}
+
+{{/if}}
+{{> SupportBlock this }}
+
+{{> Footer this}}
+
+{{> End this}}

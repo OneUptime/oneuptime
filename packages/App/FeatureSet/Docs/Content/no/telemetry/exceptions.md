@@ -169,12 +169,12 @@ AI trenger tre ting først: en LLM-leverandør, et tilkoblet lager (på GitHub, 
 
 ## Finn og rett nye og økende unntak med AI
 
-Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som plutselig skjer langt oftere, og etter tjenester der unntakene ikke har noen stack trace, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull request for hvert den kan rette når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull request.
+Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som plutselig skjer langt oftere, og etter tjenester der unntakene ikke har noen stack trace, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull request for hvert den kan rette når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull request.
 
 | Funn | Når OneUptime registrerer det | Pull requesten |
 | --- | --- | --- |
-| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 24 timene, og som allerede har skjedd 3 ganger eller mer. | Retter unntaket, eller håndterer det bedre. |
-| **Topp i unntak** | Et unntak som har skjedd 10 ganger eller mer i løpet av den siste timen, med 5 ganger eller mer sin timerate fra de 24 timene før. | Retter unntaket, eller håndterer det bedre. |
+| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 48 timene, som har skjedd 3 ganger eller mer og fortsatt skjer. I en tjenestes første 24 timer, når ingen ennå kan si hvilke av feilene dens som er nye, kreves 50 eller mer. Et unntak som kommer tilbake etter at OneUptime har lukket funnet, får et nytt. | Retter unntaket, eller håndterer det bedre. |
+| **Topp i unntak** | Et unntak som ble sett for første gang for mer enn 48 timer siden, og som har skjedd 10 ganger eller mer i løpet av den siste timen, med 5 ganger eller mer sin timerate fra de 24 timene før. | Retter unntaket, eller håndterer det bedre. |
 | **Manglende stack trace** | Unntakene en tjeneste registrerte det siste døgnet har ingen stack trace og har til sammen skjedd 20 ganger eller mer. | Får tjenesten til å registrere en stack trace med hvert unntak. |
 
 Pull requesten for et nytt eller økende unntak er unntakets egen AI-oppgave, den som siden **Fiks med AI** til unntaket starter, og den venter til OneUptime AI har undersøkt funnet. Finner den koden som har skylden (`code-fault`), retter pull requesten den, slik **Rett koden** gjør. Finner den en forventet feil (`user-error` eller `expected-denial`), håndterer pull requesten feilen bedre, slik **Håndter feilen bedre** gjør. Enhver annen konklusjon åpner ingen pull request av seg selv. Med **Arkiver forventede unntak** slått på arkiveres en forventet avvisning i stedet og får ingen pull request.
@@ -185,11 +185,11 @@ OneUptime AI åpner bare selv en for et unntak som er kastet i din egen kode: et
 
 **Unntak → KI → Innstillinger** har to brytere: **Finn nye og økende unntak**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett nye og økende unntak med pull-forespørsler**, av til du slår den på. Så lenge **Finn nye og økende unntak** er av, hører nye og økende unntak som før til KI-innsikt: se [AI SRE](/docs/ai/ai-sre#innsikt-proaktiv-oppdagelse). Når **Aktiver AI** er av, blir de fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull requests trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
-OneUptime AI åpner selv høyst 5 pull requests per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne AI-pull requests.
+OneUptime AI åpner selv høyst 5 pull requests per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne AI-pull requests.
 
 ### AI-regler
 
-Uten regler undersøker OneUptime AI hvert unntak den finner med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert unntak den finner, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |
@@ -197,7 +197,7 @@ Uten regler undersøker OneUptime AI hvert unntak den finner med en gang, og åp
 | **Undersøke** | **Med en gang**, eller **Bare hvis fortsatt funnet etter en ventetid**: et unntak som forsvinner i ventetiden, blir ikke undersøkt. |
 | **Rettelse** | **Ikke rett**, **Spør før retting** eller **Rett uten å spørre**. Å spørre først overlater pull requesten til en person: funnet tilbyr **Fiks med AI**. |
 
-Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør.
+Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandøren OneUptime AI kan bruke for den. Er ingenting valgt, kan den bruke alle, og prosjektets standard LLM-leverandør. Regelens **AI-kontekst** er [notater om det den samsvarer med](/docs/ai/ai-context#en-ai-regels-egne-notater), som OneUptime AI leser etter prosjektets.
 
 ### Se hva den gjorde
 
@@ -226,7 +226,7 @@ Når OneUptime ikke kan lese hvilket unntak en forekomst hører til, prøver det
 :::
 
 :::details Et unntaks fingeravtrykk endret seg
-Når en scrub-regel skjuler en del av det et unntaks fingeravtrykk ble laget av, for eksempel et kortnummer i meldingen, kunne alle som leser unntaket, hashe gjetninger på den skjulte verdien og sammenligne dem med fingeravtrykket. Derfor flytter OneUptime unntaket ved neste forekomst regelen endrer, til et fingeravtrykk med en nøkkel som tilhører prosjektet ditt. Det forblir det samme unntaket, med status, tildeling, historikk og tellinger. Forekomstene registrert før beholder det gamle fingeravtrykket til oppbevaringen deres går ut, og siden til unntaket viser dem fortsatt; deretter slettes det gamle fingeravtrykket. En verdi OneUptime tar ut før fingeravtrykket lages, for eksempel en e-postadresse, endrer ingenting.
+Når en scrub-regel skjuler en del av det et unntaks fingeravtrykk ble laget av, for eksempel et kortnummer i meldingen, kunne alle som leser unntaket, hashe gjetninger på den skjulte verdien og sammenligne dem med fingeravtrykket. Derfor flytter OneUptime unntaket ved neste forekomst regelen endrer, til et fingeravtrykk med en nøkkel som tilhører prosjektet ditt. Det forblir det samme unntaket, med status, tildeling, historikk og tellinger. Forekomstene registrert før beholder det gamle fingeravtrykket til oppbevaringen deres går ut, og siden til unntaket viser dem fortsatt; deretter slettes det gamle fingeravtrykket. En verdi OneUptime tar ut før fingeravtrykket lages, for eksempel en e-postadresse, endrer ingenting. Et unntak fra et Java-program som en tidligere versjon av OneUptime grupperte etter en klasse JVM-en lager mens programmet kjører, for eksempel `$Proxy45`, flyttes på samme måte ved neste forekomst: slike navn er nye etter hver omstart, så de teller ikke lenger.
 :::
 
 :::details Et løst unntak kommer stadig tilbake

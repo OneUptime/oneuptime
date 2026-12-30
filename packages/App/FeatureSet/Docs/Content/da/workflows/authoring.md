@@ -169,7 +169,7 @@ For at sætte en arbejdsgang på pause uden at slette den slår du **Aktiveret**
 - Træk blokke for at flytte dem. Layoutet gemmes.
 - For at slette en linje trækker du en af dens ender væk fra punktet og slipper den på et tomt sted på lærredet.
 - For at slette en blok klikker du på den og bruger **Slet** nederst i dens indstillingsdialog. At markere en blok eller en linje og trykke på Backspace fjerner den også.
-- Der er ingen måde at duplikere en enkelt blok på. **Duplikér Arbejdsgang** på arbejdsgangens side **Indstillinger** kopierer det hele. Kopiens navn er udfyldt, nummereret forbi projektets arbejdsgange ("Nightly Sync" kopieres som "Nightly Sync 2"), og kopien åbner, deaktiveret.
+- Der er ingen måde at duplikere en enkelt blok på. **Duplikér Arbejdsgang** på arbejdsgangens side **Indstillinger** kopierer arbejdsgangen med dens beskrivelse og etiketter. Dens variabler, **Kør som**, webhook-hemmelighed og ejere bliver hos originalen. Kopiens navn er udfyldt, nummereret forbi projektets arbejdsgange ("Nightly Sync" kopieres som "Nightly Sync 2"), og kopien åbner, deaktiveret.
 - Stil blokkene oppefra og ned, så de læses i den retning, de kører — input er på den øverste kant, output på den nederste, så flowet naturligt går nedad.
 
 ## Fortryd, gentag og versionshistorik

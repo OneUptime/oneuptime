@@ -5,7 +5,7 @@ import path from "path";
 import {
   getFrontendTailwindStylesheetClasses,
   readStylesheetClasses,
-} from "../../FeatureSet/Frontend/FrontendTailwindStylesheet";
+} from "../../scripts/FrontendTailwindStylesheet";
 
 /*
  * THE CLASSES A FRONTEND'S STYLESHEET STYLES (#12502).

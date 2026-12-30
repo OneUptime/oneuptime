@@ -192,7 +192,7 @@ Commitments raise alerts, paged through on-call policies as any alert is. Under 
 - **Alert When Utilization Is Below**: 80% to start with, of a commitment's last 7 days, once it has run a week. The alert resolves when its use is back.
 - **Alert When Coverage Falls Below**: 60% to start with, of the spend an account's commitments of one kind could cover, having covered more. It resolves when coverage is back. Empty, coverage raises no alert.
 
-**Alert On Commitments** turns them all off, and **Alert Severity**, **On-Call Policies** and **Owners** say how severe they are, who is paged and who owns them. Each alert says what the commitment covers and what it paid for, and points to its renewal plan. An alert resolves by itself when its commitment ends, renews or is no longer listed.
+**Alert On Commitments** turns them all off, and **Alert Severity**, **On-Call Policies** and **Owners** say how severe they are, who is paged and who owns them. Each alert says what the commitment covers and what it paid for, and points to its renewal plan. An alert resolves by itself when its commitment ends, renews or is no longer listed. Deleting a cloud account resolves the alerts of its commitments and of its coverage too, within the hour. Once turned on again, a commitment that has reached one of those days alerts again, and so does an account whose coverage is still below.
 
 ## Act on savings
 
@@ -205,7 +205,7 @@ Under **Cloud → Spend → Savings**, select **Apply** on a saving. The dialog 
 
 ### An owner approves it
 
-A person named an owner of the resource, or a member of a team that owns it, who may also edit it, approves the change. A resource nobody owns is approved by a Project Owner or Project Admin. When you may approve it yourself, **Apply** makes it at once, as you. Otherwise it waits under **Waiting for Approval** for an owner to **Approve** it, or to **Dismiss** it with a reason. While it waits, the side menu counts it beside **Savings**, with every other change waiting for approval.
+A person named an owner of the resource, or a member of a team that owns it, who may also edit it, approves the change. A resource nobody owns is approved by a Project Owner, Project Admin or Cloud Admin. When you may approve it yourself, **Apply** makes it at once, as you. Otherwise it waits under **Waiting for Approval** for an owner to **Approve** it, or to **Dismiss** it with a reason. While it waits, the side menu counts it beside **Savings**, with every other change waiting for approval.
 
 ### OneUptime makes it
 
@@ -236,12 +236,14 @@ Pick the working days, the time they start and the time they stop, on a 24-hour 
 
 When working hours end, a schedule stops every running resource its tag picks that is known not to be production, through its account's connection, and when they begin it starts again only what it stopped: a resource someone stopped by hand stays stopped. **See Resources** lists what a schedule picks now, and why it leaves any running. It stops EC2 instances and RDS databases on AWS, virtual machines on Azure and Compute Engine instances on Google Cloud. AWS starts a database that has been stopped for seven days again on its own.
 
+A start can fail: the cloud may have no room for the instance just then, or may not answer. While working hours run, the schedule tries again every five minutes, and **Cloud → Spend → Schedules** says how many did not start. The resource's owners get an email with the last reason when it still does not run after three tries, and at once when only a person can repair it, for example because the connection's role lacks the permission. They get another when it runs again. A resource that is gone is not tried again. What was started once is left as you leave it: stop it by hand during working hours, and it stays stopped.
+
 A schedule never stops production, or a resource whose environment nothing says. A resource is known not to be production when:
 
 - one of its tags says so, under a key such as `environment`, `env`, `stage`, `tier` or `deployment.environment`, with a word such as `dev`, `test`, `qa`, `staging` or `sandbox`;
 - or its account is marked **Non-production** under **Environment** on the account's **Settings**.
 
-A OneUptime label never makes a resource non-production for a schedule. Renaming a label changes every resource that carries it at once, so a label such as `Staging` or `env: dev` is read only where a person approves the change, as **Apply** does. Production wins: a tag that says `prod`, `production` or `live`, an account marked **Production**, or a label such as `Production` or `env: prod` keeps a resource running whatever else says. A resource's name is never read for it. Each stop reads the resource again just before it is made. Turn a schedule off and it stops nothing more, and starts what it stopped when its working hours begin; delete it and what it stopped is started at once.
+A OneUptime label never makes a resource non-production for a schedule. Renaming a label changes every resource that carries it at once, so a label such as `Staging` or `env: dev` is read only where a person approves the change, as **Apply** does. Production wins: a tag that says `prod`, `production` or `live`, an account marked **Production**, or a label such as `Production` or `env: prod` keeps a resource running whatever else says. A resource's name is never read for it. Each stop reads the resource again just before it is made. Turn a schedule off and it stops nothing more, and starts what it stopped when its working hours begin; delete it and what it stopped is started at once. Turn it on again outside working hours, or give it another tag, another account or another kind of resource to stop, and it stops what it picks within five minutes, as a new schedule does. Otherwise a resource that someone starts by hand outside working hours keeps running until working hours next end.
 
 ## AI rules for savings
 
@@ -269,7 +271,7 @@ Its **Period** is a month, a quarter or a year, and its **Amount** is what one p
 The people and teams to **Notify** are told by email and chat as the spend passes a share below 100%, with no alert, so nobody is paged for spend within the budget. **Notify the Cost Group's Team** tells the team the cost group belongs to as well. From 100%, an alert is raised, they own it, and the **On-Call Policies** are paged. A budget with nobody to tell raises an alert at every share.
 :::
 
-A budget is checked after every read of the costs and every hour. As the period's spend passes a share, the people to notify are told, or from 100% an alert is raised, once for the highest when a read passes several at once, and a new period resolves the last period's alerts. A year split by month is checked a month at a time, against that month's share. A budget counts the accounts billed in its currency, and a budget in US dollars those whose cloud converted their costs too, on its basis: an amortized budget is not set off by a commitment bought up front, which a billed one counts on the day it was bought.
+A budget is checked after every read of the costs and every hour. As the period's spend passes a share, the people to notify are told, or from 100% an alert is raised, once for the highest when a read passes several at once, and a new period resolves the last period's alerts. Turning a budget off or deleting it resolves its alerts too, and so does deleting the cost group it counts. A budget that is changed within its period, to another amount or to count other costs, goes by what it is now: an alert that no longer applies is resolved, and people are told anew as the spend passes each share of the new amount. A year split by month is checked a month at a time, against that month's share. A budget counts the accounts billed in its currency, and a budget in US dollars those whose cloud converted their costs too, on its basis: an amortized budget is not set off by a commitment bought up front, which a billed one counts on the day it was bought.
 
 A period is on course to pass when what it cost so far, the rest of this month at the last full week's pace, and a quarter's or a year's later months as [forecast](#forecasts) come to more than the budget.
 
@@ -335,7 +337,7 @@ Spend is only as well allocated as the tags it carries. Under **Cloud → Spend 
 :::steps
 ### Require a tag
 
-Select **Require a Tag** and enter its **Tag Key**. Under **Allowed Values**, list the values it may take, separated by commas, or leave it empty to take any value. Pick an **Account** to require the tag in one account only. A **Description**, under **More fields**, says what the tag is for in the emails about it.
+Select **Require a Tag** and enter its **Tag Key**. Under **Allowed Values**, list up to 100 values it may take, separated by commas, or leave it empty to take any value. Pick an **Account** to require the tag in one account only. A **Description**, under **More fields**, says what the tag is for in the emails about it.
 
 ### Read the coverage
 
@@ -387,17 +389,19 @@ The command sets the tag in one step, from your cloud's own shell: `aws resource
 - **Cost Basis**: billed, amortized or net. Empty, it is the project's, as Costs opens on. The report always says which basis it is on.
 - **Schedule**: every week or every month, at a day and time in a time zone, by the same rules as Slack and Microsoft Teams summaries. A new weekly report goes out next Monday at 09:00 in your time zone, a monthly one on the 1st, and later reports keep that day and time all year.
 
-The email says what the period cost against the period before, the budgets it counts towards (each month so far, on the budget's own basis), the services that rose and fell the most, a cost view's groups and what no group takes, the unusual days, the largest savings waiting and how much of the spend commitments cover. Its figures are attached as a CSV. **Open Costs** opens **Costs** on exactly the report's days, basis and view, so the report's numbers and the page's are the same. Its figures are in the same currency as the pages: it names the accounts it counts in US dollars, as their cloud converted them, and those it leaves out.
+The email says what the period cost against the period before, the budgets for what the report covers (each over its own period so far), the services that rose and fell the most, a cost view's groups and what no group takes, the unusual days, the largest savings waiting and how much of the spend commitments cover. Its figures are attached as a CSV. **Open Costs** opens **Costs** on exactly the report's days, basis and view, so the report's numbers and the page's are the same. Its figures are in the same currency as the pages: it names the accounts it counts in US dollars, as their cloud converted them, and those it leaves out.
+
+A report of every account names the budgets for every account, one of an account or a cost group names its own, and one of a cost view names those for every account and for its groups. Each budget is as its own page says it on the report's last day: its month, quarter or year so far or, for a year split by month, that month against its share, on the budget's own basis. A filter's budget is in no report.
 
 A Slack or Microsoft Teams channel gets a short message: the total and its change, the budget, the first lines of the report's lists, and **Open Costs**.
 
 ### Who gets a report
 
 - People and teams of the project get it by email, through their notification settings, where each person can turn cloud cost reports off. Each person gets the figures they may read: someone whose access is limited by labels gets their accounts only, and someone who may no longer read the project's cloud costs is left out.
-- **Email Addresses** outside the project, such as your accountant's, and Slack and Microsoft Teams channels need the Cloud Admin permission, or Project Admin or Project Owner, because OneUptime can't tell who reads them. They get the report as the person who added them may read it, and stop getting it if that person loses the permission. An API key can't set them.
+- **Email Addresses** outside the project, such as your accountant's, and Slack and Microsoft Teams channels need the Cloud Admin permission, or Project Admin or Project Owner, because OneUptime can't tell who reads them. They get the report as the person who added them may read it, and stop getting it if that person loses the permission. An API key can't set them. Without the permission you can still change the rest of the report, and take addresses and channels away. If the person who added them loses it, someone who has it can save them again.
 - Anyone who may make the other Cloud records, Cloud Member and up, can make, change and delete reports. A Cloud Viewer can read them.
 
-A report goes to at most 200 people, 25 addresses and 10 channels of each kind. **Last Send** says when it last went out, and who it left out and why.
+A report goes to at most 200 people, 25 addresses and 10 channels of each kind. **Last Send** says when it last went out, and who it left out and why. A report that cannot be read when it is due, or that has not reached everyone, is tried again every minute until the next one is due, and nobody gets it twice. **Last Send** says **Not sent** while it has reached nobody, and **Preview** lists what went wrong.
 
 ### A section for each team
 

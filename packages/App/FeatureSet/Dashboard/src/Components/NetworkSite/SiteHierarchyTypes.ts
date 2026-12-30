@@ -12,7 +12,7 @@ import {
  * Kept out of the components so the parsing can be imported (and
  * unit-tested) in a plain Node/TypeScript environment — see
  * Geo/GeoProjection.ts for why. The parsers are defensive the same way
- * NetworkTopologyLiveView's parseTopologyResponse is: malformed rows are
+ * Topology/TopologyResponse.ts's parseTopologyResponse is: malformed rows are
  * dropped, missing scalars fall back to safe defaults, and nothing here
  * ever throws on bad data.
  *

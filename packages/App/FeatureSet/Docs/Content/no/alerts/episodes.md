@@ -123,10 +123,10 @@ En variabel som det første varselet ikke har noen verdi for, eller en som ikke 
 
 En episode går gjennom varseltilstandene dine, den samme listen som varsler bruker, og har egne eiere, notater, rotårsak og utbedringsnotater.
 
-- **Alvorlighetsgraden stiger med varslene.** Den starter med alvorlighetsgraden til det første varselet og tar over alvorlighetsgraden fra ethvert mer alvorlig varsel som blir med, der "mer alvorlig" betyr høyere oppe under **Varsler → Innstillinger → Varselsalvor**.
+- **Alvorlighetsgraden stiger med varslene.** Den starter med alvorlighetsgraden til det første varselet og tar over alvorlighetsgraden fra ethvert mer alvorlig varsel som blir med, der "mer alvorlig" betyr høyere oppe under **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsalvor**.
 - **Tilstanden flytter varslene.** Bekreft eller løs en episode, eller flytt den til en egen tilstand, og hvert varsel i den flyttes med, unntatt et varsel som allerede er i den tilstanden eller etter den. Hvert varsels flytting står i varselets egen tidslinje og feed. I Slack og Microsoft Teams sier episodens egen tilstandsendring hvor mange av varslene som ble flyttet med: én melding, ikke én per varsel. Et varsel med sin egen kanal får også vite om flyttingen der, som når det flyttes alene. En kanal varselreglene dine publiserer i, og som ikke hører om episoden, får vite om varslene den flyttet én gang, i én melding som nevner dem.
 - **Den løser seg selv** når hvert varsel i den er løst. **Vent før en episode løses** holder den åpen i så mange minutter først, i tilfelle et varsel kommer tilbake. Den bekrefter også seg selv når hvert varsel i den er bekreftet eller løst, slik at vaktpolicyene stopper.
-- **Den kan gjenåpnes.** Med **Gjenåpne nylig løste episoder** slått på gjenåpner et samsvarende varsel som kommer innenfor minuttene etter at episoden ble løst, den i stedet for å åpne en ny. Det er den eneste endringen tilbake opp i listen over tilstander, og den gjenåpner ikke episodens varsler.
+- **Den kan gjenåpnes.** Med **Gjenåpne nylig løste episoder** slått på gjenåpner et samsvarende varsel som kommer innenfor minuttene etter at episoden ble løst, den i stedet for å åpne en ny. Det er den eneste endringen tilbake opp i listen over tilstander, og den gjenåpner ikke episodens varsler. Vaktpolicyene dens kjører da på nytt, som for en ny episode, med mindre den flapper.
 - **Varsler som kommer til, meldes samlet.** Varslene en grupperingsregel legger til i episoden i de 10 sekundene etter at ett kom til, nevnes i én oppføring i feeden dens, datert til da det første av dem kom til, og den oppføringen publiseres én gang i episodens Slack- eller Microsoft Teams-kanal. En storm av tusen varsler er én melding, ikke tusen. Varsler du legger til selv, eller via API-et eller en arbeidsflyt, publiseres etter hvert som du legger dem til.
 - **Tilkallingene dens kommer først.** Reglene og tilkallingene til en ny episode kjøres med en gang, på serveren som åpnet den. Slack- og Microsoft Teams-kanalene dens og meldingen **Episode opprettet** kjøres etter dem i en bakgrunnsjobb, og hver arbeider kjører et fast antall slike jobber om gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm av varsler venter de på tur i køen, mens tilkallinger aldri venter der. En episode som er løst før jobben kjøres, får ingen egen kanal; meldingen **Episode opprettet** går likevel til kanalene reglene dine nevner. Stopper den serveren underveis (en utrulling eller et krasj), tar jobben over omtrent ett minutt senere. Den kjører hvert trinn som ikke ble ferdig, og en policy som allerede har tilkalt, tilkaller ikke igjen.
 
@@ -135,18 +135,18 @@ En episode går gjennom varseltilstandene dine, den samme listen som varsler bru
 
 ## Hvem en episode tilkaller
 
-Et varsels egne vaktpolicyer kjører når det opprettes, før gruppering, uansett om det blir med i en episode. En episode legger til sine egne:
+Et nytt varsel grupperes først. Dets egne vaktpolicyer kjører rett etterpå, uansett om det blir med i en episode. En episode legger til sine egne:
 
 ```mermaid title="Et varsel som åpner en episode, tilkaller to ganger; et som blir med, én gang"
 flowchart TB
-    alert["Nytt varsel"] --> own["Varselets egne<br/>policyer kjører"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Åpner en episode"| ep["Episodens policyer<br/>kjører også"]
-    grouped -->|"Blir med i en episode"| none["Ingenting mer kjører"]
+    alert["Nytt varsel"] --> grouped{"Gruppering"}
+    grouped -->|"Åpner en episode"| ep["Episodens<br/>policyer kjører"]
+    grouped -->|"Blir med i en episode"| own["Varselets egne<br/>policyer kjører"]
+    ep --> own
 ```
 
 - **En ny episode** kjører regelens **Vaktpolicyer** pluss dem fra enhver samsvarende regel på fanen **Episoderegler** under **Varsler → Regler → Vaktregler**.
-- **Et varsel som blir med i en åpen episode**, kjører bare sine egne policyer. Episodens kjører ikke på nytt.
+- **Et varsel som blir med i en åpen episode**, kjører bare sine egne policyer. Episodens kjører ikke på nytt. Med **Varsle på episoden i stedet for hvert varsel** slått på kjører verken det eller varselet som åpnet episoden, sine egne policyer: bare episoden tilkaller.
 - **Et varsel som venter på flere varsler**, kjører også bare sine egne policyer. Når **Vent på flere varsler** er slått på og regelens policyer er de eneste som tilkaller, tilkaller et enkelt varsel ingen før nok av dem pågår.
 - **Svarer noen på en episodes tilkalling**, bekreftes episoden og dermed hvert varsel i den.
 

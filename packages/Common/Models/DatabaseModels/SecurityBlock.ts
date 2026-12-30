@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -28,7 +26,6 @@ import {
   SecurityBlockSource,
   SecurityBlockState,
 } from "../../Types/SecurityBlocklist/SecurityBlock";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE THING THE PROJECT BLOCKS (#10338): an address or a range, blocked or
@@ -133,9 +130,6 @@ const serverColumnAccess: {
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/security-block"))
-@Entity({
-  name: "SecurityBlock",
-})
 @TableMetadata({
   tableName: "SecurityBlock",
   singularName: "Block",
@@ -152,25 +146,16 @@ const serverColumnAccess: {
  * answered "already blocked"). An address can be blocked at the edge and,
  * on its own, everywhere.
  */
-@Index(["projectId", "value", "reach"], {
-  unique: true,
-  where: `"state" = 'Active' AND "deletedAt" IS NULL`,
-})
-// The Blocklist page: a project's blocks in a state, newest first.
-@Index(["projectId", "state", "createdAt"])
-// The expiry worker: the active blocks whose time is up, the oldest first.
-@Index(["expiresAt"], {
-  where: `"state" = 'Active' AND "deletedAt" IS NULL`,
-})
+/*
+ * The Blocklist page: a project's blocks in a state, newest first.
+ * The expiry worker: the active blocks whose time is up, the oldest first.
+ */
 /*
  * Deleting a playbook run clears it from the blocks it made (ON DELETE SET
  * NULL). Without an index the database reads the whole table to find them,
  * inside the delete (#12206). Partial, so a row that names none costs no
  * entry.
  */
-@Index(["securityPlaybookRunId"], {
-  where: '"securityPlaybookRunId" IS NOT NULL',
-})
 export default class SecurityBlock extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -180,18 +165,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Project",
     description: "Relation to the project this block belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -201,11 +174,6 @@ export default class SecurityBlock extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this block belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -219,11 +187,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "What the block holds: IpAddress, IpRange, Domain, Url, or a file's FileSha256, FileSha1 or FileMd5 hash. Worked out from the value.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public indicatorType?: SecurityBlockIndicatorType = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -235,11 +198,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "What is blocked: an IPv4 or IPv6 address, a range such as 203.0.113.0/24, a domain, an http or https URL, or a file's MD5, SHA-1 or SHA-256 hash. Kept one way: a range as its first address and its length, an IPv6 address compressed in lowercase, a domain lower case without a trailing dot, a URL as a browser sends it, a hash in lower-case hex.",
     example: "35.205.11.131",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public value?: string = undefined;
 
@@ -255,12 +213,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "Block turns it away. Challenge, for an address at the edge, asks for a challenge a person passes and a script or an API client does not. BlockAndQuarantine, for a file, also quarantines the copies an endpoint product finds.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockAction.Block,
-  })
   public action?: SecurityBlockAction = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -274,12 +226,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Reach",
     description:
       "Where it is enforced. Edge, for an address: at the edge in front of the app. Everywhere: on every machine too, through Microsoft Defender or CrowdStrike, which a domain, a URL and a file always are.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockReach.Edge,
   })
   public reach?: SecurityBlockReach = undefined;
 
@@ -299,12 +245,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "Active until it expires or someone lifts it. Set it to Lifted to lift the block; Expired is set by OneUptime when its time is up.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockState.Active,
-  })
   public state?: SecurityBlockState = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -316,10 +256,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "When the block ends by itself: 24 hours after it is made unless the request says otherwise. Null keeps it until someone lifts it, which takes a Security Admin.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public expiresAt?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -329,11 +265,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Reason",
     description:
       "Why the address is blocked, for whoever reads the list later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public reason?: string = undefined;
 
@@ -345,22 +276,9 @@ export default class SecurityBlock extends BaseModel {
     title: "Security Case",
     description: "The case the block was made for, if any.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -368,11 +286,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Security Case ID",
     description:
       "ID of the case the block was made for. The block and its lifting go on that case's timeline.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -386,12 +299,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "Who or what made the block: a Person, a Playbook, an AutomaticResponse policy, OneUptimeAi or an Api key.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockSource.Person,
-  })
   public source?: SecurityBlockSource = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -403,17 +310,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Created By User",
     description: "The person who blocked it, for a block a person made.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -422,11 +318,6 @@ export default class SecurityBlock extends BaseModel {
     computed: true,
     title: "Created By User ID",
     description: "ID of the person who blocked it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -450,18 +341,6 @@ export default class SecurityBlock extends BaseModel {
     description:
       "The playbook run whose step made the block, if a playbook did.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityPlaybookRun;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityPlaybookRunId" })
   public securityPlaybookRun?: SecurityPlaybookRun = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -470,11 +349,6 @@ export default class SecurityBlock extends BaseModel {
     computed: true,
     title: "Security Playbook Run ID",
     description: "ID of the playbook run whose step made the block.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityPlaybookRunId?: ObjectID = undefined;
 
@@ -493,34 +367,16 @@ export default class SecurityBlock extends BaseModel {
     description:
       "The automatic response policy that made the block, if one did.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityAutomaticResponsePolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityAutomaticResponsePolicyId" })
   public securityAutomaticResponsePolicy?: SecurityAutomaticResponsePolicy =
     undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Automatic Response Policy ID",
     description: "ID of the automatic response policy that made the block.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityAutomaticResponsePolicyId?: ObjectID = undefined;
 
@@ -541,11 +397,6 @@ export default class SecurityBlock extends BaseModel {
       "For a challenge: whether an edge that cannot challenge holds it as a block for the same time. Set for an automatic response policy's challenges.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public challengeFallsBackToBlock?: boolean = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -555,10 +406,6 @@ export default class SecurityBlock extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Lifted At",
     description: "When someone lifted the block.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public liftedAt?: Date = undefined;
 
@@ -571,17 +418,6 @@ export default class SecurityBlock extends BaseModel {
     title: "Lifted By User",
     description: "The person who lifted the block.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "liftedByUserId" })
   public liftedByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -590,11 +426,6 @@ export default class SecurityBlock extends BaseModel {
     computed: true,
     title: "Lifted By User ID",
     description: "ID of the person who lifted the block.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public liftedByUserId?: ObjectID = undefined;
 
@@ -608,11 +439,6 @@ export default class SecurityBlock extends BaseModel {
     type: TableColumnType.LongText,
     title: "Lift Reason",
     description: "Why the block was lifted, given with the lift.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public liftReason?: string = undefined;
 }

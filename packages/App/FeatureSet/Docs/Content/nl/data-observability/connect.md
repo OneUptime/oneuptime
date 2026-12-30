@@ -161,6 +161,20 @@ Elke vijf minuten geeft de Web API van elke tabel de definitie, de rijen en de n
 Controles draaien als alleen-lezen SQL op het TDS-endpoint van de omgeving, op poort 1433 of 5558, aangemeld als dezelfde app. Het staat aan, tenzij een beheerder het heeft uitgezet. Waar toegangsbeheer op gebruikersniveau ervoor aan staat, heeft de rol van de app de bevoegdheid **Allow user to access TDS endpoint** nodig. De SQL ervan kent geen reguliere expressies, geen `WITH` en geen steekproef, dus een controle daar leest elke rij.
 :::
 
+## TLS naar PostgreSQL, Redshift en MySQL
+
+De verbindingsreeks zegt of OneUptime TLS gebruikt, en wat het controleert. Overal waar een PostgreSQL- of Redshift-reeks om TLS vraagt, controleert OneUptime het certificaat en de host die het noemt, dus `sslmode=require` is even streng als `sslmode=verify-full`, anders dan in `psql`.
+
+| PostgreSQL en Redshift | MySQL en MariaDB | Wat het doet |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` of `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat vertrouwd is en de host uit de verbindingsreeks noemt. |
+| | `ssl-mode=VERIFY_CA` met `ssl-ca` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat is ondertekend door de instantie in `ssl-ca`, welke host het ook noemt. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Maakt verbinding via TLS en accepteert elk certificaat. Iemand tussen OneUptime en de database zou het wachtwoord en de gegevens kunnen lezen, dus gebruik het alleen op een netwerk dat je vertrouwt. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Maakt verbinding zonder TLS. |
+| Geen van deze | Geen van deze | Gebruikt TLS waar de database het aanbiedt, met elk certificaat, en maakt anders verbinding zonder TLS. |
+
+Een certificaat is vertrouwd wanneer een openbare certificeringsinstantie het heeft ondertekend. Voor een certificaat dat je eigen instantie heeft ondertekend, maak je verbinding via een sonde en noem je het bestand met het certificaat van die instantie, met het pad op de sonde: voeg `sslrootcert=/path/to/ca.pem` toe aan een PostgreSQL- of Redshift-reeks, of `ssl-ca=/path/to/ca.pem` aan een MySQL-reeks. Als je OneUptime zelf host, kun je in plaats daarvan voor elke verbinding tegelijk [je eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
+
 ## Wat wordt gelezen, en hoe vaak
 
 | Wat | Wanneer |
@@ -177,7 +191,7 @@ Elke database heeft een pagina **Instellingen**: kies **Instellingen** in de rij
 
 - **Details bewerken** geeft hem een andere naam. Gegevensbeveiliging toont dezelfde naam.
 - **Verbinding wijzigen** geeft hem een nieuwe login, een andere sonde of een Database Agent. Een opgeslagen verbindingsreeks wordt nooit meer getoond: laat het veld leeg om hem te behouden. Wanneer je een database naar een Database Agent overzet, wordt de opgeslagen verbindingsreeks gewist, tenzij Gegevensbeveiliging er steekproeven van de inhoud van de database mee neemt.
-- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer.
+- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer. Tot die weer is gelezen, tonen de tabellen **Niet bewaakt** in plaats van hoe vers ze zijn: geen ervan heet te laat, en een dataproduct wordt beoordeeld op de andere tabellen ervan.
 - **Verwijderen uit Data Observability** stopt met lezen en vergeet de tabellen, hun controles en hun geschiedenis. Gegevensbeveiliging behoudt de database, de verbinding ervan en wat de scans hebben gevonden, en hij wordt opnieuw aangeboden onder **Databases die u kunt koppelen**.
 - **Database verwijderen** verwijdert hem uit OneUptime, samen met wat Data Observability en Gegevensbeveiliging ervan bewaren. De bevestiging somt eerst op wat er verdwijnt.
 

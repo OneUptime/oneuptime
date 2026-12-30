@@ -48,7 +48,7 @@ Hvert nytt prosjekt starter med tre varseltilstander, i denne rekkefølgen:
 | **Bekreftet**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Noen tar seg av det, og tilkallingen stopper.     |
 | **Løst**         | `3`     | `isResolvedState`     | `#2ab57d` | Varselet er over og teller ikke lenger som aktivt. |
 
-De tre tilstandene med flagg har merket **Innebygd** på innstillingssiden. Du kan gi dem nytt navn, ny farge og dra dem, men de beholder rekkefølgen, opprettet før bekreftet før løst, og de kan ikke slettes: **Slett** forblir låst og forteller hvorfor.
+De tre tilstandene med flagg har merket **Innebygd** på innstillingssiden. Du kan gi dem nytt navn, ny farge og dra dem, men de beholder rekkefølgen, opprettet før bekreftet før løst, og de kan ikke slettes: **Slett** forblir låst og forteller hvorfor. De beholder også flaggene sine: en endring sendt gjennom API-et, Terraform eller en arbeidsflyt som ville fjerne et flagg, eller gi det til enda en tilstand, avvises med en begrunnelse.
 
 ## Hva hvert flagg gjør
 
@@ -65,7 +65,7 @@ En tilstand du legger til, er et trinn teamet ditt går gjennom som de tre forh�
 :::steps
 ### Åpne listen over tilstander
 
-Gå til **Varsler → Innstillinger → Varselsstatus**. Kortet **Varselsstatuser** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsstatus**. Kortet **Varselsstatuser** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
 
 ### Opprett tilstanden
 
@@ -91,7 +91,7 @@ Hver tilstandsendring for et varsel kontrolleres mot listen, uansett hvem som gj
 - **En endring til tilstanden det allerede er i, avvises**: "Alert state cannot be same as previous state."
 - **Velgere tilbyr bare tilstandene etter den nåværende**, så ingen blir tilbudt en endring som ville blitt avvist.
 
-Varselepisoder holdes til den samme listen, med egne meldinger ("Episode cannot transition to …"). Den eneste endringen tilbake opp i listen er OneUptimes egen: en grupperingsregel som gjenåpner en nylig løst episode. For å rette en tilstand som er satt ved en feil, sletter du raden på varselets side **Tilstandstidslinje**; varselet går tilbake til tilstanden i den nyeste gjenværende raden.
+Varselepisoder holdes til den samme listen, med egne meldinger ("Episode cannot transition to …"). Den eneste endringen tilbake opp i listen er OneUptimes egen: en grupperingsregel som gjenåpner en nylig løst episode. For å rette en tilstand som er satt ved en feil, sletter du raden på varselets side **Tilstandstidslinje**; varselet går tilbake til tilstanden i den nyeste gjenværende raden. Er varselet da ikke lenger bekreftet, fortsetter tilkallingen der den stoppet: hver vaktpolicy tilkaller sitt neste nivå, og personer der reglene fortsatt har noe å sende, får det.
 
 ## De forhåndsopprettede alvorlighetsgradene
 
@@ -106,7 +106,7 @@ Hendelser starter med tre alvorlighetsgrader og varsler med to. Når malen i en 
 
 ## Rediger alvorlighetsgrader
 
-Gå til **Varsler → Innstillinger → Varselsalvor**. Kortet **Alvorlighetsgrader for varsler** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsalvor**. Kortet **Alvorlighetsgrader for varsler** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
 
 Rangen avgjør hvilken alvorlighetsgrad som vinner der OneUptime sammenligner dem: En episodes alvorlighetsgrad stiger til det mest alvorlige varselet som blir med i den. Alvorlighetsgrader har ingen flagg og ingen slettelås: Enhver alvorlighetsgrad kan slettes, også de to forhåndsopprettede.
 
@@ -142,7 +142,7 @@ Toppen tilbyr **Bekreft** og **Løs** så lenge varselet ikke er bekreftet ennå
 Et varsel er bekreftet fra det øyeblikket det flyttes til bekreftet-tilstanden din eller til en tilstand etter den, også en løst. Deretter:
 
 - **Vakten slutter å tilkalle for det.** Vaktpolicyene tilkaller ikke neste nivå.
-- **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en ny bekreftelse avvises med "Alert is already acknowledged." eller "Alert is already resolved." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
+- **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
 - **Tiden til bekreftelse fastsettes** fra den første slike endringen: den første ruten i **Oversikt** og en måling som slutter når **Varselet blir bekreftet**.
 
 ## Hva løsning gjør

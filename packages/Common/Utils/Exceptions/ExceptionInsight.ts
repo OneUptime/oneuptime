@@ -1,4 +1,3 @@
-import AIInsightSeverity from "../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../Types/AI/AIInsightType";
 import {
   ExceptionInsightEvidence,
@@ -488,9 +487,6 @@ export const EXCEPTION_STACK_TRACE_GROUP_SCAN_LIMIT: number = 200;
 // The exceptions a finding names, the loudest first.
 export const EXCEPTION_STACK_TRACE_GROUPS_KEPT: number = 5;
 
-// A finding this loud is Medium; the rest Low: it costs visibility.
-export const EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES: number = 1000;
-
 export const EXCEPTION_STACK_TRACE_FINGERPRINT_PREFIX: string =
   "exception-missing-stack-trace";
 
@@ -686,14 +682,6 @@ export function buildExceptionStackTraceEvidence(data: {
         ? Math.floor(data.withStackTraceCount)
         : 0,
   };
-}
-
-export function getExceptionStackTraceSeverity(
-  evidence: ExceptionStackTraceInsightEvidence,
-): AIInsightSeverity {
-  return evidence.occurrenceCount >= EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES
-    ? AIInsightSeverity.Medium
-    : AIInsightSeverity.Low;
 }
 
 // Whether none of the service's exceptions of the day carried a stack trace.

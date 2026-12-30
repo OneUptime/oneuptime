@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bekræftet**    | 2          | Gul (`#ffbf53`)    | Nogen har taget hændelsen og arbejder på den.                             |
 | **Løst**         | 3          | Grøn (`#2ab57d`)   | Hændelsen er overstået. Det er løsningen, der fjerner den fra din statusside. |
 
-Navnene er bare etiketter — det, der faktisk styrer adfærden, er tre booleans på tilstandens række: `isCreatedState`, `isAcknowledgedState` og `isResolvedState`. Der forventes kun én tilstand pr. projekt med hvert flag.
+Navnene er bare etiketter — det, der faktisk styrer adfærden, er tre booleans på tilstandens række: `isCreatedState`, `isAcknowledgedState` og `isResolvedState`. Et projekt har én tilstand med hvert flag.
 
 Den skelnen betyder mere, end det lyder:
 
@@ -133,7 +133,7 @@ Den skelnen betyder mere, end det lyder:
 > [!NOTE]
 > Den første forudoprettede tilstand hedder **Identificeret**, selv om flere beskrivelser i produktet stadig kalder den oprettelsestilstanden ("created"). Leder du efter "Created" i projektets liste over tilstande, er det rækken med navnet **Identificeret**.
 
-Du kan tilføje dine egne tilstande under **Hændelser → Indstillinger → Hændelsesstatus**. En ny tilstand tilføjes lige over den løste tilstand, og du trækker rækkerne for at ændre rækkefølgen; kolonnen **Tæller som** viser, hvad en hændelse i hver tilstand tæller som — ikke bekræftet, bekræftet eller løst. De tre tilstande med flag har mærket **Indbygget**: de beholder deres rækkefølge og kan ikke slettes, men du kan omdøbe dem, give dem nye farver og flytte dem, og derfor læser brugerfladen tilstandsnavne dynamisk.
+Du kan tilføje dine egne tilstande under **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesstatus**. En ny tilstand tilføjes lige over den løste tilstand, og du trækker rækkerne for at ændre rækkefølgen; kolonnen **Tæller som** viser, hvad en hændelse i hver tilstand tæller som — ikke bekræftet, bekræftet eller løst. De tre tilstande med flag har mærket **Indbygget**: de beholder deres rækkefølge og kan ikke slettes, men du kan omdøbe dem, give dem nye farver og flytte dem, og derfor læser brugerfladen tilstandsnavne dynamisk.
 
 Rækkefølgen håndhæves og er ikke kosmetisk: en hændelse kan ikke gå til en tilstand, der står tidligere i rækkefølgen end dens nuværende. Alle detaljer står i [Hændelsestilstande og alvorsgrader](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Hvert nyt projekt får også tre alvorsgrader:
 
 Alvorsgrader har `name`, `description`, `color` og `order` og intet andet. Der er ingen flag, og ingen kodesti behandler "Kritisk hændelse" anderledes end nogen anden række. Alvorsgraden er, hvordan mennesker prioriterer, og den kan bruges som matchkriterium, når du skriver vagtregler — men at vælge en alvorsgrad tilkalder ikke i sig selv nogen.
 
-Rediger eller tilføj alvorsgrader under **Hændelser → Indstillinger → Hændelsesalvor**. De fulde forudoprettede beskrivelser står i [Hændelsestilstande og alvorsgrader](/docs/incidents/states-and-severities).
+Rediger eller tilføj alvorsgrader under **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesalvor**. De fulde forudoprettede beskrivelser står i [Hændelsestilstande og alvorsgrader](/docs/incidents/states-and-severities).
 
 ## Hvor hændelserne ligger i dashboardet
 

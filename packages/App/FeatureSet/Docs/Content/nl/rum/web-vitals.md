@@ -132,7 +132,7 @@ De kaart beoordeelt elke waarde met de gepubliceerde Core Web Vitals-grenzen van
 | FCP | onder 1800 ms | 1800 tot 3000 ms | 3000 ms of meer |
 | TTFB | onder 800 ms | 800 tot 1800 ms | 1800 ms of meer |
 
-De kaart toont het **gemiddelde** over het geselecteerde bereik, niet het 75e percentiel dat de veldtools van Google melden. Dat is met opzet: OneUptime leest de percentielen van een histogram uit de buckets, dus een percentiel is maar zo nauwkeurig als de buckets, terwijl het gemiddelde uit de exacte som en het aantal van het histogram komt. Met de standaardbuckets van OpenTelemetry (`0, 5, 10, 25, 50, …`) valt elke CLS-waarde in de eerste bucket, en een 75e percentiel zou 2,5 aangeven voor een pagina die nauwelijks beweegt.
+De kaart toont het **gemiddelde** over het geselecteerde bereik, niet het 75e percentiel dat de veldtools van Google melden. Dat is met opzet: OneUptime leest de percentielen van een histogram uit de buckets, dus een percentiel is maar zo nauwkeurig als de buckets, terwijl het gemiddelde uit de exacte som en het aantal van het histogram komt. Met de standaardbuckets van OpenTelemetry (`0, 5, 10, 25, 50, …`) valt elke CLS-waarde in de eerste bucket, en een 75e percentiel zou 2,5 aangeven voor een pagina die nauwelijks beweegt. Elke waarde telt één keer, toen ze werd gemeten, hoe lang het tabblad ook open blijft.
 
 > [!TIP]
 > Lees de kaart als een trend. Voor het 75e percentiel leg je vast met de bucketgrenzen hierboven en zet je de metriek daarna op de pagina **Metrieken** in een grafiek met de aggregatie **P75**. Een metriekmonitor biedt dezelfde keuze.
@@ -292,7 +292,7 @@ De concrete URL vastleggen in plaats van het routepatroon maakt één tijdreeks 
 
 ## Waarschuwingen voor een vital
 
-De pagina **Aanbevelingen** van de applicatie biedt voor elke vital een kant-en-klare monitor. Elke monitor leest het vijfminutengemiddelde van zijn metriek en gaat af wanneer dat de slecht-grens van Google bereikt:
+De pagina **Aanbevelingen** van de applicatie biedt voor elke vital een kant-en-klare monitor. Elke monitor leest het gemiddelde van wat er in de laatste vijf minuten is gemeten en gaat af wanneer dat de slecht-grens van Google bereikt:
 
 | Aanbeveling | Metriek | Gaat af bij | Ernst |
 | --- | --- | --- | --- |

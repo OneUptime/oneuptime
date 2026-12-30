@@ -1,0 +1,1334 @@
+//! Special telemetry log parsers and stampers matching Node's `OtelLogsIngestService.ts`:
+//! - OTLP structured `AnyValue` body serialization (`{"kvlistValue":{"values":[...]}}`)
+//! - Kubernetes object snapshot trimming (`managedFields`, `last-applied-configuration`)
+//!   and 1-hour unchanged-snapshot deduplication
+//! - Kubernetes Event stamping (`events.k8s.io/v1` and `core/v1`)
+//! - OpenShift `ClusterOperator` / `ClusterVersion` status stamping
+//! - Proxmox VE webhook notification severity
+//! - OpenStack service log parsing (`oslo.log` text/JSON/journald)
+//! - Apple MetricKit diagnostic `event.name` stamping
+//! - GenAI message attribute preservation for scrubbing
+
+use crate::inventory::openstack::notifications::OpenStackEvent;
+use crate::inventory::proxmox_notifications;
+use crate::openstack_logs::stamp_openstack_log_record;
+use crate::openstack_scrub::{remove_openstack_secret_fields, scrub_openstack_secrets};
+use crate::otlp_codec::{normalize_severity_text, AnyValue, LogItemV3};
+use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
+use crate::swift_demangle::js_trim;
+use crate::unpacked::json_in_a_record;
+use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+const MAX_KUBERNETES_EVENT_BODY_LENGTH: usize = 256 * 1024;
+pub(crate) const MAX_OPENSTACK_LOG_BODY_LENGTH: usize = 1024 * 1024;
+const K8S_SNAPSHOT_DEDUP_TTL: Duration = Duration::from_secs(60 * 60);
+const K8S_SNAPSHOT_DEDUP_MAX_ENTRIES: usize = 50_000;
+
+/// Attributes whose JSON-encoded structured values must stay as a single JSON
+/// text string so scrub rules and LLM conversation readers find prompts/messages.
+pub fn is_genai_json_text_attribute(key: &str) -> bool {
+    matches!(
+        key,
+        "gen_ai.input.messages"
+            | "gen_ai.output.messages"
+            | "gen_ai.system_instructions"
+            | "gen_ai.tool.definitions"
+            | "gen_ai.prompt"
+            | "gen_ai.completion"
+            | "gen_ai.tool.call.arguments"
+            | "gen_ai.tool.call.result"
+            | "llm.prompts"
+            | "llm.completions"
+            | "content"
+            | "message"
+            | "tool_calls"
+    )
+}
+
+/// Converts an OTLP `AnyValue` into its canonical OTLP JSON representation
+/// (`{"stringValue": ...}`, `{"kvlistValue": {"values": [...]}}`, etc.), matching
+/// what Node's `JSON.stringify(log["body"])` stored for map/list bodies so the
+/// Dashboard's `parseKubernetesEventFromLogBody` and `KubernetesObjectParser` read it.
+pub fn any_value_to_otlp_json(value: &AnyValue) -> Value {
+    match value {
+        AnyValue::Empty => Value::Null,
+        AnyValue::String(s) => json!({ "stringValue": s }),
+        AnyValue::Bool(b) => json!({ "boolValue": b }),
+        AnyValue::Int(i) => json!({ "intValue": i.to_string() }),
+        AnyValue::Double(d) => json!({ "doubleValue": d }),
+        AnyValue::Bytes(b) => json!({ "bytesValue": hex::encode(b) }),
+        AnyValue::Array(items) => json!({
+            "arrayValue": {
+                "values": items.iter().map(any_value_to_otlp_json).collect::<Vec<_>>()
+            }
+        }),
+        AnyValue::KvList(kvs) => json!({
+            "kvlistValue": {
+                "values": kvs.iter().map(|kv| {
+                    json!({
+                        "key": kv.key,
+                        "value": any_value_to_otlp_json(&kv.value)
+                    })
+                }).collect::<Vec<_>>()
+            }
+        }),
+    }
+}
+
+/// Serializes a log record's `body` matching Node's `OtelLogsIngestService`:
+/// string bodies stay plain strings; structured `KvList`/`Array` bodies keep
+/// OTLP JSON form (`{"kvlistValue":{"values":[...]}}`).
+pub fn log_body_to_stored_string(value: &AnyValue) -> String {
+    match value {
+        AnyValue::Empty => String::new(),
+        AnyValue::String(s) => s.clone(),
+        AnyValue::Bool(b) => b.to_string(),
+        AnyValue::Int(i) => i.to_string(),
+        AnyValue::Double(d) => d.to_string(),
+        AnyValue::Bytes(b) => hex::encode(b),
+        AnyValue::Array(_) | AnyValue::KvList(_) => {
+            serde_json::to_string(&any_value_to_otlp_json(value)).unwrap_or_default()
+        }
+    }
+}
+
+/// Converts an OTLP JSON `kvlistValue` (camelCase or snake_case) or plain JSON object
+/// into a plain `serde_json::Value` tree for parsing Kubernetes / OpenShift objects.
+pub fn otlp_kv_json_to_plain(val: &Value) -> Value {
+    match val {
+        Value::Object(obj) => {
+            if let Some(s) = obj.get("stringValue").or_else(|| obj.get("string_value")) {
+                return s.clone();
+            }
+            if let Some(i) = obj.get("intValue").or_else(|| obj.get("int_value")) {
+                if let Some(n) = i.as_i64() {
+                    return Value::Number(n.into());
+                }
+                if let Some(s) = i.as_str() {
+                    if let Ok(n) = s.parse::<i64>() {
+                        return Value::Number(n.into());
+                    }
+                    return Value::String(s.to_string());
+                }
+                return i.clone();
+            }
+            if let Some(d) = obj.get("doubleValue").or_else(|| obj.get("double_value")) {
+                return d.clone();
+            }
+            if let Some(b) = obj.get("boolValue").or_else(|| obj.get("bool_value")) {
+                return b.clone();
+            }
+            if let Some(arr) = obj
+                .get("arrayValue")
+                .or_else(|| obj.get("array_value"))
+                .and_then(|v| v.get("values"))
+                .and_then(Value::as_array)
+            {
+                return Value::Array(arr.iter().map(otlp_kv_json_to_plain).collect());
+            }
+            if let Some(kvs) = obj
+                .get("kvlistValue")
+                .or_else(|| obj.get("kvlist_value"))
+                .and_then(|v| v.get("values"))
+                .and_then(Value::as_array)
+            {
+                let mut map = Map::new();
+                for entry in kvs {
+                    if let Some(k) = entry.get("key").and_then(Value::as_str) {
+                        let v = entry
+                            .get("value")
+                            .map(otlp_kv_json_to_plain)
+                            .unwrap_or(Value::Null);
+                        map.insert(k.to_string(), v);
+                    }
+                }
+                return Value::Object(map);
+            }
+            let mut map = Map::new();
+            for (k, v) in obj {
+                map.insert(k.clone(), otlp_kv_json_to_plain(v));
+            }
+            Value::Object(map)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(otlp_kv_json_to_plain).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Strips `metadata.managedFields` and `kubectl.kubernetes.io/last-applied-configuration`
+/// from a JSON string body (either OTLP `kvlistValue` JSON or plain JSON object).
+pub fn trim_kubernetes_object_body_json(body: &str) -> Option<String> {
+    let mut parsed = json_in_a_record(body)?;
+    let modified = trim_k8s_json_value(&mut parsed);
+    if modified {
+        serde_json::to_string(&parsed).ok()
+    } else {
+        None
+    }
+}
+
+fn kvlist_values_mut(val: &mut Value) -> Option<&mut Vec<Value>> {
+    let key = if val.get("kvlistValue").is_some() {
+        "kvlistValue"
+    } else if val.get("kvlist_value").is_some() {
+        "kvlist_value"
+    } else {
+        return None;
+    };
+    val.get_mut(key)?
+        .get_mut("values")
+        .and_then(Value::as_array_mut)
+}
+
+fn trim_k8s_json_value(val: &mut Value) -> bool {
+    // OTLP kvlistValue wrapper
+    if let Some(kvlist) = kvlist_values_mut(val) {
+        if let Some(obj_entry) = kvlist
+            .iter_mut()
+            .find(|e| e.get("key").and_then(Value::as_str) == Some("object"))
+        {
+            if let Some(v) = obj_entry.get_mut("value") {
+                return trim_k8s_json_value(v);
+            }
+            return false;
+        }
+        let Some(meta_entry) = kvlist
+            .iter_mut()
+            .find(|e| e.get("key").and_then(Value::as_str) == Some("metadata"))
+        else {
+            return false;
+        };
+        let Some(meta_vals) = meta_entry.get_mut("value").and_then(kvlist_values_mut) else {
+            return false;
+        };
+        let before = meta_vals.len();
+        meta_vals.retain(|e| e.get("key").and_then(Value::as_str) != Some("managedFields"));
+        let mut changed = meta_vals.len() != before;
+        if let Some(ann_entry) = meta_vals
+            .iter_mut()
+            .find(|e| e.get("key").and_then(Value::as_str) == Some("annotations"))
+        {
+            if let Some(ann_vals) = ann_entry.get_mut("value").and_then(kvlist_values_mut) {
+                let ab = ann_vals.len();
+                ann_vals.retain(|e| {
+                    e.get("key").and_then(Value::as_str)
+                        != Some("kubectl.kubernetes.io/last-applied-configuration")
+                });
+                if ann_vals.len() != ab {
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+
+    // Plain JSON object
+    if let Some(inner) = obj.get_mut("object") {
+        if inner.is_object() {
+            return trim_k8s_json_value(inner);
+        }
+    }
+    let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = meta.remove("managedFields").is_some();
+    if let Some(ann) = meta.get_mut("annotations").and_then(Value::as_object_mut) {
+        if ann
+            .remove("kubectl.kubernetes.io/last-applied-configuration")
+            .is_some()
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Bounded in-memory deduplication cache for unchanged Kubernetes object snapshots
+/// (matching Node's `KubernetesInventoryBatch.canHoldLogRow`, 1-hour re-emit window).
+#[derive(Debug, Default)]
+pub struct K8sSnapshotDedupCache {
+    entries: Mutex<HashMap<String, ([u8; 32], Instant)>>,
+}
+
+impl K8sSnapshotDedupCache {
+    /// Creates an empty snapshot deduplication cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The snapshots of one request, before they are stored.
+    pub fn of_a_request(&self) -> RequestSnapshots<'_> {
+        RequestSnapshots {
+            cache: self,
+            new: HashMap::new(),
+        }
+    }
+
+    fn holds(&self, key: &str, digest: &[u8; 32]) -> bool {
+        self.entries.lock().get(key).is_some_and(|(kept, seen_at)| {
+            kept == digest && seen_at.elapsed() < K8S_SNAPSHOT_DEDUP_TTL
+        })
+    }
+
+    fn keep(&self, snapshots: HashMap<String, [u8; 32]>) {
+        let now = Instant::now();
+        let mut entries = self.entries.lock();
+        for (key, digest) in snapshots {
+            if entries.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
+                entries.retain(|_, (_, seen_at)| {
+                    now.duration_since(*seen_at) < K8S_SNAPSHOT_DEDUP_TTL
+                });
+                if entries.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
+                    entries.clear();
+                }
+            }
+            entries.insert(key, (digest, now));
+        }
+    }
+}
+
+/// The Kubernetes object snapshots of one request that are not stored yet. They count as stored
+/// only once the whole request is: when it is refused, its sender sends it again.
+#[derive(Debug)]
+pub struct RequestSnapshots<'a> {
+    cache: &'a K8sSnapshotDedupCache,
+    new: HashMap<String, [u8; 32]>,
+}
+
+impl RequestSnapshots<'_> {
+    /// Remembers the snapshots of the request, whose rows are stored now.
+    pub fn stored(self) {
+        self.cache.keep(self.new);
+    }
+
+    /// Returns `true` if this Kubernetes object snapshot should be skipped because an
+    /// identical snapshot for the same `(project, cluster, resource, namespace, name)` was
+    /// stored within the last hour, or stands in the same request. Never suppresses `events`,
+    /// `clusteroperators`, or `clusterversions`.
+    pub fn should_skip_unchanged(
+        &mut self,
+        project_id: &str,
+        attributes: &BTreeMap<String, String>,
+        body: &str,
+    ) -> bool {
+        let Some(res_name) = attributes
+            .get("k8s.resource.name")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        if matches!(
+            res_name.as_str(),
+            "events" | "clusteroperators" | "clusterversions"
+        ) {
+            return false;
+        }
+        let Some(parsed) = json_in_a_record(body) else {
+            return false;
+        };
+        let plain = otlp_kv_json_to_plain(&parsed);
+        let obj = plain
+            .get("object")
+            .filter(|v| v.is_object())
+            .unwrap_or(&plain);
+        let Some(meta) = obj.get("metadata").and_then(Value::as_object) else {
+            return false;
+        };
+        let obj_name = meta.get("name").and_then(Value::as_str).unwrap_or_default();
+        if obj_name.is_empty() {
+            return false;
+        }
+        let namespace = meta
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let cluster = attributes
+            .get("resource.k8s.cluster.name")
+            .or_else(|| attributes.get("k8s.cluster.name"))
+            .map(String::as_str)
+            .unwrap_or_default();
+
+        let key = format!("{project_id}\0{cluster}\0{res_name}\0{namespace}\0{obj_name}");
+        let mut hasher = Sha256::new();
+        hasher.update(body.as_bytes());
+        let digest: [u8; 32] = hasher.finalize().into();
+
+        let is_unchanged = match self.new.get(&key) {
+            Some(earlier) => *earlier == digest,
+            None => self.cache.holds(&key, &digest),
+        };
+        if !is_unchanged {
+            self.new.insert(key, digest);
+        }
+        is_unchanged
+    }
+}
+
+/// Returns `true` when `attributes` belongs to a Kubernetes object record (`k8s.resource.name` set).
+pub fn is_kubernetes_object_log_record(attributes: &BTreeMap<String, String>) -> bool {
+    attributes
+        .get("k8s.resource.name")
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Returns `true` when `attributes` belongs to a Kubernetes Event record (`k8s.resource.name == "events"`).
+pub fn is_kubernetes_event_log_record(attributes: &BTreeMap<String, String>) -> bool {
+    attributes
+        .get("k8s.resource.name")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("events"))
+}
+
+/// Returns `true` when `attributes` belongs to an OpenShift `clusteroperators` or `clusterversions` record.
+pub fn is_openshift_status_log_record(attributes: &BTreeMap<String, String>) -> bool {
+    attributes.get("k8s.resource.name").is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        lower == "clusteroperators" || lower == "clusterversions"
+    })
+}
+
+/// `isOpenStackLogRecord`: a record an OpenStack cloud's collector sent, which names its cloud
+/// on its resource. A record that only says `openstack.service` or `openstack.cloud.name` of
+/// itself is not one.
+pub fn is_openstack_log_record(attributes: &BTreeMap<String, String>) -> bool {
+    attributes
+        .get("resource.openstack.cloud.name")
+        .is_some_and(|cloud| !cloud.is_empty())
+}
+
+fn json_str<'a>(obj: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut cur = obj;
+    for &key in path {
+        cur = cur.get(key)?;
+    }
+    cur.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn json_i64(obj: &Value, path: &[&str]) -> Option<i64> {
+    let mut cur = obj;
+    for &key in path {
+        cur = cur.get(key)?;
+    }
+    cur.as_i64()
+        .or_else(|| cur.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn parse_k8s_timestamp(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+/// Parsed Kubernetes Event extracted from a log body (`events.k8s.io/v1` or `core/v1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedKubernetesEvent {
+    pub event_type: String,
+    pub reason: String,
+    pub message: String,
+    pub action: String,
+    pub uid: String,
+    pub count: i64,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub reporting_controller: String,
+    pub reporting_instance: String,
+    pub namespace: String,
+    pub object_kind: String,
+    pub object_name: String,
+    pub object_uid: String,
+    pub object_api_version: String,
+    pub object_field_path: String,
+}
+
+/// Parses a Kubernetes Event from a stored log body (OTLP `kvlistValue` JSON or plain JSON,
+/// with or without a watch `object` wrapper).
+pub fn parse_kubernetes_event_from_log_body(body: &str) -> Option<ParsedKubernetesEvent> {
+    if body.is_empty() || body.len() > MAX_KUBERNETES_EVENT_BODY_LENGTH {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(body).ok()?;
+    let plain = otlp_kv_json_to_plain(&parsed);
+    let event = plain
+        .get("object")
+        .filter(|v| v.is_object())
+        .unwrap_or(&plain);
+    if !event.is_object() {
+        return None;
+    }
+
+    let event_type = json_str(event, &["type"]).unwrap_or_default().to_string();
+    let reason = json_str(event, &["reason"]).unwrap_or_default().to_string();
+    let message = json_str(event, &["note"])
+        .or_else(|| json_str(event, &["message"]))
+        .unwrap_or_default()
+        .to_string();
+    let action = json_str(event, &["action"]).unwrap_or_default().to_string();
+    let uid = json_str(event, &["metadata", "uid"])
+        .unwrap_or_default()
+        .to_string();
+
+    if reason.is_empty() && message.is_empty() && uid.is_empty() {
+        return None;
+    }
+
+    let count = json_i64(event, &["series", "count"])
+        .or_else(|| json_i64(event, &["deprecatedCount"]))
+        .or_else(|| json_i64(event, &["count"]))
+        .unwrap_or(1)
+        .max(1);
+
+    let series_last = parse_k8s_timestamp(json_str(event, &["series", "lastObservedTime"]));
+    let last_ts = parse_k8s_timestamp(
+        json_str(event, &["deprecatedLastTimestamp"])
+            .or_else(|| json_str(event, &["lastTimestamp"])),
+    );
+    let first_ts = parse_k8s_timestamp(
+        json_str(event, &["deprecatedFirstTimestamp"])
+            .or_else(|| json_str(event, &["firstTimestamp"])),
+    );
+    let event_time = parse_k8s_timestamp(json_str(event, &["eventTime"]));
+    let created_at = parse_k8s_timestamp(json_str(event, &["metadata", "creationTimestamp"]));
+
+    let first_seen_at = [first_ts, event_time, created_at]
+        .into_iter()
+        .flatten()
+        .min();
+    let last_seen_at = [series_last, last_ts, event_time, first_ts, created_at]
+        .into_iter()
+        .flatten()
+        .max();
+
+    let reporting_controller = json_str(event, &["reportingController"])
+        .or_else(|| json_str(event, &["deprecatedSource", "component"]))
+        .or_else(|| json_str(event, &["source", "component"]))
+        .unwrap_or_default()
+        .to_string();
+    let reporting_instance = json_str(event, &["reportingInstance"])
+        .or_else(|| json_str(event, &["deprecatedSource", "host"]))
+        .or_else(|| json_str(event, &["source", "host"]))
+        .unwrap_or_default()
+        .to_string();
+
+    let target = event
+        .get("regarding")
+        .filter(|v| v.is_object())
+        .or_else(|| event.get("involvedObject").filter(|v| v.is_object()));
+
+    let namespace = json_str(event, &["metadata", "namespace"])
+        .or_else(|| target.and_then(|t| json_str(t, &["namespace"])))
+        .unwrap_or_default()
+        .to_string();
+    let object_kind = target
+        .and_then(|t| json_str(t, &["kind"]))
+        .unwrap_or_default()
+        .to_string();
+    let object_name = target
+        .and_then(|t| json_str(t, &["name"]))
+        .unwrap_or_default()
+        .to_string();
+    let object_uid = target
+        .and_then(|t| json_str(t, &["uid"]))
+        .unwrap_or_default()
+        .to_string();
+    let object_api_version = target
+        .and_then(|t| json_str(t, &["apiVersion"]))
+        .unwrap_or_default()
+        .to_string();
+    let object_field_path = target
+        .and_then(|t| json_str(t, &["fieldPath"]))
+        .unwrap_or_default()
+        .to_string();
+
+    Some(ParsedKubernetesEvent {
+        event_type,
+        reason,
+        message,
+        action,
+        uid,
+        count,
+        first_seen_at,
+        last_seen_at,
+        reporting_controller,
+        reporting_instance,
+        namespace,
+        object_kind,
+        object_name,
+        object_uid,
+        object_api_version,
+        object_field_path,
+    })
+}
+
+/// Stamps Kubernetes Event attributes, severity (`Warning` -> 13 / `Warning`), and timestamp
+/// onto `row` (matching `OtelLogsIngestService.stampKubernetesEvent`).
+pub fn stamp_kubernetes_event(row: &mut LogItemV3, has_record_time: bool) {
+    let body = row.body.as_deref();
+    let Some(ev) = body.and_then(parse_kubernetes_event_from_log_body) else {
+        return;
+    };
+
+    row.attributes
+        .insert("event.domain".to_string(), "k8s".to_string());
+    row.attributes
+        .insert("k8s.event.count".to_string(), ev.count.to_string());
+
+    let pairs: &[(&str, &str)] = &[
+        ("k8s.event.type", &ev.event_type),
+        ("k8s.event.reason", &ev.reason),
+        ("k8s.event.message", &ev.message),
+        ("k8s.event.action", &ev.action),
+        ("k8s.event.uid", &ev.uid),
+        ("k8s.event.reporting_controller", &ev.reporting_controller),
+        ("k8s.event.reporting_instance", &ev.reporting_instance),
+        ("k8s.namespace.name", &ev.namespace),
+        ("k8s.object.kind", &ev.object_kind),
+        ("k8s.object.name", &ev.object_name),
+        ("k8s.object.uid", &ev.object_uid),
+        ("k8s.object.api_version", &ev.object_api_version),
+        ("k8s.object.fieldpath", &ev.object_field_path),
+    ];
+    for &(k, v) in pairs {
+        if !v.is_empty() {
+            row.attributes.insert(k.to_string(), v.to_string());
+        }
+    }
+    if let Some(first) = ev.first_seen_at {
+        row.attributes
+            .insert("k8s.event.first_seen".to_string(), first.to_rfc3339());
+    }
+    if let Some(last) = ev.last_seen_at {
+        row.attributes
+            .insert("k8s.event.last_seen".to_string(), last.to_rfc3339());
+        if !has_record_time {
+            if let Some(ns) = last
+                .timestamp_nanos_opt()
+                .and_then(|n| u64::try_from(n).ok())
+            {
+                row.time_unix_nano = ns;
+                row.time = crate::otlp_codec::format_ch_datetime64(ns, last);
+            }
+        }
+    }
+
+    // Warning Event -> Warning (13); Normal Event -> Information (9)
+    if ev.event_type.eq_ignore_ascii_case("Warning") {
+        row.severity_number = 13;
+        row.severity_text = "Warning".to_string();
+    } else if row.severity_number == 0 || row.severity_text == "Unspecified" {
+        row.severity_number = 9;
+        row.severity_text = "Information".to_string();
+    }
+}
+
+fn find_condition_status<'a>(conditions: &'a [Value], cond_type: &str) -> Option<&'a str> {
+    conditions.iter().find_map(|c| {
+        let t = c.get("type").and_then(Value::as_str)?;
+        if t.eq_ignore_ascii_case(cond_type) {
+            c.get("status").and_then(Value::as_str).map(str::trim)
+        } else {
+            None
+        }
+    })
+}
+
+/// Stamps OpenShift `ClusterOperator` / `ClusterVersion` state and condition attributes
+/// onto `row` (matching `OpenShiftObjectAttributes.ts`).
+pub fn stamp_openshift_status(row: &mut LogItemV3) {
+    let Some(res_type) = row
+        .attributes
+        .get("k8s.resource.name")
+        .map(|s| s.trim().to_ascii_lowercase())
+    else {
+        return;
+    };
+    if res_type != "clusteroperators" && res_type != "clusterversions" {
+        return;
+    }
+    let Some(parsed) = row.body.as_deref().and_then(json_in_a_record) else {
+        return;
+    };
+    let plain = otlp_kv_json_to_plain(&parsed);
+    let obj = plain
+        .get("object")
+        .filter(|v| v.is_object())
+        .unwrap_or(&plain);
+    let Some(name) = json_str(obj, &["metadata", "name"]) else {
+        return;
+    };
+    let conditions = obj
+        .get("status")
+        .and_then(|s| s.get("conditions"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    if res_type == "clusteroperators" {
+        row.attributes
+            .insert("k8s.object.kind".to_string(), "ClusterOperator".to_string());
+        row.attributes
+            .insert("k8s.object.name".to_string(), name.to_string());
+
+        let available = find_condition_status(conditions, "Available");
+        let degraded = find_condition_status(conditions, "Degraded");
+        let progressing = find_condition_status(conditions, "Progressing");
+        let upgradeable = find_condition_status(conditions, "Upgradeable");
+
+        if let Some(v) = available {
+            row.attributes
+                .insert("openshift.condition.available".to_string(), v.to_string());
+        }
+        if let Some(v) = degraded {
+            row.attributes
+                .insert("openshift.condition.degraded".to_string(), v.to_string());
+        }
+        if let Some(v) = progressing {
+            row.attributes
+                .insert("openshift.condition.progressing".to_string(), v.to_string());
+        }
+        if let Some(v) = upgradeable {
+            row.attributes
+                .insert("openshift.condition.upgradeable".to_string(), v.to_string());
+        }
+
+        let state = if degraded == Some("True") {
+            "Degraded"
+        } else if available == Some("False") {
+            "Unavailable"
+        } else if progressing == Some("True") {
+            "Progressing"
+        } else if available == Some("True") {
+            "Available"
+        } else {
+            "Unknown"
+        };
+        row.attributes
+            .insert("openshift.state".to_string(), state.to_string());
+
+        if let Some(versions) = obj
+            .get("status")
+            .and_then(|s| s.get("versions"))
+            .and_then(Value::as_array)
+        {
+            let op_ver = versions
+                .iter()
+                .find(|v| v.get("name").and_then(Value::as_str) == Some("operator"))
+                .or_else(|| versions.first())
+                .and_then(|v| v.get("version").and_then(Value::as_str));
+            if let Some(v) = op_ver {
+                row.attributes
+                    .insert("openshift.version.current".to_string(), v.to_string());
+            }
+        }
+        return;
+    }
+
+    // ClusterVersion
+    row.attributes
+        .insert("k8s.object.kind".to_string(), "ClusterVersion".to_string());
+    row.attributes
+        .insert("k8s.object.name".to_string(), name.to_string());
+
+    let available = find_condition_status(conditions, "Available");
+    let failing = find_condition_status(conditions, "Failing");
+    let progressing = find_condition_status(conditions, "Progressing");
+    let upgradeable = find_condition_status(conditions, "Upgradeable");
+
+    if let Some(v) = available {
+        row.attributes
+            .insert("openshift.condition.available".to_string(), v.to_string());
+    }
+    if let Some(v) = failing {
+        row.attributes
+            .insert("openshift.condition.failing".to_string(), v.to_string());
+    }
+    if let Some(v) = progressing {
+        row.attributes
+            .insert("openshift.condition.progressing".to_string(), v.to_string());
+    }
+    if let Some(v) = upgradeable {
+        row.attributes
+            .insert("openshift.condition.upgradeable".to_string(), v.to_string());
+    }
+
+    let state = if failing == Some("True") {
+        "Failing"
+    } else if progressing == Some("True") {
+        "Updating"
+    } else if available == Some("True") {
+        "Available"
+    } else {
+        "Unknown"
+    };
+    row.attributes
+        .insert("openshift.state".to_string(), state.to_string());
+
+    if let Some(desired) = json_str(obj, &["status", "desired", "version"]) {
+        row.attributes
+            .insert("openshift.version.desired".to_string(), desired.to_string());
+    }
+    if let Some(history) = obj
+        .get("status")
+        .and_then(|s| s.get("history"))
+        .and_then(Value::as_array)
+    {
+        if let Some(cur) = history
+            .iter()
+            .find(|h| h.get("state").and_then(Value::as_str) == Some("Completed"))
+            .and_then(|h| h.get("version").and_then(Value::as_str))
+        {
+            row.attributes
+                .insert("openshift.version.current".to_string(), cur.to_string());
+        }
+    }
+}
+
+/// Gives a notification of Proxmox VE the severity it names: its template can write only the word.
+fn stamp_proxmox_notification(row: &mut LogItemV3) {
+    if let Some(severity) = row.attributes.get("pve.notification.severity") {
+        let number = match js_trim(severity).to_ascii_lowercase().as_str() {
+            "info" => 9,
+            "notice" => 10,
+            "warning" => 13,
+            "error" => 17,
+            _ => 0,
+        };
+        (row.severity_text, row.severity_number) = normalize_severity_text("", number);
+    }
+}
+
+/// Strips ANSI CSI escape sequences (`\x1b[...m`) linearly.
+pub fn strip_ansi_codes(input: &str) -> String {
+    if !input.contains('\x1b') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() && !input.is_char_boundary(i) {
+            i += 1;
+        }
+        out.push_str(&input[start..i]);
+    }
+    out
+}
+
+/// Reads and stamps an OpenStack service's record as Node's ingest did with
+/// `stampOpenStackLogRecord` ([`crate::openstack_logs::stamp_openstack_log_record`]): the
+/// attributes it says are written over the record's, a traceback the agent handed over beside
+/// it goes into its body, its severity is the one its line or its notification says, its time
+/// the one they say when the record came with none (`has_record_time`), and its body has its
+/// secrets gone. Returns the event the record holds when it is a notification.
+pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> Option<OpenStackEvent> {
+    let stamp = stamp_openstack_log_record(
+        &row.attributes,
+        row.body.as_deref().unwrap_or_default(),
+        row.severity_number,
+    );
+    row.attributes.extend(stamp.attributes);
+    for removed in &stamp.removed_attributes {
+        row.attributes.remove(removed);
+    }
+    row.body = Some(stamp.body);
+    if let Some(number) = stamp.severity_number {
+        let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", number);
+        row.severity_number = final_num;
+        row.severity_text = canonical;
+    }
+    if let Some(time) = stamp.time.filter(|_| !has_record_time) {
+        if let Some(ns) = time
+            .timestamp_nanos_opt()
+            .and_then(|n| u64::try_from(n).ok())
+        {
+            row.time_unix_nano = ns;
+            row.time = crate::otlp_codec::format_ch_datetime64(ns, time);
+        }
+    }
+    stamp.event
+}
+
+/// `findJsonObjectEnd`: where the JSON object that opens at `start` closes, by its braces
+/// and strings. What follows it can hold braces of its own.
+pub fn find_json_object_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth: i64 = 0;
+    let mut in_string = false;
+    let mut index = start;
+    while index < bytes.len() {
+        let code = bytes[index];
+        if in_string {
+            if code == b'\\' {
+                index += 1;
+            } else if code == b'"' {
+                in_string = false;
+            }
+        } else if code == b'"' {
+            in_string = true;
+        } else if code == b'{' {
+            depth += 1;
+        } else if code == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// A notification read from the JSON in a line's message (`readNotificationMessage`): its
+/// fields with what must never be stored taken out, the JSON written from what is left,
+/// and what followed it with its secrets gone.
+pub(crate) struct NotificationMessage {
+    pub(crate) parsed: Value,
+    pub(crate) text: String,
+    pub(crate) rest: String,
+}
+
+pub(crate) fn read_notification_message(message: &str) -> Option<NotificationMessage> {
+    let start = message.find('{')?;
+    let end = find_json_object_end(message, start)?;
+    let parsed: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
+    if !parsed.is_object() {
+        return None;
+    }
+    let cleaned = remove_openstack_secret_fields(&parsed, 0);
+    Some(NotificationMessage {
+        text: cleaned.to_string(),
+        rest: scrub_openstack_secrets(message.get(end + 1..).unwrap_or("")),
+        parsed: cleaned,
+    })
+}
+
+/// Puts a MetricKit diagnostic's name on the record's `event.name` attribute when the record
+/// sets none: opentelemetry-swift 2.3.0 named it only in its `name` attribute, and 2.4.1 and
+/// later in the event name field too, so every version's diagnostics are found by one key
+/// (Node's `stampMetricKitDiagnosticEventName`). Only a name in the `metrickit.diagnostic.`
+/// namespace is read as an event's, since a `name` attribute can mean anything elsewhere.
+pub fn stamp_metrickit_diagnostic_event_name(attributes: &mut BTreeMap<String, String>) {
+    if attributes
+        .get(LOG_EVENT_NAME_ATTRIBUTE)
+        .is_some_and(|v| !js_trim(v).is_empty())
+    {
+        return;
+    }
+    if let Some(name) = read_metrickit_diagnostic_name(attributes).map(str::to_string) {
+        attributes.insert(LOG_EVENT_NAME_ATTRIBUTE.to_string(), name);
+    }
+}
+
+/// Runs all special log parsers (MetricKit, Kubernetes object trim, Kubernetes Event,
+/// OpenShift status, Proxmox notifications, OpenStack log parsing + secret scrub)
+/// on `row` BEFORE drop filters and pipelines.
+/// Returns what an OpenStack notification in the record says happened.
+pub fn apply_special_log_parsers(
+    row: &mut LogItemV3,
+    has_record_time: bool,
+) -> Option<OpenStackEvent> {
+    stamp_metrickit_diagnostic_event_name(&mut row.attributes);
+
+    if is_kubernetes_object_log_record(&row.attributes) {
+        if let Some(body) = row.body.as_deref() {
+            if let Some(trimmed) = trim_kubernetes_object_body_json(body) {
+                row.body = Some(trimmed);
+            }
+        }
+    }
+
+    if is_kubernetes_event_log_record(&row.attributes) {
+        stamp_kubernetes_event(row, has_record_time);
+    }
+
+    if is_openshift_status_log_record(&row.attributes) {
+        stamp_openshift_status(row);
+    }
+
+    if proxmox_notifications::type_of(&row.attributes).is_some() {
+        stamp_proxmox_notification(row);
+    }
+
+    if is_openstack_log_record(&row.attributes) {
+        stamp_openstack_log(row, has_record_time)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openstack_scrub::{scrub_openstack_secrets_cut, OPENSTACK_SCRUBBED_VALUE};
+    use crate::otlp_codec::KeyValue;
+    use crate::otlp_codec::{
+        log_record_to_row, OtlpLogRecord, OtlpResource, RowMaterializeContext,
+    };
+
+    fn sample_ctx() -> RowMaterializeContext {
+        RowMaterializeContext {
+            project_id: "proj-1".to_string(),
+            primary_entity_id: "svc-1".to_string(),
+            primary_entity_type: "OpenTelemetry".to_string(),
+            entity_keys: Vec::new(),
+            scalar_entity_keys: Default::default(),
+            resource_stamps: BTreeMap::new(),
+            retention_days: 15,
+            now: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn kubernetes_event_kvlist_body_is_kept_in_otlp_form_and_stamped() {
+        let mut rec = OtlpLogRecord::default();
+        rec.attributes.push(KeyValue {
+            key: "k8s.resource.name".to_string(),
+            value: AnyValue::String("events".to_string()),
+        });
+        rec.body = Some(AnyValue::KvList(vec![
+            KeyValue {
+                key: "type".to_string(),
+                value: AnyValue::String("MODIFIED".to_string()),
+            },
+            KeyValue {
+                key: "object".to_string(),
+                value: AnyValue::KvList(vec![
+                    KeyValue {
+                        key: "type".to_string(),
+                        value: AnyValue::String("Warning".to_string()),
+                    },
+                    KeyValue {
+                        key: "reason".to_string(),
+                        value: AnyValue::String("OOMKilling".to_string()),
+                    },
+                    KeyValue {
+                        key: "note".to_string(),
+                        value: AnyValue::String("Memory cgroup out of memory".to_string()),
+                    },
+                    KeyValue {
+                        key: "deprecatedCount".to_string(),
+                        value: AnyValue::Int(3),
+                    },
+                    KeyValue {
+                        key: "regarding".to_string(),
+                        value: AnyValue::KvList(vec![
+                            KeyValue {
+                                key: "kind".to_string(),
+                                value: AnyValue::String("Pod".to_string()),
+                            },
+                            KeyValue {
+                                key: "name".to_string(),
+                                value: AnyValue::String("api-7b9".to_string()),
+                            },
+                            KeyValue {
+                                key: "namespace".to_string(),
+                                value: AnyValue::String("prod".to_string()),
+                            },
+                        ]),
+                    },
+                ]),
+            },
+        ]));
+        let mut row = log_record_to_row(&rec, None, None, &sample_ctx());
+        assert!(row
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("kvlistValue")));
+        apply_special_log_parsers(&mut row, false);
+        assert_eq!(row.severity_text, "Warning");
+        assert_eq!(row.severity_number, 13);
+        assert_eq!(
+            row.attributes.get("k8s.event.type").map(String::as_str),
+            Some("Warning")
+        );
+        assert_eq!(
+            row.attributes.get("k8s.event.reason").map(String::as_str),
+            Some("OOMKilling")
+        );
+        assert_eq!(
+            row.attributes.get("k8s.event.count").map(String::as_str),
+            Some("3")
+        );
+        assert_eq!(
+            row.attributes.get("k8s.object.kind").map(String::as_str),
+            Some("Pod")
+        );
+        assert_eq!(
+            row.attributes.get("k8s.object.name").map(String::as_str),
+            Some("api-7b9")
+        );
+        assert_eq!(
+            row.attributes.get("k8s.namespace.name").map(String::as_str),
+            Some("prod")
+        );
+    }
+
+    #[test]
+    fn openstack_log_parser_extracts_fields_and_scrubs_secrets() {
+        let mut rec = OtlpLogRecord::default();
+        // The cloud's collector names the cloud on its resource.
+        let resource = OtlpResource {
+            attributes: vec![KeyValue {
+                key: "openstack.cloud.name".to_string(),
+                value: AnyValue::String("edge-cloud".to_string()),
+            }],
+            ..OtlpResource::default()
+        };
+        rec.body = Some(AnyValue::String(
+            "2026-10-30 10:00:00.123 1234 ERROR nova.compute.manager [req-glob-1 req-loc-2 user1 proj1 - -] [instance: 1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0] rabbit://guest:s3cr3tpass@mq.local/ password=mytopsecret token=gAAAAABn1234567890abcdefghijklmnopqrstuvwxyz No valid host was found".to_string(),
+        ));
+        let mut row = log_record_to_row(&rec, Some(&resource), None, &sample_ctx());
+        apply_special_log_parsers(&mut row, false);
+        assert_eq!(row.severity_text, "Error");
+        assert_eq!(row.severity_number, 17);
+        assert_eq!(
+            row.attributes.get("openstack.service").map(String::as_str),
+            Some("nova")
+        );
+        assert_eq!(
+            row.attributes
+                .get("openstack.request_root_id")
+                .map(String::as_str),
+            Some("req-glob-1")
+        );
+        assert_eq!(
+            row.attributes
+                .get("openstack.instance_id")
+                .map(String::as_str),
+            Some("1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0")
+        );
+        assert_eq!(
+            row.attributes
+                .get("openstack.log.signal")
+                .map(String::as_str),
+            Some("no-valid-host")
+        );
+        let body = row.body.as_deref().unwrap_or_default();
+        assert!(!body.contains("s3cr3tpass"), "URL password leaked: {body}");
+        assert!(!body.contains("mytopsecret"), "password= leaked: {body}");
+        assert!(
+            !body.contains("gAAAAABn123456"),
+            "Fernet token leaked: {body}"
+        );
+        assert!(body.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn proxmox_backup_and_openshift_and_k8s_snapshot_dedup_work() {
+        let mut pve = OtlpLogRecord::default();
+        pve.attributes.push(KeyValue {
+            key: "pve.notification.type".to_string(),
+            value: AnyValue::String("vzdump".to_string()),
+        });
+        pve.attributes.push(KeyValue {
+            key: "pve.notification.severity".to_string(),
+            value: AnyValue::String("error".to_string()),
+        });
+        pve.body = Some(AnyValue::String(
+            "Details\n=======\nVMID Name Status Time Size Filename\n100 web-01 ok 3m 32s 18.4 GiB vzdump-100.vma.zst\n102 db-01 err 41s 0 B\n".to_string(),
+        ));
+        let mut pve_row = log_record_to_row(&pve, None, None, &sample_ctx());
+        apply_special_log_parsers(&mut pve_row, true);
+        assert_eq!(pve_row.severity_text, "Error");
+        assert_eq!(pve_row.severity_number, 17);
+        let kept = ["pve.notification.severity", "pve.notification.type"];
+        assert!(pve_row.attributes.keys().eq(kept));
+
+        let cache = K8sSnapshotDedupCache::new();
+        let mut attrs = BTreeMap::new();
+        attrs.insert("k8s.resource.name".to_string(), "pods".to_string());
+        let pod_body = r#"{"metadata":{"name":"web-1","namespace":"prod","managedFields":[{"manager":"kubelet"}],"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{}"}}}"#;
+        let trimmed = trim_kubernetes_object_body_json(pod_body).unwrap_or_default();
+        assert!(!trimmed.contains("managedFields"));
+        assert!(!trimmed.contains("last-applied-configuration"));
+        let watched = trim_kubernetes_object_body_json(&format!(
+            r#"{{"type":"MODIFIED","object":{pod_body}}}"#
+        ));
+        let watched: Value = serde_json::from_str(&watched.unwrap_or_default()).unwrap_or_default();
+        assert_eq!(watched["object"]["metadata"]["name"], "web-1");
+        assert_eq!(watched["object"]["metadata"].get("managedFields"), None);
+        let mut refused = cache.of_a_request();
+        assert!(!refused.should_skip_unchanged("p1", &attrs, &trimmed));
+        assert!(refused.should_skip_unchanged("p1", &attrs, &trimmed));
+        // The request is refused and sent again: nothing of it is stored yet.
+        drop(refused);
+        let mut again = cache.of_a_request();
+        assert!(!again.should_skip_unchanged("p1", &attrs, &trimmed));
+        again.stored();
+        let mut next = cache.of_a_request();
+        assert!(next.should_skip_unchanged("p1", &attrs, &trimmed));
+        let changed = trimmed.replace("prod\"", "prod\",\"labels\":{}");
+        assert!(!next.should_skip_unchanged("p1", &attrs, &changed));
+        // As it was before the change: not the same as what the request holds.
+        assert!(!next.should_skip_unchanged("p1", &attrs, &trimmed));
+
+        // An object that would take too much memory once it is read is kept as it was sent.
+        let ports = vec!["{\"port\":80}"; 120_000].join(",");
+        let large = format!("{{\"metadata\":{{\"managedFields\":[]}},\"ports\":[{ports}]}}");
+        assert_eq!(trim_kubernetes_object_body_json(&large), None);
+    }
+
+    #[test]
+    fn special_logs_covers_openshift_proxmox_k8s_trim_metrickit_and_openstack_scrub() {
+        // 1. OpenShift ClusterOperator (Degraded, Unavailable, Progressing, Available, Unknown) & ClusterVersion.
+        for (res_name, body, expected_state) in [
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"dns"},"status":{"conditions":[{"type":"Degraded","status":"True"},{"type":"Available","status":"True"},{"type":"Progressing","status":"False"},{"type":"Upgradeable","status":"True"}],"versions":[{"name":"operator","version":"4.16.1"}]}}"#,
+                "Degraded",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"auth"},"status":{"conditions":[{"type":"Available","status":"False"}]}}"#,
+                "Unavailable",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"ingress"},"status":{"conditions":[{"type":"Progressing","status":"True"}]}}"#,
+                "Progressing",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"etcd"},"status":{"conditions":[{"type":"Available","status":"True"}]}}"#,
+                "Available",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"misc"},"status":{"conditions":[]}}"#,
+                "Unknown",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"desired":{"version":"4.16.2"},"history":[{"state":"Completed","version":"4.16.1"}],"conditions":[{"type":"Failing","status":"True"},{"type":"Available","status":"True"},{"type":"Progressing","status":"False"},{"type":"Upgradeable","status":"True"}]}}"#,
+                "Failing",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[{"type":"Progressing","status":"True"}]}}"#,
+                "Updating",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[{"type":"Available","status":"True"}]}}"#,
+                "Available",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[]}}"#,
+                "Unknown",
+            ),
+        ] {
+            let mut rec = OtlpLogRecord::default();
+            rec.attributes.push(KeyValue {
+                key: "k8s.resource.name".to_string(),
+                value: AnyValue::String(res_name.to_string()),
+            });
+            rec.body = Some(AnyValue::String(body.to_string()));
+            let mut row = log_record_to_row(&rec, None, None, &sample_ctx());
+            apply_special_log_parsers(&mut row, false);
+            assert_eq!(
+                row.attributes.get("openshift.state").map(String::as_str),
+                Some(expected_state),
+                "{res_name} {body}"
+            );
+        }
+
+        // 2. A normal k8s event with firstTimestamp & lastTimestamp updates row time & sets Info severity.
+        let mut norm_ev = OtlpLogRecord::default();
+        norm_ev.attributes.push(KeyValue {
+            key: "k8s.resource.name".to_string(),
+            value: AnyValue::String("events".to_string()),
+        });
+        norm_ev.body = Some(AnyValue::String(
+            r#"{"type":"Normal","reason":"Scheduled","message":"ok","firstTimestamp":"2026-06-01T10:00:00Z","lastTimestamp":"2026-06-01T10:05:00Z","involvedObject":{"kind":"Pod","name":"p1","namespace":"default"}}"#.to_string(),
+        ));
+        let mut ev_row = log_record_to_row(&norm_ev, None, None, &sample_ctx());
+        apply_special_log_parsers(&mut ev_row, false);
+        assert_eq!(ev_row.severity_text, "Information");
+        assert!(ev_row.attributes.contains_key("k8s.event.first_seen"));
+        assert!(ev_row.attributes.contains_key("k8s.event.last_seen"));
+
+        // 4. OpenStack secret scrubbing edge cases: ANSI strip, truncation, PEM key vs cert,
+        //    cut URL password vs port, JWT, escaped quotes, single quotes, CLI flag, Authorization Bearer,
+        //    non-secret literal, already redacted, JSON notification field removal + max depth.
+        assert_eq!(strip_ansi_codes("\x1b[31mred\x1b[0m text"), "red text");
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(scrub_openstack_secrets(pem), OPENSTACK_SCRUBBED_VALUE);
+        let cert = "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----";
+        assert!(scrub_openstack_secrets(cert).contains("CERTIFICATE"));
+
+        let cut_pw = scrub_openstack_secrets_cut("https://admin:topsecret", true);
+        assert_eq!(cut_pw, "https://admin:[REDACTED]");
+        let cut_port = scrub_openstack_secrets_cut("https://host:8443", true);
+        assert_eq!(cut_port, "https://host:8443");
+
+        let jwt = "hdr eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c end";
+        assert!(!scrub_openstack_secrets(jwt).contains("eyJhbG"));
+
+        let kvs = r#"\"password\":\"escSec\" 'api_key': 'sqSec' --token cliSec Authorization: Bearer myBearTok password=none secret=[REDACTED]"#;
+        let scrubbed_kvs = scrub_openstack_secrets(kvs);
+        assert!(!scrubbed_kvs.contains("escSec"));
+        assert!(!scrubbed_kvs.contains("sqSec"));
+        assert!(!scrubbed_kvs.contains("cliSec"));
+        assert!(!scrubbed_kvs.contains("myBearTok"));
+        assert!(scrubbed_kvs.contains("password=none"));
+
+        let long_msg = "x".repeat(MAX_OPENSTACK_LOG_BODY_LENGTH + 50);
+        assert!(scrub_openstack_secrets(&long_msg).contains("truncated by OneUptime"));
+
+        let msg_with_json = r#"prefix {"_context_auth_token":"drop","__proto__":"drop","attachments":[],"admin_password":"pw1","user_secret1":"secval1","keep":"****","null_secret":"null","nested":[{"token_id":"tokval1"}]} password=after_secret"#;
+        let notif = read_notification_message(msg_with_json);
+        assert!(notif.is_some());
+        if let Some(n) = notif {
+            assert!(!n.text.contains("pw1"));
+            assert!(!n.text.contains("secval1"));
+            assert!(!n.text.contains("tokval1"));
+            assert!(!n.rest.contains("after_secret"));
+        }
+        assert!(find_json_object_end("{unclosed", 0).is_none());
+
+        // Depth limit on remove_openstack_secret_fields.
+        let mut deep = serde_json::json!("leaf");
+        for _ in 0..40 {
+            deep = serde_json::json!({ "k": [deep] });
+        }
+        let cleaned_deep = remove_openstack_secret_fields(&deep, 0);
+        assert!(cleaned_deep.is_object());
+
+        // 5. MetricKit diagnostic event name stamping.
+        let mut mk_attrs = BTreeMap::new();
+        // Once it is there, the event's name stays.
+        for name in ["metrickit.diagnostic.crash", "metrickit.diagnostic.hang"] {
+            mk_attrs.insert("name".to_string(), name.to_string());
+            stamp_metrickit_diagnostic_event_name(&mut mk_attrs);
+            assert_eq!(
+                mk_attrs.get(LOG_EVENT_NAME_ATTRIBUTE).map(String::as_str),
+                Some("metrickit.diagnostic.crash")
+            );
+        }
+    }
+}

@@ -11,7 +11,7 @@ import {
   MASKED_ADDRESS_PART,
   maskEmailAddress,
 } from "../../../Types/Accounts/EmailAddressChangedEmail";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../../Helpers/ServerTranslationTestHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

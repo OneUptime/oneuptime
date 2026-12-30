@@ -82,7 +82,7 @@ Sommige entiteiten wegen zwaarder dan andere: een domeincontroller, het account 
 | Hoog | ×1.5 |
 | Extreem | ×2 |
 
-Een vermelding is een waarde of een `*`-patroon, ongeacht hoofdletters: `dc-*` noemt elke domeincontroller, en `*@contractors.example` elke externe medewerker. **Type** beperkt die tot gebruikers, hosts, IP-adressen of gegevensopslagen; leeg past op alle. Noemen meerdere vermeldingen een entiteit, dan telt de meest specifieke: een uitgeschreven waarde vóór een patroon, en een langer patroon vóór een korter. Een wijziging bereikt de score van elke entiteit binnen enkele minuten. Gegevensbeveiliging vermeldt zelf de gegevensopslagen die het gevoelig vindt, vertrouwelijke als Hoog en beperkte als Extreem; wijzigt u zo'n vermelding, dan is die van u en laat Gegevensbeveiliging die met rust.
+Een vermelding is een waarde of een `*`-patroon, ongeacht hoofdletters: `dc-*` noemt elke domeincontroller, en `*@contractors.example` elke externe medewerker. **Type** beperkt die tot gebruikers, hosts, IP-adressen of gegevensopslagen; leeg past op alle. Noemen meerdere vermeldingen een entiteit, dan telt de meest specifieke: een uitgeschreven waarde vóór een patroon, en een langer patroon vóór een korter. Een wijziging bereikt de score van elke entiteit binnen enkele minuten. Gegevensbeveiliging vermeldt zelf de gegevensopslagen die het gevoelig vindt, vertrouwelijke als Hoog en beperkte als Extreem; wijzigt u zo'n vermelding, dan is die van u en laat Gegevensbeveiliging die met rust. Een verwijderde vermelding komt terug zolang de gegevensopslag gevoelig is; is die gegevensopslag voor u minder belangrijk, zet de vermelding dan op Laag.
 
 ## De pagina van een entiteit
 

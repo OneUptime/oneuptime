@@ -89,7 +89,7 @@ import {
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import IncidentMember from "Common/Models/DatabaseModels/IncidentMember";
+import { giveIncidentRoleOnDeclare } from "../../Utils/EventRoleAssignment";
 import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
 import UserUtil from "Common/UI/Utils/User";
 import Alert from "Common/Models/DatabaseModels/Alert";
@@ -3118,18 +3118,10 @@ const IncidentCreate: FunctionComponent<
                     for (const assignment of roleAssignmentsRef.current) {
                       for (const userId of assignment.userIds) {
                         try {
-                          const incidentMember: IncidentMember =
-                            new IncidentMember();
-                          incidentMember.projectId = projectId;
-                          incidentMember.incidentId = incidentId;
-                          incidentMember.incidentRoleId = new ObjectID(
-                            assignment.roleId,
-                          );
-                          incidentMember.userId = new ObjectID(userId);
-
-                          await ModelAPI.create({
-                            model: incidentMember,
-                            modelType: IncidentMember,
+                          await giveIncidentRoleOnDeclare({
+                            incidentId: incidentId,
+                            userId: new ObjectID(userId),
+                            roleId: new ObjectID(assignment.roleId),
                           });
                         } catch {
                           // Continue with other assignments even if one fails
@@ -3173,16 +3165,10 @@ const IncidentCreate: FunctionComponent<
                         const roleId: string = primaryRole.id!.toString();
                         if (!assignedRoleIds.has(roleId)) {
                           try {
-                            const incidentMember: IncidentMember =
-                              new IncidentMember();
-                            incidentMember.projectId = projectId;
-                            incidentMember.incidentId = incidentId;
-                            incidentMember.incidentRoleId = primaryRole.id!;
-                            incidentMember.userId = currentUserId;
-
-                            await ModelAPI.create({
-                              model: incidentMember,
-                              modelType: IncidentMember,
+                            await giveIncidentRoleOnDeclare({
+                              incidentId: incidentId,
+                              userId: currentUserId,
+                              roleId: primaryRole.id!,
                             });
                           } catch {
                             // Continue even if assignment fails

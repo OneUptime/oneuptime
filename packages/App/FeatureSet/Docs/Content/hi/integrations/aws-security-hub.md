@@ -182,9 +182,9 @@ AWS ने अनुरोध अस्वीकार किया। संद
 - `HTTP 400`: Security Hub ने क्वेरी अस्वीकार की, जिसे OneUptime बनाता है, आपकी सेटिंग्स नहीं। संदेश OneUptime सपोर्ट को भेजें।
 :::
 
-:::details Last Error `returned`, `timed out` या `Could not reach data source` कहता है
+:::details Last Error `returned` या `did not complete` कहता है
 - `returned a non-JSON body` या `returned an unrecognized response shape`: Security Hub के बजाय किसी और चीज़ ने जवाब दिया, जैसे किसी प्रॉक्सी का साइन-इन पेज या जवाब बदलने वाला गेटवे। इसे खाली विंडो मानने के बजाय रिपोर्ट किया जाता है, ताकि कर्सर कभी उन फ़ाइंडिंग से आगे न जाए जिन्हें किसी ने नहीं पढ़ा।
-- `timed out after 60 seconds with no response`, या `failed: Could not reach data source`: अनुरोध को कोई जवाब नहीं मिला। Security Hub के एंडपॉइंट सार्वजनिक हैं, इसलिए OneUptime ऐप और वर्कर और `securityhub.<region>.amazonaws.com` के बीच DNS, फ़ायरवॉल और प्रॉक्सी जांचें।
+- `did not complete`: अनुरोध को कोई जवाब नहीं मिला: टाइम आउट, ऐसा नाम जो रिज़ॉल्व नहीं होता, ऐसा सर्टिफ़िकेट जिस पर OneUptime भरोसा नहीं करता, या अस्वीकार किया गया पता। Security Hub के एंडपॉइंट सार्वजनिक हैं, इसलिए OneUptime ऐप और वर्कर और `securityhub.<region>.amazonaws.com` के बीच DNS, फ़ायरवॉल और प्रॉक्सी जांचें।
 :::
 
 :::details Last Polled Never है और Last Error खाली है

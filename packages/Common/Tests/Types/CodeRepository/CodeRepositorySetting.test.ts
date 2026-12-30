@@ -18,15 +18,11 @@ import {
   CodeRepositorySetting,
   getCodeRepositorySettingsPath,
 } from "../../../Types/CodeRepository/CodeRepositorySetting";
-import GitHubRunReply from "../../../Server/Utils/CodeRepository/GitHub/GitHubRunReply";
-import { DashboardClientUrl } from "../../../Server/EnvironmentConfig";
 import { CodeRepositorySetting as DashboardCodeRepositorySetting } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositorySettingsCopy";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import Route from "../../../Types/API/Route";
-import ObjectID from "../../../Types/ObjectID";
 import { isPageAnchorName } from "../../../UI/Utils/PageAnchor";
-import { DashboardRoute } from "../../../ServiceRoute";
 import { describe, expect, test } from "@jest/globals";
 
 const PROJECT_ID: string = "0b6f2a1e-4a3c-4f7e-9d1b-2c3d4e5f6a7b";
@@ -140,45 +136,5 @@ describe("a repository's Settings page, as the server links it", () => {
         `/dashboard${path}`,
       ),
     ).toBe(false);
-  });
-
-  test("GitHubRunReply links it under the Dashboard's own address", () => {
-    const url: string = GitHubRunReply.buildRepositorySettingsUrl({
-      projectId: new ObjectID(PROJECT_ID),
-      codeRepositoryId: new ObjectID(REPOSITORY_ID),
-      setting: CodeRepositorySetting.GitHubCommands,
-    });
-
-    expect(url).toBe(
-      `${DashboardClientUrl.toString()}/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}/settings#github-commands`,
-    );
-
-    const parsed: URL = new URL(url);
-
-    expect(parsed.origin).toBe(new URL(DashboardClientUrl.toString()).origin);
-    expect(parsed.hash).toBe("#github-commands");
-
-    // What follows the Dashboard's own address, under the Dashboard's route.
-    const afterDashboard: string = url
-      .substring(DashboardClientUrl.toString().length)
-      .split("#")[0]!;
-
-    expect(DashboardRoute.toString()).toBe("/dashboard");
-    expect(
-      routeDraws(
-        (RouteMap[PageMap.CODE_REPOSITORY_VIEW_SETTINGS] as Route).toString(),
-        `${DashboardRoute.toString()}${afterDashboard}`,
-      ),
-    ).toBe(true);
-  });
-
-  test("with no setting it opens the page at its top", () => {
-    const url: string = GitHubRunReply.buildRepositorySettingsUrl({
-      projectId: new ObjectID(PROJECT_ID),
-      codeRepositoryId: new ObjectID(REPOSITORY_ID),
-    });
-
-    expect(new URL(url).hash).toBe("");
-    expect(url.endsWith("/settings")).toBe(true);
   });
 });

@@ -55,17 +55,6 @@ export const INSTANCE_CHANGE_KINDS_SHOWN_WITH_FINDINGS: ReadonlyArray<InstanceCh
     InstanceChangeKind.MigrationsRan,
   ];
 
-/*
- * A version a build named: not empty, and not "unknown", which a process
- * started without APP_VERSION runs (EnvironmentConfig's AppVersion).
- */
-export function isKnownAppVersion(
-  version: string | null | undefined,
-): version is string {
-  const trimmed: string = (version || "").trim();
-  return trimmed.length > 0 && trimmed.toLowerCase() !== "unknown";
-}
-
 // A setting saved: its field's name, and its title for the reader.
 export interface InstanceChangeField {
   name: string;

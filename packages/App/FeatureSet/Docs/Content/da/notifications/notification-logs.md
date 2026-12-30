@@ -1,6 +1,6 @@
 # Notifikationslogs
 
-Notifikationslogs viser hver besked, OneUptime har sendt for dit projekt, med én fane pr. kanal, og hvad der blev af hver: om den gik ud, om den kom frem og, hvis ikke, hvorfor. Åbn dem under **Projektindstillinger → Notifikationer → Notifikationslogs**, eller under **Notifikationslogs** på en hændelse, en advarsel, en vedligeholdelseshændelse, en statusside eller en vagtpolitik, for det, der blev sendt om den.
+Notifikationslogs viser hver besked, OneUptime har sendt for dit projekt, med én fane pr. kanal, og hvad der blev af hver: om den gik ud, om den kom frem og, hvis ikke, hvorfor. Åbn dem under **Projektindstillinger → Notifikationer → Notifikationslogs**, eller under **Notifikationslogs** på en hændelse, en advarsel, en vedligeholdelseshændelse, en statusside eller en vagtpolitik, for det, der blev sendt om den. I beskeden om et tilkald står `[link]` i stedet for de links, der bekræfter og eskalerer det: de er kun til den person, det blev sendt til.
 
 :::cards
 - [Sådan læser du en status](#sådan-læser-du-en-status): Farven viser, hvor beskeden er, og peger du på den, siger den, hvad den betyder.
@@ -83,8 +83,8 @@ En kode, der ikke er fra Twilio, som den HTTP-status, din SMS- og opkaldsgateway
 
 | Status | Hvad det betyder |
 | --- | --- |
-| **Ringer op** | Twilio har foretaget opkaldet. Det ændres, så snart Twilio melder, hvordan opkaldet endte. |
-| **Succes** | Opkaldet blev besvaret, og **Vis statusbesked** fortæller, hvor længe det varede. Et opkald, som serverens egen SMS- og opkaldsgateway har taget imod, er **Succes**, så snart gatewayen accepterer det. |
+| **Ringer op** | Udbyderen har foretaget opkaldet. Det ændres, så snart udbyderen melder, hvordan opkaldet endte. |
+| **Succes** | Opkaldet blev besvaret, og **Vis statusbesked** fortæller, hvor længe det varede. Et opkald, som serverens egen SMS- og opkaldsgateway har taget imod, er **Succes**, så snart gatewayen accepterer det, medmindre gatewayen melder, hvordan opkald ender. |
 | **Ubesvaret opkald** | Opkaldet ringede ud: Ingen svarede. |
 | **Optaget** | Linjen var optaget, eller opkaldet blev afvist. |
 | **Telefonsvarer** | Telefonsvareren besvarede et vagtopkald. **Vis statusbesked** fortæller, om der blev lagt en besked. |
@@ -101,7 +101,7 @@ Telegram melder intet, efter det har taget imod en besked, så **Sendt** er grø
 
 Disse faner viser **Succes** eller **Fejl**, og en e-mail kan sige mere, som beskrevet nedenfor. **Succes** betyder, at mailserveren har accepteret e-mailen, push-tjenesten notifikationen, webhookens adresse har svaret, at den tog imod anmodningen, eller arbejdsområdet har gjort det, der blev bedt om, og en push-notifikation skifter til **Fejl**, hvis push-tjenesten senere melder, at den ikke blev leveret.
 
-Hvor serveren læser sin mailtjenestes afvisninger og spamklager (se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager)), går en e-mail, der er sendt gennem serverens egne indstillinger, videre fra **Succes**: til **Leveret**, så snart modtagerens mailserver tager imod den, til **Afvist**, hvis den server har afvist den for altid, eller til **Markeret som spam**, hvis modtageren har markeret den sådan. Andre steder, og for en e-mail, der er sendt gennem dit projekts egen mailserver, er **Succes** dens sidste status.
+Hvor serveren læser sin mailtjenestes afvisninger og spamklager (se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager)), går en e-mail, der er sendt gennem serverens egne indstillinger, videre fra **Succes**: til **Leveret**, så snart modtagerens mailserver tager imod den, til **Afvist**, hvis den server har afvist den for altid, eller til **Markeret som spam**, hvis modtageren har markeret den sådan. En e-mail, som mailtjenesten ikke sendte eller holdt op med at forsøge at levere, går til **Fejl**. Andre steder, og for en e-mail, der er sendt gennem dit projekts egen mailserver, er **Succes** dens sidste status.
 
 **Vis statusbesked** fortæller, hvorfor en besked er **Fejl** eller **Afvist**, ligesom **Årsag** gør det på fanen **Arbejdsområde**.
 

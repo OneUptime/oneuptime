@@ -201,7 +201,7 @@ Omita o array ou defina-o como `[]` para sincronizar todas as configurações de
 | Site, API, Ping, IP, Porta, Certificado SSL, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Somente API | `requestHeaders`, `requestType`, `requestBody` |
 | Site e API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (o certificado de cliente, a chave e a senha juntos) |
-| Porta, NTP | `monitorDestinationPort` |
+| Porta, NTP | `monitorDestinationPort` (a porta de um monitor de porta e a verificação LDAP dela juntas) |
 | Monitor sintético, Código JavaScript personalizado | `customCode` |
 | Monitor sintético | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (o servidor DNS e a porta juntos), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ Omita o array ou defina-o como `[]` para sincronizar todas as configurações de
 | Registros, Eventos de segurança, Traços, IA / LLM, Métricas, Exceções, Perfis | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (toda a configuração do monitor) |
 | Status da sonda | `probeStatusMonitor.probeIds` |
 
-Os monitores de infraestrutura (Kubernetes, Contêiner Docker, Host, Contêiner Podman, Proxmox, Docker Swarm, Ceph, Array de armazenamento, Dispositivo IoT) oferecem o seu seletor de recursos, filtros (todos exceto Host), consultas de métricas e janela de tempo da consulta. Os nomes deles aparecem em **Configurações de sincronização do modelo** em um modelo desse tipo.
+Os monitores de infraestrutura (Kubernetes, Contêiner Docker, Host, Contêiner Podman, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, Array de armazenamento, Dispositivo IoT) oferecem o seu seletor de recursos, filtros (todos exceto Host), consultas de métricas e janela de tempo da consulta. Os nomes deles aparecem em **Configurações de sincronização do modelo** em um modelo desse tipo.
 :::
 
 ## Solução de problemas

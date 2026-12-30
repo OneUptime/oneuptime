@@ -88,8 +88,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Jeder Job versieht seine Reihen mit dem Label `scrape_endpoint: <endpoint>`**, damit OneUptime weiß, von welchen Objekten ein Batch die vollständige Liste ist — so verlässt ein gelöschtes Objekt das Inventar. Lassen Sie die Labels so, wie sie ausgeliefert werden.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **Die Latenz pro Volume und pro Host behält drei Dimensionen** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); eine Regel in `metric_relabel_configs` verwirft die Aufschlüsselung nach QoS, Warteschlange, SAN und Servicezeit, die die Zahl der Reihen eines großen Arrays vervielfacht. Die Aufschlüsselung für das ganze Array bleibt erhalten.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Kein `send_batch_max_size`.** OneUptime baut das Inventar aus einem ganzen Abruf neu auf, daher teilt der Prozessor `batch` nie einen auf.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Keine Obergrenze für die Batchgröße (`max_size: 0`).** OneUptime baut das Inventar aus einem ganzen Abruf neu auf, daher teilt `sending_queue.batch` des Exporters nie einen auf.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Dies ist die vollständige `otel-collector-config.yaml`, die der Agent ausführt; die `.env`-Datei liefert die Werte `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

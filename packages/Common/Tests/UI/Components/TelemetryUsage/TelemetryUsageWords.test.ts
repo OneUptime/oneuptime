@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import {
@@ -6,7 +8,6 @@ import {
   TELEMETRY_USAGE_SIGNALS,
 } from "../../../../Types/Telemetry/TelemetryUsage";
 import { Translator } from "../../../../Types/Translator";
-import { TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES } from "../../../../Server/Services/TelemetryUsageBillingService";
 import {
   formatTelemetryUsageAmount,
   formatTelemetryUsageCost,
@@ -26,6 +27,34 @@ import {
 import { TELEMETRY_ENTITY_TYPES } from "../../../../UI/Utils/Telemetry/TelemetryEntityNames";
 import { createTranslator } from "../../../../UI/Utils/TranslateTemplate";
 import { describe, expect, test } from "@jest/globals";
+
+const RUST_BILLABLE_FILE: string = path.resolve(
+  __dirname,
+  "../../../../../../rust/crates/ou-telemetry/src/billable.rs",
+);
+const EXCLUDED_BLOCK_PATTERN: RegExp =
+  /pub const TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES: &\[&str\] = &\[([\s\S]*?)\];/;
+const STRING_LITERAL_PATTERN: RegExp = /"([^"]+)"/g;
+
+function readRustBillingExcludedEntityTypes(): Array<string> {
+  const source: string = fs.readFileSync(RUST_BILLABLE_FILE, "utf8");
+  const blockMatch: RegExpMatchArray | null = source.match(
+    EXCLUDED_BLOCK_PATTERN,
+  );
+
+  if (!blockMatch || !blockMatch[1]) {
+    throw new Error(
+      `Could not find TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES in ${RUST_BILLABLE_FILE}`,
+    );
+  }
+
+  return Array.from(
+    blockMatch[1].matchAll(STRING_LITERAL_PATTERN),
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
+}
 
 /*
  * What the usage pages call things (issue #5916): the signals, sizes from
@@ -288,8 +317,12 @@ describe("a resource", () => {
   });
 
   test("of every kind usage is counted for has the label the explorers give it", () => {
+    const excludedEntityTypes: Array<string> =
+      readRustBillingExcludedEntityTypes();
+    expect(excludedEntityTypes.length).toBeGreaterThan(0);
+
     for (const type of Object.values(ServiceType) as Array<ServiceType>) {
-      if (TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES.includes(type)) {
+      if (excludedEntityTypes.includes(type)) {
         continue;
       }
 

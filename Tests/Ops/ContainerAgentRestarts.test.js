@@ -166,7 +166,7 @@ describe("container agents: container.restarts.increase is built from container.
       expect(at).toBe(CPU_PROCESSORS.length + 1);
       // A container's identity is the receiver's, before anything is added.
       expect(at).toBeLessThan(metrics.indexOf("resource"));
-      expect(metrics[metrics.length - 1]).toBe("batch");
+      expect(metrics[metrics.length - 1]).toBe("resource");
 
       for (const [name, pipeline] of Object.entries(pipelines)) {
         if (name === "metrics") {

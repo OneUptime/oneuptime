@@ -169,7 +169,7 @@ Et panel **Arbeidsflytkjøring** åpnes og følger kjøringen. Åpne trinnet **A
 Slå på **Aktivert** øverst i **Bygger**.
 :::
 
-Fra nå av starter hver ny hendelse i prosjektet en kjøring. Du finner dem alle under arbeidsflytens [Kjøringer](/docs/workflows/runs-and-logs).
+Fra nå av starter hver ny hendelse i prosjektet en kjøring, med mindre den er privat. Du finner dem alle under arbeidsflytens [Kjøringer](/docs/workflows/runs-and-logs).
 
 > [!NOTE]
 > Forespørselen sendes fra OneUptime. I OneUptime Cloud må URL-en kunne nås fra internett. En selvhostet installasjon avviser private nettverksadresser med mindre en administrator tillater dem — se [Utgående nettverkstilgang](/docs/workflows/configuration#utgående-nettverkstilgang).
@@ -178,7 +178,7 @@ Fra nå av starter hver ny hendelse i prosjektet en kjøring. Du finner dem alle
 
 - **Monitorer** oppdager problemet. **Hendelser** og **varsler** registrerer det. **Arbeidsflyter** reagerer på det.
 - **Runbooks** er beredskapsprosedyrer teamet ditt går gjennom ved en hendelse, et varsel eller en vedlikeholdshendelse: manuelle trinn, godkjenninger og skript, med mennesker involvert. Arbeidsflyter kjører uten tilsyn. Bruk en [runbook](/docs/runbooks/index) når en person må ta beslutninger underveis, og en arbeidsflyt når hvert trinn er automatisk.
-- **Arbeidsområdetilkoblinger** kobler et prosjekt til Slack og Microsoft Teams for hendelseskanaler og varslinger. Arbeidsflytenes Slack- og Microsoft Teams-blokker bruker dem ikke: hver blokk poster via sin egen innkommende webhook-URL.
+- **Arbeidsområdetilkoblinger** kobler et prosjekt til Slack og Microsoft Teams for hendelseskanaler og varslinger. Arbeidsflytenes Slack- og Microsoft Teams-blokker poster også gjennom dem når du velger en tilkoblet kanal, og ellers via sin egen innkommende webhook-URL.
 
 ## Neste trinn
 

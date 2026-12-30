@@ -10,7 +10,7 @@ Afstamning viser, hvilke tabeller hver tabel er bygget af, og hvilke pipelines d
 | **dbt** | Hvad hver model er bygget af, hvert build som en kørsel og hver tests resultat |
 | **Fivetran og Airbyte** | Hver synkronisering som en kørsel af dens connector og de rå tabeller, den indlæser |
 | **Jobs i dine spor** | Et Kubernetes CronJob eller en planlagt funktion, dens kørsler og de tabeller, dens databasekald læste og skrev |
-| **Views** | Et view er bygget af de tabeller, det er defineret på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, materialiserede views i ClickHouse, Databricks, MongoDB) |
+| **Views** | Et view er bygget af de tabeller, det er defineret på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, views og materialiserede views i ClickHouse, Databricks, MongoDB) |
 | **Forespørgselshistorik** | En forespørgsel, der læste én tabel og skrev til en anden (Snowflakes adgangshistorik, BigQuerys jobs, Redshifts forespørgselslog, ClickHouses forespørgselslog, Databricks' afstamningstabel) |
 
 En tabels fane **Afstamning** viser de tabeller, den er bygget af, de pipelines, der skriver til den, med deres seneste kørsel, og de tabeller, der er bygget af den. Hver kant viser, hvor den blev set.
@@ -38,7 +38,7 @@ Hver pil er noget, OneUptime har registreret, aldrig et gæt. Kortene står fra 
 
 Søg efter en tabel, tjeneste, pipeline eller dashboard for at beholde det, der matcher, og alt opstrøms og nedstrøms for det. Vælg et kort for at fremhæve hele dets afstamning, se, hvad det kommer fra, og hvad det går til, og åbn dets side; **Vis kun dens afstamning** lader kun det blive tilbage på kortet. Kontakterne ved siden af søgningen lader tjenester, pipelines eller dashboards være slået fra. **Liste** viser hver pil som en linje og er det, en telefon åbner med.
 
-Ét kort tegner op til 400 kort, de senest sete flows først; når dit projekt har flere, siger kortet det. Det samme kort leveres af `POST /api/data-observability/lineage/map`, til alle, der må læse dataaktiver, og deres API-nøgler. Et kort med flere siger, hvor mange tabeller det har udeladt, hver talt én gang, og kan begynde et andet sted: vælg en database for at kortlægge flows fra dens tabeller, de dashboards, der er bygget på dem, og de kort, de forbinder, eller skriv et navn, og vælg **Søg i hele projektet** for at kortlægge flows fra alle tabeller, pipelines, tjenester, dashboards, datasæt og datakilder med det i navnet, uanset hvor gamle de er. **Vis hele kortet** går tilbage. Send `{ "dataStoreId": "<database ID>" }` eller `{ "search": "orders" }` for at lade API'ets kort begynde et andet sted.
+Ét kort tegner op til 400 kort, de senest sete flows først; når dit projekt har flere, siger kortet det. Det samme kort leveres af `POST /api/data-observability/lineage/map`, til alle, der må læse dataaktiver, og deres API-nøgler. Et kort med flere siger, hvor mange tabeller det har udeladt, hver talt én gang, og kan begynde et andet sted: vælg en database for at kortlægge flows fra dens tabeller, vælg et BI-værktøj for at kortlægge dets dashboards og kilder, eller skriv et navn, og vælg **Søg i hele projektet** for at kortlægge flows fra alle tabeller, pipelines, tjenester, dashboards, datasæt og datakilder med det i navnet, uanset hvor gamle de er. **Vis hele kortet** går tilbage. Send `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` eller `{ "search": "orders" }` for at lade API'ets kort begynde et andet sted.
 
 ## OpenLineage
 
@@ -105,7 +105,7 @@ Den reelle følge af dårlige data er det dashboard, nogen åbner. Under **BI-da
 
 Hightouch og Census er reverse ETL-værktøjer: en synkronisering, der kopierer en tabel ind i et CRM, afhænger af den tabel, som et dashboard gør, så den læses på samme måde og nævnes på tabellens advarsler.
 
-Kun dashboards' navne og links, de tabeller, de forespørger, og for Power BI hvem der åbner dem, og hvordan deres opdateringer gik, læses: aldrig deres data.
+Kun dashboards' navne og links, de tabeller, de forespørger, og for Power BI hvem der åbner dem, og hvordan deres opdateringer gik, læses: aldrig deres data. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ### Visninger og opdateringer i Power BI
 
@@ -120,7 +120,7 @@ Visninger og opdateringer på kapaciteter kræver intet ud over administrator-AP
 
 ### Advarsler ved mislykkede opdateringer
 
-Slå **Alert on Failed Refreshes** til, når du tilføjer eller redigerer et Power BI-værktøj (et nyt starter med den slået til), og OneUptime holder én monitor for værktøjet under **Monitorer**, opkaldt efter det. Monitoren åbner en advarsel for hvert datasæt, hvis seneste opdatering mislykkedes eller blev annulleret, med datasættet og dets arbejdsområde i advarslens titel, og løser den, så snart en senere opdatering er fuldført. Et datasæt, der udgives senere, overvåges, så snart det bliver læst. Slår du kontakten fra eller fjerner værktøjet, fjernes monitoren; indtil da er den en almindelig monitor med sine ejere, vagtpolitikker og vedligeholdelsesvinduer.
+Slå **Alert on Failed Refreshes** til, når du tilføjer eller redigerer et Power BI-værktøj (et nyt starter med den slået til), og OneUptime holder én monitor for værktøjet under **Monitorer**, opkaldt efter det. Monitoren åbner en advarsel for hvert datasæt, hvis seneste opdatering mislykkedes eller blev annulleret, med datasættet og dets arbejdsområde i advarslens titel, og løser den, så snart en senere opdatering er fuldført. Et datasæt, der udgives senere, overvåges, så snart det bliver læst. Slår du kontakten fra eller fjerner værktøjet, fjernes monitoren; indtil da er den en almindelig monitor med sine ejere, vagtpolitikker og vedligeholdelsesvinduer. Monitoren oprettes med tilladelserne hos den, der gemmer værktøjet, også via API'et, hvor et nyt værktøj starter med kontakten slået fra. Kunne den ikke oprettes, siger listen over BI-værktøjer, at ingen får besked endnu, og **Opsæt advarsel** opretter den.
 
 Mislykkede opdateringer bruger ikke pipeline-monitorerne. Et datasæt, hvis opdatering mislykkedes, bliver ved med at vise dataene fra sin seneste fuldførte opdatering, indtil en senere bliver fuldført, så dets advarsel forbliver åben indtil da, hvor en mislykket kørsels advarsel forsvinder en time efter kørslen. Og opdateringer læses én gang i timen: en opdatering, der læses op til en time efter, at den sluttede, ville ofte falde uden for den time, **Pipeline Run Failed** kigger på, et datasæt, der opdateres hver halve time, ville hele tiden blive **Pipeline Is Late**, og en opdatering, der var slut, men endnu ikke læst, ville ligne **Pipeline Run Unusually Long**.
 
@@ -153,7 +153,7 @@ En kontrol, der fejler, eller en forsinket tabel giver dens ejere besked, men de
 - En forsinket tabel stopper den også, så snart **Stop, når en tabel, den læser, er forsinket** er slået til på pipelinens side **Circuit breaker**. Det er slået fra for alle pipelines, da en forsinket tabel også bare kan betyde en stille dag.
 - En kontrol, der ikke kunne køre eller ikke har kørt endnu, og en tabel uden kontroller, stopper intet.
 
-Trinnet spørger med en projekt-API-nøgle, der må læse Dataobservabilitet, og navngiver pipelinen som `namespace/name`, kun med dens navn eller med dens ID. Circuit breakeren læser de tabeller, pipelinen læser, ud fra dens afstamning. En forespørgsel kan også navngive `tables`, eller kun dem, hver som `schema.table`, kun med dens navn eller med dens ID; et navn, der ikke matcher nogen tabel, kommer tilbage i `notFound` og tælles aldrig som en tabel, der bestod. Kun de tabeller, som API-nøglen må læse, bliver vurderet.
+Trinnet spørger med en projekt-API-nøgle, der må læse Dataobservabilitet, og navngiver pipelinen som `namespace/name`, kun med dens navn eller med dens ID. Circuit breakeren læser de tabeller, pipelinen læser, ud fra dens afstamning. En forespørgsel kan også navngive `tables`, eller kun dem, hver som `schema.table`, kun med dens navn eller med dens ID; et navn, der ikke matcher nogen tabel, kommer tilbage i `notFound` og tælles aldrig som en tabel, der bestod. En tabel, som pipelinen sidst læste mere end 30 dage før sin seneste kørsel, bliver ikke længere vurderet; navngiv den i `tables`, hvis pipelinen stadig læser den af og til. Kun de tabeller, som API-nøglen må læse, bliver vurderet.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
@@ -216,6 +216,8 @@ Når en tabel bliver forældet, bliver hver tabel, der er bygget af den, også f
 
 - Den starter som **bekræftet**, så ingen tilkaldes to gange for ét problem, og genopretter sig selv, når dens data gør det.
 - Dens feed og dens **Data**-kort viser, hvilken advarsel der forårsagede den, og den slutter sig til årsagens episode.
+
+Blev ingen tilkaldt for årsagen, tilkalder den nye advarsel som enhver anden. En advarsel om en hel database gælder kun som årsag, når den siger, at databasen ikke læses længere, som **Table Health Stopped Reporting** gør.
 
 Årsagens **Data**-kort viser dens **Nedstrøms påvirkning**: hver advarsel, den forårsagede. En tabeladvarsels kort viser også de tjenester, der skriver til tabellen, med deres mislykkede skrivninger og deres udrulninger og andre ændringer i døgnet før advarslen.
 

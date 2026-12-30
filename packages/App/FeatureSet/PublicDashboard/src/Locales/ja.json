@@ -155,5 +155,18 @@
   "Unable to play video.": "動画を再生できません。",
   "Open video": "動画を開く",
   "[video: {{alt}}]": "[動画: {{alt}}]",
-  "[video]": "[動画]"
+  "[video]": "[動画]",
+  "All": "すべて",
+  "All arrays": "すべてのアレイ",
+  "All clouds": "すべてのクラウド",
+  "All clusters": "すべてのクラスター",
+  "All hosts": "すべてのホスト",
+  "All pools": "すべてのプール",
+  "All vCenters": "すべての vCenter",
+  "Loading…": "読み込み中…",
+  "No matches found": "一致するものが見つかりません",
+  "No options available": "利用できるオプションはありません",
+  "Search values": "値を検索",
+  "{{count}} selected": "{{count}} 件選択",
+  "{{count}} selected_one": "{{count}} 件選択"
 }

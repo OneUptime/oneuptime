@@ -45,7 +45,7 @@ En mals lenke er skjemaets lenke: den fungerer så lenge skjemaet står på **Ta
 
 ### Slå av et skjema
 
-For å slutte å ta imot innsendinger uten å slette skjemaet slår du av **Tar imot innsendinger**. Lenken viser da "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.", og kortet **Delingslenke** minner deg på at skjemaet er slått av. Slå det på igjen, så fungerer den samme lenken igjen. Skjemaets egendefinerte domener viser den samme meldingen mens det er slått av.
+For å slutte å ta imot innsendinger uten å slette skjemaet slår du av **Tar imot innsendinger**. Lenken viser da "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.", og kortet **Delingslenke** minner deg på at skjemaet er slått av. Slå det på igjen, så fungerer den samme lenken igjen. Skjemaets egendefinerte domener viser den samme meldingen mens det er slått av. Forespørslene det allerede har tatt imot, er fortsatt åpne for [dem som følger dem](/docs/forms/follow-ups).
 
 ### Takkemeldingen
 
@@ -162,7 +162,7 @@ Hver linje er en av disse:
 | --- | --- | --- |
 | En IPv4-adresse | `203.0.113.7` | |
 | En IPv6-adresse | `2001:db8::7` | Passer uansett hvordan den er skrevet, med store bokstaver eller med nullene skrevet ut. |
-| Et IPv4-område, i CIDR-notasjon | `10.0.0.0/8` | IPv6-områder støttes ikke — oppgi hver IPv6-adresse på en egen linje. |
+| Et IPv4- eller IPv6-område, i CIDR-notasjon | `10.0.0.0/8`, `2001:db8::/32` | `/0`-områder avvises — la listen stå tom for å tillate alle nettverk. |
 
 En IPv4-adresse må skrives som en IPv4-adresse: skrevet på IPv6-måten, som `::ffff:203.0.113.7`, avvises den. Listen sjekkes hver gang den lagres — fra dashbordet, API-et, Terraform eller en arbeidsflyt —, og en linje som aldri kan passe, avvises med en melding som nevner den. La listen stå tom for å tillate alle nettverk. Så snart den har en oppføring, avvises en forespørsel der adressen ikke kan fastslås.
 
@@ -210,7 +210,7 @@ Når OneUptime-instansen din har hCaptcha slått på, viser skjemaet en captcha,
 
 En selvhostet installasjon kan la ClamAV skanne hver fil folk sender, etter skadevare, før den lagres: filene i et skjema, og filene folk laster opp når de er logget inn eller med en API-nøkkel. Sett `CLAMAV_HOST` (og `CLAMAV_PORT`, `3310` som standard) til en ClamAV-daemon. Med Docker Compose starter `COMPOSE_PROFILES=clamav` og `CLAMAV_HOST=clamav` i `config.env` ClamAV-en som følger med OneUptime; med Helm slår du på `clamav.enabled`. En fil ClamAV flagger, avvises med navnet på filen, og ingenting fra innsendingen lagres. Så lenge ClamAV ikke svarer, avvises hver fil med "Filer kan ikke sjekkes for virus akkurat nå, så de ble ikke tatt imot. Prøv igjen om noen minutter." (503), slik at ingen fil lagres uten å være sjekket. Uten `CLAMAV_HOST` skannes ikke filer, som før.
 
-ClamAV-en som følger med OneUptime, henter signaturene sine fra `database.clamav.net` når den starter, og holder dem oppdatert: en tilkobling ut av nettverket ditt. På et nettverk uten internettilgang setter du `CLAMAV_HOST` (`clamav.host` i Helm-chartet) til en egen ClamAV-daemon som du holder oppdatert fra et speil inne i nettverket: se [Air-gapped installasjon](/docs/installation/air-gapped#det-som-fortsatt-når-ut). You can also configure `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) for an internal CVD mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors) or `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with `clamav.existingSignaturesPvc` for strictly offline signatures.
+ClamAV-en som følger med OneUptime, henter signaturene sine fra `database.clamav.net` når den starter, og holder dem oppdatert: en tilkobling ut av nettverket ditt. På et nettverk uten internettilgang setter du `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR` på Docker Compose) for å hente dem fra et internt CVD-speil (med `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE` for HTTPS-speil med intern CA), setter `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) med forhåndslastede signaturer i `clamav.existingSignaturesPvc`, eller setter `CLAMAV_HOST` (`clamav.host` i Helm-chartet) til en egen ClamAV-daemon: se [Air-gapped installasjon](/docs/installation/air-gapped#det-som-fortsatt-når-ut).
 
 ## Feilsøking
 
@@ -265,7 +265,7 @@ Det er med vilje: hendelser fra et skjema opprettes skjult, og vedlikeholdshende
 :::
 
 :::details Ingen ble tilkalt
-Et skjemas hendelse kjører vaktpolicyene innstillingene og malen nevner, og det vaktreglene dine legger til, som alle andre hendelser; et skjemas varsel kjører policyene innstillingene nevner, og det vaktreglene dine for varsler legger til. Uten noen av dem tilkalles ingen. Et varsel som starter i en senere tilstand, som **Bekreftet**, tilkaller med vilje ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene eller varslene — på en etikett skjemaet alltid legger til, for eksempel.
+Et skjemas hendelse kjører vaktpolicyene innstillingene nevner, eller malens når de ikke nevner noen, og det vaktreglene dine legger til, som alle andre hendelser; et skjemas varsel kjører policyene innstillingene nevner, og det vaktreglene dine for varsler legger til. Uten noen av dem tilkalles ingen. Et varsel som starter i en senere tilstand, som **Bekreftet**, tilkaller med vilje ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene eller varslene — på en etikett skjemaet alltid legger til, for eksempel.
 :::
 
 ## Neste steg

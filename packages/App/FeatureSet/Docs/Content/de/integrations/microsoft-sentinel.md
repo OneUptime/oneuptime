@@ -174,7 +174,7 @@ Registrieren Sie eine Anwendung und geben Sie ihr einen geheimen Clientschlüsse
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Microsoft Sentinel unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Verzeichnis-ID (Tenant)**, die **Anwendungs-ID (Client)** und das **Client-Secret** ein, den **Logs-Ingestion-Endpunkt** von der Seite **Overview** des Datensammlungsendpunkts (oder der Regel) und die **Unveränderliche ID der Datensammlungsregel** aus der **JSON View** der Regel. **Stream** ist optional: Bleibt es leer, ist es `Custom-OneUptimeSecurityEvents_CL`.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Microsoft Sentinel unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Verzeichnis-ID (Tenant)**, die **Anwendungs-ID (Client)** und das **Client-Secret** ein, den **Logs-Ingestion-Endpunkt** von der Seite **Overview** des Datensammlungsendpunkts (oder der Regel) und die **Unveränderliche ID der Datensammlungsregel** aus der **JSON View** der Regel. **Stream** ist optional: Bleibt es leer, ist es `Custom-OneUptimeSecurityEvents_CL`. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden und das Senden starten
 
@@ -224,7 +224,11 @@ Die Beispieldatei, eine Zeile mit jeder Spalte der Tabelle:
 ]
 ```
 
-- Die Logs Ingestion API nimmt bis zu 1 MB pro Aufruf an, daher gehen Zeilen in Stapeln von bis zu 500. Ein Stapel, den Azure ablehnt, wird geteilt, bis die Zeile gefunden ist, die es nicht annimmt, und diese wird ausgelassen; Drosselung (`429`) wird erneut versucht.
+- Die Logs Ingestion API nimmt bis zu 1 MB pro Aufruf an, daher gehen Zeilen in Stapeln von bis zu 500. Ein Stapel, den Azure ablehnt, wird geteilt, bis die Zeile gefunden ist, die es nicht annimmt, und Drosselung (`429`) wird erneut versucht.
+- Ein Ereignis, das Azure ablehnt, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Azure nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Azure geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen eintrifft, etwa von einem Laptop, der offline war, wird nicht gesendet. **Fehler anzeigen** nennt, wie viele das waren und wann sie eingetroffen sind.
 - Ein `403` heißt, dass der Anwendung **Monitoring Metrics Publisher** an der Regel fehlt, und ein `404` eine falsche unveränderliche ID oder einen falschen Stream.
 - Vorfälle, die OneUptime aus Microsoft Sentinel importiert hat, werden nie an Microsoft Sentinel zurückgesendet.
 
@@ -239,7 +243,7 @@ Der **Letzter Fehler** der Verbindung bewahrt die vollständige Fehlermeldung, m
   - `AADSTS90002` oder `HTTP 404`: Diesen Mandanten gibt es nicht. Die **Verzeichnis-ID (Tenant)** ist falsch oder liegt in der anderen Cloud: Prüfen Sie **Cloud**.
   - `HTTP 429` oder `HTTP 5xx`: Microsoft Entra ID drosselt oder ist nicht verfügbar. Die nächste Abfrage versucht es erneut.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID hat mit etwas Unbrauchbarem geantwortet, etwa einem Text, der kein JSON ist oder kein `access_token` hat. Das ist meist ein Proxy oder Gateway dazwischen.
-- `Microsoft Sentinel token request failed:`, ohne Status, oder `Microsoft Sentinel token request timed out after ... seconds with no response`: Die Anfrage bekam keine Antwort. Prüfen Sie DNS, TLS und ausgehendes HTTPS von der OneUptime-App und den Workern zu `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: Die Anfrage bekam keine Antwort: eine Zeitüberschreitung, ein Name, der sich nicht auflösen lässt, ein Zertifikat, dem OneUptime nicht vertraut, oder eine abgelehnte Adresse. Prüfen Sie DNS, TLS und ausgehendes HTTPS von der OneUptime-App und den Workern zu `login.microsoftonline.com`.
 :::
 
 :::details Letzter Fehler beginnt mit `Microsoft Sentinel incidents list`
@@ -250,7 +254,7 @@ Der **Letzter Fehler** der Verbindung bewahrt die vollständige Fehlermeldung, m
   - `HTTP 429` oder `HTTP 5xx`: Azure Resource Manager drosselt oder ist nicht verfügbar. Die nächste Abfrage versucht es erneut.
   - `HTTP 400`: Azure Resource Manager hat die Abfrage abgelehnt, die OneUptime baut, nicht Ihre Einstellungen. Senden Sie die Meldung an den OneUptime-Support.
 - `Microsoft Sentinel incidents list returned ...`: Azure hat mit `200` geantwortet, aber ohne lesbare Seite mit Vorfällen oder mit einem `nextLink` auf einen anderen Host, den die Verbindung ablehnt, damit das Token Azure Resource Manager nie verlässt. Das wird gemeldet statt als leeres Zeitfenster genommen, damit der Cursor nie über Vorfälle hinwegrückt, die niemand gelesen hat.
-- `Microsoft Sentinel incidents list failed:`, ohne Status, oder `Microsoft Sentinel incidents list timed out after ... seconds with no response`: Die Anfrage bekam keine Antwort. Prüfen Sie ausgehendes HTTPS von den OneUptime-Workern zu `management.azure.com` oder `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: Die Anfrage bekam keine Antwort: eine Zeitüberschreitung, ein Name, der sich nicht auflösen lässt, ein Zertifikat, dem OneUptime nicht vertraut, oder eine abgelehnte Adresse. Prüfen Sie ausgehendes HTTPS von den OneUptime-Workern zu `management.azure.com` oder `management.usgovcloudapi.net`.
 :::
 
 :::details Zuletzt abgefragt ist Never und Letzter Fehler ist leer

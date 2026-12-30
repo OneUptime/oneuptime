@@ -1,5 +1,6 @@
 import { ON_CALL_SECTION_LABEL_CLASS_NAME } from "../OnCallLabelClasses";
-import { getUserAvatarStyle, getUserInitials } from "./LayerUserColors";
+import PersonColors, { getUserInitials } from "./LayerUserColors";
+import { usePersonColors } from "./PersonColorScope";
 import HandOffTimes from "./HandOffTimes";
 import {
   formatDurationFromSeconds,
@@ -120,6 +121,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const getName: (userId: string) => string = (userId: string): string => {
     const info: UserInfo | undefined = props.userById[userId];
     return (
@@ -168,7 +170,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
     return (
       <span
         className={`inline-flex flex-shrink-0 items-center justify-center rounded-full font-semibold ${sizeClass}`}
-        style={getUserAvatarStyle(userId)}
+        style={colors.getAvatarStyle(userId)}
       >
         {getInitials(userId)}
       </span>

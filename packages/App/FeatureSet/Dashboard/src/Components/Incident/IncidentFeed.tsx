@@ -1,7 +1,6 @@
-import { getPageAsObserversField } from "../OnCallPolicy/ExecutePolicy/PageAsObserversField";
+import ExecuteOnCallPoliciesModal from "../OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal";
 import {
   ExecuteOnCallPolicyMenuLock,
-  getExecuteOnCallPolicyDescription,
   getExecuteOnCallPolicyMenuLock,
   getMenuLock,
 } from "../OnCallPolicy/ExecutePolicy/ExecuteOnCallPolicyWords";
@@ -22,13 +21,7 @@ import { FeedItemProps } from "Common/UI/Components/Feed/FeedItem";
 import getSavedChatMessageFeedAuthor from "Common/UI/Components/Feed/SavedChatMessageFeedAuthor";
 import IconProp from "Common/Types/Icon/IconProp";
 import Exception from "Common/Types/Exception/Exception";
-import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import { FormType } from "Common/UI/Components/Forms/ModelForm";
-import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
-import UserNotificationEventType from "Common/Types/UserNotification/UserNotificationEventType";
-import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import RunbookPicker from "../Runbook/RunbookPicker";
 import useFeedItems, {
@@ -82,8 +75,8 @@ export interface ComponentProps {
   isPrivate?: boolean | undefined;
   /*
    * Where the incident stands now (getEventStanding). Resolved, "Execute
-   * On-Call Policy" is locked with why; acknowledged, its form says the
-   * policy still pages until one of its people answers
+   * On-Call Policy" is locked with why; acknowledged, its form says each
+   * policy picked still pages until one of its people answers
    * (ExecuteOnCallPolicyWords). Unknown, it is offered as before.
    */
   standing?: EventStanding | undefined;
@@ -422,62 +415,17 @@ const IncidentFeedElement: FunctionComponent<ComponentProps> = (
         />
 
         {showOnCallPolicyModal && (
-          <ModelFormModal
-            modelType={OnCallDutyPolicyExecutionLog}
-            modalWidth={ModalWidth.Normal}
-            name={"execute-on-call-policy"}
-            title={"Execute On-Call Policy"}
-            description={getExecuteOnCallPolicyDescription({
-              recordType: OnCallPageRecordType.Incident,
-              standing: props.standing,
-            })}
+          <ExecuteOnCallPoliciesModal
+            recordType={OnCallPageRecordType.Incident}
+            recordId={props.incidentId}
+            standing={props.standing}
             onClose={() => {
               setShowOnCallPolicyModal(false);
             }}
-            submitButtonText="Execute Policy"
-            onBeforeCreate={async (model: OnCallDutyPolicyExecutionLog) => {
-              model.triggeredByIncidentId = props.incidentId!;
-              model.userNotificationEventType =
-                UserNotificationEventType.IncidentCreated;
-              return model;
-            }}
-            onSuccess={() => {
-              setShowOnCallPolicyModal(false);
+            onExecuted={() => {
               feed.refresh().catch((err: unknown) => {
                 feed.setError(API.getFriendlyMessage(err as Exception));
               });
-            }}
-            formProps={{
-              name: "create-on-call-policy-log",
-              modelType: OnCallDutyPolicyExecutionLog,
-              id: "create-on-call-policy-log",
-              fields: [
-                {
-                  field: {
-                    onCallDutyPolicy: true,
-                  },
-                  title: "Select On-Call Policy",
-                  description:
-                    "Select the on-call policy to execute for this incident.",
-                  fieldType: FormFieldSchemaType.Dropdown,
-                  dropdownModal: {
-                    type: OnCallDutyPolicy,
-                    labelField: "name",
-                    valueField: "_id",
-                    /*
-                     * Archived policies page no one, so they are not
-                     * offered (OnCallDutyPolicyArchive), as Slack and
-                     * Microsoft Teams leave them out of their own form.
-                     */
-                    query: { isArchived: false },
-                  },
-                  required: true,
-                  placeholder: "Select On-Call Policy",
-                },
-                // Kept informed rather than asked to respond (OnCallObserverPage).
-                getPageAsObserversField(),
-              ],
-              formType: FormType.Create,
             }}
           />
         )}

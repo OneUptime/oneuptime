@@ -158,6 +158,17 @@ export function getMonitorStatusGuidance(data: {
         message: "No checks run until a probe reconnects.",
         testID: "monitor-probes-disconnected-banner",
       };
+    case "NoProbeCanCheck":
+      return {
+        tone: "danger",
+        icon: "alert-circle",
+        title: "No probe can check this monitor",
+        message:
+          monitor.monitorType === "Synthetic Monitor"
+            ? `A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: ${monitor.noProbeCanCheckReason}`
+            : `None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: ${monitor.noProbeCanCheckReason}`,
+        testID: "monitor-no-probe-can-check-banner",
+      };
     case "PausedBeforeFirstCheck":
       // An incident first, as the web's page puts it first.
       return monitor.disableActiveMonitoringBecauseOfManualIncident === true

@@ -7,7 +7,7 @@ import ComponentMetadata, {
 import ComponentID from "Common/Types/Workflow/ComponentID";
 import Components from "Common/Types/Workflow/Components";
 import { MAX_INCOMING_EMAIL_TRIGGER_BODY_LENGTH } from "Common/Types/Workflow/IncomingEmailTrigger";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

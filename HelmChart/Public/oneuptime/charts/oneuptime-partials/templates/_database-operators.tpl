@@ -144,8 +144,7 @@ highAvailability (#12912) for a database whose operator value
 (postgresOperator.cnpg.enabled, clickhouseOperator.altinity.enabled) is left
 unset, and that the chart runs itself (postgresql.enabled, clickhouse.enabled):
 YAML with "postgres" and "clickhouse", each true when the operator runs it,
-"queue", true when the queue Valkey (valkey.queue) runs, and "live", true
-when the chart is rendered against a cluster.
+and "live", true when the chart is rendered against a cluster.
 
   - `helm install`: on, unless the built-in database's volume is there
     already (left by an earlier install of the same name, whose data the
@@ -154,13 +153,10 @@ when the chart is rendered against a cluster.
     operator makes for it, or the chart's Secret of it with no built-in
     StatefulSet beside it), and off otherwise: an install whose data is in
     the built-in StatefulSet keeps it there (NOTES says how to move it, and
-    with migrateFrom set, oneuptime.cnpg.on and oneuptime.altinity.on say on).
-    The queue Valkey likewise: kept once it runs, and otherwise added to a
-    running install only by valkey.queue.enabled, as under a scale profile;
+    with migrateFrom set, oneuptime.cnpg.on and oneuptime.altinity.on say on);
   - under `helm template` nothing can be looked at, so both databases are
     off, and oneuptime.databaseMove.validate asks for the operator values
-    instead; the queue Valkey comes with a new install, as `helm template`
-    renders one.
+    instead.
 
 Only core objects are looked up, so env.runtime, which has no Capabilities,
 can ask. Every workload asks, and each lookup is a request to the API server,
@@ -171,7 +167,7 @@ so the answer is kept in .Values for the rest of the render.
 {{- if not (hasKey .Values $memo) -}}
 {{- $release := .Release.Name -}}
 {{- $namespace := .Release.Namespace -}}
-{{- $answer := dict "postgres" false "clickhouse" false "queue" .Release.IsInstall "live" false -}}
+{{- $answer := dict "postgres" false "clickhouse" false "live" false -}}
 {{- if include "oneuptime.databaseMove.liveCluster" . -}}
 {{- $_ := set $answer "live" true -}}
 {{- if .Release.IsInstall -}}
@@ -187,9 +183,6 @@ so the answer is kept in .Values for the rest of the render.
 {{- $_ := set $answer "clickhouse" true -}}
 {{- else if and (lookup "v1" "Secret" $namespace (printf "%s-clickhouse-altinity" $release)) (not (lookup "apps/v1" "StatefulSet" $namespace (printf "%s-clickhouse-shard0" $release))) -}}
 {{- $_ := set $answer "clickhouse" true -}}
-{{- end -}}
-{{- if lookup "apps/v1" "StatefulSet" $namespace (printf "%s-valkey-queue" $release) -}}
-{{- $_ := set $answer "queue" true -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -705,16 +698,6 @@ and then follow what it prints (HelmChart/Docs/MigrateClickhouseStandaloneToOper
 {{- end }}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml }}
 {{- if $valkey.enabled }}
-{{- $queueSetting := ($valkey.queue | default dict).enabled }}
-{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict }}
-{{- if and (not (include "oneuptime.valkeyQueue" . | fromYaml).enabled) (ne (toString $queueSetting) "false") (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) }}
-
-Note: highAvailability adds the queue Valkey ({{ $release }}-valkey-queue), which
-keeps OneUptime's queued jobs on a volume, to a new install only. To move this
-install's queues to it, set valkey.queue.enabled: true. That is safe on a
-running install: the worker pods move the jobs waiting in the cache Valkey
-over to it.
-{{- end }}
 
 Note: highAvailability leaves the cache Valkey ({{ $release }}-valkey) a single
 pod, which OneUptime waits for while it restarts. For a cache that fails over,

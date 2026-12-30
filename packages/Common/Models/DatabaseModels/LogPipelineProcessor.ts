@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { JSONObject } from "../../Types/JSON";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -33,9 +30,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @TenantColumn("projectId")
 @ListOrderColumn({ column: "sortOrder", scopeColumns: ["logPipelineId"] })
 @CrudApiEndpoint(new Route("/log-pipeline-processor"))
-@Entity({
-  name: "LogPipelineProcessor",
-})
 @TableMetadata({
   tableName: "LogPipelineProcessor",
   singularName: "Log Pipeline Processor",
@@ -98,18 +92,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description:
       "Relation to the project this log pipeline processor belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -130,18 +112,12 @@ export default class LogPipelineProcessor extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this log pipeline processor belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -170,18 +146,6 @@ export default class LogPipelineProcessor extends BaseModel {
     title: "Log Pipeline",
     description: "Relation to the log pipeline this processor belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return LogPipeline;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "logPipelineId" })
   public logPipeline?: LogPipeline = undefined;
 
   @ColumnAccessControl({
@@ -202,18 +166,12 @@ export default class LogPipelineProcessor extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Log Pipeline ID",
     description: "ID of the log pipeline this processor belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public logPipelineId?: ObjectID = undefined;
 
@@ -245,11 +203,6 @@ export default class LogPipelineProcessor extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Friendly name for this processor.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -284,11 +237,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description:
       "The type of processor: GrokParser, KeyValueParser, AttributeRemapper, SeverityRemapper, or CategoryProcessor.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public processorType?: string = undefined;
 
   @ColumnAccessControl({
@@ -321,13 +269,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description:
       "Processor-specific configuration as JSON (e.g., grok pattern, source/target fields, mapping rules).",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'{}'";
-    },
-  })
   public configuration?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -352,7 +293,6 @@ export default class LogPipelineProcessor extends BaseModel {
       Permission.EditProjectLogPipelineProcessor,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -361,11 +301,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description: "Whether this processor is active.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -399,11 +334,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description:
       "Where this processor runs within its pipeline, lowest number first. A new processor is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sortOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -428,17 +358,6 @@ export default class LogPipelineProcessor extends BaseModel {
     description:
       "Relation to the user who created this log pipeline processor.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -459,11 +378,6 @@ export default class LogPipelineProcessor extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this log pipeline processor.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

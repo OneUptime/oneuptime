@@ -156,7 +156,7 @@ backup_verify_dump() {
     done
 
     # The disk its volume is on: room for the restored database, and some to spare.
-    disk="$(docker exec "$name" df -Pk /var/lib/postgresql/data 2>/dev/null || true)"
+    disk="$(docker exec "$name" df -Pk -- /var/lib/postgresql/data 2>/dev/null || true)"
     free="$(printf '%s\n' "$disk" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }')"
     total="$(printf '%s\n' "$disk" | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }')"
 

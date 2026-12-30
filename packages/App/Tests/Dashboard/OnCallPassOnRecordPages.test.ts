@@ -228,7 +228,7 @@ describe("the button and the dialog are worded in one place", () => {
       'question: translationKey("Escalate Incident?"),',
       'question: translationKey("Escalate Alert?"),',
       'question: translationKey("Escalate Episode?"),',
-      '"You will not be paged again for this incident.",',
+      '"This policy will not page you again for this incident.",',
     ]) {
       expect({ word, found: words.includes(word) }).toEqual({
         word,

@@ -250,7 +250,7 @@ describe("the card", () => {
     expect(
       within(rows[0]!).getByTestId("receiving-history-cause"),
     ).toHaveTextContent(
-      "ClickHouse refused it until OneUptime gave up. The queue's Valkey lost what it held.",
+      "ClickHouse refused it until OneUptime gave up. It waited in Valkey, which lost what it held.",
     );
 
     // Then the restart, two days ago.
@@ -342,7 +342,7 @@ describe("the card", () => {
         "receiving-history-cause",
       ),
     ).toHaveTextContent(
-      "The queue's Valkey lost what it held. The jobs waiting then were lost too, by queue: WorkerNotifications (42), Workflow (3).",
+      "It waited in Valkey, which lost what it held. The jobs waiting then were lost too, by queue: WorkerNotifications (42), Workflow (3).",
     );
   });
 

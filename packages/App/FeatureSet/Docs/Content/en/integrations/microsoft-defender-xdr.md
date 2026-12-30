@@ -186,7 +186,7 @@ The connection's **Last Error** keeps the complete error message, with credentia
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`: Graph refused to list the alerts. The message names Graph's error code, and a hint:
   - `403` (`Authorization_RequestDenied`): `SecurityAlert.Read.All` or its admin consent is missing, or the tenant has no Defender XDR license. Consent takes a few minutes to apply.
   - `401` (`InvalidAuthenticationToken`) after a token was issued: **Cloud** usually does not match the tenant.
-  - `429` (`TooManyRequests`): Graph is throttling the app, and the next poll reads the same window again. The message cannot quote Graph's `Retry-After`, because OneUptime's HTTP client keeps no response headers on an error. If it keeps happening, raise the **Poll Interval (Minutes)**.
+  - `429` (`TooManyRequests`): Graph is throttling the app, and the next poll reads the same window again. When Graph says how long to wait, so does the message: `it asked to retry after ... seconds`. If it keeps happening, raise the **Poll Interval (Minutes)**.
   - `5xx`: a problem on Graph's side. The next poll tries again.
   - `400`: Graph would not run the query, which OneUptime builds, not your settings. Copy the message for OneUptime support.
 - `Microsoft Defender XDR alerts request returned ...`: Graph answered `200`, but with something the connector could not use: a body that is not JSON, no `value` list, or an `@odata.nextLink` that is not an `https://` link on the Graph host of your cloud. Such a link is refused, so the token is never sent anywhere else. This is reported rather than taken as an empty window, so the cursor never moves past alerts nobody read.

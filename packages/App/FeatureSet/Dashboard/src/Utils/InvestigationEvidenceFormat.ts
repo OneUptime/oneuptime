@@ -15,7 +15,7 @@ import {
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "Common/Types/AI/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,

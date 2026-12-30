@@ -16,7 +16,7 @@
 
 代理作为系统服务运行。它每 30 秒收集一份报告，用监视器的密钥签名后发送到你的 OneUptime URL。OneUptime 将这些数值存为监视器的指标，并用监视器的条件检查报告。
 
-静默会单独检查。OneUptime 每分钟会重新评估所有 3 分钟或更长时间没有报告的 服务器 / 虚拟机 监视器的 **是否在线** 条件；静默时间超过其条件允许范围（默认 3 分钟）的服务器会被视为离线。没有 **是否在线** 条件的监视器不会仅仅因为代理静默而被标记为离线。只有 OneUptime 正在接收数据的时间才计入这段静默：OneUptime 自身重启、升级或追赶积压的时间不计入，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
+静默会单独检查。OneUptime 每分钟会重新评估所有 3 分钟或更长时间没有报告的 服务器 / 虚拟机 监视器的 **是否在线** 条件；静默时间超过其条件允许范围（默认 3 分钟）的服务器会被视为离线。没有 **是否在线** 条件的监视器不会仅仅因为代理静默而被标记为离线。在此期间，其他条件打开的内容保持打开：关于磁盘已满的事件由之后的报告解决，而不是由静默解决。只有 OneUptime 正在接收数据的时间才计入这段静默：OneUptime 自身重启、升级或追赶积压的时间不计入，详见 [OneUptime 未接收数据时](/docs/monitor/when-oneuptime-is-not-receiving)。
 
 ```mermaid title="Server / VM 监视器如何获取数据"
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
 - 项目中有一个 服务器 / 虚拟机 监视器。
 - 编辑监视器的权限。密钥以及包含密钥的设置命令只对能编辑监视器的人显示。
 - 服务器上的 root 权限（Linux、macOS）或管理员权限（Windows）。代理会把自己安装为系统服务。
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 服务器能通过 HTTPS 出站访问你的 OneUptime URL，可以直接访问，也可以通过 HTTP 代理。
 
 ## 连接代理
@@ -143,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-启动时，代理会向 OneUptime 验证密钥，并立即发送第一份报告。无法连接 OneUptime 时，它会继续重试：5 秒后再试，之后每次间隔加倍，最长每 5 分钟一次。
+启动时，代理会向 OneUptime 验证密钥，并立即发送第一份报告。无法连接 OneUptime 时，它会继续重试：5 秒后再试，之后每次间隔加倍，最长约每分钟一次。
 
 ### 检查它是否在报告
 
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 代理参考
+
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
 
 ### 命令
 
@@ -209,6 +216,8 @@ oneuptime-infrastructure-agent start
 
 操作系统不提供的值会被省略，针对报告中没有的值的条件不会满足：缺失的值不等于 0。监视器的 **指标** 选项卡会绘制可用性、CPU、内存、磁盘使用量和磁盘 I/O、平均负载、交换空间、网络流量和错误、连接、运行时间以及进程数的图表。
 
+在 macOS 上，同一磁盘的各个卷共享可用空间，因此每个卷（例如 `/`）的使用量就是整个磁盘的使用量。那里的 `df` 只把该卷自己的文件算作已用。
+
 ## 监控条件
 
 条件决定监视器何时在线、降级或离线，以及何时创建警报或事件。条件中的每个过滤器都有 **过滤器类型**、**过滤条件**，大多数类型还有一个值。
@@ -264,7 +273,7 @@ oneuptime-infrastructure-agent start
 
 :::details 代理不报告
 - 检查服务是否在运行：`sudo oneuptime-infrastructure-agent status`。
-- 查看它的日志：`sudo oneuptime-infrastructure-agent logs -n 50`。出现 `Metrics successfully pushed to OneUptime server` 这一行，只说明 OneUptime 收到了报告，并不说明它接受了报告：OneUptime 会在检查密钥之前就作出响应。监视器的 **指标** 选项卡开始绘制服务器的图表，才说明报告已被接受。
+- 查看它的日志：`sudo oneuptime-infrastructure-agent logs -n 50`。出现 `Metrics successfully pushed to OneUptime server` 这一行，说明 OneUptime 已检查密钥并接受了报告。OneUptime 处理完该报告后，监视器的 **指标** 选项卡就会绘制服务器的图表。
 - 代理在启动时验证密钥，如果 OneUptime 拒绝，会记录 `Secret key is invalid` 并退出。请把密钥与监视器 **设置** 页面中 **重置服务器监视器密钥** 下的密钥进行比较。无法连接 OneUptime 时，代理会记录 `The secret key could not be verified with OneUptime yet` 并重试。
 - 确保服务器能通过 HTTPS 访问你的 OneUptime URL，并且没有防火墙阻止出站连接。
 :::

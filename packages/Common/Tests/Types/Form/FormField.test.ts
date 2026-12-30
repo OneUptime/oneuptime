@@ -1894,6 +1894,47 @@ describe("conditional visibility (visibleWhen)", () => {
       ),
     ).toBe(true);
   });
+
+  test("isFormFieldVisible matches the shared Rust/UI visibility parity fixture", () => {
+    interface VisibilityParityCase {
+      name: string;
+      operator: FormFieldVisibilityOperator;
+      expected?: string;
+      answer?: unknown;
+      missing?: boolean;
+      visible: boolean;
+    }
+
+    const cases: Array<VisibilityParityCase> = JSON.parse(
+      fs.readFileSync(
+        path.join(__dirname, "FormFieldVisibilityParity.json"),
+        "utf8",
+      ),
+    ) as Array<VisibilityParityCase>;
+
+    expect(cases.length).toBeGreaterThan(20);
+
+    for (const testCase of cases) {
+      const answers: Record<string, unknown> = testCase.missing
+        ? {}
+        : { trigger: testCase.answer };
+
+      expect(
+        isFormFieldVisible(
+          {
+            visibleWhen: {
+              fieldId: "trigger",
+              operator: testCase.operator,
+              ...(testCase.expected !== undefined
+                ? { value: testCase.expected }
+                : {}),
+            },
+          },
+          answers,
+        ),
+      ).toBe(testCase.visible);
+    }
+  });
 });
 
 describe("the module stays pure", () => {

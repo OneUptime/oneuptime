@@ -1,0 +1,2095 @@
+{
+ "about": "Questions Node's tests held its docs reader to, as they were at 9d77202ce4e: packages/App/Tests/FeatureSet/Docs/AskAiHowDoIQuestions.ts (howDoI: ASK_AI_HOW_DO_I_QUESTIONS; website: ASK_AI_WEBSITE_QUESTIONS; inEveryLanguage: ASK_AI_HOW_DO_I_QUESTIONS_IN_EVERY_LANGUAGE; translated: ASK_AI_HOW_DO_I_QUESTIONS_TRANSLATED; byLanguage: ASK_AI_QUESTIONS_BY_LANGUAGE; onAPage: ASK_AI_PAGE_CONTEXT_QUESTIONS) and AIDocsReader.test.ts (namedForTheQuestion: NAMED_FOR_THE_QUESTION, without the website questions it adds). Each names the docs page that answers it, and others that do too. Why each question is there is written beside it in Node's lists.",
+ "howDoI": [
+  {
+   "question": "How do I get a text when my site is down?",
+   "searchWords": "SMS notification when a monitor is down",
+   "docsPage": "notifications/notification-methods",
+   "alsoAnswers": [
+    "guides/paging"
+   ]
+  },
+  {
+   "question": "How do I get paged on my phone when something breaks?",
+   "docsPage": "guides/paging",
+   "alsoAnswers": [
+    "on-call/index",
+    "notifications/notification-methods"
+   ]
+  },
+  {
+   "question": "What is an episode?",
+   "docsPage": "incidents/episodes"
+  },
+  {
+   "question": "Where do I add a second phone number?",
+   "docsPage": "notifications/notification-methods"
+  },
+  {
+   "question": "How do I monitor my website?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "question": "How do I create a monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "question": "How do I set up an on-call schedule?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "question": "How do I create an on-call policy?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "question": "How do I escalate to someone else when the first person does not answer?",
+   "docsPage": "on-call/escalation-rules",
+   "alsoAnswers": [
+    "guides/paging"
+   ]
+  },
+  {
+   "question": "How do I cover someone's on-call shift while they are on vacation?",
+   "docsPage": "on-call/user-overrides"
+  },
+  {
+   "question": "How do I create a status page?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "guides/status-page"
+   ]
+  },
+  {
+   "question": "How do I use my own domain for my status page?",
+   "docsPage": "status-pages/branding-and-domains",
+   "alsoAnswers": [
+    "guides/status-page"
+   ]
+  },
+  {
+   "question": "How do I publish a status page on my own domain, with HTTPS?",
+   "docsPage": "guides/status-page",
+   "alsoAnswers": [
+    "status-pages/branding-and-domains"
+   ]
+  },
+  {
+   "question": "How can my customers subscribe to status page updates?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "question": "How do I schedule maintenance?",
+   "docsPage": "scheduled-maintenance/creating-events"
+  },
+  {
+   "question": "How do I declare an incident?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "question": "How do I write a postmortem?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "question": "How do I add my own incident severities?",
+   "docsPage": "incidents/states-and-severities"
+  },
+  {
+   "question": "How do I connect Slack?",
+   "docsPage": "workspace-connections/slack"
+  },
+  {
+   "question": "How do I connect Microsoft Teams?",
+   "docsPage": "workspace-connections/microsoft-teams"
+  },
+  {
+   "question": "How do I invite a teammate to my project?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "question": "How do I set up SSO with SAML?",
+   "docsPage": "identity/sso"
+  },
+  {
+   "question": "How do I create an API key?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "question": "How do I send my logs and traces with OpenTelemetry?",
+   "docsPage": "telemetry/open-telemetry"
+  },
+  {
+   "question": "Where do I get a telemetry ingestion key?",
+   "docsPage": "telemetry/ingestion-keys"
+  },
+  {
+   "question": "How do I get warned before my SSL certificate expires?",
+   "docsPage": "monitor/ssl-certificate-monitor"
+  },
+  {
+   "question": "How do I monitor a server's CPU, memory and disk?",
+   "docsPage": "monitor/server-monitor"
+  },
+  {
+   "question": "How do I know when my cron job stops sending a heartbeat?",
+   "docsPage": "monitor/incoming-request-monitor"
+  },
+  {
+   "question": "How do I run checks from inside my private network?",
+   "docsPage": "probe/custom-probe"
+  },
+  {
+   "question": "How do I check that my API returns the right response?",
+   "docsPage": "monitor/api-monitor"
+  },
+  {
+   "question": "How do I run a Playwright synthetic check of my login page?",
+   "docsPage": "monitor/synthetic-monitor"
+  },
+  {
+   "question": "How do I turn on two-factor authentication?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "question": "How do I move my on-call setup over from PagerDuty?",
+   "docsPage": "moving-to-oneuptime/pagerduty"
+  },
+  {
+   "question": "How do I set up an SLO and its error budget?",
+   "docsPage": "slo/introduction"
+  },
+  {
+   "question": "How do I build a dashboard with charts?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "question": "How do I run a workflow when an incident is created?",
+   "docsPage": "workflows/triggers",
+   "alsoAnswers": [
+    "workflows/index",
+    "workflows/authoring",
+    "incidents/settings"
+   ]
+  },
+  {
+   "question": "How do I write a runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "question": "How do I connect my own LLM provider for Ask AI?",
+   "docsPage": "ai/llm-provider"
+  },
+  {
+   "question": "How do I give someone a custom role with only some permissions?",
+   "docsPage": "permissions/index"
+  },
+  {
+   "question": "How do I get my on-call shifts in my calendar?",
+   "docsPage": "on-call/calendar-feeds"
+  },
+  {
+   "question": "How do I keep logs for longer?",
+   "searchWords": "log data retention",
+   "docsPage": "telemetry/data-retention"
+  },
+  {
+   "question": "How do I store a password a monitor uses without showing it?",
+   "docsPage": "monitor/monitor-secrets"
+  }
+ ],
+ "website": [
+  {
+   "language": "en",
+   "question": "How do I monitor my website?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "de",
+   "question": "Wie überwache ich meine Website?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "fr",
+   "question": "Comment surveiller mon site web ?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "fr",
+   "question": "Comment puis-je surveiller mon site web ?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo puedo monitorear mi sitio web?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "it",
+   "question": "Come posso monitorare il mio sito web?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "pt",
+   "question": "Como faço para monitorar meu site?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe monitor ik mijn website?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan overvåger jeg mit websted?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan overvåger jeg min hjemmeside?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan overvåker jeg nettstedet mitt?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan overvåker jeg mitt nettsted?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "sv",
+   "question": "Hur övervakar jag min webbplats?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "sv",
+   "question": "Hur kan jag övervaka min webbplats?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как настроить мониторинг моего сайта?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как отслеживать мой сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как мне отслеживать мой веб-сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как мониторить мой сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как я могу отслеживать свой сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как следить за моим сайтом?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как мне мониторить мой веб-сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как отслеживать работу моего сайта?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как мне отслеживать свой веб-сайт?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ja",
+   "question": "ウェブサイトを監視するにはどうすればいいですか？",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ko",
+   "question": "내 웹사이트를 어떻게 모니터링하나요?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "ko",
+   "question": "웹사이트를 모니터링하려면 어떻게 해야 하나요?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何监控我的网站？",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何監控我的網站？",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "hi",
+   "question": "मैं अपनी वेबसाइट को मॉनिटर कैसे करूँ?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "hi",
+   "question": "मैं अपनी वेबसाइट की निगरानी कैसे करूँ?",
+   "docsPage": "monitor/website-monitor"
+  },
+  {
+   "language": "fa",
+   "question": "چطور وب‌سایتم را پایش کنم؟",
+   "docsPage": "monitor/website-monitor"
+  }
+ ],
+ "inEveryLanguage": [
+  {
+   "language": "fr",
+   "question": "Comment créer une page de statut ?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "fr",
+   "question": "Comment configurer un planning d'astreinte ?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "fr",
+   "question": "Comment déclarer un incident ?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "fr",
+   "question": "Comment planifier une maintenance ?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "fr",
+   "question": "Comment créer un moniteur ?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo creo una página de estado?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo configuro una programación de guardia?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo declaro un incidente?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo programo un mantenimiento?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo creo un monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "it",
+   "question": "Come creo una pagina di stato?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "it",
+   "question": "Come imposto una pianificazione di reperibilità?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "it",
+   "question": "Come dichiaro un incidente?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "it",
+   "question": "Come pianifico una manutenzione?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "it",
+   "question": "Come creo un monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "pt",
+   "question": "Como crio uma página de status?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "pt",
+   "question": "Como configuro um agendamento de plantão?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "pt",
+   "question": "Como declaro um incidente?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "pt",
+   "question": "Como agendo uma manutenção?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "pt",
+   "question": "Como crio um monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een statuspagina?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "nl",
+   "question": "Hoe stel ik een bereikbaarheidsschema in?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe meld ik een incident?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe plan ik onderhoud?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg en statusside?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opsætter jeg en vagtplan?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg en hændelse?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan planlægger jeg vedligeholdelse?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg en monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan lager jeg en statusside?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "no",
+   "question": "Hvordan setter jeg opp en vaktplan?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan oppretter jeg en hendelse?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan planlegger jeg vedlikehold?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "no",
+   "question": "Hvordan oppretter jeg en monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skapar jag en statussida?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "sv",
+   "question": "Hur ställer jag in ett jourschema?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "sv",
+   "question": "Hur deklarerar jag en incident?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "sv",
+   "question": "Hur planerar jag underhåll?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "sv",
+   "question": "Hur skapar jag en monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "ru",
+   "question": "Как создать страницу статуса?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "ru",
+   "question": "Как настроить расписание дежурств?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "ru",
+   "question": "Как объявить инцидент?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "ru",
+   "question": "Как запланировать обслуживание?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "ru",
+   "question": "Как создать монитор?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "ja",
+   "question": "ステータスページを作成するにはどうすればいいですか？",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "ja",
+   "question": "オンコールスケジュールを設定するにはどうすればいいですか？",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "ja",
+   "question": "インシデントを宣言するにはどうすればいいですか？",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "ja",
+   "question": "メンテナンスを予定するにはどうすればいいですか？",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "ja",
+   "question": "モニターを作成するにはどうすればいいですか？",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "ko",
+   "question": "상태 페이지를 어떻게 만드나요?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "ko",
+   "question": "온콜 스케줄을 어떻게 설정하나요?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "ko",
+   "question": "인시던트를 어떻게 선언하나요?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "ko",
+   "question": "유지 관리를 어떻게 예약하나요?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "ko",
+   "question": "모니터를 어떻게 만드나요?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何创建状态页？",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何设置值班计划？",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何声明事件？",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何安排维护？",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何创建监视器？",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何建立狀態頁？",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何設定待命排程？",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何宣告事件？",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何安排維護？",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何建立監測器？",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "hi",
+   "question": "मैं स्थिति पृष्ठ कैसे बनाऊँ?",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "hi",
+   "question": "मैं ऑन-कॉल अनुसूची कैसे सेट करूँ?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "hi",
+   "question": "मैं घटना कैसे घोषित करूँ?",
+   "docsPage": "incidents/declaring-incidents"
+  },
+  {
+   "language": "hi",
+   "question": "मैं रखरखाव कैसे शेड्यूल करूँ?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "hi",
+   "question": "मैं मॉनिटर कैसे बनाऊँ?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "fa",
+   "question": "چطور زمان‌بندی آنکال را تنظیم کنم؟",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "fa",
+   "question": "چطور تعمیر و نگهداری را زمان‌بندی کنم؟",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "de",
+   "question": "Wie erstelle ich einen Monitor?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "de",
+   "question": "Wie erstelle ich eine Bereitschaftsrichtlinie?",
+   "docsPage": "on-call/policies"
+  }
+ ],
+ "translated": [
+  {
+   "language": "de",
+   "question": "Wie erstelle ich eine Statusseite?",
+   "docsPage": "status-pages/index"
+  },
+  {
+   "language": "de",
+   "question": "Wie richte ich einen Bereitschaftsplan ein?",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "language": "de",
+   "question": "Wie plane ich eine Wartung?",
+   "docsPage": "scheduled-maintenance/creating-events",
+   "alsoAnswers": [
+    "scheduled-maintenance/index"
+   ]
+  },
+  {
+   "language": "de",
+   "question": "Wie erstelle ich einen API-Schlüssel?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "de",
+   "question": "Wie kann ich einen API-Schlüssel erstellen?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک صفحه وضعیت بسازم؟",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "status-pages/one-status-page-per-audience"
+   ]
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک حادثه اعلام کنم؟",
+   "docsPage": "incidents/declaring-incidents"
+  }
+ ],
+ "byLanguage": [
+  {
+   "language": "de",
+   "question": "Wie lade ich jemanden in mein Projekt ein?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "de",
+   "question": "Wie mache ich ein Backup von OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "de",
+   "question": "Wie schreibe ich ein Runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "de",
+   "question": "Wie erstelle ich ein Dashboard?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "de",
+   "question": "Wie schreibe ich eine Postmortem-Analyse?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "de",
+   "question": "Wie aktiviere ich die Zwei-Faktor-Authentifizierung?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "de",
+   "question": "Wie exportiere ich das Audit-Protokoll?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "de",
+   "question": "Wie eskaliere ich, wenn niemand antwortet?",
+   "docsPage": "on-call/escalation-rules"
+  },
+  {
+   "language": "de",
+   "question": "Wie können Kunden meine Statusseite abonnieren?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "fr",
+   "question": "Comment inviter un collègue dans mon projet ?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "fr",
+   "question": "Comment créer une politique d'astreinte ?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "fr",
+   "question": "Comment créer une clé API ?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "fr",
+   "question": "Comment sauvegarder OneUptime ?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "fr",
+   "question": "Comment rédiger un runbook ?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "fr",
+   "question": "Comment créer un tableau de bord ?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "fr",
+   "question": "Comment rédiger un post-mortem ?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "fr",
+   "question": "Comment activer l'authentification à deux facteurs ?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "fr",
+   "question": "Comment exporter le journal d'audit ?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "fr",
+   "question": "Comment mes clients peuvent-ils s'abonner à ma page de statut ?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo invito a un compañero a mi proyecto?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo creo una política de guardia?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo creo una clave de API?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo hago una copia de seguridad de OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo escribo un runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo creo un panel?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo redacto un informe post mortem?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo activo la autenticación de dos factores?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo exporto el registro de auditoría?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo se suscriben mis clientes a la página de estado?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "es",
+   "question": "¿Cómo pueden mis clientes suscribirse a mi página de estado?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "it",
+   "question": "Come invito un collega nel mio progetto?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "it",
+   "question": "Come creo una policy di reperibilità?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "it",
+   "question": "Come creo una chiave API?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "it",
+   "question": "Come faccio il backup di OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "it",
+   "question": "Come scrivo un runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "it",
+   "question": "Come creo una dashboard?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "it",
+   "question": "Come scrivo un post-mortem?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "it",
+   "question": "Come attivo l'autenticazione a due fattori?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "it",
+   "question": "Come esporto il registro di audit?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "it",
+   "question": "Come si iscrivono i clienti alla pagina di stato?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "pt",
+   "question": "Como convido um colega para o meu projeto?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "pt",
+   "question": "Como crio uma política de plantão?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "pt",
+   "question": "Como crio uma chave de API?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "pt",
+   "question": "Como faço backup do OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "pt",
+   "question": "Como escrevo um runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "pt",
+   "question": "Como crio um painel?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "pt",
+   "question": "Como escrevo um post-mortem?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "pt",
+   "question": "Como ativo a autenticação de dois fatores?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "pt",
+   "question": "Como exporto o registro de auditoria?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "pt",
+   "question": "Como meus clientes assinam a página de status?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe nodig ik een collega uit voor mijn project?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een bereikbaarheidsbeleid?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een API-sleutel aan?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een back-up van OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe schrijf ik een runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe maak ik een dashboard?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe schrijf ik een postmortem?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe zet ik tweestapsverificatie aan?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe exporteer ik het auditlogboek?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "nl",
+   "question": "Hoe kunnen klanten zich abonneren op mijn statuspagina?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan inviterer jeg en kollega til mit projekt?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg en vagtpolitik?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg en API-nøgle?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan tager jeg en sikkerhedskopi af OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan skriver jeg et runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan opretter jeg et dashboard?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan skriver jeg en postmortem-analyse?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan slår jeg totrinsgodkendelse til?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan eksporterer jeg auditloggen?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "da",
+   "question": "Hvordan kan kunder abonnere på min statusside?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan inviterer jeg en kollega til prosjektet mitt?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan oppretter jeg en vaktpolicy?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan lager jeg en API-nøkkel?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan tar jeg sikkerhetskopi av OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan skriver jeg et runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan lager jeg et dashbord?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan skriver jeg en etteranalyse?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan slår jeg på tofaktorautentisering?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan eksporterer jeg revisjonsloggen?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "no",
+   "question": "Hvordan kan kunder abonnere på statussiden min?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "sv",
+   "question": "Hur bjuder jag in en kollega till mitt projekt?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skapar jag en jourpolicy?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skapar jag en API-nyckel?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "sv",
+   "question": "Hur tar jag en säkerhetskopia av OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skriver jag ett runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skapar jag en instrumentpanel?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "sv",
+   "question": "Hur skriver jag en efteranalys?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "sv",
+   "question": "Hur aktiverar jag tvåfaktorsautentisering?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "sv",
+   "question": "Hur exporterar jag granskningsloggen?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "sv",
+   "question": "Hur kan kunder prenumerera på min statussida?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "ru",
+   "question": "Как пригласить коллегу в проект?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "ru",
+   "question": "Как создать политику дежурств?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "ru",
+   "question": "Как создать API-ключ?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "ru",
+   "question": "Как сделать резервную копию OneUptime?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "ru",
+   "question": "Как написать runbook?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "ru",
+   "question": "Как создать панель мониторинга?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "ru",
+   "question": "Как написать постмортем?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "ru",
+   "question": "Как включить двухфакторную аутентификацию?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "ru",
+   "question": "Как экспортировать журнал аудита?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "ru",
+   "question": "Как клиенты могут подписаться на страницу статуса?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "ru",
+   "question": "Как настроить уведомления?",
+   "docsPage": "notifications/notification-settings",
+   "alsoAnswers": [
+    "notifications/notification-methods",
+    "notifications/index"
+   ]
+  },
+  {
+   "language": "ja",
+   "question": "プロジェクトにメンバーを招待するにはどうすればいいですか？",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "ja",
+   "question": "オンコールポリシーを作成するにはどうすればいいですか？",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "ja",
+   "question": "API キーを作成するにはどうすればいいですか？",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "ja",
+   "question": "OneUptime をバックアップするにはどうすればいいですか？",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "ja",
+   "question": "Runbook はどうやって書けばいいですか？",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "ja",
+   "question": "ダッシュボードを作成するにはどうすればいいですか？",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "ja",
+   "question": "ポストモーテムを書くにはどうすればいいですか？",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "ja",
+   "question": "二要素認証を有効にするにはどうすればいいですか？",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "ja",
+   "question": "監査ログをエクスポートするにはどうすればいいですか？",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "ja",
+   "question": "顧客がステータスページを購読するにはどうすればいいですか？",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "ko",
+   "question": "팀원을 프로젝트에 어떻게 초대하나요?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "ko",
+   "question": "온콜 정책은 어떻게 만드나요?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "ko",
+   "question": "API 키는 어떻게 만드나요?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "ko",
+   "question": "OneUptime을 어떻게 백업하나요?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "ko",
+   "question": "Runbook은 어떻게 작성하나요?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "ko",
+   "question": "대시보드는 어떻게 만드나요?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "ko",
+   "question": "포스트모템은 어떻게 작성하나요?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "ko",
+   "question": "2단계 인증은 어떻게 켜나요?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "ko",
+   "question": "감사 로그를 어떻게 내보내나요?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "ko",
+   "question": "고객이 상태 페이지를 어떻게 구독하나요?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "ko",
+   "question": "Slack을 어떻게 연결하나요?",
+   "docsPage": "workspace-connections/slack"
+  },
+  {
+   "language": "ko",
+   "question": "리소스를 어떻게 가져오나요?",
+   "docsPage": "terraform/importing-resources"
+  },
+  {
+   "language": "ko",
+   "question": "모니터를 만들려면 어떻게 해야 하나요?",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何邀请同事加入我的项目？",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何创建值班策略？",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何创建 API 密钥？",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何备份 OneUptime？",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何编写 Runbook？",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何创建仪表板？",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "zh-CN",
+   "question": "怎么写事后分析？",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何开启双因素认证？",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "zh-CN",
+   "question": "如何导出审计日志？",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "zh-CN",
+   "question": "客户如何订阅状态页？",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何邀請同事加入我的專案？",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何建立待命策略？",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何建立 API 金鑰？",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何備份 OneUptime？",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何撰寫 Runbook？",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何建立儀表板？",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "zh-TW",
+   "question": "怎麼寫事後分析？",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何啟用雙重驗證？",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "zh-TW",
+   "question": "如何匯出稽核日誌？",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "zh-TW",
+   "question": "客戶如何訂閱狀態頁？",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "hi",
+   "question": "मैं अपने सहकर्मी को प्रोजेक्ट में कैसे आमंत्रित करूँ?",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "hi",
+   "question": "मैं ऑन-कॉल नीति कैसे बनाऊँ?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "hi",
+   "question": "मैं API कुंजी कैसे बनाऊँ?",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "hi",
+   "question": "मैं OneUptime का बैकअप कैसे लूँ?",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "hi",
+   "question": "मैं Runbook कैसे लिखूँ?",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "hi",
+   "question": "मैं डैशबोर्ड कैसे बनाऊँ?",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "hi",
+   "question": "मैं पोस्टमॉर्टम कैसे लिखूँ?",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "hi",
+   "question": "मैं टू-फ़ैक्टर ऑथेंटिकेशन कैसे चालू करूँ?",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "hi",
+   "question": "मैं ऑडिट लॉग कैसे एक्सपोर्ट करूँ?",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "hi",
+   "question": "ग्राहक मेरे स्थिति पृष्ठ की सदस्यता कैसे लें?",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "hi",
+   "question": "ऑन-कॉल नीतियाँ कैसे काम करती हैं?",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "hi",
+   "question": "मैं अनुमति कैसे दूँ?",
+   "docsPage": "permissions/index",
+   "alsoAnswers": [
+    "permissions/reference"
+   ]
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک هم‌تیمی را به پروژه دعوت کنم؟",
+   "docsPage": "permissions/inviting-people"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک سیاست آنکال بسازم؟",
+   "docsPage": "on-call/policies"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک کلید API بسازم؟",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "language": "fa",
+   "question": "چطور از OneUptime پشتیبان بگیرم؟",
+   "docsPage": "installation/backups"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک رانبوک بنویسم؟",
+   "docsPage": "runbooks/authoring"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک داشبورد بسازم؟",
+   "docsPage": "dashboards/authoring"
+  },
+  {
+   "language": "fa",
+   "question": "چطور گزارش پس از حادثه بنویسم؟",
+   "docsPage": "incidents/postmortems"
+  },
+  {
+   "language": "fa",
+   "question": "چطور احراز هویت دومرحله‌ای را فعال کنم؟",
+   "docsPage": "introduction/your-account"
+  },
+  {
+   "language": "fa",
+   "question": "چطور از گزارش ممیزی خروجی بگیرم؟",
+   "docsPage": "configuration/audit-log-export"
+  },
+  {
+   "language": "fa",
+   "question": "مشتریان چطور در صفحه وضعیت مشترک شوند؟",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "language": "fa",
+   "question": "چطور یک مانیتور بسازم؟",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "fa",
+   "question": "چطور می‌توانم یک مانیتور بسازم؟",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "language": "fa",
+   "question": "چطوری میشه یه مانیتور ساخت؟",
+   "docsPage": "monitor/create-monitor"
+  }
+ ],
+ "onAPage": [
+  {
+   "where": "the Acme Status status page",
+   "question": "How do I put this on my own domain?",
+   "searchWords": "status page custom domain",
+   "docsPage": "status-pages/branding-and-domains",
+   "alsoAnswers": [
+    "guides/status-page"
+   ]
+  },
+  {
+   "where": "the Acme Status status page's Subscribers",
+   "question": "How do I let people subscribe by SMS?",
+   "searchWords": "status page SMS subscribers",
+   "docsPage": "status-pages/subscribers"
+  },
+  {
+   "where": "the Website monitor",
+   "question": "How do I check this from more places, more often?",
+   "searchWords": "monitor probes and interval",
+   "docsPage": "monitor/create-monitor"
+  },
+  {
+   "where": "the Default on-call policy",
+   "question": "How do I page someone else when nobody answers?",
+   "searchWords": "on-call policy escalation rules",
+   "docsPage": "on-call/escalation-rules",
+   "alsoAnswers": [
+    "on-call/policies",
+    "guides/paging"
+   ]
+  },
+  {
+   "where": "the Primary rotation on-call schedule",
+   "question": "How do I add a layer to this schedule?",
+   "searchWords": "on-call schedule layers rotation",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "where": "the Support line incoming call policy",
+   "question": "How do I make this ring someone else when nobody answers?",
+   "searchWords": "incoming call policy escalation rules",
+   "docsPage": "on-call/incoming-call-policy"
+  },
+  {
+   "where": "the Platform team",
+   "question": "How do I add someone to this team?",
+   "searchWords": "add a member to a team",
+   "docsPage": "permissions/index",
+   "alsoAnswers": [
+    "permissions/inviting-people"
+   ]
+  },
+  {
+   "where": "the Checkout health dashboard",
+   "question": "How do I share this with people outside my project?",
+   "searchWords": "share a dashboard public link",
+   "docsPage": "dashboards/sharing"
+  },
+  {
+   "where": "the Restart the API runbook",
+   "question": "How do I make this run on its own when an incident starts?",
+   "searchWords": "runbook triggers run automatically",
+   "docsPage": "runbooks/triggers",
+   "alsoAnswers": [
+    "runbooks/rules"
+   ]
+  },
+  {
+   "where": "the Checkout availability SLO",
+   "question": "How do I get alerted when this burns its error budget too fast?",
+   "searchWords": "SLO burn rate alerts",
+   "docsPage": "slo/burn-rate-alerts"
+  },
+  {
+   "where": "the Report a problem form",
+   "question": "How do I add a question to this form?",
+   "searchWords": "build a form questions",
+   "docsPage": "forms/building"
+  },
+  {
+   "where": "Home",
+   "question": "Where do I start?",
+   "searchWords": "quickstart create a project monitor your website",
+   "docsPage": "introduction/quickstart",
+   "alsoAnswers": [
+    "introduction/getting-started"
+   ]
+  },
+  {
+   "where": "API Keys",
+   "question": "How do I make a new one here?",
+   "searchWords": "create API key",
+   "docsPage": "api-reference/api-reference"
+  },
+  {
+   "where": "Notification Methods",
+   "question": "How do I add my phone number here?",
+   "searchWords": "add a phone number notification methods",
+   "docsPage": "notifications/notification-methods"
+  },
+  {
+   "where": "On-Call Schedules",
+   "question": "How do I make people take turns each week?",
+   "searchWords": "on-call schedule rotation",
+   "docsPage": "on-call/schedules"
+  },
+  {
+   "where": "Status Pages",
+   "question": "How do I add one here?",
+   "searchWords": "create a status page",
+   "docsPage": "status-pages/index",
+   "alsoAnswers": [
+    "guides/status-page"
+   ]
+  },
+  {
+   "where": "Create Monitor",
+   "question": "Which type do I pick to check my website?",
+   "searchWords": "website monitor type",
+   "docsPage": "monitor/website-monitor",
+   "alsoAnswers": [
+    "monitor/create-monitor"
+   ]
+  }
+ ],
+ "namedForTheQuestion": [
+  [
+   "de",
+   "Wie erstelle ich eine Bereitschaftsrichtlinie?",
+   "on-call/policies"
+  ],
+  [
+   "de",
+   "Wie erstelle ich einen Monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "fr",
+   "Comment déclarer un incident ?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "fr",
+   "Comment créer un moniteur ?",
+   "monitor/create-monitor"
+  ],
+  [
+   "fr",
+   "Comment configurer un planning d'astreinte ?",
+   "on-call/schedules"
+  ],
+  [
+   "es",
+   "¿Cómo declaro un incidente?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "es",
+   "¿Cómo creo un monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "it",
+   "Come creo una pagina di stato?",
+   "status-pages/index"
+  ],
+  [
+   "it",
+   "Come imposto una pianificazione di reperibilità?",
+   "on-call/schedules"
+  ],
+  [
+   "it",
+   "Come creo un monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "pt",
+   "Como crio uma página de status?",
+   "status-pages/index"
+  ],
+  [
+   "pt",
+   "Como configuro um agendamento de plantão?",
+   "on-call/schedules"
+  ],
+  [
+   "pt",
+   "Como crio um monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "nl",
+   "Hoe maak ik een monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "nl",
+   "Hoe meld ik een incident?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "da",
+   "Hvordan opretter jeg en monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "da",
+   "Hvordan opretter jeg en statusside?",
+   "status-pages/index"
+  ],
+  [
+   "da",
+   "Hvordan opretter jeg en hændelse?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "no",
+   "Hvordan oppretter jeg en monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "no",
+   "Hvordan oppretter jeg en hendelse?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "sv",
+   "Hur skapar jag en statussida?",
+   "status-pages/index"
+  ],
+  [
+   "sv",
+   "Hur skapar jag en monitor?",
+   "monitor/create-monitor"
+  ],
+  [
+   "ru",
+   "Как создать страницу статуса?",
+   "status-pages/index"
+  ],
+  [
+   "ru",
+   "Как настроить расписание дежурств?",
+   "on-call/schedules"
+  ],
+  [
+   "ru",
+   "Как создать монитор?",
+   "monitor/create-monitor"
+  ],
+  [
+   "ja",
+   "ステータスページを作成するにはどうすればいいですか？",
+   "status-pages/index"
+  ],
+  [
+   "ja",
+   "モニターを作成するにはどうすればいいですか？",
+   "monitor/create-monitor"
+  ],
+  [
+   "ko",
+   "온콜 스케줄을 어떻게 설정하나요?",
+   "on-call/schedules"
+  ],
+  [
+   "ko",
+   "인시던트를 어떻게 선언하나요?",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "zh-CN",
+   "如何创建状态页？",
+   "status-pages/index"
+  ],
+  [
+   "zh-CN",
+   "如何创建监视器？",
+   "monitor/create-monitor"
+  ],
+  [
+   "zh-TW",
+   "如何建立狀態頁？",
+   "status-pages/index"
+  ],
+  [
+   "zh-TW",
+   "如何設定待命排程？",
+   "on-call/schedules"
+  ],
+  [
+   "hi",
+   "मैं स्थिति पृष्ठ कैसे बनाऊँ?",
+   "status-pages/index"
+  ],
+  [
+   "hi",
+   "मैं मॉनिटर कैसे बनाऊँ?",
+   "monitor/create-monitor"
+  ],
+  [
+   "fa",
+   "چطور یک صفحه وضعیت بسازم؟",
+   "status-pages/index"
+  ],
+  [
+   "fa",
+   "چطور یک حادثه اعلام کنم؟",
+   "incidents/declaring-incidents"
+  ],
+  [
+   "fa",
+   "چطور یک مانیتور بسازم؟",
+   "monitor/create-monitor"
+  ],
+  [
+   "fa",
+   "چطور می‌توانم یک مانیتور بسازم؟",
+   "monitor/create-monitor"
+  ],
+  [
+   "fa",
+   "چطور یک رانبوک بنویسم؟",
+   "runbooks/authoring"
+  ],
+  [
+   "fa",
+   "چطور از OneUptime پشتیبان بگیرم؟",
+   "installation/backups"
+  ],
+  [
+   "fa",
+   "چطور یک داشبورد بسازم؟",
+   "dashboards/authoring"
+  ],
+  [
+   "ko",
+   "모니터를 어떻게 만드나요?",
+   "monitor/create-monitor"
+  ],
+  [
+   "ko",
+   "리소스를 어떻게 가져오나요?",
+   "terraform/importing-resources"
+  ],
+  [
+   "ko",
+   "감사 로그를 어떻게 내보내나요?",
+   "configuration/audit-log-export"
+  ],
+  [
+   "da",
+   "Hvordan inviterer jeg en kollega til mit projekt?",
+   "permissions/inviting-people"
+  ],
+  [
+   "no",
+   "Hvordan inviterer jeg en kollega til prosjektet mitt?",
+   "permissions/inviting-people"
+  ],
+  [
+   "nl",
+   "Hoe nodig ik een collega uit voor mijn project?",
+   "permissions/inviting-people"
+  ],
+  [
+   "ru",
+   "Как пригласить коллегу в проект?",
+   "permissions/inviting-people"
+  ],
+  [
+   "es",
+   "¿Cómo se suscriben mis clientes a la página de estado?",
+   "status-pages/subscribers"
+  ],
+  [
+   "pt",
+   "Como meus clientes assinam a página de status?",
+   "status-pages/subscribers"
+  ]
+ ]
+}

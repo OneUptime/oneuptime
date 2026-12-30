@@ -101,9 +101,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch:
-    send_batch_size: 512
-    timeout: 5s
   resource:
     attributes:
       - key: iot.fleet.name
@@ -118,12 +115,18 @@ exporters:
     endpoint: "https://oneuptime.com/otlp"
     headers:
       "x-oneuptime-token": "YOUR_TELEMETRY_INGESTION_TOKEN"
+    sending_queue:
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 5s
+        min_size: 512
 
 service:
   pipelines:
     metrics:
       receivers: [otlp]
-      processors: [resource, batch]
+      processors: [resource]
       exporters: [otlphttp]
 ```
 
@@ -145,7 +148,7 @@ docker run -d \
   -p 4317:4317 \
   -p 4318:4318 \
   -v $(pwd)/config.yaml:/etc/otelcol-contrib/config.yaml:ro \
-  otel/opentelemetry-collector-contrib:0.166.0 \
+  otel/opentelemetry-collector-contrib:0.167.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 @tab otelcol-contrib
@@ -195,7 +198,7 @@ OneUptime отклоняет неверные учётные данные при
 
 ### Обнаружение офлайна с Last Will
 
-Зарегистрируйте MQTT Last Will на `oneuptime/<fleet>/<device>/status` с полезной нагрузкой `offline`. Если устройство выходит из строя или пропадает из сети, OneUptime публикует для него `iot_device_up = 0` в момент завершения его сеанса, что запускает стандартный шаблон оповещения Device Offline и помечает устройство в инвентаре как недоступное, без какого-либо опроса. После подключения публикуйте `online` в тот же топик, чтобы устройство снова отображалось как доступное. Любое показание, которое публикует устройство, тоже считается признаком того, что оно доступно, поэтому устройство, которое продолжает отправлять показания, остаётся доступным без повторной публикации статуса.
+Зарегистрируйте MQTT Last Will на `oneuptime/<fleet>/<device>/status` с полезной нагрузкой `offline`. Если устройство выходит из строя или пропадает из сети, OneUptime публикует для него `iot_device_up = 0` в момент завершения его сеанса, что запускает стандартный шаблон оповещения Device Offline и помечает устройство в инвентаре как недоступное, без какого-либо опроса. Если к этому моменту устройство уже подключилось снова, с этим Last Will, о нём не сообщается, что оно офлайн. После подключения публикуйте `online` в тот же топик, чтобы устройство снова отображалось как доступное. Любое показание, которое публикует устройство, тоже считается признаком того, что оно доступно, поэтому устройство, которое продолжает отправлять показания, остаётся доступным без повторной публикации статуса.
 
 ### Примеры
 
@@ -245,28 +248,41 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
 ### Ограничения и доставка
 
 - Точка подключения только принимает показания: подписки отклоняются (сбой SUBACK), а сохраняемые (retained) сообщения не хранятся.
+- Точка подключения поддерживает MQTT 3.1 и 3.1.1. Клиент, настроенный на MQTT 5, отклоняется при CONNECT с кодом возврата 1 (unacceptable protocol version).
+- Дайте каждому клиенту собственный ID клиента: когда клиент подключается, более старое соединение с тем же ID закрывается.
 - Приём выполняется по принципу «хотя бы один раз». Используйте QoS 1, чтобы OneUptime подтверждал каждую публикацию; повторная отправка с QoS 1 или 2 после потерянного подтверждения может дать дублирующиеся точки данных.
 - Публикация размером более 128 KB или с более чем 100 метриками отбрасывается, а пакет, в котором заявлено больше, закрывает соединение.
+- Из `attributes` полезной нагрузки сохраняется не более 20. Атрибут с именем длиннее 256 символов пропускается, а более длинное значение обрезается до 256. OneUptime не записывает это в лог.
 - Публикация вне этих топиков или с неправильно сформированной полезной нагрузкой принимается и отбрасывается, потому что в MQTT 3.1.1 нет ошибки для отдельного сообщения. OneUptime пишет в лог предупреждение с причиной (`MQTT: dropped publish to …`).
 - На точке подключения WebSocket держите keepalive MQTT меньше 5 минут. Ingress закрывает WebSocket, простаивающий 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Значения по умолчанию в клиентских библиотеках (60 секунд для `mqtt` и `paho-mqtt`) подходят, а у точки подключения TCP такого ограничения нет.
 
@@ -332,11 +348,11 @@ exporters:
 :::
 
 :::details Подключение MQTT отклоняется с ошибкой "bad username or password"
-OneUptime отклоняет неверные учётные данные при CONNECT с кодом возврата 4. Проверьте, что пароль — действительный ключ приёма, который не отключён и не истёк, или, для зарегистрированного устройства, секрет учётных данных, а имя пользователя — его **MQTT Username**. Ключи браузера по MQTT отклоняются.
+OneUptime отклоняет неверные учётные данные при CONNECT с кодом возврата 4. Проверьте, что пароль — действительный ключ приёма, который не отключён и не истёк, или, для зарегистрированного устройства, секрет учётных данных, а имя пользователя — его **MQTT Username**. Ключи браузера по MQTT отклоняются. На собственном экземпляре лог OneUptime называет клиента и причину (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Устройства переходят в офлайн, хотя работают
-На точке подключения WebSocket ingress закрывает соединение, простаивающее 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Держите keepalive MQTT меньше 5 минут: значения по умолчанию в клиентских библиотеках, 60 секунд, подходят.
+На точке подключения WebSocket ingress закрывает соединение, простаивающее 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Держите keepalive MQTT меньше 5 минут: значения по умолчанию в клиентских библиотеках, 60 секунд, подходят. С `paho-mqtt` запустите также сетевой цикл вызовом `loop_start()`: без него keepalive не отправляется, а OneUptime завершает соединение, которое молчит полтора интервала своего keepalive.
 :::
 
 :::details Показания не отображаются на графиках флота

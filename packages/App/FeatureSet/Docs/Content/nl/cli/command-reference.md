@@ -448,7 +448,7 @@ De controle `server-health` mislukt wanneer de server een bevinding noemt die je
 
 Met `--json` heeft de controle `server-health` een lijst `findings`, elke bevinding met de vaste `id` van de server (zoals `postgres` of `setup-email`), `level` (`fix` of `warn`), `title`, `sentence`, `fix` en `link` (de pagina van het Admin Dashboard of de handleiding waar je haar oplost), en een lijst `unchecked` met de controles die niet konden draaien, elk met `check`, `title` en `sentence`.
 
-Met `--compose` of `--kubernetes` controleert de opdracht zelf een installatie, zonder API-sleutel. `--compose` voert de controles van `npm run doctor` uit in de map waarin OneUptime met Docker Compose is geïnstalleerd, de opgegeven map of de huidige: de eigen controles van die map, dus altijd die van de release die daar is geïnstalleerd. `--kubernetes` controleert de Helm-release die `kubectl` bereikt, op elke computer met `kubectl`, Windows inbegrepen, zonder bash, jq of curl: elke pod en waarom er een niet start of steeds opnieuw start, de nodes waarop ze draaien, de migrate-Job van een upgrade, de PersistentVolumeClaims, autoscaling, wat de chart in je waarden vond, wat er volgens OneUptime zelf met OneUptime mis is, gevraagd in de app-pod, en of het adres dat mensen openen vanaf je computer deze OneUptime bereikt, met een certificaat dat je computer vertrouwt. `--context` noemt daar de kubectl-context, zoals `--kube-context` dat doet. `diagnose.sh` controleert daarnaast nog de databases van binnen hun pods, het resourcegebruik en de ingress, en schrijft het ondersteuningspakket.
+Met `--compose` of `--kubernetes` controleert de opdracht zelf een installatie, zonder API-sleutel. `--compose` voert de controles van `npm run doctor` uit in de map waarin OneUptime met Docker Compose is geïnstalleerd, de opgegeven map of de huidige: de eigen controles van die map, dus altijd die van de release die daar is geïnstalleerd. Hij voert ze uit met de `node` in je `PATH`, zoals `npm run doctor` dat doet. `--kubernetes` controleert de Helm-release die `kubectl` bereikt, op elke computer met `kubectl`, Windows inbegrepen, zonder bash, jq of curl: elke pod en waarom er een niet start of steeds opnieuw start, de nodes waarop ze draaien, de migrate-Job van een upgrade, de PersistentVolumeClaims, autoscaling, wat de chart in je waarden vond, wat er volgens OneUptime zelf met OneUptime mis is, gevraagd in de app-pod, en of het adres dat mensen openen vanaf je computer deze OneUptime bereikt, met een certificaat dat je computer vertrouwt. `--context` noemt daar de kubectl-context, zoals `--kube-context` dat doet. `diagnose.sh` controleert daarnaast nog de databases van binnen hun pods, het resourcegebruik en de ingress, en schrijft het ondersteuningspakket.
 
 Beide tonen wat ze vonden, het ernstigste eerst, elke bevinding met haar oplossing, onder de ID's die `npm run doctor` en `diagnose.sh` haar geven, en wat er volgens OneUptime zelf met OneUptime mis is, in dezelfde woorden. Met `--json` tonen beide de run als één JSON-document met één vorm, die `Scripts/Install/DoctorReport.schema.json` beschrijft, waarvan `tool` `npm-run-doctor` is voor `--compose` en `oneuptime-doctor` voor `--kubernetes`. Met `-q` tonen ze niets als alles in orde is, en anders alleen wat aandacht nodig heeft. Beide stoppen met afsluitcode `0` als er niets hoeft te worden opgelost, en `1` als dat wel zo is. `--compose` stopt alleen met `2` als de doctor zelf niet kon draaien of niet kon voltooien, zoals `npm run doctor` dat doet: een optie die hij niet aanneemt, een map waarin geen OneUptime is geïnstalleerd, een ondersteuningspakket dat hij niet kon schrijven, of een eigen fout. Een controle van OneUptime zelf die niet kon draaien, staat daar in de lijst en verandert de code niet. `--kubernetes` stopt met `2` als er niets hoeft te worden opgelost maar een controle niet kon draaien, of geen enkele, zoals `diagnose.sh` dat doet: hij kreeg een optie die hij niet aanneemt, er is geen `kubectl`, het cluster is niet bereikbaar, hij kan niet zien in welke namespace OneUptime draait, Kubernetes gaf een toestemming niet die een controle nodig heeft, `kubectl` kon niet lezen wat een controle nodig heeft, `--component` noemt een component die OneUptime niet draait, of een van de controles van OneUptime zelf kon niet draaien.
 
@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genereert een shell-aanvulscript voor `bash`, `zsh` of `fish`.
+Genereert een shell-aanvulscript voor `bash`, `zsh`, `fish` of `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -496,7 +496,16 @@ oneuptime completion <shell>
 
 | Argument | Verplicht | Wat het is |
 | --- | --- | --- |
-| `<shell>` | Ja | Doelshell: `bash`, `zsh` of `fish` |
+| `<shell>` | Ja | Doelshell: `bash`, `zsh`, `fish` of `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

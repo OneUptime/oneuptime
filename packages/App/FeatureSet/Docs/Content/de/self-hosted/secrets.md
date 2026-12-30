@@ -88,7 +88,7 @@ Entfernen Sie dann `ALLOW_ENCRYPTION_SECRET_MISMATCH` aus `config.env` und führ
 Klicken Sie bei diesem Befund auf **ENCRYPTION_SECRET übernehmen**. Bei einer großen Datenbank kann seine Liste nach 20 Sekunden abbrechen: Der Probelauf in einem App-Pod listet jeden Wert auf und ändert nichts:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 Entfernen Sie dann `ALLOW_ENCRYPTION_SECRET_MISMATCH` aus `extraEnv` und führen Sie `helm upgrade` aus.

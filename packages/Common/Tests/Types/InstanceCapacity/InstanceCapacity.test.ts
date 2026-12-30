@@ -46,7 +46,6 @@ import {
   Translator,
 } from "../../../Types/Translator";
 import { TRANSLATED_LANGUAGES } from "../../../Scripts/I18n/ServerLocales";
-import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
 import { readAdminDashboardLocale } from "../../Helpers/AdminDashboardLocales";
 
 /*
@@ -1260,7 +1259,7 @@ describe("what a check says, in English", () => {
     expect(said.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
     expect(said.setting.template).toBe(
       INSTANCE_CAPACITY_SETTINGS[InstanceCapacitySetting.ValkeyMemory].template,
@@ -1306,12 +1305,12 @@ describe("what a check says, in English", () => {
     // Ingest has no share of a missing maxmemory to refuse telemetry at.
     expect(noLimit.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     expect(words({ ...valkeyAt(50, false), refusePercent: 0 }).limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     // Refusing from lower down: critical from there (#12768).
@@ -1319,7 +1318,7 @@ describe("what a check says, in English", () => {
       [
         "Near the limit from 70%, healthy again below 60%.",
         "Bulk telemetry is refused from 75%.",
-        "Critical from 75%: master admins are emailed again, and sent an outage notification by push and SMS.",
+        "Critical from 75%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       ],
     );
   });
@@ -1453,7 +1452,7 @@ describe("what a check says, in English", () => {
     // And where the doctor and the alerts call it something to fix (#12768).
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 70%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
     expect(said.setting.slots).toEqual({
       composeMaxConnections: "POSTGRES_MAX_CONNECTIONS",
@@ -1495,7 +1494,7 @@ describe("what a check says, in English", () => {
     // And when it fills (#12799): days ahead, however full it is.
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
     expect(said.setting.slots).toEqual({
@@ -1521,7 +1520,7 @@ describe("what a check says, in English", () => {
     // A threshold set on the ClickHouse page moves both lines.
     expect(words(clickhouseDiskAt(60, false, 95)).limits).toEqual([
       "Near the limit from 95%, healthy again below 90%.",
-      "Critical from 95%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 95%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
   });
@@ -1629,49 +1628,6 @@ describe("what a check says, in the reader's language", () => {
     expect(said.measure).toContain("Worker");
   });
 
-  /*
-   * The server's files held "{{count}} second" as a key of its own, and no
-   * "{{count}} seconds_one", so the email said "1 Sekunden" in German where
-   * the Capacity page said "1 Sekunde" (#13096).
-   */
-  test("a wait of a second reads German's and French's singular in the email", () => {
-    const formatIn: (language: string, seconds: number) => string = (
-      language: string,
-      seconds: number,
-    ): string => {
-      return InstanceCapacityUtil.formatDuration(
-        seconds * 1000,
-        getServerTranslator(language, { readByAPerson: true }),
-      );
-    };
-
-    expect(formatIn("de", 1)).toBe("1 Sekunde");
-    expect(formatIn("de", 30)).toBe("30 Sekunden");
-    expect(formatIn("fr", 1)).toBe("1 seconde");
-    expect(formatIn("fr", 30)).toBe("30 secondes");
-  });
-
-  test.each(TRANSLATED_LANGUAGES)(
-    "%s words a wait under a minute in the email as the Capacity page does",
-    (language: string) => {
-      const email: Translator = getServerTranslator(language, {
-        readByAPerson: true,
-      });
-      const page: Translator = adminTranslator(language);
-
-      // 21 is "one" in Russian and 2 "two" in Arabic: each the page's form.
-      for (const seconds of [1, 2, 5, 21, 30]) {
-        expect([
-          seconds,
-          InstanceCapacityUtil.formatDuration(seconds * 1000, email),
-        ]).toEqual([
-          seconds,
-          InstanceCapacityUtil.formatDuration(seconds * 1000, page),
-        ]);
-      }
-    },
-  );
-
   test("every word a check can say is in every admin locale, with its placeholders", () => {
     const keys: Array<string> = [
       ...Object.values(INSTANCE_CAPACITY_TITLES),
@@ -1694,9 +1650,6 @@ describe("what a check says, in the reader's language", () => {
       const locale: Record<string, unknown> = readAdminDashboardLocale(
         language,
       ) as Record<string, unknown>;
-      const server: Translator = getServerTranslator(language, {
-        readByAPerson: true,
-      });
 
       for (const key of keys) {
         expect({ language, key, has: typeof locale[key] }).toEqual({
@@ -1706,26 +1659,6 @@ describe("what a check says, in the reader's language", () => {
         });
         expect(getTemplatePlaceholders(String(locale[key])).sort()).toEqual(
           getTemplatePlaceholders(key).sort(),
-        );
-      }
-
-      for (const setting of [
-        ...Object.values(INSTANCE_CAPACITY_SETTINGS),
-        ...Object.values(INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH),
-      ]) {
-        const translated: string = server.translateText(setting.template) || "";
-
-        expect({
-          language,
-          template: setting.template,
-          translated: translated.length > 0 && translated !== setting.template,
-        }).toEqual({
-          language,
-          template: setting.template,
-          translated: true,
-        });
-        expect(getTemplatePlaceholders(translated).sort()).toEqual(
-          getTemplatePlaceholders(setting.template).sort(),
         );
       }
     }

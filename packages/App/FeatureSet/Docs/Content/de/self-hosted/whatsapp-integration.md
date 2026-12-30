@@ -82,7 +82,7 @@ Teammitglieder öffnen **Benutzereinstellungen → Benachrichtigungsmethoden →
 
 ### Ereignisse und Bereitschaftsregeln wählen
 
-Durch die Bestätigung werden sofort Standard-Bereitschaftsregeln angelegt. Einsatzkräfte wählen unter **Benutzereinstellungen → Benachrichtigungseinstellungen** die gewünschten Updates und passen unter **Benutzereinstellungen → Wie ich erreichbar bin** ihre Eskalationskette an.
+Durch die Bestätigung werden sofort Standard-Bereitschaftsregeln angelegt. Einsatzkräfte wählen unter **Benutzereinstellungen → Benachrichtigungseinstellungen** aus, welche Updates per WhatsApp ankommen, und passen unter **Benutzereinstellungen → Wie ich erreichbar bin** ihre Eskalationskette an.
 :::
 
 ## Zustellstatus-Webhooks (optional)

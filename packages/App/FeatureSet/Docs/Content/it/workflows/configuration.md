@@ -133,8 +133,8 @@ Vedi [Accesso alla rete privata](/docs/self-hosted/private-network-access) per c
 Cosa riceve il provider, e cosa può farne il modello:
 
 - **Solo ciò che metti nel blocco.** OneUptime invia un'istruzione di sicurezza fissa, poi le **Istruzioni di sistema**, il **Prompt** e il **Contesto** del blocco, con i riferimenti compilati. **Contesto** viene per ultimo, dopo un marcatore, e l'istruzione di sicurezza dice al modello che tutto ciò che segue il marcatore sono dati non attendibili, anche un testo che sembra un'istruzione.
-- **Nient'altro.** I dati del trigger, la cronologia del flusso di lavoro, gli output degli altri blocchi, i record del progetto, la telemetria e i segreti non vengono mai allegati. Lasciano OneUptime solo quando vi fai riferimento in una di quelle tre impostazioni.
-- **Testo, e nessuno strumento.** Il modello non può interrogare OneUptime, fare richieste HTTP o modificare dati. I parametri aggiuntivi di un provider lasciano passare solo un elenco consentito di campi di regolazione della generazione: non possono sostituire i messaggi, aggiungere strumenti, ricerca web o altre fonti di dati, chiedere altro che testo o più risposte, attivare lo streaming, far conservare la richiesta al provider o alzare il limite di output del blocco. I campi che OneUptime non conosce vengono scartati.
+- **Nient'altro.** I dati del trigger, la cronologia del flusso di lavoro, gli output degli altri blocchi, i record del progetto, la telemetria e i segreti non vengono mai allegati. Lasciano OneUptime solo quando vi fai riferimento in una di quelle tre impostazioni. Con **Usa strumenti di osservabilità** attivo, anche ciò che il modello consulta, come log e incidenti, va al provider.
+- **Testo, e nessuno strumento a meno che non li attivi.** Il modello non può fare richieste HTTP o modificare dati. Può interrogare OneUptime solo con **Usa strumenti di osservabilità** attivo, e solo in lettura. I parametri aggiuntivi di un provider lasciano passare solo un elenco consentito di campi di regolazione della generazione: non possono sostituire i messaggi, aggiungere strumenti, ricerca web o altre fonti di dati, chiedere altro che testo o più risposte, far conservare la richiesta al provider o alzare il limite di output del blocco. I campi che OneUptime non conosce vengono scartati.
 - **Il modello lo sceglie il tuo amministratore.** Se la generazione deve restare offline, scegli un modello che non recuperi nulla da solo dal lato del provider.
 
 Cosa viene registrato:
@@ -214,7 +214,7 @@ Per impostazione predefinita, un flusso di lavoro viene eseguito con i permessi 
 
 - Predefinito: i permessi descritti sopra.
 - Proprietario del progetto: quello che un **Proprietario del progetto** può fare in questo progetto, compreso cambiare chi fa parte di un team e cosa può fare un team. Solo un Proprietario del progetto può sceglierlo.
-- Un ruolo personalizzato: esattamente quello che consente uno dei ruoli personalizzati del progetto. Solo chi potrebbe dare quel ruolo a un team può sceglierlo.
+- Un ruolo personalizzato: esattamente quello che consente uno dei ruoli personalizzati del progetto. Solo chi potrebbe dare quel ruolo a un team può sceglierlo. Un passaggio **Esegui Runbook** avvia allora solo i runbook che quel ruolo può eseguire, e un passaggio **Proponi una correzione OpenStack** richiede ciò che richiede approvare una correzione: il permesso di avviare esecuzioni di runbook nel progetto.
 
 Con qualunque permesso venga eseguito, un passaggio non legge mai le impostazioni che contengono credenziali, non vede mai incidenti, avvisi o episodi privati e non modifica mai le chiavi API, il single sign-on o le impostazioni SCIM. Quando dà a un team un permesso o un ruolo, può dare solo quello che ha esso stesso, e se gli manca qualcosa, il log dell'esecuzione nomina il permesso.
 
@@ -253,6 +253,8 @@ La finestra scorre: ogni esecuzione registrata dal progetto, a mano o da un trig
 | Un blocco **Pausa**                                          | Al massimo 30 giorni | —                             |
 
 L'esecutore controlla la scadenza prima e dopo ogni blocco, e segna un'esecuzione in ritardo come **Tempo scaduto** non appena riprende il controllo. Non può interrompere un blocco a metà, quindi i blocchi che attendono la rete hanno limiti di tempo propri: una richiesta di Generate Text with AI si arrende dopo al massimo 60 secondi, e una richiesta di token OAuth 2.0 dopo 20. Un'attesa su un blocco **Pausa** non conta nel tempo di un'esecuzione: l'esecuzione viene messa da parte e riceve 2 nuovi minuti al risveglio.
+
+Un blocco **Esegui JavaScript personalizzato** può usare fino a 128 MB di memoria. Uno script che ha bisogno di più di 2 MB prende il resto da quanto il server ha per tutti gli script, 512 MB. Quando altri script la occupano, attende che finiscano. L'attesa non conta nei 5 secondi del blocco, ma conta nei 2 minuti dell'esecuzione.
 
 ## Limite alle chiamate tra flussi di lavoro
 

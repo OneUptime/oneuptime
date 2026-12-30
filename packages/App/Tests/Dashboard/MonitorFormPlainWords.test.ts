@@ -342,24 +342,27 @@ describe("a monitor's pages", () => {
   });
 
   test("Duplicate's switch is named for what on does, and says why it starts on", () => {
-    const page: string = readDashboard("Pages/Monitor/View/Settings.tsx");
+    // The dialog of the list and of the Settings page both draw this plan's.
+    const plan: string = readDashboard(
+      "Utils/DuplicatePlans/MonitorDuplicatePlan.ts",
+    );
 
-    expect(page).not.toContain(
+    expect(plan).not.toContain(
       "Should the new monitor be disabled when it is duplicated?",
     );
     /*
      * "Disable Monitor", explained as "The copy starts with monitoring
      * off", read wrong once the switch was turned off.
      */
-    expect(page).not.toContain('title: "Disable Monitor"');
-    expect(page).not.toContain(
+    expect(plan).not.toContain('title: "Disable Monitor"');
+    expect(plan).not.toContain(
       "The copy starts with monitoring off, so it does not alert twice.",
     );
-    expect(page).toContain(
+    expect(plan).toContain(
       '"So the copy does not alert twice for the same problem. Turn monitoring on later from its Settings."',
     );
     // Still the same field, and still on by default.
-    expect(page).toMatch(
+    expect(plan).toMatch(
       /disableActiveMonitoring: true,\s*\},[\s\S]{0,400}title: "Start with monitoring off",[\s\S]{0,400}defaultValue: true,/,
     );
   });

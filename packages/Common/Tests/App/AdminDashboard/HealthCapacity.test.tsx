@@ -272,7 +272,7 @@ describe("the capacity checks", () => {
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
       // Where OneUptime Health calls it something to fix (#12768).
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     const queues: HTMLElement = row(InstanceCapacityCheck.QueueBacklog);
@@ -311,7 +311,7 @@ describe("the capacity checks", () => {
         }),
     ).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       // And by when it fills (#12799): a page keeps a count with its word.
       "Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     ]);
@@ -687,6 +687,42 @@ describe("the capacity checks", () => {
         return code.textContent || "";
       }),
     ).toEqual(["postgresql.primary.persistence.size", "helm upgrade"]);
+  });
+
+  test("Valkey has a line where OneUptime runs with one, and none where it runs without (#17055)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        valkey: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 3.6 * GB,
+            maxBytes: 4 * GB,
+          },
+        ],
+      }),
+    );
+    await renderIn("en");
+
+    expect(row(InstanceCapacityCheck.ValkeyMemory)).toHaveAttribute(
+      "data-state",
+      "near-limit",
+    );
+
+    cleanup();
+    // As the server answers it without a Valkey.
+    const answer: JSONObject = answerOf({ ...busyFacts(), valkey: [] });
+
+    (answer["results"] as Array<JSONObject>)[0]!["isNotApplicable"] = true;
+    respond(answer);
+    await renderIn("en");
+
+    expect(
+      screen.queryByTestId(`capacity-${InstanceCapacityCheck.ValkeyMemory}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`capacity-${InstanceCapacityCheck.QueueBacklog}`),
+    ).toBeInTheDocument();
   });
 
   test("says when it was checked, and Re-check reads it again in place", async () => {

@@ -1,0 +1,684 @@
+//! Session replay views, exception links, targeting, and hashed-address search.
+
+use super::access::{
+    ReplayReader, SESSION_REPLAY_LIST_PERMISSIONS, SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    SESSION_REPLAY_TARGET_PERMISSIONS,
+};
+use super::body::{read_limit, read_object_id, read_optional_object_id, read_session_id};
+use super::*;
+
+// ============================================================================
+// 1. POST /telemetry/rum/session-replay/views
+// ============================================================================
+
+/// `POST /telemetry/rum/session-replay/views`: lists who watched a session's replay
+/// (`RumSessionReplayViewService.getViewsForSession`), to a reader who may watch the recordings of
+/// the application that captured it.
+pub(crate) async fn rum_replay_views(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(raw_body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let reader = ReplayReader::admit(
+        &state,
+        &headers,
+        &raw_body,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    )
+    .await?;
+    let body = body_of(&raw_body);
+    let session_id = read_session_id(&body)?;
+    let requested = read_optional_object_id(&body, "rumApplicationId")?;
+    let application = reader
+        .session_application(&state, &session_id, requested.as_deref())
+        .await?;
+    let limit = read_limit(&body, MAX_VIEWS_LIMIT, MAX_VIEWS_LIMIT)?;
+
+    let project_uuid = Uuid::parse_str(reader.project_id())
+        .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
+    let app_uuid = Uuid::parse_str(&application.id)
+        .map_err(|_| AnalyticsApiError::NotFound("Session replay not found.".into()))?;
+
+    let pool = pg_pool_required(&state)?;
+    let pg_rows = sqlx::query(
+        r#"SELECT
+               v._id AS view_id,
+               v."viewedAt" AS viewed_at,
+               v."secondsWatched" AS seconds_watched,
+               v."accessReason" AS access_reason,
+               v."viewedByUserId" AS viewed_by_user_id,
+               u._id AS user_id,
+               u.name AS user_name,
+               u.email AS user_email,
+               u."profilePictureId" AS user_profile_picture_id
+           FROM "RumSessionReplayView" v
+           LEFT JOIN "User" u
+             ON u._id = v."viewedByUserId" AND u."deletedAt" IS NULL
+           WHERE v."projectId" = $1
+             AND v."rumApplicationId" = $2
+             AND v."sessionId" = $3
+             AND v."deletedAt" IS NULL
+           ORDER BY v."viewedAt" DESC
+           LIMIT $4"#,
+    )
+    .bind(project_uuid)
+    .bind(app_uuid)
+    .bind(&session_id)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AnalyticsApiError::Internal(format!("RumSessionReplayView lookup failed: {e}")))?;
+
+    let views: Vec<Value> = pg_rows
+        .into_iter()
+        .map(|row| {
+            let view_id: Option<Uuid> = row.try_get("view_id").ok();
+            let viewed_at: Option<DateTime<Utc>> = row.try_get("viewed_at").ok();
+            let seconds_watched: i32 = row.try_get("seconds_watched").unwrap_or(0);
+            let access_reason: String = row
+                .try_get::<Option<String>, _>("access_reason")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let viewed_by_user_id: Option<Uuid> = row
+                .try_get::<Option<Uuid>, _>("viewed_by_user_id")
+                .ok()
+                .flatten();
+            let user_id: Option<Uuid> = row.try_get::<Option<Uuid>, _>("user_id").ok().flatten();
+            let viewed_by_user = user_id.map(|uid| {
+                let name: String = row
+                    .try_get::<Option<String>, _>("user_name")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let email: String = row
+                    .try_get::<Option<String>, _>("user_email")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let pic: Option<Uuid> = row
+                    .try_get::<Option<Uuid>, _>("user_profile_picture_id")
+                    .ok()
+                    .flatten();
+                json!({
+                    "id": uid.to_string(),
+                    "name": name,
+                    "email": email,
+                    "profilePictureId": pic.map(|p| p.to_string()),
+                })
+            });
+            json!({
+                "id": view_id.map(|id| id.to_string()),
+                "viewedAt": viewed_at.map(|dt| dt.to_rfc3339()),
+                "secondsWatched": seconds_watched,
+                "accessReason": access_reason,
+                "viewedByUserId": viewed_by_user_id.map(|id| id.to_string()),
+                "viewedByUser": viewed_by_user,
+            })
+        })
+        .collect();
+
+    Ok((StatusCode::OK, Json(json!({ "views": views }))).into_response())
+}
+
+// ============================================================================
+// 2. POST /telemetry/rum/session-replay/for-exception
+// ============================================================================
+
+/// Resolves all fingerprints in the same merged exception group from PostgreSQL
+/// (`TelemetryExceptionService.getGroupFingerprintsOfFingerprint`), falling back to
+/// `[fingerprint]` if Postgres is absent or no merge rows exist.
+pub(super) async fn resolve_exception_group_fingerprints(
+    pg_pool: Option<&PgPool>,
+    project_id: &str,
+    fingerprint: &str,
+    primary_entity_id: Option<&str>,
+) -> Vec<String> {
+    let mut out = vec![fingerprint.to_string()];
+    let Some(pool) = pg_pool else {
+        return out;
+    };
+    let Ok(project_uuid) = Uuid::parse_str(project_id) else {
+        return out;
+    };
+
+    // Look up whether this exception is merged into a canonical target or has children merged into it.
+    let entity_uuid = primary_entity_id.and_then(|id| Uuid::parse_str(id).ok());
+    let query_res = if let Some(eid) = entity_uuid {
+        sqlx::query(
+            r#"SELECT DISTINCT e2.fingerprint
+               FROM "TelemetryException" e1
+               JOIN "TelemetryException" e2
+                 ON e2."projectId" = e1."projectId"
+                AND e2."deletedAt" IS NULL
+                AND (
+                    e2._id = e1._id
+                    OR e2."mergedIntoTelemetryExceptionId" = e1._id
+                    OR (
+                        e1."mergedIntoTelemetryExceptionId" IS NOT NULL
+                        AND (
+                            e2._id = e1."mergedIntoTelemetryExceptionId"
+                            OR e2."mergedIntoTelemetryExceptionId" = e1."mergedIntoTelemetryExceptionId"
+                        )
+                    )
+                )
+               WHERE e1."projectId" = $1
+                 AND e1."deletedAt" IS NULL
+                 AND e1.fingerprint = $2
+                 AND e1."primaryEntityId" = $3"#,
+        )
+        .bind(project_uuid)
+        .bind(fingerprint)
+        .bind(eid)
+        .fetch_all(pool)
+        .await
+    } else {
+        sqlx::query(
+            r#"SELECT DISTINCT e2.fingerprint
+               FROM "TelemetryException" e1
+               JOIN "TelemetryException" e2
+                 ON e2."projectId" = e1."projectId"
+                AND e2."deletedAt" IS NULL
+                AND (
+                    e2._id = e1._id
+                    OR e2."mergedIntoTelemetryExceptionId" = e1._id
+                    OR (
+                        e1."mergedIntoTelemetryExceptionId" IS NOT NULL
+                        AND (
+                            e2._id = e1."mergedIntoTelemetryExceptionId"
+                            OR e2."mergedIntoTelemetryExceptionId" = e1."mergedIntoTelemetryExceptionId"
+                        )
+                    )
+                )
+               WHERE e1."projectId" = $1
+                 AND e1."deletedAt" IS NULL
+                 AND e1.fingerprint = $2"#,
+        )
+        .bind(project_uuid)
+        .bind(fingerprint)
+        .fetch_all(pool)
+        .await
+    };
+
+    if let Ok(rows) = query_res {
+        for row in rows {
+            if let Ok(Some(fp)) = row.try_get::<Option<String>, _>("fingerprint") {
+                if !fp.is_empty() && !out.contains(&fp) {
+                    out.push(fp);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `POST /telemetry/rum/session-replay/for-exception`: finds replay sessions linked to
+/// an exception's fingerprint within the RUM applications the caller's labels reach,
+/// deriving the time window from `errorTimeUnixMs` when explicit dates are omitted.
+pub(crate) async fn rum_replay_for_exception(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(raw_body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let reader =
+        ReplayReader::admit(&state, &headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
+    let project_id = reader.project_id();
+    let body = body_of(&raw_body);
+
+    let fingerprint = body
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AnalyticsApiError::BadData("fingerprint is required".into()))?
+        .to_string();
+
+    let primary_entity_id = read_optional_object_id(&body, "primaryEntityId")?;
+    let primary_entity_type = match body.get("primaryEntityType") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => {
+            if !VALID_PRIMARY_ENTITY_TYPES.contains(&s.as_str()) {
+                return Err(AnalyticsApiError::BadData(
+                    "primaryEntityType is not valid".into(),
+                ));
+            }
+            Some(s.clone())
+        }
+        _ => {
+            return Err(AnalyticsApiError::BadData(
+                "primaryEntityType is not valid".into(),
+            ));
+        }
+    };
+
+    if primary_entity_id.is_none() && primary_entity_type.is_some() {
+        return Err(AnalyticsApiError::BadData(
+            "primaryEntityId is required with its type".into(),
+        ));
+    }
+
+    let mut start_time = read_optional_datetime(&body, "startTime")?;
+    let mut end_time = read_optional_datetime(&body, "endTime")?;
+
+    if start_time.is_none() && end_time.is_none() {
+        if let Some(error_ms) = body
+            .get("errorTimeUnixMs")
+            .and_then(|v| v.as_f64().filter(|f| f.is_finite() && *f > 0.0))
+        {
+            let err_ms_i64 = error_ms as i64;
+            let s_ms = err_ms_i64.saturating_sub(
+                SESSION_REPLAY_MAX_SESSION_MS + SESSION_REPLAY_EXCEPTION_WINDOW_PADDING_MS,
+            );
+            let e_ms = err_ms_i64.saturating_add(SESSION_REPLAY_EXCEPTION_WINDOW_PADDING_MS);
+            start_time = DateTime::<Utc>::from_timestamp_millis(s_ms);
+            end_time = DateTime::<Utc>::from_timestamp_millis(e_ms);
+        }
+    }
+
+    if let (Some(s), Some(e)) = (start_time, end_time) {
+        if s > e {
+            return Err(AnalyticsApiError::BadData(
+                "startTime must not be after endTime".into(),
+            ));
+        }
+    }
+
+    let end = end_time.unwrap_or_else(Utc::now);
+    let start =
+        start_time.unwrap_or_else(|| end - ChronoDuration::days(DEFAULT_FOR_EXCEPTION_WINDOW_DAYS));
+
+    let pinned_session_id = body
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let limit = read_limit(&body, MAX_FOR_EXCEPTION_LIMIT, MAX_FOR_EXCEPTION_LIMIT)?;
+
+    // An exception names no application, so the sessions are held to those the reader may list.
+    let Some(listable) = reader.listable_applications(&state).await? else {
+        let answer = json!({ "sessions": [], "isApplicationScopeTruncated": false });
+        return Ok((StatusCode::OK, Json(answer)).into_response());
+    };
+
+    let fingerprints = resolve_exception_group_fingerprints(
+        state.pg_pool(),
+        project_id,
+        &fingerprint,
+        primary_entity_id.as_deref(),
+    )
+    .await;
+
+    let is_scoped_rum = primary_entity_type.as_deref() == Some("RealUserMonitor");
+    let is_scoped_non_rum = primary_entity_id.is_some() && !is_scoped_rum;
+
+    let requested_rum_app = if is_scoped_rum {
+        primary_entity_id.as_ref().map(|id| vec![id.clone()])
+    } else {
+        None
+    };
+    let app_filter = listable.to_service_filter(requested_rum_app.as_deref(), None);
+
+    let mut stmt = Statement::from_sql(
+        "SELECT sessionId, rumApplicationId, \
+         min(startTime) AS sessionStartTime, \
+         max(endTime) AS sessionEndTime, \
+         max(durationMs) AS maxDurationMs, \
+         max(hasError) AS sessionHasError, \
+         max(errorCount) AS maxErrorCount, \
+         max(rageClickCount) AS maxRageClickCount, \
+         max(deadClickCount) AS maxDeadClickCount, \
+         max(errorClickCount) AS maxErrorClickCount, \
+         max(refreshRageCount) AS maxRefreshRageCount, \
+         argMax(maskingMode, isFinalized) AS sessionMaskingMode, \
+         argMax(triggerReason, isFinalized) AS sessionTriggerReason, \
+         argMax(entryUrl, isFinalized) AS sessionEntryUrl, \
+         argMax(browserName, isFinalized) AS sessionBrowserName, \
+         argMax(osName, isFinalized) AS sessionOsName, \
+         argMax(deviceType, isFinalized) AS sessionDeviceType, \
+         max(isFinalized) AS sessionIsFinalized \
+         FROM ",
+    );
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND startTime >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND startTime <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    stmt.push_sql(" AND retentionDate >= now()");
+    app_filter.append_to_statement(&mut stmt, "rumApplicationId");
+
+    if let Some(ref sid) = pinned_session_id {
+        stmt.push_sql(" AND sessionId = ");
+        stmt.push_param(ChParamType::String, sid.clone());
+    }
+
+    // The recording of a session tells of the exceptions of its own application only, so the
+    // sessions are looked for by the exceptions too: ClickHouse compares every one of them, and
+    // the newest recordings are taken of those that match.
+    stmt.push_sql(" AND (");
+    if !is_scoped_non_rum {
+        stmt.push_sql("hasAny(exceptionFingerprints, ");
+        stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
+        stmt.push_sql(") OR ");
+    }
+    stmt.push_sql("sessionId GLOBAL IN (SELECT sessionId FROM ");
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND fingerprint IN ");
+    stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
+    stmt.push_sql(" AND sessionId != '' AND time >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(ref eid) = primary_entity_id {
+        stmt.push_sql(" AND primaryEntityId = ");
+        stmt.push_param(ChParamType::String, eid.clone());
+    }
+    if let Some(ref sid) = pinned_session_id {
+        stmt.push_sql(" AND sessionId = ");
+        stmt.push_param(ChParamType::String, sid.clone());
+    }
+    stmt.push_sql("))");
+
+    stmt.push_sql(&format!(
+        " GROUP BY sessionId, rumApplicationId ORDER BY sessionStartTime DESC LIMIT {limit}"
+    ));
+
+    let rows = state
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+
+    let sessions: Vec<Value> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let obj = row.as_object()?;
+            let num = |k: &str| {
+                obj.get(k)
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                    .unwrap_or(0)
+            };
+            let bool_of = |k: &str| {
+                obj.get(k)
+                    .and_then(|v| {
+                        v.as_bool()
+                            .or_else(|| v.as_i64().map(|n| n != 0))
+                            .or_else(|| {
+                                v.as_str()
+                                    .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                            })
+                    })
+                    .unwrap_or(false)
+            };
+            let str_of = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            Some(json!({
+                "sessionId": str_of("sessionId"),
+                "rumApplicationId": str_of("rumApplicationId"),
+                "startTime": obj.get("sessionStartTime").cloned().unwrap_or(Value::Null),
+                "endTime": obj.get("sessionEndTime").cloned().unwrap_or(Value::Null),
+                "durationMs": num("maxDurationMs"),
+                "hasError": bool_of("sessionHasError"),
+                "errorCount": num("maxErrorCount"),
+                "rageClickCount": num("maxRageClickCount"),
+                "deadClickCount": num("maxDeadClickCount"),
+                "errorClickCount": num("maxErrorClickCount"),
+                "refreshRageCount": num("maxRefreshRageCount"),
+                "maskingMode": str_of("sessionMaskingMode"),
+                "triggerReason": str_of("sessionTriggerReason"),
+                "entryUrl": str_of("sessionEntryUrl"),
+                "browserName": str_of("sessionBrowserName"),
+                "osName": str_of("sessionOsName"),
+                "deviceType": str_of("sessionDeviceType"),
+                "isFinalized": bool_of("sessionIsFinalized"),
+            }))
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "sessions": sessions, "isApplicationScopeTruncated": false })),
+    )
+        .into_response())
+}
+
+// ============================================================================
+// 3. POST /telemetry/rum/session-replay/target
+// ============================================================================
+
+/// `POST /telemetry/rum/session-replay/target`: sets, clears, or reports a `userRef`'s
+/// targeted session-replay capture key in Valkey (`SessionReplayTargeting`), for someone who may
+/// edit the application: having a named person recorded is a change to what it captures.
+pub(crate) async fn rum_replay_target(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(raw_body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let reader = ReplayReader::admit(
+        &state,
+        &headers,
+        &raw_body,
+        SESSION_REPLAY_TARGET_PERMISSIONS,
+    )
+    .await?;
+    let body = body_of(&raw_body);
+    let rum_application_id = read_object_id(&body, "rumApplicationId")?;
+
+    let action = body.get("action").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "set" | "clear" | "status") {
+        return Err(AnalyticsApiError::BadData(
+            r#"action must be one of "set", "clear" or "status"."#.into(),
+        ));
+    }
+
+    let user_ref = body
+        .get("userRef")
+        .and_then(Value::as_str)
+        .filter(|s| is_usable_user_ref(s))
+        .ok_or_else(|| {
+            AnalyticsApiError::BadData(
+                "userRef must be a non-empty string of at most 512 characters.".into(),
+            )
+        })?
+        .to_string();
+
+    let application = reader
+        .application(
+            &state,
+            &rum_application_id,
+            SESSION_REPLAY_TARGET_PERMISSIONS,
+        )
+        .await?;
+
+    let pool = pg_pool_required(&state)?;
+    let project_uuid = Uuid::parse_str(reader.project_id())
+        .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
+    let app_uuid = Uuid::parse_str(&application.id)
+        .map_err(|_| AnalyticsApiError::BadData("RUM application not found.".into()))?;
+
+    let app_row = sqlx::query(
+        r#"SELECT "appIdentifier" FROM "RumApplication"
+           WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(app_uuid)
+    .bind(project_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AnalyticsApiError::Internal(format!("RumApplication lookup failed: {e}")))?;
+
+    let app_identifier = app_row
+        .and_then(|r| {
+            r.try_get::<Option<String>, _>("appIdentifier")
+                .ok()
+                .flatten()
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AnalyticsApiError::BadData("RUM application not found.".into()))?;
+
+    let secret = state.encryption_secret();
+    let key = build_replay_target_key(&secret, reader.project_id(), &app_identifier, &user_ref);
+    let backend = state.cache.backend();
+
+    let is_pending = match action {
+        "set" => {
+            backend
+                .set(
+                    &key,
+                    "1".to_string(),
+                    Duration::from_secs(SESSION_REPLAY_TARGET_TTL_SECONDS),
+                )
+                .await
+                .map_err(|e| {
+                    AnalyticsApiError::Internal(format!("SessionReplayTargeting set failed: {e}"))
+                })?;
+            true
+        }
+        "clear" => {
+            backend.delete(&key).await.map_err(|e| {
+                AnalyticsApiError::Internal(format!("SessionReplayTargeting clear failed: {e}"))
+            })?;
+            false
+        }
+        "status" => match backend.get(&key).await {
+            Ok(val) => val.as_deref() == Some("1"),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "SessionReplayTargeting status failed; degrading to not targeted"
+                );
+                false
+            }
+        },
+        _ => false,
+    };
+
+    Ok((StatusCode::OK, Json(json!({ "isPending": is_pending }))).into_response())
+}
+
+// ============================================================================
+// 4. POST /telemetry/{logs,traces,exceptions}/hashed-address-search
+// ============================================================================
+
+pub(super) fn parse_hashed_address_texts(
+    body: &Map<String, Value>,
+) -> Result<Vec<String>, AnalyticsApiError> {
+    let Some(raw) = body.get("texts") else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = raw.as_array() else {
+        return Err(AnalyticsApiError::BadData(
+            "texts must be an array of strings.".into(),
+        ));
+    };
+    if arr.len() > MAX_HASHED_ADDRESS_SEARCH_TEXTS {
+        return Err(AnalyticsApiError::BadData(format!(
+            "texts must contain at most {MAX_HASHED_ADDRESS_SEARCH_TEXTS} entries."
+        )));
+    }
+    let mut texts = Vec::with_capacity(arr.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            continue;
+        };
+        if s.encode_utf16().count() > MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH {
+            return Err(AnalyticsApiError::BadData(format!(
+                "Each search text must be at most {MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH} characters."
+            )));
+        }
+        if !s.is_empty() && seen.insert(s.to_string()) {
+            texts.push(s.to_string());
+        }
+    }
+    Ok(texts)
+}
+
+pub(super) async fn answer_hashed_address_search(
+    state: Arc<AnalyticsApiState>,
+    headers: RequestCaller,
+    raw_body: Value,
+    table_name: &'static str,
+    signal: HashedAddressSignal,
+) -> Result<Response, AnalyticsApiError> {
+    let (project_id, read_scope) = authorize_guarded_read(
+        &headers,
+        Some(&raw_body),
+        table_name,
+        "A search for hashed addresses needs a project: send its ID in the tenantid header.",
+    )
+    .await?;
+
+    let safe = copy_safe_json_value(&raw_body);
+    let body = safe.as_object().cloned().unwrap_or_default();
+    let texts = parse_hashed_address_texts(&body)?;
+
+    // A caller whose scope reaches zero records of the signal gets no addresses.
+    let reads_no_record = read_scope
+        .normalized_readable_ids()
+        .is_some_and(|ids| ids.is_empty());
+
+    if reads_no_record || !holds_any_scrubbed_address(&texts) {
+        return Ok((StatusCode::OK, Json(json!({ "addresses": [] }))).into_response());
+    }
+
+    let is_hashing = project_is_hashing_addresses(state.pg_pool(), &project_id, signal).await;
+    let addresses = if is_hashing {
+        let secret = state.encryption_secret();
+        extract_matched_addresses(&secret, &project_id, &texts)
+    } else {
+        Vec::new()
+    };
+
+    Ok((StatusCode::OK, Json(json!({ "addresses": addresses }))).into_response())
+}
+
+/// `POST /telemetry/logs/hashed-address-search`.
+pub(crate) async fn logs_hashed_address_search(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    answer_hashed_address_search(state, headers, body, "LogItemV3", HashedAddressSignal::Logs).await
+}
+
+/// `POST /telemetry/traces/hashed-address-search`.
+pub(crate) async fn traces_hashed_address_search(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    answer_hashed_address_search(
+        state,
+        headers,
+        body,
+        "SpanItemV3",
+        HashedAddressSignal::Traces,
+    )
+    .await
+}
+
+/// `POST /telemetry/exceptions/hashed-address-search`.
+pub(crate) async fn exceptions_hashed_address_search(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+    Json(body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    answer_hashed_address_search(
+        state,
+        headers,
+        body,
+        "ExceptionItemV3",
+        HashedAddressSignal::Exceptions,
+    )
+    .await
+}

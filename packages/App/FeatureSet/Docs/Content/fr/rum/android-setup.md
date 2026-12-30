@@ -26,7 +26,7 @@ flowchart TB
 ## Avant de commencer
 
 - Une application Android dont le `minSdk` vaut 23 ou plus, compilée avec `compileSdk` 34 ou plus. Avec un `minSdk` inférieur à 26, activez le [désucrage de la bibliothèque principale](https://developer.android.com/studio/write/java8-support#library-desugaring), avec Android Gradle Plugin 8.3.0 ou ultérieur et `android.useFullClasspathForDexingTransform=true` dans `gradle.properties`.
-- Une clé d'ingestion **Mobile**, créée sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** avec **Créer une clé d'ingestion**, avec le `service.name` de votre application comme **Nom du service épinglé**. Une clé **Navigateur** est refusée depuis une application : elle est vérifiée par rapport à l'en-tête `Origin`, qu'une application n'envoie pas.
+- Une clé d'ingestion **Mobile**, créée sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** avec **Créer une clé d'ingestion**, avec le `service.name` de votre application comme **Nom du service épinglé**. Une clé **Navigateur** est refusée depuis une application : elle est vérifiée par rapport à l'en-tête `Origin`, qu'une application n'envoie pas. Pour une application sur des appareils qui vous appartiennent et que vous voulez voir dans **Inventaire**, créez plutôt une clé **Serveur** : voir [Nommer chaque appareil](#nommer-chaque-appareil).
 - Ces paramètres OTLP. Si vous hébergez OneUptime vous-même, remplacez `https://oneuptime.com` par votre propre hôte.
 
 | Paramètre | Valeur |
@@ -105,7 +105,7 @@ OpenTelemetry Android enregistre tout cela de lui-même. Les attributs d'apparei
 | Sessions | `session.id` sur chaque span et chaque journal, et les événements `session.start` et `session.end` | **Traces** et **Journaux**, recherchés avec `@session.id:` |
 | Changements de réseau | Un événement `network.change`, et `network.connection.type` sur chaque span et chaque journal | **Journaux** |
 
-Les plantages et les ANR arrivent dans **Exceptions** comme non gérés, regroupés par stack trace, avec la session dans laquelle ils se sont produits. L'agent enregistre un plantage sur le disque au moment où l'application meurt et l'envoie à partir de là : un plantage survenu hors ligne arrive donc quand même dès que l'application tourne à nouveau avec un réseau.
+Les plantages et les ANR arrivent dans **Exceptions** comme non gérés, regroupés par stack trace, avec la session dans laquelle ils se sont produits. L'agent enregistre un plantage sur le disque au moment où l'application meurt et l'envoie à partir de là : un plantage survenu hors ligne arrive donc quand même dès que l'application tourne à nouveau avec un réseau. Un [moniteur d'exceptions](/docs/monitor/exceptions-monitor) compte un plantage ou un ANR à son arrivée, sauf s'il s'est produit plus d'un jour avant, et l'alerte dit quand il s'est produit.
 
 La page **Vue d'ensemble** de l'application les lit pour vous : **Sessions**, **Sessions sans plantage**, **Plantages**, **ANR**, **Démarrages de l'application**, **Démarrage à froid (p95)** et **Images figées**, chaque tuile ouvrant les exceptions, les spans ou les événements qu'elle compte. Tant que l'application n'envoie ni démarrages ni images, leurs graphiques indiquent ce qui les active. Sa page **Recommandations** propose des moniteurs pour les plantages, les ANR, les démarrages à froid lents, les images figées, et une application ou l'un de ses appareils qui cesse d'envoyer des données.
 
@@ -211,7 +211,7 @@ Dans **Traces**, filtrez sur le nom d'une étape pour voir combien de temps elle
 
 ### Nommer chaque appareil
 
-OneUptime classe une application mobile par application, jamais par appareil : une application installée sur des milliers de téléphones ne liste donc jamais les téléphones de ses utilisateurs. Pour les appareils qui vous appartiennent, nommez chacun d'eux dans `host.name`. Chaque appareil apparaît alors dans **Inventaire** comme hôte, à côté de vos autres machines, avec la marque, le modèle et la version de l'OS que l'agent signale, ce que vous ajoutez ci-dessous et la date à laquelle il a été vu pour la dernière fois :
+OneUptime classe une application mobile par application, jamais par appareil : une application installée sur des milliers de téléphones ne liste donc jamais les téléphones de ses utilisateurs. Pour les appareils qui vous appartiennent, nommez chacun d'eux dans `host.name`. Une clé **Mobile** est publique, donc OneUptime ne conserve aucun `host.name` envoyé avec elle. Envoyez avec une clé **Serveur** que l'application lit depuis votre MDM, comme dans [Configurer le parc depuis votre MDM](#configurer-le-parc-depuis-votre-mdm). Chaque appareil apparaît alors dans **Inventaire** comme hôte, à côté de vos autres machines, avec la marque, le modèle et la version de l'OS que l'agent signale, ce que vous ajoutez ci-dessous et la date à laquelle il a été vu pour la dernière fois :
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ La télémétrie de l'application reste avec son application RUM, et l'appareil 
 
 ### Être prévenu quand un appareil se tait
 
-La page **Recommandations** de l'application propose **Device Stopped Reporting** : une alerte pour chaque appareil qui n'envoie aucun span pendant une heure après en avoir envoyé au cours de la semaine écoulée, les appareils étant distingués par l'`app.installation.id` que définit l'agent. L'alerte de chaque appareil le nomme par le `host.name` que portaient ses derniers spans, comme dans [Nommer chaque appareil](#nommer-chaque-appareil), et par son modèle, avec son installation à côté ; un appareil qui n'envoie aucun `host.name` est nommé par sa seule installation. Renommer un appareil ne change que ce que dit son alerte : c'est toujours un seul appareil, avec une seule alerte, qui se résout dès que l'appareil envoie de nouveau des données. Quand tous les appareils se taisent en même temps, par exemple quand le réseau d'un magasin tombe, aucun appareil n'alerte : **App Stopped Reporting** le signale une seule fois pour toute l'application.
+La page **Recommandations** de l'application propose **Device Stopped Reporting** : une alerte pour chaque appareil qui n'envoie aucun span pendant une heure après en avoir envoyé au cours de la semaine écoulée, les appareils étant distingués par l'`app.installation.id` que définit l'agent. L'alerte de chaque appareil le nomme par le `host.name` que portaient ses derniers spans, comme dans [Nommer chaque appareil](#nommer-chaque-appareil), et par son modèle, avec son installation à côté ; un appareil qui n'envoie aucun `host.name` est nommé par son modèle, s'il l'envoie, et par son installation. Renommer un appareil ne change que ce que dit son alerte : c'est toujours un seul appareil, avec une seule alerte, qui se résout dès que l'appareil envoie de nouveau des données. Quand tous les appareils se taisent en même temps, par exemple quand le réseau d'un magasin tombe, aucun appareil n'alerte : **App Stopped Reporting** le signale une seule fois pour toute l'application.
 
 Une borne laissée sur un écran n'envoie rien tant que personne ne l'utilise. Envoyez un span toutes les quelques minutes pendant que l'application tourne, pour qu'une borne inactive ne soit pas prise pour une borne qui s'est tue :
 
@@ -311,7 +311,7 @@ Un plantage est enregistré au moment où l'application meurt, et un ANR dès qu
 :::
 
 :::details Un appareil manque dans Inventaire
-Seul un appareil dont l'application définit `host.name` est listé. Vérifiez la valeur dans les attributs de ressource d'un span : une valeur vide ne nomme aucun appareil, et deux appareils portant le même nom forment une seule ligne.
+Seul un appareil dont l'application définit `host.name` et envoie avec une clé **Serveur** est listé. Vérifiez la valeur dans les attributs de ressource d'un span : une valeur vide ne nomme aucun appareil, et deux appareils portant le même nom forment une seule ligne.
 :::
 
 ## Prochaines étapes

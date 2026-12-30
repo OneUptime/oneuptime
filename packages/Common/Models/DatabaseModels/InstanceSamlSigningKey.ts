@@ -1,12 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity } from "typeorm";
 
 /*
  * The key pair this installation signs its SAML messages with, as a SAML
@@ -44,9 +42,6 @@ import { Column, Entity } from "typeorm";
   tableDescription:
     "Internal: the key pair this installation signs its SAML sign-out messages with.",
 })
-@Entity({
-  name: "InstanceSamlSigningKey",
-})
 export default class InstanceSamlSigningKey extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -61,10 +56,6 @@ export default class InstanceSamlSigningKey extends BaseModel {
     description:
       "The RSA private key, PKCS#8 PEM, encrypted at rest. Never returned by any API.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public privateKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -78,10 +69,6 @@ export default class InstanceSamlSigningKey extends BaseModel {
     title: "Certificate",
     description:
       "The self-signed X.509 certificate of the key, PEM: what identity providers check OneUptime's SAML messages against.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public certificate?: string = undefined;
 }

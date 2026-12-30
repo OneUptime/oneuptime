@@ -30,7 +30,7 @@ flowchart TB
 ## Before you begin
 
 - **A connected AWS account.** Connect it under **Cloud → Connect** first: see [Connect a Cloud Account](/docs/telemetry/cloud-accounts).
-- **A Project Owner or Project Admin.** Only they can make a stream key and stop streaming.
+- **A Project Owner, Project Admin or Cloud Admin.** Only they can make a stream key and stop streaming.
 - **AWS CloudShell in that account**, signed in as someone who may create CloudFormation stacks and IAM roles.
 - **An HTTPS address, on a self-hosted OneUptime.** Firehose delivers only to `https://` addresses on port 443, with a certificate AWS trusts, and the address must be reachable from AWS.
 
@@ -163,11 +163,11 @@ OneUptime answers every delivery the way Firehose expects:
 | Answer | When | What Firehose does |
 | --- | --- | --- |
 | `200` | The delivery was taken, or it was taken before | Moves on |
-| `400` | It is not a Firehose delivery OneUptime can read, such as one of more than 10,000 records | Sends it again for up to an hour |
+| `400` | It is not a Firehose delivery OneUptime can read, such as a body that is not Firehose's JSON | Sends it again for up to an hour |
 | `401` | The key is not one of the connection's | Sends it again for up to an hour |
 | `402` | The project cannot be billed for telemetry | Sends it again for up to an hour |
 | `403` | The connection is turned off, or the project cannot take telemetry | Sends it again for up to an hour |
-| `413` | The request is larger than 4 MiB, or decompresses to more than 32 MiB | Keeps it in the bucket |
+| `413` | The request is larger than 4 MiB, it decompresses to more than 32 MiB, or its records take more than 256 MiB of memory once unpacked | Keeps it in the bucket |
 | `429` | The connection's streams sent more than 600 deliveries in a minute, or OneUptime is still storing telemetry sent earlier | Sends it again later |
 
 ## Troubleshooting

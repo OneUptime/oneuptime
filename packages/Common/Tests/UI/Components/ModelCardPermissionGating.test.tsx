@@ -108,6 +108,7 @@ let deleteItemCalls: number = 0;
 
 import ModelDelete from "../../../UI/Components/ModelDelete/ModelDelete";
 import DuplicateModel from "../../../UI/Components/DuplicateModel/DuplicateModel";
+import { DuplicatePlan } from "../../../UI/Components/DuplicateModel/DuplicatePlan";
 import ResetObjectID from "../../../UI/Components/ResetObjectID/ResetObjectID";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -252,6 +253,14 @@ describe("resource card permission gating", () => {
   });
 
   describe("DuplicateModel", () => {
+    const MONITOR_PLAN: DuplicatePlan<Monitor> = {
+      modelType: Monitor,
+      description: "Owners stay with the original.",
+      fields: [],
+      leftOut: [],
+      parts: [],
+    };
+
     /*
      * Duplicating writes a new record, so it is a create - not, as the button's
      * position on an existing record might suggest, an update.
@@ -260,14 +269,7 @@ describe("resource card permission gating", () => {
       permissionsForTest = [Permission.Viewer];
 
       render(
-        <DuplicateModel<Monitor>
-          modelType={Monitor}
-          modelId={MONITOR_ID}
-          fieldsToDuplicate={{}}
-          navigateToOnSuccess={undefined as never}
-          fieldsToChange={[]}
-          onDuplicateSuccess={() => {}}
-        />,
+        <DuplicateModel<Monitor> plan={MONITOR_PLAN} modelId={MONITOR_ID} />,
       );
 
       const button: HTMLButtonElement = findButton("Duplicate Monitor")!;
@@ -285,14 +287,7 @@ describe("resource card permission gating", () => {
       permissionsForTest = [Permission.ProjectAdmin];
 
       render(
-        <DuplicateModel<Monitor>
-          modelType={Monitor}
-          modelId={MONITOR_ID}
-          fieldsToDuplicate={{}}
-          navigateToOnSuccess={undefined as never}
-          fieldsToChange={[]}
-          onDuplicateSuccess={() => {}}
-        />,
+        <DuplicateModel<Monitor> plan={MONITOR_PLAN} modelId={MONITOR_ID} />,
       );
 
       expect(findButton("Duplicate Monitor")).not.toBeDisabled();

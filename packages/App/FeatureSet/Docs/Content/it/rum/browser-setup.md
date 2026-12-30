@@ -166,7 +166,7 @@ Tutto ciò che è nello snippet arriva ai tuoi visitatori, quindi chiunque può 
 | --- | --- |
 | **Origini consentite** | Le richieste sono accettate solo da queste origini, ciascuna con il suo schema e l'eventuale porta. Un host può iniziare con un solo carattere jolly `*.`: `https://*.example.com` copre ogni sottodominio di `example.com`, ma non `example.com` stesso. |
 | **Limite di richieste al minuto** | Un unico tetto per tutti i visitatori che usano la chiave: 6000 richieste al minuto, a meno che tu non ne imposti uno tuo. |
-| **Nome del servizio fissato** | Impone `service.name` su tutto ciò che la chiave scrive, così una copia può scrivere solo in quell'unica applicazione. |
+| **Nome del servizio fissato** | Impone `service.name` su tutto ciò che la chiave scrive, così una copia può scrivere solo in quell'unica applicazione. Le riproduzioni delle sessioni e gli eventi di analisi del prodotto vengono accettati solo quando l'`appIdentifier` del registratore è questo nome. |
 | **Scade il** | Dopo questa data la chiave non viene più accettata. |
 | **Abilitato** | Disattivalo per fermare subito una chiave trapelata. |
 
@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Costruiscile con lo stesso oggetto `resource`, così i loro log e le loro metriche vengono archiviati sotto la stessa applicazione.
+Costruiscile con lo stesso oggetto `resource`, così i loro log e le loro metriche vengono archiviati sotto la stessa applicazione. Con `temporalityPreference` ogni esportazione contiene ciò che è stato misurato dopo la precedente, così ogni misurazione viene inviata una sola volta.
 
 Una pipeline di log invia solo i record che il tuo codice scrive, quindi scrivine uno ovunque accada qualcosa che valga la pena sapere:
 

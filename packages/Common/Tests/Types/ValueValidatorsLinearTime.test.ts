@@ -1,6 +1,3 @@
-import OnCallCalendarFeedUtil, {
-  OnCallCalendarFeedKind,
-} from "../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
 import {
   readPageIdList,
   PageIdList,
@@ -107,40 +104,6 @@ describe("UrlScrubber.scrub reads a long path segment quickly", () => {
       limitInMs: 2000,
     });
     expect(timed.inMs).toBeLessThan(2000);
-  });
-});
-
-describe("OnCallCalendarFeedUtil.getDisplayName reads a long name quickly", () => {
-  test.each(EMAIL_SHAPE_WORST_CASES)(
-    "decides %s quickly",
-    (_label: string, name: string) => {
-      const timed: FastestRun<void> = fastestRun({
-        run: (): void => {
-          OnCallCalendarFeedUtil.getDisplayName(
-            name,
-            OnCallCalendarFeedKind.Schedule,
-          );
-        },
-        limitInMs: 2000,
-      });
-      expect(timed.inMs).toBeLessThan(2000);
-    },
-  );
-
-  test("still hides a name that reads as an address on a shared feed", () => {
-    expect(
-      OnCallCalendarFeedUtil.getDisplayName(
-        "oncall@example.com",
-        OnCallCalendarFeedKind.Schedule,
-      ),
-    ).toBe(OnCallCalendarFeedUtil.FALLBACK_USER_NAME);
-
-    expect(
-      OnCallCalendarFeedUtil.getDisplayName(
-        "Alex Doe",
-        OnCallCalendarFeedKind.Schedule,
-      ),
-    ).toBe("Alex Doe");
   });
 });
 

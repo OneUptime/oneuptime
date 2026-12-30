@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 इन्हें `config.env` में सेट करें, फिर `npm start` चलाएँ। हर सेवा का अपना स्विच है, और `config.example.env` में हर एक `true` है, इसलिए जब तक किसी सेवा का स्विच `false` नहीं होता, वह कुछ नहीं भेजती।
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` और `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, जो रनबुक और कोड फ़िक्स चलाता है |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, OneUptime के आगे वाला nginx |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, जिसे सिर्फ़ डेवलपमेंट सेटअप चलाते हैं |
 
 OneUptime एंडपॉइंट में `/v1/traces`, `/v1/metrics` और `/v1/logs` ख़ुद जोड़ता है। हेडर के बिना यह कुछ नहीं भेजता: हर हेडर को `name=value` के रूप में लिखें, और कई हेडर को `;` से अलग करें। जो कलेक्टर कोई हेडर नहीं माँगता, जैसे OpenTelemetry Collector, Datadog Agent या Prometheus, उसके लिए हेडर को `none` पर सेट करें। शुरू होते समय, जब OneUptime कुछ नहीं भेजता, तो वह एक चेतावनी लॉग करता है, और कारण बताता है।
 
@@ -106,7 +104,7 @@ OneUptime एंडपॉइंट में `/v1/traces`, `/v1/metrics` और 
 
 इसे OneUptime Cloud के किसी प्रोजेक्ट को भेजें, एंडपॉइंट के रूप में `https://oneuptime.com/otlp` के साथ, या अपने किसी दूसरे इंस्टॉलेशन के प्रोजेक्ट को। उस प्रोजेक्ट में एक सर्वर [इंजेशन कुंजी](/docs/telemetry/ingestion-keys) बनाएँ, और उसे `x-oneuptime-token=YOUR_INGESTION_KEY` के रूप में भेजें। इसी OneUptime के प्रोजेक्ट के लिए, Admin Dashboard का स्विच आपके लिए प्रोजेक्ट और उसकी कुंजी बना देता है: [इसे इसी OneUptime को भेजें](#इसे-इसी-oneuptime-को-भेजें) देखें।
 
-मेट्रिक्स टेम्पोरैलिटी को `delta` पर सेट करें: प्रोजेक्ट के चार्ट हर स्टेप के पॉइंट जोड़ते हैं, इसलिए वे किसी समय सीमा की गिनती और पर्सेंटाइल सिर्फ़ डेल्टा से ही सटीक पढ़ते हैं। सेवाएँ **टेलीमेट्री** के अंतर्गत दिखती हैं, हर एक अपने नाम से। किसी भी मेट्रिक का चार्ट [मेट्रिक्स एक्सप्लोरर](/docs/telemetry/metrics-explorer) में बनाएँ, या [PromQL](/docs/telemetry/promql) से उसकी क्वेरी करें, जहाँ [नीचे दिए अलर्ट](#शुरुआत-के-लिए-अलर्ट) के नाम जैसे हैं वैसे ही काम करते हैं। सूचना पाने के लिए, एक [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) बनाएँ जो किसी PromQL एक्सप्रेशन पर नज़र रखे।
+मेट्रिक्स टेम्पोरैलिटी को `delta` पर सेट करें: प्रोजेक्ट के चार्ट हर स्टेप में किसी काउंटर के पॉइंट जोड़ते हैं, इसलिए किसी समय सीमा में क्या हुआ, यह वे सिर्फ़ डेल्टा से ही गिनते हैं। सेवाएँ **टेलीमेट्री** के अंतर्गत दिखती हैं, हर एक अपने नाम से। किसी भी मेट्रिक का चार्ट [मेट्रिक्स एक्सप्लोरर](/docs/telemetry/metrics-explorer) में बनाएँ, या [PromQL](/docs/telemetry/promql) से उसकी क्वेरी करें, जहाँ [नीचे दिए अलर्ट](#शुरुआत-के-लिए-अलर्ट) के नाम जैसे हैं वैसे ही काम करते हैं। सूचना पाने के लिए, एक [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) बनाएँ जो किसी PromQL एक्सप्रेशन पर नज़र रखे।
 
 ### कोई OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus, OneUptime के मेट्रिक्स दो में से
 - **वह उन्हें स्क्रेप करता है।** OneUptime की हर सेवा अपने मेट्रिक्स Prometheus के फ़ॉर्मैट में `/metrics` पर परोसती है, उस पोर्ट पर जिसे `OPENTELEMETRY_PROMETHEUS_PORT` बताता है (Helm चार्ट में `metrics.prometheus`)। चार्ट एक ServiceMonitor, नीचे दिए अलर्ट और एक Grafana डैशबोर्ड जोड़ सकता है। इसके लिए किसी OTLP एंडपॉइंट की ज़रूरत नहीं होती।
 - **OneUptime उन्हें भेजता है।** Prometheus 3 को `--web.enable-otlp-receiver` के साथ शुरू करें, और OneUptime के एंडपॉइंट को `http://prometheus:9090/api/v1/otlp` पर, उसके हेडर को `none` पर, और मेट्रिक्स टेम्पोरैलिटी को खाली सेट करें। तब Prometheus हर मेट्रिक की इकाई उसके नाम में जोड़ता है, `http.server.request.duration` के लिए `http_server_request_duration_milliseconds_bucket`, और `1` इकाई वाला गेज `_ratio` पर ख़त्म होता है। उसका `job` लेबल सेवा का नाम होता है। नीचे दिए अलर्ट और डैशबोर्ड स्क्रेप किए गए नाम पढ़ते हैं: इस तरह पढ़ने के लिए हर नाम में इकाई जोड़ें।
 
-स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है।
+स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है। What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 यह पोर्ट कभी सार्वजनिक नहीं होता। Helm चार्ट इसे हर वर्कलोड की अपनी एक ClusterIP Service, `<release>-<workload>-metrics`, के ज़रिए परोसता है, जिसे कोई ingress, Gateway route या LoadBalancer नहीं परोसता। Docker Compose इसके लिए कोई पोर्ट प्रकाशित नहीं करता।
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 सात अलर्ट जो ज़्यादातर इंस्टॉलेशन चाहते हैं, उन थ्रेशोल्ड के साथ जो Helm चार्ट का PrometheusRule इस्तेमाल करता है। हर क्वेरी स्क्रेप किए गए नाम पढ़ती है। नेमस्पेस `oneuptime` में `oneuptime` नाम की रिलीज़ के लिए, चार्ट हर सिलेक्टर में `namespace="oneuptime", job=~"oneuptime-.+-metrics"` रखता है, ताकि वे सिर्फ़ उसी रिलीज़ के पॉड पढ़ें। अपने ख़ुद के Prometheus के साथ, उसकी जगह अपने OneUptime स्क्रेप जॉब का सिलेक्टर रखें, जैसे `job=~"oneuptime-.+"`।
 
 OneUptime प्रोजेक्ट में, एक [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) बनाएँ जो एक्सप्रेशन पर नज़र रखे, सिलेक्टर हटाकर, और उसकी तुलना को **कब अलर्ट करें** में ले जाकर।
+
+OneUptime प्रोजेक्ट में `pod` नाम का लेबल नहीं होता। जहाँ कोई एक्सप्रेशन उसके आधार पर समूह बनाता है, वहाँ उसकी जगह `resource_k8s_pod_name` लिखें, या Kubernetes के बाहर `resource_host_name`, और हर प्रोसेस को अपना अलर्ट मिलता है।
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 कोई मेट्रिक तब दिखता है जब OneUptime उसे पहली बार दर्ज करता है: प्रोब का मेट्रिक सिर्फ़ प्रोब में, और जॉब का मेट्रिक तब जब कोई जॉब चलता है।
 
+यह रिलीज़ उन सभी को दर्ज करती है, सिवाय उनके जिन्हें किसी टेबल के ऊपर का नोट छोड़ देता है।
+
 ### HTTP अनुरोध
 
-हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं।
+हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं। `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### बैकग्राउंड जॉब और क्यू
 
-वे जॉब जिन्हें OneUptime Valkey में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब।
+वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | हिस्टोग्राम | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | किसी worker के उसे शुरू करने से पहले हर जॉब ने अपनी क्यू में कितनी देर प्रतीक्षा की |
 | `worker.job.retry.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | विफल प्रयास के बाद फिर से शुरू किए गए जॉब |
 | `worker.job.stalled.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | वे जॉब जिनके worker ने उनके पूरा होने से पहले उनका लॉक रिन्यू करना बंद कर दिया |
-| `worker.error.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | किसी क्यू के worker की अपनी त्रुटियाँ, जैसे Valkey से कनेक्शन टूट जाना |
-| `queue.enqueue.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | क्यू में जोड़े गए जॉब, `outcome` के हिसाब से: `enqueued`, `deduplicated`, या उस जॉब के लिए `error` जिसे जोड़ा नहीं जा सका, जैसे वह जॉब जिसे क्यू वाले Valkey के उपलब्ध न रहने के दौरान अस्वीकार किया गया |
+| `worker.error.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | किसी क्यू के worker की अपनी त्रुटियाँ, जैसे PostgreSQL से कनेक्शन टूट जाना |
+| `queue.enqueue.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | क्यू में जोड़े गए जॉब, `outcome` के हिसाब से: `enqueued`, `deduplicated`, या उस जॉब के लिए `error` जिसे जोड़ा नहीं जा सका, जैसे वह जॉब जिसे PostgreSQL ने नहीं लिया |
 | `queue.size` | गेज | `1` | `messaging.system`, `messaging.destination.name`, `state` | अभी हर क्यू में मौजूद जॉब, `state` के हिसाब से: `waiting`, `active`, `delayed`, `failed` और बाकी |
 
 ### शेड्यूल किए गए जॉब
@@ -397,9 +399,11 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 
 ### Valkey, कैश और लॉक
 
+`oneuptime.cache.rule_set.generation.count` खाली रहती है: Rust सर्वर अपनी बनाई घटनाओं और अलर्ट के बीच किसी प्रोजेक्ट के नियम सँभालकर नहीं रखता, बल्कि हर बार उन्हें पढ़ता है, इसलिए उनकी कोई नई जनरेशन शुरू नहीं होती।
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | काउंटर | `1` | `redis.client` | Valkey से दोबारा कनेक्शन, `redis.client` के हिसाब से: `primary`, क्यू के लिए `bullmq`, किसी क्यू जॉब के बाहर जोड़े गए जॉब के लिए `bullmq-fail-fast`, जो क्यू वाला Valkey न होने पर अस्वीकार कर दिए जाते हैं, या `job-data` उस डेटा के लिए जिसे क्यू में रखे जॉब एक अलग क्यू Valkey से पढ़ते हैं |
+| `oneuptime.redis.reconnect.count` | काउंटर | `1` | `redis.client` | Valkey से दोबारा कनेक्शन। `redis.client` हमेशा `primary` होता है |
 | `oneuptime.redis.connected` | गेज | `1` | `redis.client` | `1` जब तक क्लाइंट Valkey से कनेक्टेड है, `0` जब तक नहीं है |
 | `oneuptime.cache.request.count` | काउंटर | `1` | `cache.tier`, `outcome` | कैश लुकअप, `cache.tier` और `outcome` के हिसाब से: `hit`, `miss` या `error` |
 | `oneuptime.cache.eviction.count` | काउंटर | `1` | `cache.tier`, `reason` | वे एंट्री जिन्हें किसी इन-मेमोरी कैश ने हटा दिया या लेने से मना कर दिया, `reason` के हिसाब से |
@@ -408,24 +412,18 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 | `oneuptime.semaphore.acquire.duration` | हिस्टोग्राम | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | हर प्रयास में कितना समय लगा |
 | `oneuptime.semaphore.lock_lost.count` | काउंटर | `1` | `semaphore.kind`, `semaphore.namespace` | वे लॉक और परमिट जो छोड़े जाने से पहले ही खो गए |
 
-### Node.js प्रोसेस
+### प्रोसेस
 
 OneUptime की हर प्रोसेस इन्हें दर्ज करती है। Prometheus फ़ॉर्मैट में, `process.runtime.nodejs.eventloop.lag` के पास अपने किसी एट्रिब्यूट के बजाय एक `quantile` लेबल होता है: `mean`, `p99` या `max`।
 
+नाम वही हैं जो Node.js रिलीज़ के थे, इसलिए उनसे बने डैशबोर्ड और अलर्ट काम करते रहते हैं। जो सिर्फ़ Node.js में होता है, वह अब दर्ज नहीं किया जाता: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` और `process.runtime.nodejs.active_resources`। इसके बजाय कंटेनर की मेमोरी सीमा के मुकाबले `process.runtime.nodejs.memory.rss` पर नज़र रखें।
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | गेज | `ms` | `quantile` | पिछली रीडिंग के बाद से, इवेंट लूप ने नियत काम कितनी देर से चलाया: OneUptime के धीमा होने पर पढ़ने वाला पहला आँकड़ा |
-| `process.runtime.nodejs.eventloop.utilization` | गेज | `1` | — | पिछली रीडिंग के बाद से इवेंट लूप कितने समय व्यस्त रहा, उसका हिस्सा, 0 से 1 तक |
-| `process.runtime.nodejs.cpu.utilization` | गेज | `1` | — | पिछली रीडिंग के बाद से प्रोसेस ने एक CPU कोर का कितना हिस्सा इस्तेमाल किया; कई कोर पर 1 से ऊपर |
-| `process.runtime.nodejs.memory.heap.used` | गेज | `By` | — | इस्तेमाल में JavaScript हीप |
-| `process.runtime.nodejs.memory.heap.total` | गेज | `By` | — | आवंटित JavaScript हीप |
-| `process.runtime.nodejs.memory.heap.limit` | गेज | `By` | — | प्रोसेस अधिकतम कितना हीप इस्तेमाल कर सकती है |
-| `process.runtime.nodejs.memory.heap.utilization` | गेज | `1` | — | इस्तेमाल में हीप, उस सीमा के हिस्से के रूप में, 0 से 1 तक |
+| `process.runtime.nodejs.eventloop.lag` | गेज | `ms` | `quantile` | पिछले एक मिनट में इवेंट लूप ने नियत काम कितनी देर से चलाया: OneUptime के धीमा होने पर पढ़ने वाला पहला आँकड़ा |
+| `process.runtime.nodejs.eventloop.utilization` | गेज | `1` | — | पिछले एक मिनट में इवेंट लूप कितने समय व्यस्त रहा, उसका हिस्सा, 0 से 1 तक |
+| `process.runtime.nodejs.cpu.utilization` | गेज | `1` | — | पिछले एक मिनट में प्रोसेस ने एक CPU कोर का कितना हिस्सा इस्तेमाल किया; कई कोर पर 1 से ऊपर |
 | `process.runtime.nodejs.memory.rss` | गेज | `By` | — | प्रोसेस के पास मौजूद पूरी मेमोरी |
-| `process.runtime.nodejs.memory.external` | गेज | `By` | — | हीप के बाहर के उन ऑब्जेक्ट की मेमोरी जिन्हें JavaScript ऑब्जेक्ट रखते हैं |
-| `process.runtime.nodejs.memory.array_buffers` | गेज | `By` | — | बफ़र की मेमोरी, Node.js के अपने बफ़र समेत |
-| `process.runtime.nodejs.gc.duration` | हिस्टोग्राम | `ms` | `gc.type` | हर गार्बेज कलेक्शन ने प्रोसेस को कितनी देर रोका, `gc.type` के हिसाब से |
-| `process.runtime.nodejs.active_resources` | गेज | `1` | — | प्रोसेस को चालू रखने वाले हैंडल और अनुरोध: सॉकेट, टाइमर, फ़ाइलें |
 | `process.runtime.nodejs.uptime` | गेज | `s` | — | प्रोसेस कितनी देर से चल रही है |
 
 ### स्वास्थ्य जाँच, लॉग और फ़ॉल्ट
@@ -439,21 +437,20 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `status.live.failed` | काउंटर | `1` | — | `/status/live` के वे जवाब जिन्होंने कहा कि चालू नहीं है |
 | `status.dependency.check.count` | काउंटर | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database` और `/status/global-cache` के जवाब, `dependency` और `outcome` के हिसाब से |
 | `oneuptime.log.count` | काउंटर | `1` | `severity` | OneUptime ने जो पंक्तियाँ लॉग कीं, `severity` के हिसाब से |
+| `oneuptime.log.dropped.count` | काउंटर | `1` | — | वे पंक्तियाँ जो OneUptime ने नहीं छापीं, क्योंकि उसका आउटपुट उसके लॉग करने की गति से धीमे पढ़ा जा रहा था |
 | `oneuptime.fault.count` | काउंटर | `1` | `error.class`, `error.type` | OneUptime को मिली त्रुटियाँ, `error.class` और `error.type` के हिसाब से, उनमें वे भी शामिल हैं जिन्हें उसकी "समस्याएं" सूची से बाहर रखा गया |
-| `oneuptime.process.uncaught_exception.count` | काउंटर | `1` | `outcome` | वे त्रुटियाँ जिन्हें किसी ने नहीं पकड़ा, `outcome` के हिसाब से: `exit` जब प्रोसेस ख़त्म होती है ताकि उसे रीस्टार्ट किया जाए, `kept_running` जब `EXIT_ON_UNCAUGHT_EXCEPTION=false` हो या त्रुटि किसी सॉकेट की हो, `shutting_down` जब वह पहले से रुक रही थी |
-| `oneuptime.process.unhandled_rejection.count` | काउंटर | `1` | — | Promise रिजेक्शन जिन्हें किसी ने हैंडल नहीं किया; प्रोसेस चलती रहती है, जब तक `EXIT_ON_UNHANDLED_REJECTION=true` न हो |
 | `otel.sdk.processor.log.processed` | काउंटर | `1` | `error.type` | OTLP पर भेजी गई लॉग पंक्तियाँ; खोई गई पंक्तियों के लिए `error.type` में `queue_full` या `export_failed` होता है |
 | `otel.sdk.processor.log.queue.size` | गेज | `1` | — | भेजे जाने की प्रतीक्षा कर रही लॉग पंक्तियाँ |
 | `otel.sdk.processor.log.queue.capacity` | गेज | `1` | — | नई पंक्तियाँ छोड़ने से पहले वह क्यू अधिकतम कितनी पंक्तियाँ रखती है |
 
 ### टेलीमेट्री इंजेशन
 
-वे लॉग, मेट्रिक्स, ट्रेस और बाकी जो OneUptime अपने प्रोजेक्ट के लिए लेता है। `telemetry.signal` उसका प्रकार है, जैसे `logs` या `traces`, और `telemetry.surface` यह कि वह कैसे आया: OTLP, कोई संगत एंडपॉइंट, कोई अपलोड।
+वे लॉग, मेट्रिक्स, ट्रेस और बाकी जो OneUptime अपने प्रोजेक्ट के लिए लेता है। `telemetry.signal` उसका प्रकार है, जैसे `logs` या `traces`, और `telemetry.surface` यह कि वह कैसे आया: OTLP, कोई संगत एंडपॉइंट, कोई अपलोड। डिकोड किए गए आकार OTLP के अपने पेलोड के हैं, HTTP और gRPC पर। जो अस्वीकार होता है, उसमें से ये गिने जाते हैं: वे अनुरोध और बैच जो अपनी कुंजी, किसी बजट या टेलीमेट्री क्यू के कारण लौटाए गए, वे जो OTLP के आकार से बड़े हैं, वे संदेश जिन्हें MQTT छोड़ देता है, वे अनुरोध जिनका जवाब इंजेशन बंद रहते दिया गया, और वे बैच जिन्हें ClickHouse लिए जाने के बाद अस्वीकार करता है। लिखे जाने की प्रतीक्षा कर रही पंक्तियाँ वे हैं जो अभी मेमोरी में हैं: डिस्क पर write-ahead log में पहुँचने के बाद वे प्रतीक्षा कर रहे बाइट में गिनी जाती हैं, जब तक वे ClickHouse में नहीं पहुँच जातीं। `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration` और `oneuptime.telemetry.body_store.bytes` खाली रहती हैं: Rust सर्वर हर पेलोड को उसके अनुरोध का जवाब देते समय पढ़ता है और किसी को क्यू में प्रतीक्षा नहीं कराता। `oneuptime.telemetry.fanin.capacity_waiters` भी खाली रहती है: अपना बफ़र भरा होने पर वह किसी राइट को रोककर रखने के बजाय अस्वीकार कर देता है।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | काउंटर | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | इंजेशन अनुरोध, `outcome` के हिसाब से: `accepted`, `rejected` या `error` |
-| `telemetry.ingest.request.duration` | हिस्टोग्राम | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | हर अनुरोध का जवाब देने में कितना समय लगा |
+| `telemetry.ingest.request.count` | काउंटर | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | इंजेशन अनुरोध, `outcome` के हिसाब से: `accepted`, `rejected` या `error`। सेशन रीप्ले का कोई चंक `refused` भी हो सकता है, जब उसे रिकॉर्ड नहीं करना है, या स्वीकार होने के बाद `dropped`। `reason`, `reason.detail` और `drop.reason` बताते हैं कि क्यों |
+| `telemetry.ingest.request.duration` | हिस्टोग्राम | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | हर अनुरोध का जवाब देने में कितना समय लगा |
 | `telemetry.ingest.request.payload.size` | हिस्टोग्राम | `By` | `telemetry.signal`, `telemetry.surface` | हर अनुरोध की बॉडी का आकार, जैसी वह आई, डीकंप्रेस होने से पहले |
 | `telemetry.ingest.bytes` | काउंटर | `By` | `telemetry.signal`, `telemetry.surface` | प्राप्त बाइट, डीकंप्रेस होने से पहले |
 | `telemetry.ingest.decoded.bytes` | काउंटर | `By` | `telemetry.signal` | पढ़े गए बाइट, डीकंप्रेस और डिकोड होने के बाद |
@@ -484,9 +481,9 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `oneuptime.telemetry.body_store.operation.count` | काउंटर | `1` | `operation`, `outcome` | क्यू में प्रतीक्षा के दौरान संग्रहीत किए गए, पढ़े गए और हटाए गए पेलोड, `operation` और `outcome` के हिसाब से |
 | `oneuptime.telemetry.body_store.operation.duration` | हिस्टोग्राम | `ms` | `operation` | हर एक में कितना समय लगा |
 | `oneuptime.telemetry.body_store.bytes` | काउंटर | `By` | `operation` | संग्रहीत किए गए और पढ़े गए बाइट, `operation` के हिसाब से |
-| `oneuptime.telemetry.decode_budget.wait.duration` | हिस्टोग्राम | `ms` | — | किसी जॉब ने अपना पेलोड डिकोड करने के लिए मेमोरी की कितनी देर प्रतीक्षा की |
+| `oneuptime.telemetry.decode_budget.wait.duration` | हिस्टोग्राम | `ms` | — | किसी अनुरोध ने अपना पेलोड डिकोड करने के लिए मेमोरी की कितनी देर प्रतीक्षा की |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | गेज | `By` | — | डिकोड हो रहे पेलोड अभी जितनी मेमोरी रखे हुए हैं |
-| `oneuptime.telemetry.decode_budget.waiting` | गेज | `1` | — | उस मेमोरी के लिए अभी प्रतीक्षा कर रहे जॉब |
+| `oneuptime.telemetry.decode_budget.waiting` | गेज | `1` | — | उस मेमोरी के लिए अभी प्रतीक्षा कर रहे अनुरोध |
 | `oneuptime.security.address_vault.write.count` | काउंटर | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | वे पते जिन्हें किसी स्क्रब नियम ने छिपाया और जिन्हें सुरक्षा इवेंट के लिए रखा गया, नतीजे के हिसाब से |
 | `oneuptime.security.user_vault.write.count` | काउंटर | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | वे उपयोगकर्ता जिन्हें किसी स्क्रब नियम ने छिपाया और जिन्हें सुरक्षा इवेंट के लिए रखा गया, नतीजे के हिसाब से |
 
@@ -537,6 +534,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 हर `notification.*` मेट्रिक क्या गिनता है, और उसके एट्रिब्यूट के मान क्या हैं, यह [सूचना डिलीवरी मेट्रिक्स](/docs/self-hosted/notification-delivery-metrics) पर है।
 
+यह रिलीज़ इस टेबल की हर मेट्रिक दर्ज करती है, सिवाय `oneuptime.create_chain.unfinished_at_shutdown.count` के, जो खाली रहती है: किसी रिकॉर्ड को बनाने के अनुरोध का जवाब देने से पहले Rust सर्वर उस रिकॉर्ड के नियम चला चुका होता है, उसकी ऑन-कॉल नीतियों के रन लिख चुका होता है और उसके चैनल खोलने वाला जॉब क्यू में डाल चुका होता है। यह जॉब उस सर्वर के रुक जाने पर भी चलता है, इसलिए किसी सर्वर के रुकने पर ऐसा कुछ नहीं खोता जो रिकॉर्ड बनने से शुरू होता है।
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | काउंटर | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | बनाई गई वे घटनाएं, अलर्ट और एपिसोड जो लोगों को सूचित करते हैं |
@@ -546,7 +545,7 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `notification.send.lag` | हिस्टोग्राम | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | बाद में भेजी गई सूचना अपने नियत समय के कितनी देर बाद अपने प्रदाता तक पहुँची |
 | `notification.delivery.count` | काउंटर | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | प्रदाताओं की स्वीकार की गई सूचनाएँ कैसे ख़त्म हुईं, जैसा वे बताते हैं |
 | `notification.delivery.duration` | हिस्टोग्राम | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | प्रदाता के स्वीकार करने के कितनी देर बाद हर एक ख़त्म हुई |
-| `oneuptime.on_call.policy_start.failure.count` | काउंटर | `1` | `on_call.page.role` | वे ऑन-कॉल नीतियां जिनसे किसी नई घटना, अलर्ट या एपिसोड के लिए पेज होना था, पर जो शुरू नहीं हो सकीं, इसलिए किसी को पेज नहीं किया गया |
+| `oneuptime.on_call.policy_start.failure.count` | काउंटर | `1` | `on_call.page.role`, `notification.trigger.type` | वे ऑन-कॉल नीतियां जिनसे किसी नई घटना, अलर्ट या एपिसोड के लिए पेज होना था, पर जो शुरू नहीं हो सकीं, इसलिए किसी को पेज नहीं किया गया |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | काउंटर | `1` | `notification.trigger.type` | वे घटनाएं, अलर्ट और एपिसोड जिनके नियम, पेज और चैनल तब भी चल रहे थे जब कोई सर्वर रुका |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | काउंटर | `1` | `scheduled_maintenance.state_change` | वे रखरखाव इवेंट जो समय पर शुरू या ख़त्म नहीं हो सके; हर एक को फिर से आज़माया जाता है |
 | `oncall_shift_reminders` | काउंटर | `1` | `oneuptime.oncall_shift_reminder.outcome` | ऑन-कॉल शिफ़्ट रिमाइंडर और बदलाव की सूचनाएँ, नतीजे के हिसाब से |
@@ -556,6 +555,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 ### लाइव अपडेट
 
 लोगों ने जो पेज खोल रखे हैं, वे लाइव अपडेट के ज़रिए उन रिकॉर्ड पर नज़र रखते हैं जिन्हें वे दिखाते हैं।
+
+यह रिलीज़ ये दर्ज करती है: जुड़े हुए पेज और वे किस पर नज़र रखते हैं, रिकॉर्ड पर नज़र रखने के अनुरोध, ट्रांसपोर्ट के हिसाब से कनेक्शन, क्यू में डाले गए, बताए गए और छोड़े गए बदलाव, और किसी राइट ने यह जानने के लिए कितना इंतज़ार किया कि उससे पहले उसके रिकॉर्ड कौन पढ़ सकता था। `oneuptime.realtime.cluster.rpc.duration` और `oneuptime.realtime.cluster.rpc.timeout.count` खाली रहती हैं: Rust सर्वर दूसरे सर्वरों पर सुन रहे पेज नहीं ढूँढता। वह हर बदलाव उन सभी को भेजता है, और हर सर्वर अपने पेजों को बताता है। जिस राइट से कोई रिकॉर्ड किसी की पहुँच से हट सकता है, उससे पहले वह उन सभी से पूछता है कि उनके अपने पेजों में से कौन उसे पढ़ सकता था।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

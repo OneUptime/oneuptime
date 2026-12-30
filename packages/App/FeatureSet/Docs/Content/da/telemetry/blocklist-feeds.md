@@ -61,10 +61,10 @@ Feedets side åbner med dets hemmelighed, som kun vises én gang: OneUptime gemm
 Et feeds URL er `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, og feedets side viser den udfyldt til din firewall. Med `?comments=1` ser listen sådan ud:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Et feed leverer de aktive blokeringer, hvis handling er **Blokér**. Det leverer aldrig en udfordring, som en firewall ikke kan udføre, og et feed, der kun leverer IPv4 eller kun IPv6, udelader de andre adresser. Filen til nftables udelader en adresse, som et interval på listen allerede dækker, da nftables afviser overlappende poster i et set.
@@ -96,6 +96,8 @@ En blokering regnes som håndhævet hos et feed, når en firewall har hentet en 
 Efter ti minutter uden hentning siger chippen, at firewallen ikke har hentet feedet siden: firewallen blokerer måske stadig adressen, men OneUptime kan ikke se det. Lad derfor din firewall hente feedet hvert femte minut eller oftere. En firewall, der henter sjældnere, f.eks. OPNsense, blokerer stadig mellem sine hentninger, og OneUptime kalder kun blokeringen håndhævet dér i de ti minutter efter hver hentning.
 
 En blokering, der udløber eller ophæves, er væk fra den næste hentning, og dens chip venter på, at en firewall henter listen uden den. Når OneUptime ikke kan læse, hvilke adresser der er beskyttet, svarer feedet med `503 Service Unavailable` og `Retry-After: 60` i stedet for en liste, der måske indeholder en af dem, og firewallen beholder den liste, den har.
+
+Et feed leverer højst 20.000 adresser og intervaller. Når flere er blokeret, leverer det først dem, en person har blokeret, og derefter de nyeste, og dets chip under **Håndhævet hos** siger på hver blokering, der ikke er plads til, at det er fuldt.
 
 ## Når en firewall holder op med at læse
 

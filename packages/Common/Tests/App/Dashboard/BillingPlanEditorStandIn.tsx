@@ -17,6 +17,10 @@ import { CustomElementProps } from "../../../UI/Components/Forms/Types/Field";
  * the form shows under the plans when Save Changes is pressed. And Save
  * Changes itself, as a saved change ends: the card's onSaveSuccess
  * (plan-editor-saved).
+ *
+ * The card's own button (plan-editor-open) asks the page before the dialog
+ * opens (onBeforeEdit) and says whether it did, and data-save-url is where
+ * Save Changes sends the plan.
  */
 
 let projectPlanId: string = "";
@@ -39,7 +43,10 @@ interface PlanField {
 
 interface StandInProps {
   cardProps: { title: string };
+  editButtonText?: string | undefined;
   editModalTitle?: string | undefined;
+  createOrUpdateApiUrl?: { toString: () => string } | undefined;
+  onBeforeEdit?: (() => boolean) | undefined;
   formFields?: Array<PlanField> | undefined;
   onSaveSuccess?: (() => void) | undefined;
 }
@@ -87,6 +94,8 @@ const PlanEditor: (props: {
 const BillingPlanEditorStandIn: (props: StandInProps) => ReactElement = (
   props: StandInProps,
 ): ReactElement => {
+  const [opened, setOpened] = useState<string>("");
+
   if (props.cardProps.title !== "Current Plan") {
     return <></>;
   }
@@ -94,7 +103,21 @@ const BillingPlanEditorStandIn: (props: StandInProps) => ReactElement = (
   const field: PlanField | undefined = props.formFields?.[0];
 
   return (
-    <div data-testid="plan-editor" data-title={props.editModalTitle || ""}>
+    <div
+      data-testid="plan-editor"
+      data-title={props.editModalTitle || ""}
+      data-save-url={props.createOrUpdateApiUrl?.toString() || ""}
+    >
+      <button
+        type="button"
+        data-testid="plan-editor-open"
+        data-opened={opened}
+        onClick={() => {
+          setOpened(String(props.onBeforeEdit ? props.onBeforeEdit() : true));
+        }}
+      >
+        {props.editButtonText}
+      </button>
       {field ? (
         <PlanEditor field={field} onSaveSuccess={props.onSaveSuccess} />
       ) : (

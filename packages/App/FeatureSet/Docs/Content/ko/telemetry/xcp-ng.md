@@ -399,7 +399,7 @@ Xen Orchestra가 메트릭을 모으는 데 에이전트의 한도인 50초를 �
 :::
 
 :::details 풀이 연결 끊김 상태임
-OneUptime은 15분 동안 아무것도 읽히지 않은 풀을 연결 끊김으로 표시합니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 세지 않습니다.
+OneUptime은 15분 동안 아무것도 읽히지 않은 풀을 연결 끊김으로 표시합니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 세지 않습니다. [프로브](/docs/telemetry/xcp-ng-agentless)가 5분보다 긴 간격으로 읽는 풀은 읽기가 두 번 연속 빠졌을 때만 연결 끊김으로 표시됩니다.
 
 1. 이 Xen Orchestra의 모든 풀이 연결 끊김이면 에이전트를 확인하세요. 에이전트 폴더에서 `docker compose ps`와 `docker logs oneuptime-xcp-ng-agent`를 실행합니다.
 2. 하나뿐이라면 Xen Orchestra가 더 이상 그 풀을 보고하지 않는 것입니다. Xen Orchestra의 *Settings → Servers* 에서 풀의 서버가 연결되어 있어야 합니다. 풀의 호스트, VM, 스토리지는 Xen Orchestra가 마지막으로 보고한 상태로 남습니다.

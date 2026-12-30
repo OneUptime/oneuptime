@@ -72,6 +72,12 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
           value: /healthz
         documentIndex: 0
+      # A gateway whose telephone system is away is not ready, but it lives. The
+      # path is one that older gateways know too: they do not look at the query.
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /healthz?exclude=registration
+        documentIndex: 0
       - equal:
           path: spec.template.spec.volumes[0].persistentVolumeClaim.claimName
           value: piper-voices-pvc
@@ -117,6 +123,31 @@ tests:
           path: spec.ports[0].port
           value: 3500
         documentIndex: 1
+
+  # A gateway that is stopped lets the calls in progress go on for up to 60
+  # seconds (CALLS_GO_ON_FOR in rust/crates/ou-sip-gateway/src/config.rs).
+  - it: lets the calls in progress go on before Kubernetes kills the gateway
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+        documentIndex: 0
+
+  - it: takes another stop time for the gateway, zero included
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.terminationGracePeriodSeconds: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 0
+        documentIndex: 0
 
   - it: supports existingSecret for SIP Voice Gateway credentials
     templates:
@@ -297,6 +328,37 @@ tests:
                 - key: root-ca.pem
                   path: ca-certificates.pem
               optional: true
+        documentIndex: 0
+
+  - it: runs the gateway as uid and gid 1000, its image's user, under platform.preset=restricted
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.runAsGroup
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 1000
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+        documentIndex: 0
+      # The image's own entrypoint runs: the chart names no command of Node.js.
+      - notExists:
+          path: spec.template.spec.containers[0].command
+        documentIndex: 0
+      - notExists:
+          path: spec.template.spec.containers[0].args
         documentIndex: 0
 
   - it: emits no SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is false

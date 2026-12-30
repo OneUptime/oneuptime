@@ -95,7 +95,7 @@ Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Qua
 - uma chamada que tocou, mas não foi atendida: ela chegou ao telefone;
 - uma pessoa cujas regras ainda têm algo a enviar, como uma chamada depois de 5 minutos, ou uma notificação que se repete até ser confirmada.
 
-Um acionamento enviado de novo depois de uma falha só conta como falho quando a última tentativa dele falha. O último nível da política sempre cumpre a sua espera antes que a política recomece ou pare, para que um telefone desligado não seja acionado de novo em menos de um minuto. Os acionamentos param como sempre assim que o incidente ou o alerta é confirmado ou resolvido.
+Uma mensagem que não sai porque o provedor não responde também conta como falha: a política segue adiante, e o OneUptime continua tentando enviá-la até que alguém responda ao acionamento, por um dia no máximo. O último nível da política sempre cumpre a sua espera antes que a política recomece ou pare, para que um telefone desligado não seja acionado de novo em menos de um minuto. Os acionamentos param como sempre assim que o incidente ou o alerta é confirmado ou resolvido.
 
 Para repetir uma política, clique em **Editar** no cartão **Política de Repetição**, escolha **Recomeçar a partir do Level 1** e defina **Quantas vezes mais?**.
 
@@ -180,7 +180,7 @@ Um acionamento não enviado diz o motivo nos **Registros de plantão** da pessoa
 
 Os Proprietários do projeto recebem um e-mail sobre isso uma vez, até o saldo ser recarregado ou o canal ser ligado de novo.
 
-Um acionamento que não conseguiu chegar ao serviço de notificações do OneUptime diz `Could not reach the Notification service to send this (ECONNREFUSED).`, com o código do erro de rede entre os parênteses. Um acionamento cujo envio nunca terminou, por exemplo porque um servidor reiniciou durante o envio, diz `Sending did not finish within 15 minutes, so this notification may not have been sent.` Se o envio terminar afinal, o resultado substitui essa mensagem.
+Um acionamento cujo envio nunca terminou, por exemplo porque um servidor reiniciou durante o envio, diz `Sending did not finish within 15 minutes, so this notification may not have been sent.` Se o envio terminar afinal, o resultado substitui essa mensagem.
 
 No OneUptime Cloud, cada SMS, chamada, mensagem de WhatsApp e de Telegram é pago com o saldo do projeto em **Configurações do projeto > Notificações > Canais de notificação**: o custo exato sai do saldo quando o provedor aceita a mensagem, não importa quantas mensagens saiam ao mesmo tempo.
 
@@ -272,7 +272,7 @@ O cartão de cada regra tem **Editar regra** e um menu **⋯** com as outras aç
 
 As regras de escalonamento são o recurso `/api/on-call-duty-policy-escalation-rule`; as pessoas, equipes e agendamentos que uma regra aciona são os recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` e `-schedule`.
 
-- Uma regra criada sem `name` recebe o nome do nível, como no painel: **Level 3** para uma regra que vira o terceiro nível da política. O recurso de regra de escalonamento do Terraform continua exigindo um nome.
+- Uma regra criada sem `name` recebe o nome do nível, como no painel: **Level 3** para uma regra que vira o terceiro nível da política.
 - `escalateAfterInMinutes` não tem padrão fora do painel. Uma regra criada sem ele não espera: o próximo nível é acionado assim que este é executado. Defina-o explicitamente — 30 é o que o painel sugere.
 - Uma regra criada com `onCallSchedules`, `teams` ou `users` (listas de IDs) nos `miscDataProps` recebe esses destinatários; é assim que o seletor **Notificar** do painel os envia. Uma regra criada sem eles não aciona ninguém até você adicionar destinatários pelos recursos acima.
 - Uma regra criada com `nextInRotationSchedules` (uma lista de IDs de agendamentos) nos `miscDataProps` aciona a próxima pessoa da rotação de cada um desses agendamentos. No recurso `-schedule`, uma linha com `pageNextInRotation` igual a `true` faz o mesmo; esse valor é definido quando a linha é criada.

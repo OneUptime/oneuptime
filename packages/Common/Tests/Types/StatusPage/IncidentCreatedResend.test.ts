@@ -109,10 +109,7 @@ describe("IncidentCreatedResend messages", () => {
   test("the queued messages say who each one reaches", () => {
     expect(IncidentCreatedResend.queuedMessage).toContain("every status page");
     expect(IncidentCreatedResend.retryQueuedMessage).toContain(
-      "not sent it in full",
-    );
-    expect(IncidentCreatedResend.retryQueuedMessage).toContain(
-      "already reached are not sent it again",
+      "the subscribers who were not sent it yet",
     );
   });
 });

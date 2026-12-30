@@ -40,7 +40,7 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const COMMON_ROOT: string = path.join(__dirname, "..", "..", "..", "Common");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 type ReadSourceFunction = (...segments: Array<string>) => string;
 
@@ -794,21 +794,17 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
     });
   }
 
-  function legacyFields(engineFile: string): Array<string> {
-    const source: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server", "Services", engineFile),
-      "utf8",
-    );
-    const match: RegExpMatchArray | null = source.match(
-      /legacyFields\s*:\s*\[([\s\S]*?)\]/,
-    );
-    expect(match).not.toBeNull();
-    return Array.from(match![1]!.matchAll(/"([A-Za-z0-9]+)"/g)).map(
-      (field: RegExpMatchArray): string => {
-        return field[1]!;
-      },
-    );
-  }
+  const rustRulesRegistry: string = fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-model-hooks",
+      "src",
+      "label_and_owner_rules.rs",
+    ),
+    "utf8",
+  );
 
   const EXPECTED: Array<string> = [
     "messageQueueLabels",
@@ -818,21 +814,11 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
   ];
 
   test.each([
-    [
-      "LabelRules.tsx",
-      "MessageQueueLabelRule",
-      "LabelRuleTable",
-      "MessageQueueLabelRuleEngineService.ts",
-    ],
-    [
-      "OwnerRules.tsx",
-      "MessageQueueOwnerRule",
-      "RuleTable",
-      "MessageQueueOwnerRuleEngineService.ts",
-    ],
+    ["LabelRules.tsx", "MessageQueueLabelRule", "LabelRuleTable"],
+    ["OwnerRules.tsx", "MessageQueueOwnerRule", "RuleTable"],
   ])(
-    "Settings/%s lists exactly the %s engine's legacy fields, in order",
-    (file: string, model: string, table: string, engine: string) => {
+    "Settings/%s lists the %s match-criteria fields in order and Rust registers the rule table",
+    (file: string, model: string, table: string) => {
       const source: string = readSource(
         "Pages",
         "MessageQueue",
@@ -841,7 +827,7 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
       );
 
       expect(matchCriteriaFields(source)).toEqual(EXPECTED);
-      expect(legacyFields(engine)).toEqual(EXPECTED);
+      expect(rustRulesRegistry).toContain(`"${model}"`);
       expect(
         RULE_CRITERIA_FIELDS_BY_MODEL[
           model as keyof typeof RULE_CRITERIA_FIELDS_BY_MODEL

@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Задайте их в `config.env`, затем выполните `npm start`. У каждого сервиса свой переключатель, и в `config.example.env` каждый равен `true`, поэтому сервис ничего не отправляет, пока его переключатель не станет `false`.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` и `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, который выполняет сборники инструкций и исправления кода |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress` — nginx перед OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, который запускается только в средах разработки |
 
 OneUptime сам добавляет к конечной точке `/v1/traces`, `/v1/metrics` и `/v1/logs`. Без заголовка он ничего не отправляет: записывайте каждый заголовок как `name=value`, а несколько разделяйте `;`. Для коллектора, которому заголовки не нужны, например OpenTelemetry Collector, Datadog Agent или Prometheus, задайте для заголовков значение `none`. Если OneUptime ничего не отправляет, при запуске он пишет в журнал предупреждение и причину.
 
@@ -106,7 +104,7 @@ OneUptime сам добавляет к конечной точке `/v1/traces`,
 
 Отправляйте телеметрию в проект в OneUptime Cloud, указав конечную точку `https://oneuptime.com/otlp`, или в проект на второй собственной установке. Создайте в этом проекте серверный [ключ приёма](/docs/telemetry/ingestion-keys) и передавайте его как `x-oneuptime-token=YOUR_INGESTION_KEY`. Для проекта в этом же OneUptime переключатель в Admin Dashboard сам создаёт проект и его ключ: см. [Отправка в этот OneUptime](#отправка-в-этот-oneuptime).
 
-Задайте темпоральность метрик `delta`: графики проекта складывают точки каждого шага, поэтому точно считают количества и перцентили за интервал времени только по дельтам. Сервисы появляются в разделе **Телеметрия**, каждый под своим именем. Стройте график любой метрики в [обозревателе метрик](/docs/telemetry/metrics-explorer) или запрашивайте её на [PromQL](/docs/telemetry/promql), где имена из [оповещений ниже](#оповещения-для-начала) работают как есть. Чтобы получать уведомления, создайте [монитор метрик](/docs/monitor/metrics-monitor), который следит за выражением PromQL.
+Задайте темпоральность метрик `delta`: графики проекта складывают точки счётчика в каждом шаге, поэтому сосчитать, что произошло за интервал времени, они могут только по дельтам. Сервисы появляются в разделе **Телеметрия**, каждый под своим именем. Стройте график любой метрики в [обозревателе метрик](/docs/telemetry/metrics-explorer) или запрашивайте её на [PromQL](/docs/telemetry/promql), где имена из [оповещений ниже](#оповещения-для-начала) работают как есть. Чтобы получать уведомления, создайте [монитор метрик](/docs/monitor/metrics-monitor), который следит за выражением PromQL.
 
 ### Коллектор OpenTelemetry
 
@@ -133,7 +131,7 @@ Prometheus читает метрики OneUptime одним из двух спо
 - **Он сам их собирает.** Каждый сервис OneUptime отдаёт свои метрики в формате Prometheus по пути `/metrics` на порту, указанном в `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` в Helm-чарте). Чарт может добавить ServiceMonitor, оповещения ниже и панель Grafana. Конечная точка OTLP для этого не нужна.
 - **OneUptime сам их отправляет.** Запустите Prometheus 3 с `--web.enable-otlp-receiver` и задайте конечную точку OneUptime `http://prometheus:9090/api/v1/otlp`, заголовки `none` и пустую темпоральность метрик. Тогда Prometheus добавляет к имени каждой метрики её единицу измерения — `http_server_request_duration_milliseconds_bucket` для `http.server.request.duration`, — а имя gauge-метрики с единицей `1` заканчивается на `_ratio`. Метка `job` — это имя сервиса. Оповещения и панель ниже читают имена, под которыми метрики собираются: чтобы читать метрики, полученные этим способом, добавьте к каждому имени единицу измерения.
 
-Имена при сборе — это имена метрик, в которых каждая `.` заменена на `_`. Счётчик заканчивается на `_total`, гистограмма — это `_bucket`, `_sum` и `_count`, а единицы измерения в имени нет: `worker.job.count` становится `worker_job_count_total`, а `http.server.request.duration` — `http_server_request_duration_bucket`. Атрибуты каждой метрики становятся её метками, тоже с `_` вместо `.`. `target_info` содержит собственные атрибуты сервиса, например `service_name`. Счётчики и гистограммы — накопительные итоги, какой бы ни была темпоральность метрик. Каждая метрика хранит не более 5 000 рядов в каждом сервисе, как и при экспорте по OTLP.
+Имена при сборе — это имена метрик, в которых каждая `.` заменена на `_`. Счётчик заканчивается на `_total`, гистограмма — это `_bucket`, `_sum` и `_count`, а единицы измерения в имени нет: `worker.job.count` становится `worker_job_count_total`, а `http.server.request.duration` — `http_server_request_duration_bucket`. Атрибуты каждой метрики становятся её метками, тоже с `_` вместо `.`. `target_info` содержит собственные атрибуты сервиса, например `service_name`. Счётчики и гистограммы — накопительные итоги, какой бы ни была темпоральность метрик. Каждая метрика хранит не более 5 000 рядов в каждом сервисе, как и при экспорте по OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 Этот порт никогда не бывает публичным. Helm-чарт отдаёт его через отдельный ClusterIP Service каждой рабочей нагрузки, `<release>-<workload>-metrics`, который не обслуживает ни один ingress, маршрут Gateway или LoadBalancer. Docker Compose не публикует для него порт.
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 Семь оповещений, которые нужны большинству установок, с порогами, которые использует PrometheusRule Helm-чарта. Каждый запрос читает имена, под которыми метрики собираются. Чарт подставляет в каждый селектор `namespace="oneuptime", job=~"oneuptime-.+-metrics"` — для релиза с именем `oneuptime` в пространстве имён `oneuptime`, — чтобы запросы читали только поды этого релиза. Со своим Prometheus подставьте вместо него селектор ваших заданий сбора для OneUptime, например `job=~"oneuptime-.+"`.
 
 В проекте OneUptime создайте [монитор метрик](/docs/monitor/metrics-monitor), который следит за этим выражением без селектора, а сравнение из выражения перенесите в **Когда оповещать**.
+
+В проекте OneUptime нет метки `pod`. Там, где выражение группирует по ней, напишите вместо неё `resource_k8s_pod_name`, а вне Kubernetes — `resource_host_name`, и каждый процесс получит собственное оповещение.
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
+Этот выпуск записывает их все, кроме тех, которые исключает примечание над таблицей.
+
 ### HTTP-запросы
 
-Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес.
+Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Фоновые задания и очереди
 
-Задания, которые OneUptime ставит в очереди в Valkey и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
+Задания, которые OneUptime ставит в очереди в PostgreSQL и выполняет в фоне: приём телеметрии, уведомления, вызовы дежурных, результаты мониторов и прочее. `messaging.destination.name` — это очередь, а `messaging.operation.name` — задание.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `worker.job.wait.duration` | Гистограмма | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Сколько каждое задание ждало в очереди, прежде чем воркер его запустил |
 | `worker.job.retry.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Задания, запущенные снова после неудачной попытки |
 | `worker.job.stalled.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Задания, чей воркер перестал продлевать их блокировку до их завершения |
-| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к Valkey |
-| `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например отклонённого, пока Valkey очередей недоступен |
+| `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к PostgreSQL |
+| `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например не принятого PostgreSQL |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Задания в каждой очереди сейчас, по `state`: `waiting`, `active`, `delayed`, `failed` и другие |
 
 ### Запланированные задания
@@ -397,9 +399,11 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### Valkey, кэши и блокировки
 
+`oneuptime.cache.rule_set.generation.count` остаётся пустой: сервер на Rust не хранит правила проекта между инцидентами и оповещениями, которые он создаёт, а читает их каждый раз, поэтому новое поколение правил не начинается.
+
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey по `redis.client`: `primary`, `bullmq` для очередей, `bullmq-fail-fast` для заданий, добавляемых вне задания очереди, которые отклоняются, пока Valkey очередей недоступен, или `job-data` для данных, которые задания в очереди читают из отдельного Valkey очередей |
+| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey. `redis.client` всегда равен `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1`, пока клиент подключён к Valkey, и `0`, пока не подключён |
 | `oneuptime.cache.request.count` | Счётчик | `1` | `cache.tier`, `outcome` | Обращения к кэшу по `cache.tier` и `outcome`: `hit`, `miss` или `error` |
 | `oneuptime.cache.eviction.count` | Счётчик | `1` | `cache.tier`, `reason` | Записи, которые кэш в памяти вытеснил или не принял, по `reason` |
@@ -408,24 +412,18 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `oneuptime.semaphore.acquire.duration` | Гистограмма | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Сколько длилась каждая попытка |
 | `oneuptime.semaphore.lock_lost.count` | Счётчик | `1` | `semaphore.kind`, `semaphore.namespace` | Блокировки и разрешения, потерянные до того, как их освободили |
 
-### Процессы Node.js
+### Процессы
 
 Их записывает каждый процесс OneUptime. В формате Prometheus у `process.runtime.nodejs.eventloop.lag` вместо собственного атрибута есть метка `quantile`: `mean`, `p99` или `max`.
 
+Названия те же, что в выпусках на Node.js, поэтому сделанные с ними панели и оповещения продолжают работать. То, что есть только у Node.js, больше не записывается: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` и `process.runtime.nodejs.active_resources`. Вместо этого следите за `process.runtime.nodejs.memory.rss` относительно ограничения памяти контейнера.
+
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Насколько поздно цикл событий выполнял то, что подошло по сроку, с прошлого измерения: первое число, на которое стоит смотреть, когда OneUptime работает медленно |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | Доля времени, когда цикл событий был занят, с прошлого измерения, от 0 до 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | Доля одного ядра CPU, которую процесс использовал с прошлого измерения; больше 1 на нескольких ядрах |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | Используемая куча JavaScript |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | Выделенная куча JavaScript |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | Наибольший объём кучи, который может использовать процесс |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | Используемая куча как доля этого лимита, от 0 до 1 |
+| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Насколько поздно цикл событий выполнял за последнюю минуту то, что подошло по сроку: первое число, на которое стоит смотреть, когда OneUptime работает медленно |
+| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | Доля последней минуты, когда цикл событий был занят, от 0 до 1 |
+| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | Доля одного ядра CPU, которую процесс использовал за последнюю минуту; больше 1 на нескольких ядрах |
 | `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | Вся память, которую занимает процесс |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | Память объектов вне кучи, которые удерживают объекты JavaScript |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | Память буферов, включая собственные буферы Node.js |
-| `process.runtime.nodejs.gc.duration` | Гистограмма | `ms` | `gc.type` | На сколько каждая сборка мусора приостанавливала процесс, по `gc.type` |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | Дескрипторы и запросы, которые не дают процессу завершиться: сокеты, таймеры, файлы |
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | Сколько уже работает процесс |
 
 ### Проверки работоспособности, журналы и сбои
@@ -439,21 +437,20 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `status.live.failed` | Счётчик | `1` | — | Ответы на `/status/live`, сообщившие, что процесс не жив |
 | `status.dependency.check.count` | Счётчик | `1` | `dependency`, `outcome` | Ответы на `/status/database`, `/status/analytics-database` и `/status/global-cache` по `dependency` и `outcome` |
 | `oneuptime.log.count` | Счётчик | `1` | `severity` | Строки, которые OneUptime записал в журнал, по `severity` |
+| `oneuptime.log.dropped.count` | Счётчик | `1` | — | Строки, которые OneUptime не вывел, потому что его вывод читали медленнее, чем он писал в журнал |
 | `oneuptime.fault.count` | Счётчик | `1` | `error.class`, `error.type` | Ошибки, с которыми столкнулся OneUptime, по `error.class` и `error.type`, включая те, которые не попадают в его список «Проблемы» |
-| `oneuptime.process.uncaught_exception.count` | Счётчик | `1` | `outcome` | Ошибки, которые ничто не перехватило, по `outcome`: `exit`, когда процесс завершается, чтобы его перезапустили, `kept_running`, когда задано `EXIT_ON_UNCAUGHT_EXCEPTION=false` или ошибка относится к сокету, `shutting_down`, когда процесс уже останавливался |
-| `oneuptime.process.unhandled_rejection.count` | Счётчик | `1` | — | Отклонения промисов, которые ничто не обработало; процесс продолжает работать, если не задано `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Счётчик | `1` | `error.type` | Строки журнала, отправленные по OTLP; для потерянных `error.type` равно `queue_full` или `export_failed` |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Строки журнала, ожидающие отправки |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | Наибольшее число строк, которое вмещает эта очередь, прежде чем отбрасывать новые |
 
 ### Приём телеметрии
 
-Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой.
+Журналы, метрики, трассировки и прочее, что OneUptime принимает для своих проектов. `telemetry.signal` — это вид данных, например `logs` или `traces`, а `telemetry.surface` — то, как они пришли: по OTLP, через совместимую конечную точку или загрузкой. Размеры после декодирования относятся к полезным нагрузкам самого OTLP, по HTTP и gRPC. Из того, что отклоняется, учитываются запросы и пакеты, отклонённые из-за их ключа, бюджета или очереди телеметрии, те, что превышают размер OTLP, сообщения, которые отбрасывает MQTT, запросы, на которые дан ответ при отключённом приёме, и пакеты, которые ClickHouse отклоняет после того, как они были приняты. Строки, ожидающие записи, — это те, что ещё в памяти: попав в write-ahead log на диске, они учитываются в ожидающих байтах, пока не окажутся в ClickHouse. `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration` и `oneuptime.telemetry.body_store.bytes` остаются пустыми: сервер на Rust читает каждую полезную нагрузку, пока отвечает на её запрос, и ни одну не оставляет ждать в очереди. `oneuptime.telemetry.fanin.capacity_waiters` тоже остаётся пустой: когда буфер полон, сервер отклоняет запись, а не удерживает её.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Счётчик | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Запросы на приём по `outcome`: `accepted`, `rejected` или `error` |
-| `telemetry.ingest.request.duration` | Гистограмма | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Сколько времени занял ответ на каждый запрос |
+| `telemetry.ingest.request.count` | Счётчик | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Запросы на приём по `outcome`: `accepted`, `rejected` или `error`. Фрагмент воспроизведения сеанса может быть ещё `refused`, когда его не нужно записывать, или `dropped`, после того как был принят. `reason`, `reason.detail` и `drop.reason` говорят почему |
+| `telemetry.ingest.request.duration` | Гистограмма | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Сколько времени занял ответ на каждый запрос |
 | `telemetry.ingest.request.payload.size` | Гистограмма | `By` | `telemetry.signal`, `telemetry.surface` | Размер тела каждого запроса в том виде, в каком оно пришло, до распаковки |
 | `telemetry.ingest.bytes` | Счётчик | `By` | `telemetry.signal`, `telemetry.surface` | Полученные байты до распаковки |
 | `telemetry.ingest.decoded.bytes` | Счётчик | `By` | `telemetry.signal` | Прочитанные байты после распаковки и декодирования |
@@ -484,9 +481,9 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `oneuptime.telemetry.body_store.operation.count` | Счётчик | `1` | `operation`, `outcome` | Полезные нагрузки, сохранённые, прочитанные и удалённые, пока они ждут в очереди, по `operation` и `outcome` |
 | `oneuptime.telemetry.body_store.operation.duration` | Гистограмма | `ms` | `operation` | Сколько длилась каждая операция |
 | `oneuptime.telemetry.body_store.bytes` | Счётчик | `By` | `operation` | Сохранённые и прочитанные байты по `operation` |
-| `oneuptime.telemetry.decode_budget.wait.duration` | Гистограмма | `ms` | — | Сколько задание ждало памяти, чтобы декодировать свою полезную нагрузку |
+| `oneuptime.telemetry.decode_budget.wait.duration` | Гистограмма | `ms` | — | Сколько запрос ждал памяти, чтобы декодировать свою полезную нагрузку |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | Gauge | `By` | — | Память, которую сейчас занимают декодируемые полезные нагрузки |
-| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | Задания, которые сейчас ждут этой памяти |
+| `oneuptime.telemetry.decode_budget.waiting` | Gauge | `1` | — | Запросы, которые сейчас ждут этой памяти |
 | `oneuptime.security.address_vault.write.count` | Счётчик | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | Адреса, скрытые правилом очистки и сохранённые для событий безопасности, по результату |
 | `oneuptime.security.user_vault.write.count` | Счётчик | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | Пользователи, скрытые правилом очистки и сохранённые для событий безопасности, по результату |
 
@@ -537,6 +534,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Что считает каждая метрика `notification.*` и какие значения принимают её атрибуты, описано на странице [Метрики доставки уведомлений](/docs/self-hosted/notification-delivery-metrics).
 
+Этот выпуск записывает все метрики этой таблицы, кроме `oneuptime.create_chain.unfinished_at_shutdown.count`, которая остаётся пустой: прежде чем сервер на Rust ответит на создание записи, он уже выполнил её правила, записал запуски её политик дежурства и поставил в очередь задание, которое открывает её каналы. Это задание выполняется, даже если сервер остановится, поэтому при остановке сервера не теряется ничего из того, что запускает создание записи.
+
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
 | `notification.trigger.count` | Счётчик | `1` | `notification.trigger.type`, `notification.trigger.source`, `monitor.type` | Созданные инциденты, оповещения и эпизоды, которые уведомляют людей |
@@ -546,7 +545,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `notification.send.lag` | Гистограмма | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | Через сколько после срока уведомление, отправленное позже, дошло до своего провайдера |
 | `notification.delivery.count` | Счётчик | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Чем закончились уведомления, принятые провайдерами, по их собственным отчётам |
 | `notification.delivery.duration` | Гистограмма | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | Через сколько после того, как провайдер принял уведомление, оно завершилось |
-| `oneuptime.on_call.policy_start.failure.count` | Счётчик | `1` | `on_call.page.role` | Политики дежурств, которые новый инцидент, оповещение или эпизод должен был запустить для вызова, но которые не смогли запуститься, так что никого не вызвали |
+| `oneuptime.on_call.policy_start.failure.count` | Счётчик | `1` | `on_call.page.role`, `notification.trigger.type` | Политики дежурств, которые новый инцидент, оповещение или эпизод должен был запустить для вызова, но которые не смогли запуститься, так что никого не вызвали |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | Счётчик | `1` | `notification.trigger.type` | Инциденты, оповещения и эпизоды, чьи правила, вызовы и каналы ещё выполнялись, когда сервер остановился |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | Счётчик | `1` | `scheduled_maintenance.state_change` | События обслуживания, которые не смогли вовремя начаться или закончиться; для каждого делается повторная попытка |
 | `oncall_shift_reminders` | Счётчик | `1` | `oneuptime.oncall_shift_reminder.outcome` | Напоминания о сменах дежурств и уведомления об изменениях по результату |
@@ -556,6 +555,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 ### Обновления в реальном времени
 
 Открытые у людей страницы следят за записями, которые на них показаны, с помощью обновлений в реальном времени.
+
+Этот выпуск записывает подключённые страницы и то, за чем они следят, запросы на слежение за записями, подключения по видам транспорта, изменения, поставленные в очередь, сообщённые и отброшенные, а также сколько времени операция записи ждала, чтобы узнать, кто мог читать её записи до неё. `oneuptime.realtime.cluster.rpc.duration` и `oneuptime.realtime.cluster.rpc.timeout.count` остаются пустыми: сервер на Rust не ищет страницы, которые слушают на других серверах. Он отправляет каждое изменение всем серверам, и каждый сообщает о нём своим страницам. Перед операцией, которая может лишить кого-то доступа к записи, он спрашивает у всех серверов, кто из их страниц мог её читать.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |

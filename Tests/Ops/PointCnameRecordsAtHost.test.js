@@ -40,7 +40,7 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/PointCnameRecordsAtHost.js";
 const STEP = `node ${SCRIPT_PATH}`;
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ";
 // A step of the start script, as `node ./Scripts/Install/<file>` names it.
 const INSTALL_STEP_IN_SCRIPT =
   /(?:node|sh) \.\/(Scripts\/Install\/[\w.-]+\.(?:js|sh))/g;
@@ -388,7 +388,11 @@ describe("npm start", () => {
       expect(recorded).toContain(`compose was given ${DOMAIN} ${DOMAIN}`);
       expect(settings.get("STATUS_PAGE_CNAME_RECORD")).toBe(DOMAIN);
       expect(settings.get("DASHBOARD_CNAME_RECORD")).toBe(DOMAIN);
-      expect(recorded[recorded.length - 1]).toBe("status-check");
+      // After it only which services config.env turns off (StopTurnedOffServices.js --after-start).
+      expect(recorded.slice(-2)).toEqual([
+        "status-check",
+        "compose config --format json",
+      ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

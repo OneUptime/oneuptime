@@ -73,7 +73,7 @@ OneUptime gemmer metrikker på OpenTelemetrys måde. PromQL læser dem med de na
 | En ressourceattribut `service.name` | Etiketten `resource_service_name` og `job` |
 | En ressourceattribut `service.instance.id` | Etiketten `resource_service_instance_id` og `instance` |
 
-- **Punktummer og bindestreger bliver til understreger** i metrik- og etiketnavne. For at angive en metrik eller en etiket præcis, som den er gemt, sætter du navnet i anførselstegn, som Prometheus 3 gør: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punktummer og bindestreger bliver til understreger** i metrik- og etiketnavne. For at angive en metrik eller en etiket præcis, som den er gemt, sætter du navnet i anførselstegn, som Prometheus 3 gør: `{"http.requests", "http.route"="/checkout"}`.
 - **Enheden er en del af navnet**, sådan som Prometheus 3 og OpenTelemetry Collector skriver den: `s` tilføjer `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` og `%` `_percent`; en gauge i `1` ender på `_ratio` og en tæller på `_total`, og en enhed i krøllede parenteser, som `{request}`, tilføjer intet. Navnet uden enheden finder også metrikken, og **Tilføj et metriknavn** viser hver metrik med den.
 - **Delta-tællere lægges sammen** fra starten af forespørgslens tidsinterval, så `rate()` og `increase()` læser dem som enhver anden tæller.
 - **Eksponentielle histogrammer** har `_count` og `_sum`, men ingen buckets.
@@ -145,6 +145,8 @@ Hver forespørgsel er afgrænset, så et dashboard med mange paneler ikke kan ov
 | Punkter i én serie i en intervalforespørgsel | 11.000 |
 | Målinger, én forespørgsel må læse og holde | 5.000.000 |
 | Metrikpunkter, én selektor må læse | 1.000.000 |
+| Metrikker, etiketter eller værdier, én liste kan have | 10.000 |
+| Metrikpunkter, en liste over etiketter eller værdier laves af, de nyeste først | 10.000.000 eller 2 GB |
 | Tid, en læsning må tage | 30 sekunder |
 | Tid, evalueringen må tage | 30 sekunder |
 | Hvor langt tilbage en selektor kigger efter en series seneste måling | 5 minutter |

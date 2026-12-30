@@ -8,8 +8,6 @@ import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHY ONEUPTIME AI DID, OR DID NOT, ACT ON A DATA SECURITY ISSUE (#10364):
@@ -67,9 +64,6 @@ const serverWrittenColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-ai-decision"))
-@Entity({
-  name: "DataSecurityAiDecision",
-})
 @TableMetadata({
   tableName: "DataSecurityAiDecision",
   singularName: "Data Security AI Decision",
@@ -84,8 +78,6 @@ const serverWrittenColumnAccess: {
   update: [],
   delete: [],
 })
-@Index(["projectId", "didAct", "createdAt"])
-@Index(["dataStoreId", "didAct", "createdAt"])
 export default class DataSecurityAiDecision extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -95,18 +87,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     title: "Project",
     description: "Relation to the project this decision belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -116,11 +96,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this decision belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -132,22 +107,9 @@ export default class DataSecurityAiDecision extends BaseModel {
     title: "Data Security Issue",
     description: "Relation to the issue OneUptime AI evaluated.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityIssue;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataSecurityIssueId" })
   public dataSecurityIssue?: DataSecurityIssue = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -155,11 +117,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Security Issue ID",
     description: "The issue OneUptime AI evaluated.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataSecurityIssueId?: ObjectID = undefined;
 
@@ -171,18 +128,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     title: "Data Store",
     description: "Relation to the store the issue is on.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -193,11 +138,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Store ID",
     description: "The store the issue is on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -213,11 +153,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public didAct?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -231,11 +166,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     description:
       "When OneUptime AI did nothing: RulesUnreadable, NoRuleMatched, StoreDailyLimitReached, ProjectDailyLimitReached, NothingToDo (each kind of work says why in the entries) or EvaluationFailed.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public skipReason?: DataSecurityAiIssueSkipReason = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -246,10 +176,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     title: "Entries",
     description:
       "One entry per kind of work - Analyze, Contain, Fix, Judge - with a reason code saying what it did or why it did nothing, and the rule or proposal it was about.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public entries?: JSONArray = undefined;
 
@@ -264,11 +190,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public issueReopenCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -280,11 +201,6 @@ export default class DataSecurityAiDecision extends BaseModel {
     description: "Whether OneUptime AI analyzed the issue in this evaluation.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public didAnalyze?: boolean = undefined;
 }

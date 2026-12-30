@@ -1,6 +1,6 @@
 # Exemples
 
-Des configurations prêtes à l'emploi pour les ressources par lesquelles commencent la plupart des projets. Chaque bloc s'applique tel quel par-dessus la configuration du fournisseur ci-dessous, et la plupart viennent des tests de bout en bout du fournisseur, qui les appliquent à une vraie instance OneUptime à chaque changement.
+Des configurations prêtes à l'emploi pour les ressources par lesquelles commencent la plupart des projets. Chaque bloc s'applique tel quel par-dessus la configuration du fournisseur ci-dessous, sauf dans _Un domaine personnalisé_, où un enregistrement TXT est ajouté entre deux applications. La plupart viennent des tests de bout en bout du fournisseur, qui les appliquent à une vraie instance OneUptime à chaque changement.
 
 :::cards
 - [Moniteurs](#moniteurs): Des moniteurs de site web, d'API, ping, port, certificat SSL, heartbeat et manuels.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Un domaine personnalisé
 
-Trois ressources travaillent ensemble : un domaine de votre projet, la page de statut, et le domaine de la page de statut qui les relie. Le serveur remplit `full_domain` et le jeton de vérification CNAME : ne les renseignez pas. Les tests de bout en bout `12-status-page-domain` et `25-status-page-with-domain` appliquent cette configuration :
+Trois ressources travaillent ensemble : un domaine de votre projet, la page de statut, et le domaine de la page de statut qui les relie. Le serveur remplit `full_domain` et le jeton de vérification CNAME : ne les renseignez pas. Une page de statut n'accepte qu'un domaine vérifié : la configuration s'applique donc en deux fois. La première crée le domaine et affiche le texte qui le vérifie :
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Chez votre fournisseur DNS, ajoutez au domaine un enregistrement TXT avec ce texte. Mettez ensuite `is_verified = true`, ajoutez le domaine de la page de statut et relancez `terraform apply` :
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-Un nouveau domaine doit passer la vérification DNS avant que la page de statut réponde sur ce domaine.
+OneUptime cherche l'enregistrement TXT pendant cette exécution. S'il n'est pas encore là, l'exécution s'arrête et dit quel enregistrement manque : relancez-la quand votre fournisseur DNS l'a publié. Une fois vérifié, le domaine le reste, quoi que dise la configuration.
+
+La page de statut répond à cette adresse dès que son enregistrement CNAME existe aussi : voir [Personnalisation et domaines de la page de statut](/docs/status-pages/branding-and-domains).
 
 ## Équipes et astreinte
 

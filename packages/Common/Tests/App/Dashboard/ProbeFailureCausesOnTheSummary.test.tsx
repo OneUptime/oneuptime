@@ -32,9 +32,6 @@ import {
   ProbeFailureCause,
   writeProbeFailureCause,
 } from "../../../Utils/Monitor/ProbeFailureCauses";
-import ProbeNetworkFailureUtil, {
-  ProbeNetworkFailureKind,
-} from "../../../Utils/ProbeNetworkFailureUtil";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
@@ -143,15 +140,13 @@ const IPV6_DETAIL: string =
   "connect EADDRNOTAVAIL 2001:db8::7:443 - Local (:::0)";
 
 // What a Website check against an IPv6-only host stores on a probe with no IPv6.
-const IPV6_CAUSE: string = ProbeNetworkFailureUtil.describe({
-  host: "2001:db8::7",
-  failure: {
-    kind: ProbeNetworkFailureKind.NoSourceAddress,
-    isCertain: true,
-    isCauseAmbiguous: true,
+const IPV6_CAUSE: string = writeProbeFailureCause(
+  ProbeFailureCause.ProbeCouldNotOpenIPv6Connection,
+  {
+    host: "2001:db8::7",
     detail: IPV6_DETAIL,
   },
-});
+);
 
 // What an NTP check stores when the server never answers, after 4 tries.
 const NTP_CAUSE: string = writeProbeFailureCause(ProbeFailureCause.TriedTimes, {

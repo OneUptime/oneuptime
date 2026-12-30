@@ -16,12 +16,18 @@
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml
 #   COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer
 #
+# Valkey: the overlay alone starts none, and `app` keeps its cache, locks and
+# live updates in its own process, as the stock install's does. With any
+# profile in COMPOSE_PROFILES, the overlay starts the bundled `valkey`, and
+# `app` and the tiers keep them there together, unless config.env's
+# VALKEY_HOST names another Valkey (#14660).
+#
 # Tier wiring (set in config.env when enabling a profile; npm start stops
 # while config.env hands work to a tier that would not run, and
 # Scripts/Install/ScaleTiers.js says why):
 #   - --profile worker:
 #       Set DISABLE_QUEUE_WORKERS=true so `app` serves only API/UI/ingest while
-#       `worker` (WORKER_REPLICAS, default 2) processes all BullMQ queues.
+#       `worker` (WORKER_REPLICAS, default 2) works all the job queues.
 #   - --profile critical-worker:
 #       Set WORKER_QUEUES=-critical so `app` and `worker` leave on-call
 #       paging, the probes' results, the telemetry monitors' evaluations and
@@ -44,13 +50,14 @@
 #       TELEMETRY_WRITER_APP_ROLE=all to have one start everything, as it did
 #       up to 18.3.0 (#12135).
 
+# As the app in docker-compose.yml: they start without Valkey and ClickHouse.
 x-scale-app-depends-on: &scale-app-depends-on
   postgres:
     condition: service_healthy
   valkey:
-    condition: service_healthy
+    condition: service_started
   clickhouse:
-    condition: service_healthy
+    condition: service_started
   app:
     condition: service_healthy
 
@@ -125,21 +132,45 @@ services:
       CLICKHOUSE_MARK_CACHE_SIZE: "${CLICKHOUSE_MARK_CACHE_SIZE:-1073741824}"
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-536870912}"
 
+  # Started with every profile there is: the app below reaches it whenever
+  # config.env's COMPOSE_PROFILES names one, as Compose cannot tell it which
+  # profiles start it, and the tiers keep their state in it with the app's.
+  # Never with the overlay alone, whose app reaches no Valkey (#14660).
+  # Tests/Ops/ComposeScaleValkey.test.js holds the list to the profiles of
+  # every file the overlay goes with.
   valkey:
+    profiles:
+      - ha
+      - worker
+      - critical-worker
+      - telemetry-writer
+      - pgbouncer
+      - clamav
+      - sip-voice-gateway
+      - full-stack
     stop_grace_period: 60s
     environment:
       # Larger queue/cache headroom on high-RAM hosts; read inside the container
       # via sh -c in docker-compose.base.yml so it overrides the 2gb default.
       VALKEY_MAX_MEMORY: "${SCALE_VALKEY_MAX_MEMORY:-4gb}"
 
-  # Tells the app it runs with this overlay: OneUptime Health > Capacity >
-  # Plan reads the medium profile from it and the tiers config.env hands
-  # their work (#12915).
+  # The app reaches the Valkey config.env names. With VALKEY_HOST (and
+  # REDIS_HOST) empty, it reaches the bundled valkey while COMPOSE_PROFILES
+  # names a profile, each of which starts it above, so it shares its cache,
+  # locks and live updates with the tiers below, which run only with their
+  # profiles and default to it too. With no profile it reaches none, and
+  # keeps them in its own process: the overlay alone starts no Valkey, and
+  # used to point the app at it all the same, which then waited for it as it
+  # started, and never came up (#14660). Name profiles in COMPOSE_PROFILES,
+  # not with --profile, which the app does not see.
   app:
     environment:
+      # The capacity plan reads that this server runs the overlay (#15298).
       ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-${COMPOSE_PROFILES:+valkey}}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-${COMPOSE_PROFILES:+valkey}}}
 
-  # Dedicated BullMQ worker tier (opt-in: --profile worker).
+  # Dedicated worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress
   # traffic, and schema migrations disabled (app applies migrations once).
   worker:
@@ -157,11 +188,6 @@ services:
       # workers have to finish their jobs as it stops (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${WORKER_PORT:-3002}
-      # Its own heap ceiling, in MB, rather than the app's
-      # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
-      # Empty: three quarters of a container limit, or 8096 MB. npm start
-      # sizes an empty one to the server, each replica counted (#12918).
-      NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, or LOG_LEVEL - never the app's APP_LOG_LEVEL,
       # which it would take from the app it extends (#12835).
       LOG_LEVEL: ${WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
@@ -170,10 +196,12 @@ services:
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -201,8 +229,6 @@ services:
       # workers have to finish their jobs as it stops, as the worker's (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${CRITICAL_WORKER_PORT:-3002}
-      # Its own heap ceiling, in MB, as the worker's above.
-      NODE_MAX_HEAP_MB: ${CRITICAL_WORKER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, as the worker's above (#12835).
       LOG_LEVEL: ${CRITICAL_WORKER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The critical queues' consumers alone, whatever config.env's
@@ -212,10 +238,12 @@ services:
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -241,8 +269,6 @@ services:
       # write the batches it holds as it stops (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
-      # Its own heap ceiling, in MB, as the worker's above.
-      NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}
       # Its own LOG_LEVEL, as the worker's above (#12835).
       LOG_LEVEL: ${TELEMETRY_WRITER_LOG_LEVEL:-${LOG_LEVEL:-}}
       # The Telemetry feature set alone, which mounts the insert endpoint;
@@ -251,12 +277,14 @@ services:
       DISABLE_QUEUE_WORKERS: "true"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       TELEMETRY_WRITER_URL: ""
       TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS: ${TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS:-100}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -264,8 +292,8 @@ services:
 
   # PgBouncer transaction connection pooler (opt-in: --profile pgbouncer).
   # Mirrors HelmChart/Public/oneuptime/templates/pgbouncer.yaml (pinned to the
-  # same edoburu/pgbouncer image, query_wait_timeout < DATABASE_QUERY_TIMEOUT_MS,
-  # and ignore_startup_parameters for node-postgres). Internal network only.
+  # same edoburu/pgbouncer image, the same query_wait_timeout, and
+  # ignore_startup_parameters for the app's `options`). Internal network only.
   pgbouncer:
     profiles:
       - pgbouncer
@@ -282,6 +310,7 @@ services:
       PGB_BACKEND_PORT: ${PGBOUNCER_BACKEND_PORT:-5432}
       PGB_DB_USER: ${DATABASE_USERNAME}
       PGB_DB_PASSWORD: ${DATABASE_PASSWORD}
+      PGB_DB_NAME: ${DATABASE_NAME:-oneuptimedb}
       PGB_POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
       PGB_MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-10000}
       PGB_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-200}
@@ -298,6 +327,9 @@ services:
         cat > /tmp/pgbouncer.ini <<EOF
         [databases]
         * = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT}
+        # What needs a session of its own, whatever pool_mode says: the connection
+        # each server hears of new jobs on, and those migrations hold their locks on.
+        oneuptime_session = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT} dbname='$${PGB_DB_NAME}' pool_mode=session min_pool_size=0
 
         [pgbouncer]
         listen_addr = 0.0.0.0

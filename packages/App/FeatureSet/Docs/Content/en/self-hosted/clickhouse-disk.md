@@ -22,7 +22,7 @@ The fullest disk counts: on a cluster, that is the fullest disk of any shard or 
 | 80%, the notification threshold | **OneUptime Health > Capacity** shows **ClickHouse disk** as near its limit, with the setting that gives it more room. Every master admin gets an email. |
 | Forecast to fill within 14 days | The same as at the threshold. The email says when the disk fills. |
 | Forecast to fill within 3 days | Every master admin gets the second email, marked critical. |
-| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
+| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **OneUptime Health > Outage Notifications** in the Admin Dashboard. |
 | 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
 | Under 85% after an outage notification | An outage notification says the disk has room again. |
 
@@ -32,9 +32,9 @@ This is on for every server, new or upgraded. A server upgraded from a release t
 
 ## When It Fills
 
-OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted.
+OneUptime forecasts when each ClickHouse disk fills from what ClickHouse already knows: what a day of telemetry takes on the disk, over the last seven complete days, and how long a day of it stays before its retention deletes it. So a disk still filling up to what its retention keeps is not said to fill: telemetry kept 15 days stops growing the disk once its first day is deleted. The forecast covers telemetry alone. What else grows on the disk, such as PostgreSQL, images and backups on Docker Compose, counts in how full the disk is, and so in the emails at 80% and 90%.
 
-- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or what its retention holds it at, such as "At its retention, it settles at about 480 GB of 500 GB".
+- **OneUptime Health > Capacity** and **OneUptime Health > ClickHouse** show each disk's last 30 days, and say when it fills, such as "At 40 GB a day, it fills in about 5 days", or where its telemetry stops growing, such as "Telemetry stops growing at its retention. The disk then holds about 480 GB of 500 GB, if nothing else on it grows".
 - **OneUptime Health > Capacity**, under **Capacity plan**, says whether the disk has room for half again as much as its data settles at, and the size that does: with the `helm upgrade` that sets it on Kubernetes, or as the size to grow the server's disk to on Docker Compose.
 - A disk forecast to fill within 14 days is near its limit, however full it is: every master admin gets the email, which says when it fills, and OneUptime Health shows a **ClickHouse disk** finding with the day. Within 3 days, they get the second email, marked critical, and the finding is one to fix. The outage notification by push and SMS still goes out at 90% used.
 - A new server says there is not enough history yet: the forecast needs three days of telemetry on the disk.
@@ -72,6 +72,8 @@ Automatic pruning is off unless you turn it on, on the ClickHouse page.
 
 When it is on, OneUptime permanently deletes the oldest telemetry partitions across the cluster once a disk reaches the pruning trigger (90% unless changed), until every disk is back to the pruning target (80% unless changed). Deleted telemetry cannot be brought back unless you have a backup.
 
+Each run is in **OneUptime Health > Health log**, with how much of the space used on the fullest disk was telemetry. When most of it was something else, as on Docker Compose with PostgreSQL, images and backups on the same disk, pruning may never reach its target: [put OneUptime's data on its own disk](/docs/installation/docker-compose#put-oneuptimes-data-on-its-own-disk), or remove the images of earlier releases with `npm run cleanup`.
+
 ## Set Them From Your Configuration
 
 A server installed from Helm or Docker Compose can start with these settings already made. Set them in the Helm chart's `clickhouseCapacity` values, or in `config.env` for Docker Compose:
@@ -105,7 +107,7 @@ Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHous
 
 | Finding | What it means |
 | --- | --- |
-| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
+| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). It also says whether OneUptime has kept that telemetry, to save it once ClickHouse takes it, or whether it was not saved. |
 | **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
 | **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
 | **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |

@@ -69,17 +69,17 @@ Brug **Send test-SMS** og **Foretag testopkald** på siden for at bekræfte end-
 
 ### Tilsidesættelser pr. projekt
 
-Projekter kan medbringe deres egne legitimationsoplysninger til SMS- eller taleudbydere uden at påvirke andre projekter på samme server. Åbn **Projektindstillinger > Notifikationer > Notifikationskanaler**, tilføj en udbyderkonfiguration, og sæt **Brug til** til **Kun SMS**, **Kun opkald** eller **Opkald og SMS**.
+Projekter kan medbringe deres egne legitimationsoplysninger til SMS- eller taleudbydere uden at påvirke andre projekter på samme server. Åbn **Projektindstillinger > Notifikationer > Notifikationskanaler**, tilføj en udbyderkonfiguration, og sæt **Brug til** til **Kun SMS**, **Kun opkald** eller **Opkald og SMS**. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ## Miljø- og Helm-tilsidesættelser
 
-Ved GitOps-, Terraform- eller Kubernetes-installationer, der gemmer legitimationsoplysninger i Secrets i stedet for i PostgreSQL, kan du indstille `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uafhængigt af hinanden. Når de er indstillet, viser Admin Dashboard den aktive udbyder som administreret via miljøkonfiguration.
+Ved GitOps-, Terraform- eller Kubernetes-installationer, der gemmer legitimationsoplysninger i Secrets i stedet for i PostgreSQL, kan du indstille `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uafhængigt af hinanden. Mens en af dem er angivet, viser Admin Dashboard den udbyder, den nævner, og hvad der eventuelt er galt med udbyderens indstillinger. Udbyderen ændres ikke der: ret variablen, og genstart OneUptime.
 
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
 GLOBAL_SMS_PROVIDER=aws-sns
-GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 GLOBAL_CALL_PROVIDER=telnyx
 GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
@@ -89,7 +89,7 @@ GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
 ```yaml title="values.yaml"
 smsProvider:
   provider: "aws-sns"
-  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+  configJson: '{"region":"us-east-1","authenticationType":"Server IAM Role","smsType":"Transactional"}'
 
 callProvider:
   provider: "telnyx"
@@ -122,9 +122,13 @@ Cloud- og lokale udbydere rapporterer asynkron leveringsstatus og interaktive ta
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Ikke relevant | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+
+Admin Dashboard læser disse rapporter for serverens egen udbyder. Når fem SMS'er inden for en time, til tre eller flere numre, ikke blev leveret, selv om udbyderen tog imod dem, siger den, at SMS fejler, indtil en SMS fra det samme nummer bliver leveret. Opkald, der ikke kunne forbindes, tæller på samme måde. For Twilio tæller fejlkoden også: se [Test levering og callbacks hver for sig](/docs/self-hosted/twilio-integration#4-test-levering-og-callbacks-hver-for-sig).
 
 ## Næste trin
 

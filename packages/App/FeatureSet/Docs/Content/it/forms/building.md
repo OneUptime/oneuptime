@@ -136,7 +136,7 @@ Un campo personalizzato che copia il suo valore da un campo personalizzato del m
 
 ### Mittente
 
-**Il tuo nome** e **La tua email** chiedono chi sta inviando. Vengono conservati con l'invio e indicati nella nota privata, così il tuo team può ricontattare la persona, e non vengono mai mostrati sull'incidente o sull'evento stesso. OneUptime non scrive mai al mittente. Omettili, o rendili facoltativi, per accettare invii anonimi.
+**Il tuo nome** e **La tua email** chiedono chi sta inviando. Vengono conservati con l'invio e indicati nella nota privata, così il tuo team può ricontattare la persona, e non vengono mai mostrati sull'incidente o sull'evento stesso. Con **Seguito delle richieste** attivo, come in ogni nuovo modulo, il mittente riceve via email un link privato alla sua richiesta, ogni risposta e ogni cambiamento del suo stato: vedi [Seguire un invio](/docs/forms/follow-ups). Se è disattivato, OneUptime non scrive mai al mittente. Ometti le due domande, o rendile facoltative, per accettare invii anonimi.
 
 L'email deve essere un solo indirizzo normale, come `ada@example.com` — non un nome con l'indirizzo tra parentesi angolari, né un elenco di indirizzi. Nome ed email arrivano fino a 100 caratteri ciascuno.
 
@@ -233,7 +233,7 @@ Il modulo non può essere salvato finché una domanda ha uno degli ultimi tre: *
 
 La pagina pubblica mostra il logo del modulo — il logo di OneUptime finché non carichi il tuo —, poi il nome e la descrizione del modulo, i suoi modelli se ne ha, le domande che fa — come le fa il modello scelto, o quelle che non nasconde quando non è scelto alcun modello — e **Invia**, e la scheda del browser mostra il nome del modulo e la sua favicon. È nella lingua del mittente quando OneUptime la ha — la lingua che ha scelto per ultima in OneUptime su quel browser, o altrimenti quella che chiede il suo browser — e in inglese negli altri casi. Le tue domande, opzioni e testi di aiuto vengono mostrati come li hai scritti.
 
-Dopo l'invio, la pagina dice "Grazie — la tua risposta è stata inviata." e dà il numero di ciò che è stato creato — "Il tuo numero di riferimento è INC-42." —, seguito dal messaggio di ringraziamento del modulo, se ne hai scritto uno nella pagina **Condividi**. **Invia un'altra risposta** apre un modulo vuoto. Il mittente non riceve alcuna email e non ha modo di tornare all'incidente o all'evento.
+Dopo l'invio, la pagina dice "Grazie — la tua risposta è stata inviata." e dà il numero di ciò che è stato creato — "Il tuo numero di riferimento è INC-42." —, seguito dal messaggio di ringraziamento del modulo, se ne hai scritto uno nella pagina **Condividi**. **Invia un'altra risposta** apre un modulo vuoto. Con **Seguito delle richieste** attivo, la pagina offre anche **Apri la tua richiesta**, il link privato che il mittente riceve pure via email. Se è disattivato, il mittente non riceve alcuna email e non ha modo di tornare all'incidente o all'evento.
 
 ## Limiti di dimensione
 

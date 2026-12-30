@@ -329,9 +329,9 @@ helm uninstall my-oneuptime
 - the Secrets that hold OneUptime's keys and the database passwords:
   `my-oneuptime-secrets` (the encryption key, the cluster key and the probe
   keys), `my-oneuptime-postgresql`, `my-oneuptime-clickhouse` and
-  `my-oneuptime-valkey`, and `my-oneuptime-valkey-queue`,
-  `my-oneuptime-postgresql-cnpg-superuser`, `my-oneuptime-clickhouse-altinity`
-  and `my-oneuptime-altinity-clickhouse-operator` when you turned those on;
+  `my-oneuptime-valkey`, and `my-oneuptime-postgresql-cnpg-superuser`,
+  `my-oneuptime-clickhouse-altinity` and
+  `my-oneuptime-altinity-clickhouse-operator` when you turned those on;
 - the databases' volumes: `data-my-oneuptime-postgresql-0`, and the others
   named `data-my-oneuptime-...`.
 

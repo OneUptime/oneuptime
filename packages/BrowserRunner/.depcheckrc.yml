@@ -1,0 +1,7 @@
+# depcheck finds a package used by an import, a require() or a script of
+# package.json (`-r ts-node` there). BrowserRunner only uses ts-node where
+# depcheck does not look:
+# - a synthetic check's worker, started from its TypeScript in tests, requires
+#   `ts-node/register/transpile-only` (src/SyntheticRuntime/ProcessRunner.ts).
+ignores:
+  - ts-node

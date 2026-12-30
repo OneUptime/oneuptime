@@ -202,7 +202,7 @@ Um monitor que nunca recebeu um e-mail conta a hora de criação como o último 
 | --------------------- | ------------------------------------- |
 | **Resulta em verdadeiro** | A expressão retorna um valor verdadeiro |
 
-A expressão roda em um sandbox sem campos de e-mail vinculados, então não consegue ler o assunto, o remetente, o corpo nem o destinatário da mensagem que disparou a verificação. Use os tipos de filtro **Assunto do e-mail**, **Endereço do remetente do e-mail**, **Corpo do e-mail** e **Endereço do destinatário do e-mail** para comparar o conteúdo do e-mail.
+A expressão consegue ler o e-mail que disparou a verificação: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` e `{{emailHeaders}}` são preenchidos. Para comparar só um deles, os tipos de filtro **Assunto do e-mail**, **Endereço do remetente do e-mail**, **Corpo do e-mail** e **Endereço do destinatário do e-mail** não precisam de expressão.
 
 ## Configurações de exemplo
 

@@ -112,8 +112,8 @@ const status = (name, data) => {
   const image = given.image || "oneuptime/app:18.4.0";
   const ran = Boolean(
     state.running ||
-    state.terminated ||
-    (given.lastState && given.lastState.terminated),
+      state.terminated ||
+      (given.lastState && given.lastState.terminated),
   );
 
   return {
@@ -213,12 +213,18 @@ const pod = (data) => {
     metadata: metadata,
     spec: {
       nodeName: data.node === undefined ? "node-1" : data.node,
-      containers: containers.map((container) => {
-        return {
+      containers: containers.map((container, index) => {
+        const spec = {
           name: container.name,
           image: container.image,
           resources: { limits: data.limits || { cpu: "1", memory: "2Gi" } },
         };
+
+        if (index === 0 && data.env) {
+          spec.env = data.env;
+        }
+
+        return spec;
       }),
       initContainers: (data.initContainers || []).map((container) => {
         return { name: container.name, image: container.image };
@@ -712,6 +718,15 @@ const healthyCluster = (options) => {
       }),
     ),
     exec: [
+      // healthyCluster models the legacy 18.4.0 Node.js app image, which has
+      // no `oneuptime` binary so diagnose.sh falls back to `node -e`.
+      {
+        pod: `^${release}-app-`,
+        command: "^oneuptime ",
+        stderr:
+          'OCI runtime exec failed: exec failed: unable to start container process: exec: "oneuptime": executable file not found in $PATH: unknown\ncommand terminated with exit code 126\n',
+        exit: 126,
+      },
       // OneUptime's own checks, and the address check, in the app pod.
       {
         pod: `^${release}-app-`,

@@ -272,8 +272,9 @@ export interface MonitorRecommendationContext {
    * the templates only a device has (unplugged, low battery, overheating,
    * restart loop, storage nearly full) and the server ones it answers, and
    * not those reading what it never sends (swap, inodes, load, processes,
-   * systemd units), which would never fire (#9802). Any other value, or none,
-   * is offered the server set, as every host was before.
+   * systemd units), which would never fire (#9802). A server is offered
+   * those its system answers: a stopped service on `windows`, a failed unit
+   * on `linux` (#14350). Without a value a host is offered every server one.
    */
   hostOsType?: string | null | undefined;
   /*
@@ -282,6 +283,13 @@ export interface MonitorRecommendationContext {
    * Android device is offered a CPU template only once it has reported one.
    */
   hostReportsCpu?: boolean | null | undefined;
+  /*
+   * Whether the host is a bare-metal server collected out-of-band via
+   * Redfish BMC (`collectionProtocol === HostCollectionProtocol.Redfish`).
+   * Offered hardware BMC alerts (PSU, drive, thermal, power state) instead of
+   * OS-level server alerts it never emits.
+   */
+  hostIsBareMetalBmc?: boolean | null | undefined;
   /*
    * Whether a probe collects this cloud. Some series only a native read of an API sends, and on an
    * agent's cloud a template over one would never fire. Anything but true withholds them.

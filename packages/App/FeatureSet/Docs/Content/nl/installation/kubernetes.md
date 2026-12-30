@@ -138,7 +138,7 @@ Met dit schema wordt er elke dag om 03:00 een back-up van PostgreSQL gemaakt. Cl
 OneUptime kan uw snapshots niet zien, tenzij ze het vertellen. Laat uw back-uptool deze opdracht uitvoeren telkens wanneer een back-up klaar is, met `failed` in plaats van `succeeded` voor een back-up die mislukte:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 De opdracht draait in de app-pod van OneUptime, die de clustersleutel heeft, en vertelt OneUptime dat er zojuist een back-up klaar is. Voer haar uit waar `kubectl` uw cluster bereikt.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Sluit met elk ander hulpmiddel het script dat uw back-ups uitvoert af met de opd
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Kunnen uw back-ups de opdracht niet uitvoeren, klik dan in plaats daarvan op **Van deze server wordt een back-up gemaakt** bij het onderdeel Back-ups, en OneUptime gelooft u op uw woord.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** geen node heeft de CPU of het geheugen dat de pod vraagt, of de volumeclaim ervan is niet gebonden. `kubectl describe pod` zegt welke van beide.
-- **Running, maar niet gereed:** bij het starten wacht elke pod van de app, de workers, de telemetrie-writer en ingest tot PostgreSQL, Valkey en ClickHouse antwoorden, zodat Kubernetes hem niet opnieuw start. Het log ervan zegt op welke hij wacht en waarom, zoals een wachtwoord dat de database weigert. Los op wat de regel noemt in uw Helm-waarden en voer daarna `helm upgrade` uit. Na een upgrade wachten de nieuwe pods ook op de migraties van de versie: zie [De migrate-Job is mislukt](#de-migrate-job-is-mislukt).
+- **Running, maar niet gereed:** bij het starten wacht elke pod van de app, de workers, de telemetrie-writer en ingest tot PostgreSQL antwoordt, zodat Kubernetes hem niet opnieuw start. Het log ervan zegt waarom hij wacht, zoals een wachtwoord dat de database weigert. Los op wat de regel noemt in uw Helm-waarden en voer daarna `helm upgrade` uit. Geen enkele pod wacht op ClickHouse of Valkey: antwoordt een van beide niet, dan zeggen het log van de pod en **OneUptime Health** dat. Na een upgrade wachten de nieuwe pods ook op de migraties van de versie: zie [De migrate-Job is mislukt](#de-migrate-job-is-mislukt).
 - **CrashLoopBackOff:** het log van de run vóór de laatste herstart zegt waarom hij stopte, en `diagnose.sh` noemt de container, hoe de laatste run ervan eindigde en de eerste foutregel uit het log van die run. `OOMKilled` in `kubectl describe pod` betekent dat hij meer geheugen nodig heeft: verhoog `resources.limits.memory` in zijn sectie van uw Helm-waarden en voer daarna `helm upgrade` uit.
 - **ImagePullBackOff:** het cluster kan de image niet ophalen. Controleer of de nodes ervan het register bereiken.
 

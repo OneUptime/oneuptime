@@ -74,7 +74,7 @@ Acesse **Configurações do usuário** > **Espaço de trabalho** > **Matrix**, c
 
 ### Abrir o link nas mensagens diretas do Matrix
 
-O OneUptime cria ou reutiliza uma sala de mensagens diretas com você e envia um link de verificação. Abra-o no mesmo navegador em até 15 minutos.
+O OneUptime convida você para uma sala de mensagens diretas e envia um link de verificação lá, cada link em uma sala nova. Abra-o no mesmo navegador em até 15 minutos.
 :::
 
 Cada link de verificação é de uso único, vinculado à sessão do navegador solicitante e expira em 15 minutos. Ninguém pode vincular a conta Matrix de outra pessoa sem controlar tanto a sessão do OneUptime quanto a conta Matrix.
@@ -85,6 +85,7 @@ As regras de notificação Matrix funcionam em todos os sete produtos sob **Espa
 
 - **Salas existentes**: informe nomes de sala, aliases (`#ops:matrix.internal.gov`) ou IDs canônicos (`!roomid:matrix.internal.gov`) separados por vírgulas.
 - **Salas de incidente automáticas**: o OneUptime cria uma sala Matrix por incidente, alerta, episódio ou evento de manutenção usando a visibilidade padrão das salas do projeto (por padrão, privada e somente com convite), convida os responsáveis que vincularam suas contas Matrix e adiciona um botão **Abrir no Matrix** e um cartão de membros **Sala do Matrix** na página do registro.
+- **Tópicos de sala**: uma sala que o OneUptime cria para um incidente, um alerta, um episódio ou um evento de manutenção diz no seu tópico em que ponto está o registro, e muda com ele, como faz o tópico de um canal do Slack: veja [Tópicos de canal](/docs/workspace-connections/slack#tópicos-de-canal). Para deixar o tópico com as pessoas, desative **Manter o tópico do canal atualizado** em **Mais campos**, na etapa **Destino** da regra.
 - **Mensagens formatadas**: o OneUptime publica cada atualização tanto em texto simples (`body`) quanto em HTML higienizado `org.matrix.custom.html` (`formatted_body`), neutralizando `@room` em títulos ou descrições de incidentes citados para que um texto não confiável nunca notifique uma sala inteira.
 
 ## Comandos de bot e Appservice

@@ -92,21 +92,21 @@ receivers:
     # Series Azure returns per metric and resource (default 10).
     maximum_number_of_records_per_resource: 50
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [azure_auth]
   pipelines:
     metrics:
       receivers: [azure_monitor]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -248,20 +248,20 @@ receivers:
         # Metrics read per scrape, at most. Each costs 4 GetMetricData queries.
         limit: 1000
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [aws_cloudwatch/ec2, aws_cloudwatch/ebs, aws_cloudwatch/applicationelb, aws_cloudwatch/rds, aws_cloudwatch/lambda, aws_cloudwatch/dynamodb]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -306,21 +306,21 @@ receivers:
       cert_file: /etc/otelcol-contrib/tls/server.crt
       key_file: /etc/otelcol-contrib/tls/server.key
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   extensions: [awscloudwatchmetricstreams_encoding]
   pipelines:
     metrics:
       receivers: [awsfirehose]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -388,20 +388,20 @@ receivers:
       - metric_descriptor_filter: 'metric.type = starts_with("redis.googleapis.com/")'
       - metric_descriptor_filter: 'metric.type = starts_with("run.googleapis.com/")'
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     metrics:
       receivers: [googlecloudmonitoring]
-      processors: [batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **گزارش‌دهی** یعنی ارائه‌دهنده در یک ساعت گذشته متریکی دربارهٔ منبع فرستاده است؛ پس از یک ساعت بدون متریک **بدون گزارش‌دهی** نشان داده می‌شود. برخی منابع ذاتاً کم‌صدا هستند، مانند یک Key Vault که کسی آن را فراخوانی نکرده یا باکتی که CloudWatch متریک‌های ذخیره‌سازی‌اش را روزی یک بار منتشر می‌کند، و با نقطهٔ دادهٔ بعدی‌شان برمی‌گردند.
 - منبعی که **۷ روز هیچ متریکی نفرستد** به‌طور خودکار بایگانی می‌شود: نمونه‌ای که یک گروه Auto Scaling جایگزینش کرده، یک volume حذف‌شده، باکتی که دیگر وجود ندارد. این منبع برچسب‌ها، مالکان و تاریخچه‌اش را در **ابر** > **پیشرفته** > **بایگانی‌شده** نگه می‌دارد، و به‌محض این‌که دوباره گزارش دهد خودبه‌خود بازگردانده می‌شود. منبعی که خودتان بایگانی کنید بایگانی می‌ماند؛ منبعی که در حالت کم‌صدا بازگردانید تا وقتی گزارش دهد در فهرست می‌ماند.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - حذف منبعی که ارائه‌دهنده هنوز گزارشش را می‌دهد ماندگار نیست: از متریک‌های بعدی‌اش دوباره کشف می‌شود. به‌جای آن بایگانی‌اش کنید.
 - کشف، وقتی یک پروژه **۵٬۰۰۰** منبع زنده (بایگانی‌نشده) داشته باشد، ساختن منبع را متوقف می‌کند و یک هشدار لاگ می‌کند؛ منابع بایگانی‌شده شمرده نمی‌شوند.
 
@@ -626,7 +627,6 @@ stateDiagram-v2
 | متغیر | پیش‌فرض | معنا |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | روزهای بدون متریک پیش از بایگانی شدن یک منبع (دست‌کم ۱) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | تعداد منابع زنده‌ای که یک پروژه می‌تواند داشته باشد پیش از آن‌که کشف از ساختن منابع بیشتر دست بکشد (`0` کشف را خاموش می‌کند) |
 
 ## هشدار روی یک منبع
 
@@ -676,7 +676,7 @@ stateDiagram-v2
 
 ## محدودیت‌ها
 
-- **فقط متریک.** APIهای پایش ارائه‌دهنده‌ها هیچ لاگ یا ترِیسی دربارهٔ یک منبع منتشر نمی‌کنند. آن‌ها را با اپن‌تلمتری از بارهای کاری خود بفرستید.
+- **فقط متریک.** APIهای پایش ارائه‌دهنده‌ها هیچ لاگ یا ترِیسی دربارهٔ یک منبع منتشر نمی‌کنند. آن‌ها را با OpenTelemetry از بارهای کاری خود بفرستید.
 - **کشف از متریک‌ها پیروی می‌کند.** منبعی که ارائه‌دهنده هیچ متریکی دربارهٔ آن منتشر نمی‌کند، یا Collector آن را نمی‌خواند، کشف نمی‌شود.
 - **تنظیم نگه‌داری جداگانه‌ای ندارد.** متریک‌های یک منبع به اندازهٔ بقیهٔ متریک‌هایی که Collector آن می‌فرستد نگه داشته می‌شوند.
 - **پرس‌وجو هزینه دارد** و از سقف APIهای ابری کم می‌کند: یادداشت‌های هر ارائه‌دهنده را در بالا ببینید.

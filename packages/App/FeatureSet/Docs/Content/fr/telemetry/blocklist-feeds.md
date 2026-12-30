@@ -61,10 +61,10 @@ La page du flux s'ouvre sur son secret, affiché une seule fois : OneUptime n'en
 L'URL d'un flux est `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, et la page du flux l'affiche remplie pour votre pare-feu. Avec `?comments=1`, la liste se présente ainsi :
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Un flux fournit les blocages actifs dont l'action est **Bloquer**. Il ne fournit jamais de défi, qu'un pare-feu ne sait pas faire, et un flux qui ne fournit que l'IPv4 ou que l'IPv6 laisse de côté les autres adresses. Le fichier nftables omet une adresse qu'une plage de la liste contient déjà, car nftables refuse les entrées qui se chevauchent dans un ensemble.
@@ -96,6 +96,8 @@ Un blocage compte comme appliqué sur un flux dès qu'un pare-feu a récupéré 
 Après dix minutes sans récupération, la puce indique que le pare-feu n'a pas récupéré le flux depuis : le pare-feu bloque peut-être encore l'adresse, mais OneUptime ne peut pas le savoir. Faites donc récupérer le flux par votre pare-feu toutes les cinq minutes ou plus souvent. Un pare-feu qui récupère moins souvent, comme OPNsense, bloque quand même entre ses récupérations, et OneUptime n'y considère le blocage comme appliqué que pendant les dix minutes qui suivent chacune d'elles.
 
 Un blocage qui expire ou qui est levé disparaît de la récupération suivante, et sa puce attend qu'un pare-feu récupère la liste sans lui. Quand OneUptime ne peut pas lire quelles adresses sont protégées, le flux répond `503 Service Unavailable` avec `Retry-After: 60` plutôt qu'une liste qui pourrait en contenir une, et le pare-feu conserve la liste qu'il a.
+
+Un flux fournit au plus 20 000 adresses et plages. Quand il y en a davantage de bloquées, il fournit d'abord celles qu'une personne a bloquées, puis les plus récentes, et sa puce dans **Appliqué sur** indique qu'il est plein pour chaque blocage qui n'y a pas de place.
 
 ## Quand un pare-feu cesse de lire
 

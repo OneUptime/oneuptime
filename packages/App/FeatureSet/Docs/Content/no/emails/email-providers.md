@@ -242,30 +242,30 @@ At en e-posttjeneste tar imot en e-post, betyr ikke at e-posten kommer frem: En 
 - Når e-posten for en vakttilkalling blir returnert, skrives tilkallingen som ikke levert: vaktpolicyen kan da varsle neste nivå med en gang, og en adresse der de siste tilkallingene ble returnert, regnes ikke lenger som en vei til personen. Se [Slik varsler nivåene folk](/docs/on-call/escalation-rules#slik-varsler-nivåene-folk).
 - Kortet **Returnerte e-poster og spamklager** på **Innstillinger > Varslinger > E-poster** viser andelen returnerte e-poster og spamklager de siste 24 timene. OneUptime-tilstand advarer når klageandelen passerer 0,1 % eller returandelen når 5 % (minst fem returnerte), andelene Amazon SES vurderer en konto ved, og sier at det må rettes ved 0,5 % og 10 %, der SES kan sette kontoen på pause og hver e-post feiler.
 
-Bare serverens egen e-posttjeneste leses. En e-post som ble sendt gjennom et prosjekts egen e-postserver, gjennom Microsoft Graph, eller før dette ble satt opp, beholder **Suksess**. En midlertidig retur, for eksempel en full postboks, leses ikke: E-posttjenesten prøver igjen.
+Bare serverens egen e-posttjeneste leses. En e-post som ble sendt gjennom et prosjekts egen e-postserver, gjennom Microsoft Graph, eller før dette ble satt opp, beholder **Suksess**. En e-post som e-posttjenesten ikke sendte, eller sluttet å prøve å levere (en full postboks, en adresse på tjenestens sperreliste), går til **Feil**, med tjenestens begrunnelse. Den telles som ikke levert og ikke som returnert, og vakttilkallingen den ble sendt for, skrives også som ikke levert. Så lenge e-posttjenesten fortsatt prøver, endres ingenting.
 
 For å sette det opp kopierer du adressen til e-posttjenesten fra **URL-er for hendelser** på kortet, for eksempel `https://oneuptime.example.com/api/notification/email/events/sendgrid`, og deretter:
 
 | E-posttjeneste | I e-posttjenesten | Lagre under **Rediger e-posthendelser** |
 | --- | --- | --- |
-| Amazon SES | Opprett et SNS-emne, og send identitetens eller konfigurasjonssettets varsler om returer, klager og leveringer til det. Lagre ARN-en til emnet her først, og abonner deretter adressen på emnet over HTTPS: OneUptime bekrefter abonnementet. | Emnets ARN, i **ARN-er for Amazon SNS-emner**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced og Spam Reports, og **Signed Event Webhook Requests** slått på. | **Verification Key** som SendGrid viser. |
+| Amazon SES | Opprett et SNS-emne, og send identitetens eller konfigurasjonssettets varsler om returer, klager og leveringer til det. Velg også **Rejects** i et konfigurasjonssett. Lagre ARN-en til emnet her først, og abonner deretter adressen på emnet over HTTPS: OneUptime bekrefter abonnementet. | Emnets ARN, i **ARN-er for Amazon SNS-emner**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced, Dropped og Spam Reports, og **Signed Event Webhook Requests** slått på. | **Verification Key** som SendGrid viser. |
 | Mailgun | **Sending > Webhooks**: adressen for Delivered Messages, Permanent Failure og Spam Complaints. | **HTTP webhook signing key**. |
 | Postmark | Serverens **Webhooks**: adressen med et eget brukernavn og passord i seg, for eksempel `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce og Spam Complaint. | Det samme brukernavnet og passordet. |
-| Resend | **Webhooks**: adressen, for `email.delivered`, `email.bounced` og `email.complained`. | Webhookens **Signing Secret**, som begynner med `whsec_`. |
+| Resend | **Webhooks**: adressen, for `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` og `email.complained`. | Webhookens **Signing Secret**, som begynner med `whsec_`. |
 
 En hendelse som ikke er signert med det du lagret, avvises, og det samme gjør hver hendelse fra en e-posttjeneste uten noe lagret: Serverens logg sier hvorfor, én gang i minuttet. Signeringsnøkkelen til Mailgun, signeringshemmeligheten til Resend og passordet til Postmark lagres kryptert. Verifiseringsnøkkelen til SendGrid er en offentlig nøkkel, og ARN-en til et emne er ingen hemmelighet.
 
 ## Få beskjed når e-post eller sondene stopper
 
-Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), eller App-replikaene slutter å gi sondene arbeidet sitt (de avviser de fleste forespørslene deres om arbeid i flere minutter), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. En server der alle sondene er egendefinerte, får også beskjed om App-replikaene. Velg hvor i kortet **Varslinger om brudd** på samme side:
+Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), eller App-replikaene slutter å gi sondene arbeidet sitt (de avviser de fleste forespørslene deres om arbeid i flere minutter), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. En server der alle sondene er egendefinerte, får også beskjed om App-replikaene. Velg hvor i kortet **Varslinger om brudd** under **OneUptime-tilstand** i Admin Dashboard:
 
 - **Push til hovedadministratorenes enheter** sender en push-varsling til hver enhet der en hovedadministrator er logget inn i OneUptime-appen. Den er på til du slår den av.
 - **Send SMS til dette nummeret** sender en SMS gjennom serverens egne SMS-innstillinger.
 - **E-post for administratorvarslinger** får beskjed om alt unntatt e-posten selv.
 - Når ingen av disse tar imot en melding, for eksempel på en ny server der push ennå ikke når noen enhet, får hver hovedadministrators egen e-postadresse den, med mindre den handler om e-post.
 
-En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. At noe virker igjen, meldes ved OneUptimes neste kontroll, innen 5 minutter. Enhver annen endring venter til det har gått en time siden den siste meldingen om det samme, og noe som forblir ødelagt, meldes én gang om dagen, med hvor lenge. Prosjektmedlemmer får aldri beskjed.
+En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. At noe virker igjen, meldes ved OneUptimes neste kontroll, innen 5 minutter. Enhver annen endring venter til det har gått en time siden den siste meldingen om det samme, og noe som forblir ødelagt, meldes én gang om dagen, med hvor lenge. Prosjektmedlemmer får bare beskjed når prosjektet deres er lagt til under **Varslingsmål** nedenfor.
 
 En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes arbeid, og hvor mange sonder. At de deler ut arbeidet igjen, meldes først når ingen har avvist på en halvtime, så en replika som stadig stopper og starter, meldes bare én gang. OneUptime-tilstand i Admin-dashbordet viser dem under **Arbeidsfordeling til sonder**, med når det begynte, i tidssonen din og i tidsformatet ditt.
 
@@ -282,6 +282,8 @@ Serverens egne Slack- og Microsoft Teams-apper meldes også når en av dem slutt
 En sikkerhetskopi som feiler, eller ingen tatt på en uke, meldes også, slik **Serveroppsett** i Admin-dashbordet sier det, og det samme gjør alt annet OneUptime-tilstand finner som må rettes: når to sjekker har sett det, én gang om dagen så lenge det står, og når det er rettet, med hvor lenge det varte. Når de planlagte sikkerhetskopiene i Enterprise Edition stopper, sier meldingen hvorfor, og når en hovedadministrator har slått dem av, sendes den én gang, ikke hver dag. Det en kapasitets-e-post allerede har fortalt hver hovedadministrator, sendes ikke til dem på e-post igjen.
 
 Under valgene sine lister kortet opp alt det melder, når det sist gjorde det, og hvor den neste meldingen går. Det sier hvor mange enheter push når, og advarer når ingen ville fått beskjed om at e-posten stoppet. **Send test** sender en test gjennom hver valgte vei, og sier hva hver av dem gjorde.
+
+Når OneUptime selv stopper, eller PostgreSQL-en dens gjør det, går det ikke ut noen varsling om brudd. [La den sende et heartbeat](/docs/self-hosted/monitor-oneuptime#før-du-begynner) til en annen OneUptime eller til OneUptime Cloud for å få vite det.
 
 ### Et ukentlig sammendrag
 
@@ -305,11 +307,15 @@ Under **Varslingsmål**, nedenfor kortet **Varslinger om brudd**, legger du til 
 - **En annen OneUptime eller OneUptime Cloud**: URL-en dens og en API-nøkkel for prosjektet det skal åpnes varsler i.
 - **Et prosjekt på denne serveren**.
 
+Et mål får vite hva som må rettes, og når det er over. En advarsel om at en grense er nær, som en disk som er 80 % full, går bare til hovedadministratorene, på e-post.
+
 Velg heller en annen OneUptime eller OneUptime Cloud enn et prosjekt på denne serveren. Når denne serveren er nede, er et prosjekt på den også nede, og det tilkaller vakten sin gjennom serverens egen e-post, SMS, anrop og push. Derfor får et prosjekt på denne serveren aldri en melding om det som ville hindret det i å tilkalle: serverens e-post, SMS, anrop, push, WhatsApp, Telegram, Microsoft Teams-app, egendefinerte varslingskanaler, bakgrunnsarbeid, Valkey- eller PostgreSQL-tilkoblinger.
 
-Et OneUptime-prosjekt får et varsel for hvert problem, med prosjektets mest alvorlige alvorlighetsgrad for varsler, merket med `oneuptime-server`, slik at prosjektets vaktregler for varsler kan tilkalle den de angir for den etiketten. Oppgi ID-en til en vaktpolicy for å tilkalle den policyen også. Varselet løses når problemet er over.
+Et OneUptime-prosjekt får et varsel for hvert problem, med prosjektets mest alvorlige alvorlighetsgrad for varsler som ikke er arkivert, merket med `oneuptime-server`, slik at prosjektets vaktregler for varsler kan tilkalle den de angir for den etiketten. Oppgi ID-en til en vaktpolicy for å tilkalle den policyen også. Varselet løses når problemet er over. Løser noen det før det, åpner den neste påminnelsen, senest en dag senere, et nytt. API-nøkkelen til et prosjekt i et annet OneUptime trenger tillatelsene **Prosjektmedlem** og **Create Label**, den andre for å opprette etiketten.
 
-Et mål som ikke tar imot en melding, hindrer ingen andre i å få den. Når ett mål har tatt imot den, får ikke hovedadministratorenes egen e-post den. En løsning som et mål ikke tar imot, sendes på nytt 5 minutter senere. **Send test** i raden til et mål sender det en test, som løses med en gang der den åpner en hendelse eller et varsel, og sier om den kom frem og, hvis ikke, hva mottakeren svarte.
+Et mål som ikke tar imot en melding, hindrer ingen andre i å få den. Når ett mål har tatt imot den, får ikke hovedadministratorenes egen e-post den. En løsning som et mål ikke tar imot, sendes på nytt 5 minutter senere. **Send test** i raden til et mål sender det en test, som løses med en gang der den åpner en hendelse eller et varsel, og sier om den kom frem og, hvis ikke, hva mottakeren svarte. Den sier også når et varsel måtte åpnes uten etiketten sin eller uten vaktpolicyen sin, fordi den er arkivert eller borte. Et slikt varsel tilkaller kanskje ingen, så hovedadministratorenes egen e-post får også meldingen.
+
+Når du sletter eller slår av noe som ikke virker, for eksempel en global sonde, er problemet også over: hvert mål løser det det har åpent om det, og sier hvorfor. Ingen får beskjed om at det virker igjen.
 
 #### Hendelsene til en webhook
 

@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT FEEDS A TABLE: AN EDGE OF LINEAGE.
@@ -67,9 +64,6 @@ const serverWrittenColumnAccess: {
   delete: [],
 })
 @CrudApiEndpoint(new Route("/data-asset-lineage"))
-@Entity({
-  name: "DataAssetLineage",
-})
 @TableMetadata({
   tableName: "DataAssetLineage",
   singularName: "Data Asset Lineage",
@@ -78,7 +72,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "One table feeding another, from the pipelines that read the first and write the second, the database's query history, or a view's definition.",
 })
-@Index(["projectId", "edgeKey"], { unique: true })
 export default class DataAssetLineage extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -89,18 +82,6 @@ export default class DataAssetLineage extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -112,11 +93,6 @@ export default class DataAssetLineage extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -126,22 +102,9 @@ export default class DataAssetLineage extends BaseModel {
     title: "Upstream Table",
     description: "The table the data comes from.",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "upstreamDataAssetId" })
   public upstreamDataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -149,11 +112,6 @@ export default class DataAssetLineage extends BaseModel {
     title: "Upstream Table ID",
     description:
       "ID of the table the data comes from; empty for a pipeline that writes the table from data OneUptime does not watch.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public upstreamDataAssetId?: ObjectID = undefined;
 
@@ -165,32 +123,14 @@ export default class DataAssetLineage extends BaseModel {
     title: "Downstream Table",
     description: "The table built from it.",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "downstreamDataAssetId" })
   public downstreamDataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Downstream Table ID",
     description: "ID of the table built from it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public downstreamDataAssetId?: ObjectID = undefined;
 
@@ -202,33 +142,15 @@ export default class DataAssetLineage extends BaseModel {
     title: "Data Pipeline",
     description: "The pipeline that moves the data.",
   })
-  @ManyToOne(
-    () => {
-      return DataPipeline;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataPipelineId" })
   public dataPipeline?: DataPipeline = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     computed: true,
     title: "Data Pipeline ID",
     description: "ID of the pipeline that moves the data.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataPipelineId?: ObjectID = undefined;
 
@@ -240,11 +162,6 @@ export default class DataAssetLineage extends BaseModel {
     description:
       "The upstream table, the downstream table and the pipeline together: one row each.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public edgeKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -253,10 +170,6 @@ export default class DataAssetLineage extends BaseModel {
     required: true,
     title: "First Seen At",
     description: "When the edge was first seen.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -269,10 +182,6 @@ export default class DataAssetLineage extends BaseModel {
     description:
       "When a run or query last moved data along the edge, or a view was last seen defined on it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -284,11 +193,6 @@ export default class DataAssetLineage extends BaseModel {
     description:
       "Where the edge was seen: a pipeline's run, the database's query history, or a view's definition. Empty means a pipeline's run.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public source?: DataAssetLineageSource = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -298,11 +202,6 @@ export default class DataAssetLineage extends BaseModel {
     title: "Seen By",
     description:
       "For an edge from query history: a login or service account whose queries moved the data.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public seenBy?: string = undefined;
 
@@ -315,10 +214,6 @@ export default class DataAssetLineage extends BaseModel {
     description:
       "Which columns of the upstream table feed which columns of the downstream one, when its source names them.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public columnMappings?: JSONArray = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -330,17 +225,6 @@ export default class DataAssetLineage extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -349,11 +233,6 @@ export default class DataAssetLineage extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

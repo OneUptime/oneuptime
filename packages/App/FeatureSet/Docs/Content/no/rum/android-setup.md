@@ -26,7 +26,7 @@ flowchart TB
 ## Før du begynner
 
 - En Android-app med `minSdk` 23 eller høyere, bygget med `compileSdk` 34 eller høyere. Med en `minSdk` under 26 slår du på [desugaring av kjernebiblioteker](https://developer.android.com/studio/write/java8-support#library-desugaring), med Android Gradle Plugin 8.3.0 eller nyere og `android.useFullClasspathForDexingTransform=true` i `gradle.properties`.
-- En **Mobil**-inntaksnøkkel, opprettet under **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** med **Opprett inntaksnøkkel**, med appens `service.name` som **Festet tjenestenavn**. En **Nettleser**-nøkkel avvises fra en app: Den kontrolleres mot headeren `Origin`, som en app ikke sender.
+- En **Mobil**-inntaksnøkkel, opprettet under **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** med **Opprett inntaksnøkkel**, med appens `service.name` som **Festet tjenestenavn**. En **Nettleser**-nøkkel avvises fra en app: Den kontrolleres mot headeren `Origin`, som en app ikke sender. For en app på enheter du eier og vil ha i **Inventar**, oppretter du i stedet en **Server**-nøkkel: se [Gi hver enhet et navn](#gi-hver-enhet-et-navn).
 - Disse OTLP-innstillingene. Hvis du drifter OneUptime selv, bytter du ut `https://oneuptime.com` med din egen vert.
 
 | Innstilling | Verdi |
@@ -105,7 +105,7 @@ OpenTelemetry Android registrerer alt dette av seg selv. Enhetsattributtene den 
 | Økter | `session.id` på hvert spenn og hver logg, og hendelsene `session.start` og `session.end` | **Spor** og **Logger**, søkt med `@session.id:` |
 | Nettverksendringer | En `network.change`-hendelse, og `network.connection.type` på hvert spenn og hver logg | **Logger** |
 
-Krasj og ANR-er havner i **Unntak** som uhåndterte, gruppert etter stack trace, sammen med økten de skjedde i. Agenten lagrer et krasj på disk idet appen dør, og sender det derfra, så et krasj som skjer uten nett, kommer likevel inn når appen kjører igjen med nettverk.
+Krasj og ANR-er havner i **Unntak** som uhåndterte, gruppert etter stack trace, sammen med økten de skjedde i. Agenten lagrer et krasj på disk idet appen dør, og sender det derfra, så et krasj som skjer uten nett, kommer likevel inn når appen kjører igjen med nettverk. En [unntaksmonitor](/docs/monitor/exceptions-monitor) teller et krasj eller en ANR når det kommer inn, med mindre det skjedde mer enn en dag før, og varselet sier når det skjedde.
 
 Applikasjonens side **Oversikt** leser av dette for deg: **Økter**, **Krasjfrie økter**, **Krasj**, **ANR-er**, **Appoppstarter**, **Kaldstart (p95)** og **Frosne rammer**, som hver åpner unntakene, spennene eller hendelsene den teller. Til appen sender appoppstarter eller rammer, forteller diagrammene deres hva som slår dem på. Siden **Anbefalinger** tilbyr monitorer for krasj, ANR-er, trege kaldstarter, frosne rammer, og en app eller en av enhetene dens som slutter å rapportere.
 
@@ -211,7 +211,7 @@ I **Spor** filtrerer du på et stegs navn for å se hvor lang tid det tar og hvo
 
 ### Gi hver enhet et navn
 
-OneUptime arkiverer en mobilapp etter applikasjon, aldri etter enhet, så en app på tusenvis av telefoner lister aldri opp brukernes telefoner. For enheter du eier, gir du hver av dem et navn i `host.name`. Hver enhet vises da i **Inventar** som en vert, ved siden av de andre maskinene dine, med merke, modell og OS-versjon som agenten rapporterer, det du legger til nedenfor, og når den sist ble sett:
+OneUptime arkiverer en mobilapp etter applikasjon, aldri etter enhet, så en app på tusenvis av telefoner lister aldri opp brukernes telefoner. For enheter du eier, gir du hver av dem et navn i `host.name`. En **Mobil**-nøkkel er offentlig, så OneUptime beholder ingen `host.name` som sendes med en slik. Send med en **Server**-nøkkel som appen leser fra MDM-en, som i [Konfigurer flåten fra MDM-en](#konfigurer-flåten-fra-mdm-en). Hver enhet vises da i **Inventar** som en vert, ved siden av de andre maskinene dine, med merke, modell og OS-versjon som agenten rapporterer, det du legger til nedenfor, og når den sist ble sett:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -227,7 +227,7 @@ Appens telemetri blir værende hos RUM-applikasjonen, og enheten blir ikke en ve
 
 ### Få vite når en enhet blir stille
 
-Applikasjonens side **Anbefalinger** tilbyr **Device Stopped Reporting**: et varsel for hver enhet som ikke sender spenn på en time etter å ha sendt noen den siste uken, skilt fra hverandre med `app.installation.id` som agenten setter. Varselet for hver enhet navngir enheten etter `host.name` som de siste spennene dens hadde, som i [Gi hver enhet et navn](#gi-hver-enhet-et-navn), og etter modellen, med installasjonen ved siden av; en enhet som ikke sender noe `host.name`, navngis bare etter installasjonen. Å gi en enhet nytt navn endrer bare hva varselet sier: Det er fortsatt én enhet, med ett varsel, som løses så snart enheten rapporterer igjen. Når alle enhetene blir stille samtidig, for eksempel når nettverket i en butikk går ned, varsler ingen enhet: **App Stopped Reporting** rapporterer det én gang for hele appen.
+Applikasjonens side **Anbefalinger** tilbyr **Device Stopped Reporting**: et varsel for hver enhet som ikke sender spenn på en time etter å ha sendt noen den siste uken, skilt fra hverandre med `app.installation.id` som agenten setter. Varselet for hver enhet navngir enheten etter `host.name` som de siste spennene dens hadde, som i [Gi hver enhet et navn](#gi-hver-enhet-et-navn), og etter modellen, med installasjonen ved siden av; en enhet som ikke sender noe `host.name`, navngis etter modellen, når den sender en, og etter installasjonen. Å gi en enhet nytt navn endrer bare hva varselet sier: Det er fortsatt én enhet, med ett varsel, som løses så snart enheten rapporterer igjen. Når alle enhetene blir stille samtidig, for eksempel når nettverket i en butikk går ned, varsler ingen enhet: **App Stopped Reporting** rapporterer det én gang for hele appen.
 
 En kiosk som står på én skjerm, sender ingenting før noen bruker den. Send et spenn med noen minutters mellomrom mens appen kjører, så en kiosk som står ubrukt, ikke forveksles med en som har blitt stille:
 
@@ -311,7 +311,7 @@ Et krasj lagres idet appen dør, og en ANR når hovedtråden har stått fast i o
 :::
 
 :::details En enhet mangler i Inventar
-Bare en enhet der appen setter `host.name`, blir listet opp. Sjekk verdien i ressursattributtene til et spenn: En tom verdi navngir ingen enhet, og to enheter med samme navn blir én rad.
+Bare en enhet der appen setter `host.name` og sender med en **Server**-nøkkel, blir listet opp. Sjekk verdien i ressursattributtene til et spenn: En tom verdi navngir ingen enhet, og to enheter med samme navn blir én rad.
 :::
 
 ## Neste steg

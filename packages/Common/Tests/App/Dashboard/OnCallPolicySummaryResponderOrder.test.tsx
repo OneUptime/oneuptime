@@ -14,6 +14,7 @@ import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseMode
 import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleUser from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import Email from "../../../Types/Email";
@@ -122,6 +123,7 @@ function makeScheduleJoin(params: {
   scheduleId: string;
   name?: string;
   covered?: boolean;
+  pageNextInRotation?: boolean;
 }): OnCallDutyPolicyEscalationRuleSchedule {
   const schedule: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
   schedule._id = params.scheduleId;
@@ -139,6 +141,9 @@ function makeScheduleJoin(params: {
   join._id = ObjectID.generate().toString();
   join.onCallDutyPolicyEscalationRuleId = new ObjectID(params.ruleId);
   join.onCallDutyPolicySchedule = schedule;
+  if (params.pageNextInRotation !== undefined) {
+    join.pageNextInRotation = params.pageNextInRotation;
+  }
   return join;
 }
 
@@ -1037,5 +1042,273 @@ describe("Policy at a glance - a schedule in its off hours", () => {
       within(steps[0]!).getByTestId("policy-summary-schedule-uncovered"),
     ).toHaveTextContent("No one on call");
     expect(document.body).toHaveTextContent("would still notify no one");
+  });
+});
+
+/*
+ * NEXT IN ROTATION IN POLICY AT A GLANCE (#16078).
+ *
+ * When an escalation rule pages a schedule's "Next in rotation", the summary
+ * must select `pageNextInRotation`, keep current-on-call and next-in-rotation
+ * entries distinct on the same step, render the "Next in rotation" badge and
+ * next user instead of "on call now", and flag coverage gaps when nobody is
+ * next in rotation (e.g. a single-person schedule).
+ */
+describe("Policy at a glance - Next in rotation (#16078)", () => {
+  const RULE_ONE: string = "0c200000-0000-4000-8000-000000003001";
+  const PRIMARY_SCHEDULE: string = "0c200000-0000-4000-8000-000000003101";
+  const LAYER_ID: string = "0c200000-0000-4000-8000-000000003201";
+  const ALICE_ID: string = "0c200000-0000-4000-8000-000000003301";
+  const BOB_ID: string = "0c200000-0000-4000-8000-000000003302";
+
+  function makeUser(id: string, name: string, email: string): User {
+    const user: User = new User();
+    user._id = id;
+    user.name = new Name(name);
+    user.email = new Email(email);
+    return user;
+  }
+
+  function makeLayerUser(
+    scheduleId: string,
+    layerId: string,
+    userId: string,
+  ): OnCallDutyPolicyScheduleLayerUser {
+    const layerUser: OnCallDutyPolicyScheduleLayerUser =
+      new OnCallDutyPolicyScheduleLayerUser();
+    layerUser._id = ObjectID.generate().toString();
+    layerUser.onCallDutyPolicyScheduleId = new ObjectID(scheduleId);
+    layerUser.onCallDutyPolicyScheduleLayerId = new ObjectID(layerId);
+    layerUser.userId = new ObjectID(userId);
+    return layerUser;
+  }
+
+  test("renders the Next in rotation badge and next user (never 'on call now') when a backup exists", async () => {
+    const alice: User = makeUser(ALICE_ID, "Alice Chen", "alice@example.com");
+    const bob: User = makeUser(BOB_ID, "Bob Patel", "bob@example.com");
+    let sawPageNextInRotationSelect: boolean = false;
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([makeRule({ id: RULE_ONE, order: 1, wait: 10 })]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        sawPageNextInRotationSelect = Boolean(
+          params.select?.pageNextInRotation,
+        );
+        return list([
+          makeScheduleJoin({
+            ruleId: RULE_ONE,
+            scheduleId: PRIMARY_SCHEDULE,
+            name: "Primary",
+            pageNextInRotation: true,
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        const schedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        schedule._id = PRIMARY_SCHEDULE;
+        schedule.currentUserIdOnRoster = new ObjectID(ALICE_ID);
+        schedule.currentUserOnRoster = alice;
+        schedule.nextUserIdOnRoster = new ObjectID(BOB_ID);
+        schedule.nextUserOnRoster = bob;
+        return list([schedule]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyScheduleLayerUser) {
+        return list([
+          makeLayerUser(PRIMARY_SCHEDULE, LAYER_ID, ALICE_ID),
+          makeLayerUser(PRIMARY_SCHEDULE, LAYER_ID, BOB_ID),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByTestId("policy-summary-escalation-chain");
+    expect(sawPageNextInRotationSelect).toBe(true);
+
+    const step: HTMLElement = screen.getByTestId(
+      "policy-summary-escalation-step",
+    );
+    expect(
+      within(step).getByTestId("policy-summary-schedule-next-in-rotation"),
+    ).toHaveTextContent("Next in rotation");
+    expect(
+      within(step).getByTestId("policy-summary-schedule-next-user"),
+    ).toHaveTextContent("Bob Patel");
+    expect(
+      within(step).queryByTestId("policy-summary-schedule-on-call"),
+    ).toBeNull();
+    expect(
+      within(step).queryByTestId("policy-summary-schedule-no-one-next"),
+    ).toBeNull();
+    expect(document.body).not.toHaveTextContent("would still notify no one");
+  });
+
+  test("warns 'No one next' and flags uncovered level when nobody is next in rotation", async () => {
+    const alice: User = makeUser(ALICE_ID, "Alice Chen", "alice@example.com");
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([makeRule({ id: RULE_ONE, order: 1, wait: 10 })]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: RULE_ONE,
+            scheduleId: PRIMARY_SCHEDULE,
+            name: "Solo rotation",
+            pageNextInRotation: true,
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        const schedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        schedule._id = PRIMARY_SCHEDULE;
+        schedule.currentUserIdOnRoster = new ObjectID(ALICE_ID);
+        schedule.currentUserOnRoster = alice;
+        schedule.nextUserIdOnRoster = new ObjectID(ALICE_ID);
+        schedule.nextUserOnRoster = alice;
+        return list([schedule]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyScheduleLayerUser) {
+        return list([makeLayerUser(PRIMARY_SCHEDULE, LAYER_ID, ALICE_ID)]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByTestId("policy-summary-escalation-chain");
+
+    const step: HTMLElement = screen.getByTestId(
+      "policy-summary-escalation-step",
+    );
+    expect(
+      within(step).getByTestId("policy-summary-schedule-next-in-rotation"),
+    ).toHaveTextContent("Next in rotation");
+    expect(
+      within(step).getByTestId("policy-summary-schedule-no-one-next"),
+    ).toHaveTextContent("No one next");
+    expect(
+      within(step).queryByTestId("policy-summary-schedule-next-user"),
+    ).toBeNull();
+    expect(
+      within(step).queryByTestId("policy-summary-schedule-on-call"),
+    ).toBeNull();
+    expect(document.body).toHaveTextContent("would still notify no one");
+  });
+
+  test("keeps both current on-call and Next in rotation when one step references the same schedule twice", async () => {
+    const alice: User = makeUser(ALICE_ID, "Alice Chen", "alice@example.com");
+    const bob: User = makeUser(BOB_ID, "Bob Patel", "bob@example.com");
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([makeRule({ id: RULE_ONE, order: 1, wait: 10 })]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: RULE_ONE,
+            scheduleId: PRIMARY_SCHEDULE,
+            name: "Primary",
+            pageNextInRotation: false,
+          }),
+          makeScheduleJoin({
+            ruleId: RULE_ONE,
+            scheduleId: PRIMARY_SCHEDULE,
+            name: "Primary",
+            pageNextInRotation: true,
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        const schedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        schedule._id = PRIMARY_SCHEDULE;
+        schedule.currentUserIdOnRoster = new ObjectID(ALICE_ID);
+        schedule.currentUserOnRoster = alice;
+        schedule.nextUserIdOnRoster = new ObjectID(BOB_ID);
+        schedule.nextUserOnRoster = bob;
+        return list([schedule]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyScheduleLayerUser) {
+        return list([
+          makeLayerUser(PRIMARY_SCHEDULE, LAYER_ID, ALICE_ID),
+          makeLayerUser(PRIMARY_SCHEDULE, LAYER_ID, BOB_ID),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByTestId("policy-summary-escalation-chain");
+
+    const step: HTMLElement = screen.getByTestId(
+      "policy-summary-escalation-step",
+    );
+    const pills: Array<HTMLElement> = within(step).getAllByTestId(
+      "policy-summary-schedule-pill",
+    );
+    expect(pills).toHaveLength(2);
+    expect(
+      within(step).getByTestId("policy-summary-schedule-on-call"),
+    ).toHaveTextContent("Alice Chen on call now");
+    expect(
+      within(step).getByTestId("policy-summary-schedule-next-in-rotation"),
+    ).toHaveTextContent("Next in rotation");
+    expect(
+      within(step).getByTestId("policy-summary-schedule-next-user"),
+    ).toHaveTextContent("Bob Patel");
+    expect(screen.getByTestId("policy-summary-narrative")).toHaveTextContent(
+      "2 responders",
+    );
   });
 });

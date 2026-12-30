@@ -80,26 +80,11 @@ const FAILURE_CAUSE_READER: string = "getProbeFailureCauseText";
 const TEMPLATE_FILE: string =
   "packages/Common/Utils/Monitor/ProbeFailureReading.ts";
 
-// Where the probe's sentence could be written: the probe, Common, the apps.
+// Where the probe's sentence could be written: Common and the apps.
 const SENTENCE_SCAN_ROOTS: ReadonlyArray<string> = [
-  "packages/Probe",
   "packages/Common",
   "packages/App",
 ];
-
-// The probe checks that write the timeout sentence.
-const PROBE_TIMEOUT_WRITERS: ReadonlyArray<string> = [
-  "ApiMonitor",
-  "WebsiteMonitor",
-  "SslMonitor",
-  "SnmpMonitor",
-  "ExternalStatusPageMonitor",
-  "PingMonitor",
-  "DnsMonitor",
-  "DomainMonitor",
-].map((name: string): string => {
-  return `packages/Probe/Utils/Monitors/MonitorTypes/${name}.ts`;
-});
 
 const PROBE_MESSAGE: RegExp =
   /\b(failureCause|errorDescription|queryError|connectionError|certificateValidationError|scriptError|checkError)\b/;
@@ -596,23 +581,6 @@ describe("the probe's timeout sentence", () => {
       ),
     ).toEqual([3, 4]);
   });
-
-  test.each(PROBE_TIMEOUT_WRITERS)(
-    "%s writes it from the template",
-    (file: string) => {
-      const source: string = fs.readFileSync(
-        path.join(REPOSITORY_ROOT, file),
-        "utf-8",
-      );
-
-      expect(source).toContain(
-        'import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";',
-      );
-      expect(source).toMatch(
-        /writeProbeTimeoutFailureCause\(\s*\w+\.currentRetryCount,?\s*\)/,
-      );
-    },
-  );
 });
 
 /*
@@ -624,17 +592,6 @@ describe("the probe's timeout sentence", () => {
 
 const DESCRIPTIONS_FILE: string =
   "packages/Common/Utils/Monitor/RequestFailureDescriptions.ts";
-
-/*
- * The checks that say what a failed request means: the Website and API
- * checks' requests (RequestFailedDetailsUtil, which only a probe loads),
- * the Port check and the NTP check.
- */
-const DESCRIPTION_WRITERS: ReadonlyArray<string> = [
-  "packages/Common/Utils/RequestFailedDetailsUtil.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/PortMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/NtpMonitor.ts",
-];
 
 const DESCRIPTION_WRITER: string = "writeRequestFailureDescription";
 
@@ -778,24 +735,6 @@ describe("what a failed request means", () => {
     expect(Array.from(new Set(found)).sort()).toEqual([3, 4, 5, 6, 7]);
   });
 
-  test.each(DESCRIPTION_WRITERS)(
-    "%s sets every errorDescription from the table",
-    (file: string) => {
-      const source: string = fs.readFileSync(
-        path.join(REPOSITORY_ROOT, file),
-        "utf-8",
-      );
-
-      expect(source).toMatch(
-        /import \{\s*RequestFailureDescription,\s*writeRequestFailureDescription,\s*\} from "(?:Common\/Utils\/Monitor|\.\/Monitor)\/RequestFailureDescriptions";/,
-      );
-      expect(findHandWrittenDescriptions(file, source)).toEqual([]);
-      expect(source.split(`${DESCRIPTION_WRITER}(`).length - 1).toBeGreaterThan(
-        0,
-      );
-    },
-  );
-
   test("negative control: an errorDescription set by hand is found, one from the table is not", () => {
     const source: string = `
       const a = {
@@ -846,15 +785,7 @@ const CAUSES_FILE: string =
  * other collector.
  */
 const CAUSE_WRITERS: ReadonlyArray<string> = [
-  "packages/Common/Utils/ProbeNetworkFailureUtil.ts",
   "packages/Common/Types/Monitor/NtpMonitor/NtpMonitorUtil.ts",
-  "packages/Common/Server/Utils/DataSource/HttpFailure.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/NetworkPathMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/NtpMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/WebsiteMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/ApiMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/PortMonitor.ts",
-  "packages/Probe/Utils/Monitors/MonitorTypes/PingMonitor.ts",
 ];
 
 const CAUSE_WRITER: string = "writeProbeFailureCause";
@@ -1102,21 +1033,6 @@ describe("why a check failed, with the values it found", () => {
         },
       ),
     ).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
-  });
-
-  // The causes the scan leaves out, held to the table where they are written.
-  test("the Ping check writes the message it throws from the table", () => {
-    const source: string = fs.readFileSync(
-      path.join(
-        REPOSITORY_ROOT,
-        "packages/Probe/Utils/Monitors/MonitorTypes/PingMonitor.ts",
-      ),
-      "utf-8",
-    );
-
-    expect(source).toContain("ProbeFailureCause.PingProbeSide");
-    expect(source).toContain("ProbeFailureCause.PingUnableToReachHost");
-    expect(source).not.toMatch(/Monitor ID: \$\{/);
   });
 
   test.each(CAUSE_WRITERS)(

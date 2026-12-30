@@ -24,7 +24,7 @@ flowchart TB
 - Vertretungen werden berücksichtigt. Wenn jemand für Sie einspringt, wandert der Termin zu dieser Person (`(covering for <Name>)` wird angehängt) und bleibt in Ihrer Kalender-App derselbe Termin, sodass er an Ort und Stelle aktualisiert statt dupliziert wird. Eine teilweise Vertretung teilt die Schicht in aneinander anschließende Termine.
 - Standardmäßig zwei Tage Rückschau und 90 Tage Vorschau. Sie können das auf 60 Tage zurück und 180 Tage voraus ausweiten; ein Feed, der 5.000 Termine überschreiten würde, wird gekürzt und weist in seiner Kalenderbeschreibung darauf hin.
 - Termine sind als frei markiert (`TRANSP:TRANSPARENT`), ein abonnierter Feed blockiert also nie Ihre Verfügbarkeit, und nichts ist als privat markiert, sodass ein geteilter Teamkalender allen, die ihn sehen, die Titel zeigt.
-- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Benutzerprofil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Zeitplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
+- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Benutzerprofil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Zeitplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in UTC berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
 
 Feste Zuweisungen — ein Benutzer oder ein Team, das direkt in einer Regel einer Eskalationsrichtlinie steht — haben keinen Anfang und kein Ende und erscheinen in keinem Feed. In OneUptime Cloud folgen Feeds demselben Tarif wie Bereitschaftspläne (Growth); ein Projekt unterhalb dieses Tarifs erhält einen leeren Kalender statt eines Fehlers.
 
@@ -184,12 +184,12 @@ Feed-URLs leiten nie um. Sie antworten mit `200` auf jedem Schema, das OneUptime
 Kalender-Apps liefern keine Alarme aus abonnierten Feeds — Google verwirft sie, Apple entfernt sie standardmäßig, Outlook flacht sie ab —, deshalb sendet OneUptime eigene.
 
 :::steps
-1. Öffnen Sie **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed**.
-2. Wählen Sie auf der Karte **Vor Schichten erinnern** Vorlaufzeiten: **1 Woche**, **1 Tag**, **1 Stunde**, **15 Min.** oder, mit **Benutzerdefiniert**, einen eigenen Wert zwischen 15 Minuten und 14 Tagen. Sie können mehrere gleichzeitig wählen.
+1. Öffnen Sie **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft) unter **Bevor meine Bereitschaftsschicht beginnt** oder **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** auf der Karte **Vor Schichten erinnern**.
+2. Wählen Sie Vorlaufzeiten: **1 Woche**, **1 Tag** (standardmäßig an), **1 Stunde**, **15 Min.** oder, mit **Benutzerdefiniert**, einen eigenen Wert zwischen 15 Minuten und 14 Tagen. Sie können mehrere gleichzeitig wählen.
 3. Wählen Sie, wie Erinnerungen Sie erreichen, unter **Bevor meine Bereitschaftsschicht beginnt** in **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft). E-Mail und Push sind standardmäßig an.
 :::
 
-Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Plan, die Richtlinien, über die er alarmiert, und die Startzeit in Ihrer Zeitzone.
+Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Plan, die Richtlinien, die Sie in dieser Schicht alarmieren, und die Startzeit in Ihrer Zeitzone. Springt jemand nur bei einer Richtlinie für Sie ein, wird diese Person an diese Richtlinie erinnert und Sie an die anderen.
 
 - Eine Schicht, die durch eine späte Vertretung in eine Ihrer Vorlaufzeiten fällt — jemand übergibt Ihnen eine Schicht 20 Minuten vor Beginn —, erhält sofort eine einzelne Nachhol-Erinnerung.
 - Wird eine Schicht, an die Sie erinnert wurden, an jemand anderen übergeben, erhalten Sie **Meine bevorstehende Bereitschaftsschicht wird neu zugewiesen**, ein eigener Ereignistyp, der sich separat stummschalten lässt.
@@ -246,7 +246,7 @@ Der Feed zeigt die Rotation, **wie sie jetzt eingerichtet ist**, auch für verga
 Der eigene Nginx von OneUptime hält Feed-Anfragen aus seinen Protokollen heraus:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -327,7 +327,7 @@ Diese Apps prüfen TLS auf dem Gerät. Importieren Sie Ihre interne CA in den Ve
 :::
 
 :::details Die Zeiten sind falsch
-Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Zeitplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Benutzerprofil**). Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, und der Termin weist darauf hin.
+Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Zeitplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Benutzerprofil**). Ein Plan ohne Zeitzone wird in UTC berechnet, und der Termin weist darauf hin.
 :::
 
 :::details Der Feed sagt, er wurde gekürzt

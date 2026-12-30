@@ -1,4 +1,8 @@
 {{- if and (eq (include "kubernetes-agent.costEnabled" .) "true") .Values.cost.agent.enabled }}
+{{- $costAgentImageRepo := toString ((.Values.cost.agent.image | default dict).repository | default "") -}}
+{{- if regexMatch "(^|/)kubernetes-cost-agent$" $costAgentImageRepo }}
+{{- fail (printf "cost.agent.image.repository (%s) names the removed Node kubernetes-cost-agent image, which crashes when passed --collector=k8s-cost. Switch cost.agent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $costAgentImageRepo) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,14 +35,17 @@ spec:
       # compatible. The poller only talks HTTP to the cost engine's Service
       # and to OneUptime.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) | nindent 8 }}
+        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532) | nindent 8 }}
       containers:
         - name: cost-agent
           image: "{{ .Values.cost.agent.image.repository }}:{{ .Values.cost.agent.image.tag | default "release" }}"
           imagePullPolicy: {{ .Values.cost.agent.image.pullPolicy }}
+          args:
+            - --collector=k8s-cost
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
             capabilities:
               drop:
                 - ALL
@@ -99,17 +106,20 @@ spec:
               value: {{ .Values.cost.agent.windowSeconds | default 3600 | quote }}
             - name: POLL_INTERVAL_SECONDS
               value: {{ .Values.cost.agent.pollIntervalSeconds | default 300 | quote }}
+            {{- /* `default` takes 0 and false for "not set". */}}
             - name: ENGINE_SETTLE_SECONDS
-              value: {{ .Values.cost.agent.engineSettleSeconds | default 120 | quote }}
+              value: {{ ternary 120 .Values.cost.agent.engineSettleSeconds (kindIs "invalid" .Values.cost.agent.engineSettleSeconds) | quote }}
             - name: LOOKBACK_WINDOWS
-              value: {{ .Values.cost.agent.lookbackWindows | default 2 | quote }}
+              value: {{ ternary 2 .Values.cost.agent.lookbackWindows (kindIs "invalid" .Values.cost.agent.lookbackWindows) | quote }}
             - name: INCLUDE_IDLE
-              value: {{ .Values.cost.agent.includeIdle | default true | quote }}
+              value: {{ ne (toString .Values.cost.agent.includeIdle) "false" | quote }}
             - name: COST_CURRENCY
               value: {{ .Values.cost.agent.currency | default "USD" | quote }}
             - name: HEALTH_PORT
               value: "13134"
             - name: LOG_LEVEL
+              value: {{ .Values.cost.agent.logLevel | default "info" | quote }}
+            - name: RUST_LOG
               value: {{ .Values.cost.agent.logLevel | default "info" | quote }}
           ports:
             - name: health

@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -8,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -22,7 +19,6 @@ import HashedString from "../../Types/HashedString";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -47,14 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_APIKEY_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ApiKey",
-})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -111,18 +99,6 @@ export default class ApiKey extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -138,7 +114,6 @@ export default class ApiKey extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -146,11 +121,6 @@ export default class ApiKey extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -171,7 +141,6 @@ export default class ApiKey extends BaseModel {
       Permission.EditProjectApiKey,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -180,11 +149,6 @@ export default class ApiKey extends BaseModel {
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
     example: "Production API Key",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -213,11 +177,6 @@ export default class ApiKey extends BaseModel {
     example:
       "API key used for production environment monitoring and alerting integrations",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -236,11 +195,6 @@ export default class ApiKey extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -265,17 +219,6 @@ export default class ApiKey extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -297,11 +240,6 @@ export default class ApiKey extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -328,10 +266,6 @@ export default class ApiKey extends BaseModel {
     required: true,
     description: "Date and Time when this API Key expires.",
     example: "2025-12-31T23:59:59Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public expiresAt?: Date = undefined;
 
@@ -363,7 +297,6 @@ export default class ApiKey extends BaseModel {
       Permission.EditProjectApiKey,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     shownOnce: true,
@@ -373,12 +306,6 @@ export default class ApiKey extends BaseModel {
     description:
       "The secret key, sent in the ApiKey header of each request. Shown once: in the answer to the create that makes it, or to a reset of it. OneUptime keeps only its hash.",
     example: "c3d4e5f6-a7b8-4012-8def-123456789012",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: false,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public apiKey?: HashedString = undefined;
 
@@ -409,11 +336,6 @@ export default class ApiKey extends BaseModel {
     description:
       "The key's last four characters, to tell it from the project's other keys. Never enough to use the key.",
     example: "2b34",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public apiKeyHint?: string = undefined;
 
@@ -448,11 +370,6 @@ export default class ApiKey extends BaseModel {
       "Turn this off to immediately stop accepting API requests with this key, without deleting it. Turn it back on to resume.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   /*
@@ -477,10 +394,6 @@ export default class ApiKey extends BaseModel {
     description:
       "The last time an API request authenticated with this key. Empty means it has never been used since this was recorded.",
     example: "2025-12-31T23:59:59Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastUsedAt?: Date = undefined;
 }

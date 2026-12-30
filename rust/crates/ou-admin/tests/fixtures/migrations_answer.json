@@ -1,0 +1,126 @@
+{
+  "clickhouseSchema": {
+    "appVersion": "19.0.0",
+    "errorMessage": "ALTER TABLE LogItemV2 failed",
+    "hostName": "oneuptime-migrate-7c9d",
+    "issues": [
+      {
+        "actualType": "LowCardinality(String)",
+        "column": "body",
+        "expectedType": "String",
+        "isAggregate": false,
+        "kind": "ColumnType",
+        "reason": null,
+        "table": "LogItemV2",
+        "telemetry": null,
+        "view": null
+      }
+    ],
+    "status": "Failed",
+    "syncedAt": "2026-12-16T09:12:00.000Z"
+  },
+  "dataMigrations": {
+    "connected": true,
+    "isUpToDate": false,
+    "lastExecutedMigration": {
+      "executedAt": "2026-12-01T10:00:00.000Z",
+      "name": "MigrateA"
+    },
+    "lastFailedAt": "2026-12-16T09:15:00.000Z",
+    "latestDefinedMigration": {
+      "name": "MigrateB"
+    },
+    "migratedBy": {
+      "at": "2026-12-16T09:05:00.000Z",
+      "version": "19.0.0"
+    },
+    "nextPendingMigration": "MigrateB",
+    "pendingMigrations": [
+      "MigrateB"
+    ],
+    "recentFailures": [
+      {
+        "appVersion": "19.0.0",
+        "attemptedAt": "2026-12-16T09:15:00.000Z",
+        "errorMessage": "MigrateB failed: relation \"Thing\" does not exist",
+        "errorStack": "Error: MigrateB failed\n    at run (migrate.rs)",
+        "hostName": "oneuptime-migrate-7c9d",
+        "isApplied": false,
+        "migrationName": "MigrateB"
+      }
+    ],
+    "totalApplied": 1,
+    "totalDefined": 2,
+    "totalPending": 1
+  },
+  "postgres": {
+    "connected": true,
+    "isUpToDate": false,
+    "lastFailedAt": "2026-12-16T09:20:00.000Z",
+    "latestAppliedMigration": {
+      "name": "AddC1900000000000",
+      "timestamp": 1900000000000
+    },
+    "latestDefinedMigration": {
+      "name": "AddB1800000000000",
+      "timestamp": 1800000000000
+    },
+    "migrationsAhead": [
+      "AddC1900000000000"
+    ],
+    "pendingMigrations": [
+      "AddB1800000000000"
+    ],
+    "recentFailures": [
+      {
+        "appVersion": "19.0.0",
+        "attemptedAt": "2026-12-16T09:20:00.000Z",
+        "errorMessage": "AddB1800000000000 failed: relation \"Thing\" does not exist",
+        "errorStack": "Error: AddB1800000000000 failed\n    at run (migrate.rs)",
+        "hostName": "oneuptime-migrate-7c9d",
+        "isApplied": false,
+        "migrationName": "AddB1800000000000"
+      }
+    ],
+    "totalApplied": 2,
+    "totalDefined": 2,
+    "totalPending": 1
+  },
+  "run": {
+    "appVersion": "19.0.0",
+    "errorMessage": "relation \"Thing\" does not exist",
+    "finishedAt": "2026-12-16T09:20:00.000Z",
+    "heartbeatAt": "2026-12-16T09:20:00.000Z",
+    "hostName": "oneuptime-migrate-7c9d",
+    "migrationIndex": 2,
+    "migrationName": "AddB1800000000000",
+    "migrationStartedAt": "2026-12-16T09:10:00.000Z",
+    "migrationTotal": 3,
+    "phase": "PostgresSchema",
+    "readAt": "2026-12-16T09:30:00.000Z",
+    "runner": "MigrateJob",
+    "startedAt": "2026-12-16T09:00:00.000Z",
+    "status": "Failed"
+  },
+  "startupMigrations": {
+    "recentFailures": [
+      {
+        "appVersion": "18.8.0",
+        "attemptedAt": "2026-12-16T08:00:00.000Z",
+        "errorMessage": "BackfillProbeRegion failed: relation \"Thing\" does not exist",
+        "errorStack": "Error: BackfillProbeRegion failed\n    at run (migrate.rs)",
+        "hostName": "oneuptime-migrate-7c9d",
+        "migrationName": "BackfillProbeRegion"
+      }
+    ]
+  },
+  "upgrade": {
+    "failedAt": "2026-12-16T09:20:00.000Z",
+    "migrationIndex": 2,
+    "migrationName": "AddB1800000000000",
+    "migrationTotal": 3,
+    "reason": "relation \"Thing\" does not exist",
+    "state": "failed",
+    "targetVersion": "19.0.0"
+  }
+}

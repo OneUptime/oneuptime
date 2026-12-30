@@ -149,7 +149,7 @@ describe("the command that moves the agent's image in a file", () => {
     const before: string = [
       "services:",
       "  oneuptime-proxmox-agent:",
-      "    image: otel/opentelemetry-collector-contrib:0.166.0",
+      "    image: otel/opentelemetry-collector-contrib:0.167.0",
       "  oneuptime-proxmox-ai-agent:",
       "    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
       "",

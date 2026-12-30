@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 `config.env` で設定してから、`npm start` を実行します。各サービスには専用のスイッチがあり、`config.example.env` ではどれも `true` なので、スイッチを `false` にするまでサービスは何も送りません。
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` と `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | Runbook とコードの修正を実行する `global-runner` |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | OneUptime の前段にある nginx、`ingress` |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | 開発環境だけが実行する `test-server` |
 
 OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/logs` を自分で付け加えます。ヘッダーがないと何も送りません。各ヘッダーを `name=value` の形で書き、複数ある場合は `;` で区切ります。OpenTelemetry Collector、Datadog Agent、Prometheus など、ヘッダーを求めないコレクターの場合は、ヘッダーを `none` に設定します。起動時、何も送らない場合は OneUptime が警告をログに書き、その理由を伝えます。
 
@@ -106,7 +104,7 @@ OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/log
 
 `https://oneuptime.com/otlp` をエンドポイントとして OneUptime Cloud 上のプロジェクトに、または自前の二つ目のインストール上のプロジェクトに送ります。そのプロジェクトでサーバー用の [取り込みキー](/docs/telemetry/ingestion-keys) を作成し、`x-oneuptime-token=YOUR_INGESTION_KEY` として送ります。この OneUptime 上のプロジェクトの場合は、Admin Dashboard のスイッチがプロジェクトとキーを作ります。 [この OneUptime に送る](#この-oneuptime-に送る) を参照してください。
 
-メトリクスのテンポラリティは `delta` に設定します。プロジェクトのグラフは各ステップの点を合計するため、ある期間の件数とパーセンタイルを正確に読めるのは差分からだけです。サービスは **テレメトリ** に、それぞれの名前で表示されます。 [メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) で任意のメトリクスをグラフにするか、 [PromQL](/docs/telemetry/promql) でクエリします。PromQL では、 [以下のアラート](#最初に設定するアラート) の名前がそのまま使えます。知らせを受けるには、PromQL の式を監視する [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
+メトリクスのテンポラリティは `delta` に設定します。プロジェクトのグラフはカウンターの点をステップごとに合計するため、ある期間に起きたことを数えられるのは差分からだけです。サービスは **テレメトリ** に、それぞれの名前で表示されます。 [メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) で任意のメトリクスをグラフにするか、 [PromQL](/docs/telemetry/promql) でクエリします。PromQL では、 [以下のアラート](#最初に設定するアラート) の名前がそのまま使えます。知らせを受けるには、PromQL の式を監視する [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
 
 ### OpenTelemetry Collector
 
@@ -133,7 +131,7 @@ Prometheus は、次の二つの方法のどちらかで OneUptime のメトリ�
 - **スクレイプする。** OneUptime の各サービスは、`OPENTELEMETRY_PROMETHEUS_PORT` (Helm チャートでは `metrics.prometheus`) が指定するポートの `/metrics` で、Prometheus の形式でメトリクスを提供します。チャートは ServiceMonitor、以下のアラート、Grafana のダッシュボードを追加できます。OTLP のエンドポイントは必要ありません。
 - **OneUptime が送る。** Prometheus 3 を `--web.enable-otlp-receiver` 付きで起動し、OneUptime のエンドポイントを `http://prometheus:9090/api/v1/otlp`、ヘッダーを `none` にして、メトリクスのテンポラリティを空にします。すると Prometheus は各メトリクスの単位を名前に付け加え、`http.server.request.duration` は `http_server_request_duration_milliseconds_bucket` になり、単位が `1` のゲージは `_ratio` で終わります。`job` ラベルはサービスの名前です。以下のアラートとダッシュボードはスクレイプした名前を読むため、この方法で読むには各名前に単位を付け加えてください。
 
-スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。
+スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 このポートが公開されることはありません。Helm チャートは、ワークロードごとの ClusterIP Service `<release>-<workload>-metrics` を通じて提供し、ingress、Gateway のルート、LoadBalancer はこれを提供しません。Docker Compose はこのポートを公開しません。
 
@@ -227,6 +225,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 ほとんどのインストールで必要になる七つのアラートと、Helm チャートの PrometheusRule が使うしきい値です。どのクエリもスクレイプした名前を読みます。チャートは、`oneuptime` という namespace の `oneuptime` という名前のリリースの場合、各セレクターに `namespace="oneuptime", job=~"oneuptime-.+-metrics"` を入れ、そのリリースの Pod だけを読むようにします。自前の Prometheus では、OneUptime のスクレイプジョブのセレクター (`job=~"oneuptime-.+"` など) に置き換えてください。
 
 OneUptime のプロジェクトでは、セレクターを省いた式を監視し、比較を **アラートする条件** に移した [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
+
+OneUptime のプロジェクトに `pod` というラベルはありません。式がこれでグループ化している箇所には、代わりに `resource_k8s_pod_name` を、Kubernetes 以外では `resource_host_name` を書いてください。プロセスごとに別々のアラートになります。
 
 ### OneUptimeCriticalJobFailing
 
@@ -338,9 +338,11 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
+このリリースは、表の上の注記が除いているものを除き、すべてを記録します。
+
 ### HTTP リクエスト
 
-OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。
+OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -354,7 +356,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
+OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -364,8 +366,8 @@ OneUptime が Valkey のキューに入れ、バックグラウンドで実行�
 | `worker.job.wait.duration` | ヒストグラム | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 各ジョブがワーカーに開始されるまでキューで待った時間 |
 | `worker.job.retry.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 失敗した試行の後に再び開始されたジョブ |
 | `worker.job.stalled.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | 終わる前にワーカーがロックの更新をやめたジョブ |
-| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | Valkey への接続が切れたなど、キューのワーカー自体のエラー |
-| `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (キュー用 Valkey がない間に拒否されたものなど) の `error` |
+| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL への接続が切れたなど、キューのワーカー自体のエラー |
+| `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (PostgreSQL が受け付けなかったものなど) の `error` |
 | `queue.size` | ゲージ | `1` | `messaging.system`, `messaging.destination.name`, `state` | 現在各キューにあるジョブ。`state` は `waiting`、`active`、`delayed`、`failed` など |
 
 ### スケジュール済みジョブ
@@ -397,9 +399,11 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 
 ### Valkey、キャッシュ、ロック
 
+`oneuptime.cache.rule_set.generation.count` は空のままです。Rust のサーバーは、インシデントやアラートを作成するたびにプロジェクトのルールを読み、次の作成まで保持しないので、ルールの新しい世代が始まることはありません。
+
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | カウンター | `1` | `redis.client` | Valkey への再接続。`redis.client` は `primary`、キューの `bullmq`、キューのジョブの外で追加されるジョブ (キュー用 Valkey がない間は拒否されます) の `bullmq-fail-fast`、または別のキュー用 Valkey からキューのジョブが読むデータの `job-data` |
+| `oneuptime.redis.reconnect.count` | カウンター | `1` | `redis.client` | Valkey への再接続。`redis.client` は常に `primary` です |
 | `oneuptime.redis.connected` | ゲージ | `1` | `redis.client` | クライアントが Valkey に接続している間は `1`、接続していない間は `0` |
 | `oneuptime.cache.request.count` | カウンター | `1` | `cache.tier`, `outcome` | キャッシュの参照。`cache.tier` と `outcome` (`hit`、`miss`、`error`) ごと |
 | `oneuptime.cache.eviction.count` | カウンター | `1` | `cache.tier`, `reason` | メモリ内のキャッシュが削除した、または拒否したエントリ。`reason` ごと |
@@ -408,24 +412,18 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 | `oneuptime.semaphore.acquire.duration` | ヒストグラム | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 各試行にかかった時間 |
 | `oneuptime.semaphore.lock_lost.count` | カウンター | `1` | `semaphore.kind`, `semaphore.namespace` | 解放される前に失われたロックと許可 |
 
-### Node.js のプロセス
+### プロセス
 
 OneUptime のすべてのプロセスがこれらを記録します。Prometheus の形式では、`process.runtime.nodejs.eventloop.lag` は専用の属性の代わりに `quantile` ラベルを持ちます。値は `mean`、`p99`、`max` です。
 
+名前は Node.js のリリースのものと同じなので、それらで作ったダッシュボードやアラートはそのまま動きます。Node.js だけにある次のものは、記録されなくなりました: `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`。代わりに `process.runtime.nodejs.memory.rss` をコンテナーのメモリ制限と比べて監視してください。
+
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | ゲージ | `ms` | `quantile` | 前回の測定以降、イベントループが予定の処理をどれだけ遅れて実行したか。OneUptime が遅いときに最初に読む数値 |
-| `process.runtime.nodejs.eventloop.utilization` | ゲージ | `1` | — | 前回の測定以降、イベントループが処理中だった時間の割合。0 から 1 まで |
-| `process.runtime.nodejs.cpu.utilization` | ゲージ | `1` | — | 前回の測定以降にプロセスが使った CPU コア一つ分に対する割合。複数のコアでは 1 を超えます |
-| `process.runtime.nodejs.memory.heap.used` | ゲージ | `By` | — | 使用中の JavaScript ヒープ |
-| `process.runtime.nodejs.memory.heap.total` | ゲージ | `By` | — | 割り当て済みの JavaScript ヒープ |
-| `process.runtime.nodejs.memory.heap.limit` | ゲージ | `By` | — | プロセスが使えるヒープの上限 |
-| `process.runtime.nodejs.memory.heap.utilization` | ゲージ | `1` | — | 使用中のヒープの、その上限に対する割合。0 から 1 まで |
+| `process.runtime.nodejs.eventloop.lag` | ゲージ | `ms` | `quantile` | 直近 1 分間に、イベントループが予定の処理をどれだけ遅れて実行したか。OneUptime が遅いときに最初に読む数値 |
+| `process.runtime.nodejs.eventloop.utilization` | ゲージ | `1` | — | 直近 1 分間のうち、イベントループが処理中だった時間の割合。0 から 1 まで |
+| `process.runtime.nodejs.cpu.utilization` | ゲージ | `1` | — | 直近 1 分間にプロセスが使った CPU コア一つ分に対する割合。複数のコアでは 1 を超えます |
 | `process.runtime.nodejs.memory.rss` | ゲージ | `By` | — | プロセスが保持するすべてのメモリ |
-| `process.runtime.nodejs.memory.external` | ゲージ | `By` | — | JavaScript のオブジェクトが保持する、ヒープの外にあるオブジェクトのメモリ |
-| `process.runtime.nodejs.memory.array_buffers` | ゲージ | `By` | — | Node.js 自身のものを含む、バッファーのメモリ |
-| `process.runtime.nodejs.gc.duration` | ヒストグラム | `ms` | `gc.type` | 各ガベージコレクションがプロセスを止めた時間。`gc.type` ごと |
-| `process.runtime.nodejs.active_resources` | ゲージ | `1` | — | プロセスを動かし続けているハンドルとリクエスト (ソケット、タイマー、ファイル) |
 | `process.runtime.nodejs.uptime` | ゲージ | `s` | — | プロセスが動いている時間 |
 
 ### ヘルスチェック、ログ、障害
@@ -439,21 +437,20 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 | `status.live.failed` | カウンター | `1` | — | 動作していないと答えた `/status/live` への応答 |
 | `status.dependency.check.count` | カウンター | `1` | `dependency`, `outcome` | `/status/database`、`/status/analytics-database`、`/status/global-cache` への応答。`dependency` と `outcome` ごと |
 | `oneuptime.log.count` | カウンター | `1` | `severity` | OneUptime がログに書いた行。`severity` ごと |
+| `oneuptime.log.dropped.count` | カウンター | `1` | — | 出力の読み取りがログの書き込みより遅かったために、OneUptime が出力しなかった行 |
 | `oneuptime.fault.count` | カウンター | `1` | `error.class`, `error.type` | OneUptime が遭遇したエラー。`error.class` と `error.type` ごとで、「問題」の一覧に載せないものも含みます |
-| `oneuptime.process.uncaught_exception.count` | カウンター | `1` | `outcome` | 何も捕捉しなかったエラー。`outcome` は、プロセスが終了して再起動される場合は `exit`、`EXIT_ON_UNCAUGHT_EXCEPTION=false` の場合やソケットのエラーの場合は `kept_running`、すでに停止中だった場合は `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | カウンター | `1` | — | 何も処理しなかった Promise の拒否。`EXIT_ON_UNHANDLED_REJECTION=true` でない限り、プロセスは動き続けます |
 | `otel.sdk.processor.log.processed` | カウンター | `1` | `error.type` | OTLP で送ったログの行。失われたものは、`error.type` が `queue_full` または `export_failed` |
 | `otel.sdk.processor.log.queue.size` | ゲージ | `1` | — | 送信を待っているログの行 |
 | `otel.sdk.processor.log.queue.capacity` | ゲージ | `1` | — | 新しい行を捨て始めるまでにそのキューが保持できる行数 |
 
 ### テレメトリの取り込み
 
-OneUptime がプロジェクトのために取り込むログ、メトリクス、トレースなど。`telemetry.signal` は種類 (`logs` や `traces` など)、`telemetry.surface` は届いた経路 (OTLP、互換エンドポイント、アップロード) です。
+OneUptime がプロジェクトのために取り込むログ、メトリクス、トレースなど。`telemetry.signal` は種類 (`logs` や `traces` など)、`telemetry.surface` は届いた経路 (OTLP、互換エンドポイント、アップロード) です。デコード後のサイズは、HTTP と gRPC で届く OTLP 自体のペイロードのものです。拒否されたもののうち、キー、予算、テレメトリキューを理由に断ったリクエストとバッチ、OTLP のサイズを超えたもの、MQTT が破棄するメッセージ、取り込みを無効にしている間に応答したリクエスト、受け取った後で ClickHouse が拒否したバッチを数えます。書き込みを待つ行は、まだメモリにある行です。ディスク上の write-ahead log に入った行は、ClickHouse に書き込まれるまで、待っているバイト数に数えます。`oneuptime.telemetry.body_store.operation.count`、`oneuptime.telemetry.body_store.operation.duration`、`oneuptime.telemetry.body_store.bytes` は空のままです。Rust のサーバーは、リクエストに応答しながらそのペイロードを読み、キューで待たせません。`oneuptime.telemetry.fanin.capacity_waiters` も空のままです。バッファーがいっぱいのとき、Rust のサーバーは書き込みを待たせずに拒否します。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | カウンター | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 取り込みのリクエスト。`outcome` は `accepted`、`rejected`、`error` |
-| `telemetry.ingest.request.duration` | ヒストグラム | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 各リクエストへの応答にかかった時間 |
+| `telemetry.ingest.request.count` | カウンター | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 取り込みのリクエスト。`outcome` は `accepted`、`rejected`、`error`。セッションリプレイのチャンクは、録画しないときは `refused`、受け入れた後に破棄したときは `dropped` にもなる。理由は `reason`、`reason.detail`、`drop.reason` にある |
+| `telemetry.ingest.request.duration` | ヒストグラム | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 各リクエストへの応答にかかった時間 |
 | `telemetry.ingest.request.payload.size` | ヒストグラム | `By` | `telemetry.signal`, `telemetry.surface` | 展開する前の、届いたままの各リクエストのボディのサイズ |
 | `telemetry.ingest.bytes` | カウンター | `By` | `telemetry.signal`, `telemetry.surface` | 展開する前の、受信したバイト数 |
 | `telemetry.ingest.decoded.bytes` | カウンター | `By` | `telemetry.signal` | 展開してデコードした後の、読み取ったバイト数 |
@@ -484,9 +481,9 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `oneuptime.telemetry.body_store.operation.count` | カウンター | `1` | `operation`, `outcome` | キューで待つ間に保存、読み取り、削除したペイロード。`operation` と `outcome` ごと |
 | `oneuptime.telemetry.body_store.operation.duration` | ヒストグラム | `ms` | `operation` | それぞれにかかった時間 |
 | `oneuptime.telemetry.body_store.bytes` | カウンター | `By` | `operation` | 保存したバイト数と読み取ったバイト数。`operation` ごと |
-| `oneuptime.telemetry.decode_budget.wait.duration` | ヒストグラム | `ms` | — | ジョブがペイロードをデコードするためのメモリを待った時間 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | ヒストグラム | `ms` | — | リクエストがペイロードをデコードするためのメモリを待った時間 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | ゲージ | `By` | — | デコード中のペイロードが現在保持しているメモリ |
-| `oneuptime.telemetry.decode_budget.waiting` | ゲージ | `1` | — | 現在そのメモリを待っているジョブ |
+| `oneuptime.telemetry.decode_budget.waiting` | ゲージ | `1` | — | 現在そのメモリを待っているリクエスト |
 | `oneuptime.security.address_vault.write.count` | カウンター | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | スクラブルールが隠したアドレスのうち、セキュリティイベントのために保持したもの。結果ごと |
 | `oneuptime.security.user_vault.write.count` | カウンター | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | スクラブルールが隠したユーザーのうち、セキュリティイベントのために保持したもの。結果ごと |
 
@@ -529,13 +526,15 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `probe.scheduling.running` | ゲージ | `1` | `lane` | この `app` サーバーで現在実行中の、プローブからの作業の要求 |
 | `probe.scheduling.slot_wait` | ヒストグラム | `ms` | `lane` | プローブからの各要求がスロットを待った時間 |
 | `probe.scheduling.refused.count` | カウンター | `1` | `lane`, `reason` | ビジーと応答したプローブからの要求。`reason` は `queue-full` または `waited-too-long` |
-| `probe.scheduling.reconnect.count` | カウンター | `1` | `lane` | スロットを待っている要求に対し、プローブに再接続を求めた応答 |
+| `probe.scheduling.reconnect.count` | カウンター | `1` | `lane` | この `app` サーバーでスロットを待っているリクエストがあったため、次のリクエストが空きのあるサーバーに届くようプローブに再接続を求めた応答。`lane` 別 |
 | `probe.dispatch.lag` | ヒストグラム | `ms` | — | 各モニターが、予定の時刻からどれだけ遅れてプローブに渡されたか。間隔一回分以上の遅れは、チェックが一回飛ばされたことを意味します |
 | `probe.monitor_test.wait` | ヒストグラム | `ms` | — | 「モニターをテスト」の各実行がプローブを待った時間 |
 
 ### 通知とオンコール
 
 各 `notification.*` メトリクスが数えるものと、その属性の値は、 [通知配信メトリクス](/docs/self-hosted/notification-delivery-metrics) にあります。
+
+このリリースは、空のままの `oneuptime.create_chain.unfinished_at_shutdown.count` を除き、この表のすべてのメトリクスを記録します。Rust のサーバーは、作成に応答する前に、そのレコードのルールを実行し、オンコールポリシーの実行を書き込み、チャネルを開くジョブをキューに入れています。このジョブはそのサーバーが停止しても実行されるので、サーバーが停止しても、作成がきっかけで始まることは何も失われません。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -546,7 +545,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `notification.send.lag` | ヒストグラム | `ms` | `notification.channel`, `notification.schedule`, `notification.trigger.type`, `notification.custom_channel.id`, `notification.custom_channel.name` | 後から送る通知が、予定の時刻からどれだけ後にプロバイダーに届いたか |
 | `notification.delivery.count` | カウンター | `1` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | プロバイダーが受け付けた通知の、プロバイダーが報告する最終結果 |
 | `notification.delivery.duration` | ヒストグラム | `ms` | `notification.channel`, `notification.provider`, `notification.provider.config`, `notification.on_call_page`, `outcome` | プロバイダーが受け付けてから、それぞれが終わるまでの時間 |
-| `oneuptime.on_call.policy_start.failure.count` | カウンター | `1` | `on_call.page.role` | 新しいインシデント、アラート、エピソードが呼び出すはずだったのに開始できず、誰も呼び出されなかったオンコールポリシー |
+| `oneuptime.on_call.policy_start.failure.count` | カウンター | `1` | `on_call.page.role`, `notification.trigger.type` | 新しいインシデント、アラート、エピソードが呼び出すはずだったのに開始できず、誰も呼び出されなかったオンコールポリシー |
 | `oneuptime.create_chain.unfinished_at_shutdown.count` | カウンター | `1` | `notification.trigger.type` | サーバーが停止したとき、ルール、呼び出し、チャネルがまだ実行中だったインシデント、アラート、エピソード |
 | `oneuptime.scheduled_maintenance.state_change.failure.count` | カウンター | `1` | `scheduled_maintenance.state_change` | 予定どおりに開始または終了できなかったメンテナンスイベント。それぞれ再試行されます |
 | `oncall_shift_reminders` | カウンター | `1` | `oneuptime.oncall_shift_reminder.outcome` | オンコールのシフトのリマインダーと変更の通知。結果ごと |
@@ -556,6 +555,8 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 ### ライブ更新
 
 開いているページは、表示しているレコードをライブ更新で追いかけます。
+
+このリリースは、接続しているページとそれらが追いかけるもの、レコードを追いかけるリクエスト、トランスポートごとの接続、キューに入れた変更、伝えた変更、破棄した変更、そして、書き込みの前に誰がそのレコードを読めたかを知るまで書き込みが待った時間を記録します。`oneuptime.realtime.cluster.rpc.duration` と `oneuptime.realtime.cluster.rpc.timeout.count` は空のままです。Rust のサーバーは、ほかのサーバーで待ち受けているページを探しません。すべてのサーバーに変更を送り、それぞれが自分のページに伝えます。誰かがレコードを読めなくなる可能性のある書き込みの前には、それぞれのページのうち誰が読めたかを、すべてのサーバーに尋ねます。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

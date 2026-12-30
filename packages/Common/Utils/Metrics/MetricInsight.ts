@@ -1,4 +1,3 @@
-import AIInsightSeverity from "../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../Types/AI/AIInsightType";
 import {
   MetricInsightAttributeEvidence,
@@ -155,13 +154,6 @@ export const METRIC_INSIGHT_VALUE_SAMPLE_SIZE: number = 100;
 
 // The longest value read to tell what it looks like.
 export const METRIC_INSIGHT_MAX_VALUE_LENGTH: number = 200;
-
-/*
- * A finding this large is High; the rest Medium (missing metrics and
- * missing request metrics: Low).
- */
-export const METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES: number = 10000;
-export const METRIC_INSIGHT_HIGH_NAME_VARIANTS: number = 500;
 
 /*
  * The attributes a service's code does not set on its data points: the
@@ -1382,37 +1374,6 @@ export function getMetricInsightTitle(data: {
     case MetricInsightKind.MissingMetrics:
     default:
       return `${service} sends traces but no metrics`;
-  }
-}
-
-export function getMetricInsightSeverity(
-  evidence: MetricInsightEvidence,
-): AIInsightSeverity {
-  switch (evidence.kind) {
-    case MetricInsightKind.HighCardinality:
-      if (evidence.shape === MetricCardinalityShape.Name) {
-        return (evidence.nameCount || 0) >= METRIC_INSIGHT_HIGH_NAME_VARIANTS
-          ? AIInsightSeverity.High
-          : AIInsightSeverity.Medium;
-      }
-
-      /*
-       * Past the SDK's own limit its numbers are wrong, not only costly: a
-       * person reading its charts is misled.
-       */
-      return evidence.hasOverflow ||
-        (evidence.attributeValueCount || 0) >=
-          METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES
-        ? AIInsightSeverity.High
-        : AIInsightSeverity.Medium;
-    case MetricInsightKind.HistogramBuckets:
-      // Every chart and monitor on it reads the same number.
-      return AIInsightSeverity.Medium;
-    case MetricInsightKind.MissingRequestMetrics:
-    case MetricInsightKind.MissingMetrics:
-    default:
-      // Nothing is wrong yet; what it costs is visibility.
-      return AIInsightSeverity.Low;
   }
 }
 

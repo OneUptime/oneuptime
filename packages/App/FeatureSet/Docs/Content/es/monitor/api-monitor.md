@@ -35,7 +35,7 @@ Una sonda que ha perdido su propia conexión de red no informa de ningún result
 ## Antes de empezar
 
 - **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
-- **Una sonda que pueda llegar a la API.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege la API, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Una API en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
+- **Una sonda que pueda llegar a la API.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege la API, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Las comprobaciones llevan el `User-Agent` `OneUptime-Probe/<version>`, salvo que el monitor defina uno propio, así que un filtro de bots puede dejarlas pasar por el nombre `OneUptime-Probe`. Cualquier cliente puede enviar ese nombre, así que guíate por las direcciones donde las conozcas. Una API en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
 - **Credenciales como secretos de monitor.** Si la API necesita una clave o un token, guárdelo primero como [secreto de monitor](/docs/monitor/monitor-secrets), para que el monitor solo contenga una referencia a él.
 
 ## Crear un monitor de API
@@ -232,7 +232,7 @@ Para superar un reinicio, active **Evaluar estos criterios durante un periodo de
 ## Solución de problemas
 
 :::details La API responde a mis solicitudes, pero el monitor está sin conexión
-La sonda recibió una respuesta distinta a la suya. La causa raíz del incidente, y **Registros de monitoreo** en el monitor, muestran lo que vio la sonda. Compruebe que la sonda envía lo que la API espera: el método, el encabezado `Authorization`, el cuerpo. Un cortafuegos o un limitador de tasa delante de la API también puede bloquear las sondas: permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses).
+La sonda recibió una respuesta distinta a la suya. La causa raíz del incidente, y **Registros de monitoreo** en el monitor, muestran lo que vio la sonda. Compruebe que la sonda envía lo que la API espera: el método, el encabezado `Authorization`, el cuerpo. Un cortafuegos o un limitador de tasa delante de la API también puede bloquear las sondas: permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Un filtro de bots también puede dejar pasar las comprobaciones por el `User-Agent` que llevan, `OneUptime-Probe/<version>`.
 :::
 
 :::details El monitor envía `{{monitorSecrets.NAME}}` literalmente

@@ -201,7 +201,7 @@ flowchart TB
 | वेबसाइट, API, Ping, IP, पोर्ट, SSL प्रमाणपत्र, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | केवल API | `requestHeaders`, `requestType`, `requestBody` |
 | वेबसाइट और API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (क्लाइंट प्रमाणपत्र, कुंजी और पासफ़्रेज़ एक साथ) |
-| पोर्ट, NTP | `monitorDestinationPort` |
+| पोर्ट, NTP | `monitorDestinationPort` (पोर्ट मॉनिटर का पोर्ट और उसकी LDAP जाँच एक साथ) |
 | सिंथेटिक मॉनिटर, कस्टम JavaScript कोड | `customCode` |
 | सिंथेटिक मॉनिटर | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS सर्वर और पोर्ट एक साथ), `dnsMonitor.timeout`, `dnsMonitor.retries` |
@@ -213,7 +213,7 @@ flowchart TB
 | लॉग, सुरक्षा इवेंट, ट्रेस, AI / LLM, मेट्रिक्स, अपवाद, प्रोफ़ाइल | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (मॉनिटर का पूरा कॉन्फ़िगरेशन) |
 | प्रोब स्थिति | `probeStatusMonitor.probeIds` |
 
-इन्फ्रास्ट्रक्चर मॉनिटर (Kubernetes, Docker कंटेनर, होस्ट, Podman कंटेनर, Proxmox, Docker Swarm, Ceph, स्टोरेज ऐरे, IoT डिवाइस) अपना संसाधन सेलेक्टर, फ़िल्टर (होस्ट को छोड़कर), मेट्रिक क्वेरी और क्वेरी टाइम विंडो सुरक्षित करने देते हैं। उनके नाम उस प्रकार के टेम्पलेट पर **टेम्पलेट सिंक सेटिंग्स** में दिखते हैं।
+इन्फ्रास्ट्रक्चर मॉनिटर (Kubernetes, Docker कंटेनर, होस्ट, Podman कंटेनर, Proxmox, OpenStack, VMware, XCP-ng, Docker Swarm, Ceph, स्टोरेज ऐरे, IoT डिवाइस) अपना संसाधन सेलेक्टर, फ़िल्टर (होस्ट को छोड़कर), मेट्रिक क्वेरी और क्वेरी टाइम विंडो सुरक्षित करने देते हैं। उनके नाम उस प्रकार के टेम्पलेट पर **टेम्पलेट सिंक सेटिंग्स** में दिखते हैं।
 :::
 
 ## समस्या निवारण

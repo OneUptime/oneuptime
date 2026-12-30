@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importez les connexions, les modifications d'annuaire et les détections de risque de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) dans les événements de sécurité de OneUptime et, si vous le souhaitez, les connexions que les applications font en arrière-plan et l'activité d'Exchange, SharePoint, OneDrive et Teams du [journal d'audit Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour celles qui comptent. OneUptime les lit avec une inscription d'application que vous créez, et ne modifie rien dans votre locataire.
+Importez les connexions, les modifications d'annuaire et les détections de risque de [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) dans les événements de sécurité de OneUptime et, si vous le souhaitez, les connexions que les applications font en arrière-plan et l'activité d'Exchange, SharePoint, OneDrive et Teams du [journal d'audit Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Vous les y recherchez à côté de vos logs, traces et métriques, vous les corrélez avec toutes les autres sources, et vous prévenez l'astreinte pour celles qui comptent. OneUptime les lit avec une inscription d'application que vous créez, et ne modifie rien dans votre locataire, sauf si vous laissez vos [playbooks](/docs/telemetry/security-cases#confinement) y suspendre et déconnecter des utilisateurs.
 
 :::cards
 - [Configurer la connexion](#configurer-la-connexion): Une inscription d'application, ses autorisations et le formulaire de la connexion.
@@ -92,7 +92,7 @@ Avec **Journal d'audit Microsoft 365** activé, les enregistrements sur lesquels
 | Une cmdlet Exchange, comme `New-InboxRule` ou `Set-Mailbox`, une règle de boîte de réception créée dans Outlook, ou un e-mail envoyé au nom de quelqu'un d'autre | API Activity (`6003`) | Medium quand elle transfère du courrier, avec `microsoft365.forwardsMail` à `true` |
 | Une autorisation de boîte aux lettres accordée, comme `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Un fichier partagé dans SharePoint ou OneDrive | File Hosting Activity (`6006`) | Low avec un invité ou un lien que tout le monde peut ouvrir, avec `microsoft365.sharedOutside` à `true` |
-| Un administrateur de collection de sites ajouté ou retiré | User Access Management (`3005`) | Low |
+| Un administrateur de collection de sites ajouté ou retiré | User Access Management (`3005`) | Low à l'ajout, Informational au retrait |
 | Un e-mail malveillant ou d'hameçonnage trouvé par Microsoft Defender for Office 365 | Detection Finding (`2004`) | High pour un logiciel malveillant, Medium pour l'hameçonnage |
 | Une alerte levée par Microsoft 365 | Detection Finding (`2004`) | Celle de l'alerte |
 | Une application, un bot ou un connecteur ajouté à une équipe | Application Lifecycle (`6002`) | Low |

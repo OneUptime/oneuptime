@@ -141,15 +141,15 @@ OneUptime 提供六项面向不同任务的 AI 能力：提问查询、事件调
 
 ## Cloud、App Platforms 还是 Serverless？
 
-三者都从云厂商拉取遥测和资产清单。根据工作负载所在的抽象层级进行选择。
+三者都展示你在云厂商上运行的内容。根据工作负载所在的抽象层级进行选择。
 
 | 视图 | 跟踪内容 | 适用场景 |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | 云厂商账号（AWS、GCP、Azure）、基础设施资源、IAM 态势和云费用。 | 你需要账号级别的整体可见性，涵盖虚拟机、存储桶、网络和账单。 |
-| [App Platforms](/docs/telemetry/cloud-environments) | Vercel、Render、Fly.io、Heroku、Railway 等托管部署平台。 | 你的应用部署在 PaaS 上，构建、发布和日志都位于平台内。 |
+| [App Platforms](/docs/telemetry/cloud-environments) | 运行你的应用的托管平台：Amazon ECS 和 Fargate、Elastic Beanstalk、App Runner、Google Cloud Run、App Engine、Azure Container Apps、Container Instances 和 App Service。 | 你的应用部署在 PaaS 上，构建、发布和日志都位于平台内。 |
 | [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda、Cloud Functions、Azure Functions 等函数计算工作负载。 | 你需要按函数跟踪调用次数、冷启动、耗时和错误。 |
 
-只需连接一次云账号，OneUptime 就会同时填充 Cloud 和 Serverless 视图。
+连接云账号后，Cloud 会列出其中的内容，包括函数。托管平台上的应用会在其首批 OpenTelemetry 数据到达时出现在 App Platforms 中，函数则出现在 Serverless 中。
 
 ## 我应该使用哪个数据库产品？
 

@@ -21,7 +21,7 @@ flowchart TB
 - **Nøglen bruges én gang.** Den opbevares krypteret, mens OneUptime læser din konto, og slettes, så snart læsningen slutter, uanset om den lykkedes. Den vises aldrig igen og skrives aldrig i en log.
 - **OneUptime læser kun.** Det kalder kun incident.io's egen API, `api.incident.io`. Når incident.io beder det om at sætte farten ned, venter det og prøver igen.
 - **Intet oprettes, før du starter importen.** Forhåndsvisningen viser for hvert element, om det er nyt, allerede findes i OneUptime (og bruges som det er), er overført af en tidligere import, eller hvorfor det ikke kan overføres.
-- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra incident.io-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i incident.io, og kun de nye oprettes.
+- **At køre den igen opretter aldrig noget to gange.** OneUptime husker, hvad hver import overførte, ud fra incident.io-id'et. Kør den igen, når du har tilføjet personer eller vagtplaner i incident.io, og kun de nye oprettes. Det, som en tidligere import ikke kunne gøre færdigt, tilbydes igen, og importen tilføjer det, der mangler.
 
 ## Før du begynder
 
@@ -63,7 +63,7 @@ Rapporten tæller, hvad der blev oprettet, inviteret og ikke overført, og viser
 | Hændelsesroller | Hændelsesroller | Den ledende rolle svarer til OneUptimes hændelsesleder, og de andre roller oprettes. OneUptime registrerer, hvem der erklærede hver hændelse, så rapportørrollen er ikke nødvendig. |
 | Brugerdefinerede felter | Brugerdefinerede hændelsesfelter | Felter med ét valg bliver rullelister, felter med flere valg rullelister med flere valg, tekst- og linkfelter tekst og numeriske felter tal, med deres valgmuligheder. |
 
-En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan pr. person på vagt, fordi en OneUptime-vagtplan har én person på vagt ad gangen. Hver vagtpolitik, der tilkaldte vagtplanen, tilkalder dem alle.
+En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan pr. person på vagt, fordi en OneUptime-vagtplan har én person på vagt ad gangen. Hver vagtpolitik, der tilkaldte vagtplanen, tilkalder dem alle. Et trin, der kun tilkalder én rotation i en vagtplan, tilkalder kun de OneUptime-vagtplaner, som den rotation blev til, og forhåndsvisningen fortæller, når der også er andre rotationer i samme vagtplan.
 
 ## Hvad overføres ikke
 

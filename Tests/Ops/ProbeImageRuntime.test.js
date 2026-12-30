@@ -3,14 +3,11 @@
 /**
  * The probe image, run as it ships, doing what a probe does.
  *
- * The image is pruned to the packages the probe reaches
- * (Scripts/Docker/PruneUnreachablePackages.js, packages/Probe/Dockerfile.tpl),
- * and it never has the build toolchain its native pieces were built with: a
- * package the walk missed, or a library only the build stage had, would be
- * gone from the image and fail only when the code that needs it runs. So
- * this runs the built image as docker-compose.base.yml runs a probe (root,
- * every capability dropped but the ones it needs, Playwright's seccomp
- * profile, the Chromium sandbox required) and checks:
+ * The probe image (rust/Dockerfile.probe) ships the Rust probe binary and
+ * browser/synthetic runtime without build toolchains. This runs the built
+ * image as docker-compose.base.yml runs a probe (every capability dropped but
+ * the ones it needs, Playwright's seccomp profile, the Chromium sandbox
+ * required), and as the Helm chart does, and checks:
  *
  *   - started with its own command, against a stand-in for the OneUptime
  *     server on this machine, the probe says it is alive with its id and key,
@@ -27,7 +24,12 @@
  *     driver through unixODBC), the tools its monitors run (ping,
  *     traceroute, dig and tcpdump), and a packet capture as the dashboard
  *     starts one, with the container's NET_RAW and nothing more;
- *   - and none of the development packages the prune takes away resolves.
+ *   - and none of the development packages the prune takes away resolves;
+ *   - where Linux keeps pings and the ports below 1024 for root, the probe
+ *     pings all the same and takes SNMP traps on UDP 162, and in a container
+ *     without the capabilities for it says what it cannot do and why;
+ *   - what the probe starts to ping, trace a route and capture packets works
+ *     there too, and nothing in the image takes the rights of another user.
  *
  * Needs Docker and the image. The Build workflow builds the probe image on
  * every pull request and runs this suite against it with
@@ -44,14 +46,13 @@
  */
 
 const crypto = require("crypto");
+const dgram = require("dgram");
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
 const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
-
-const LoadedModules = require("./Utils/LoadedModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_PROBE_IMAGE_RUNTIME_TESTS === "1";
@@ -69,18 +70,14 @@ jest.setTimeout(MONITORS_TIMEOUT_MS + 60 * 1000);
 const SECCOMP_PROFILE = path.join(
   REPO_ROOT,
   "packages",
-  "Probe",
+  "BrowserRunner",
   "seccomp_profile.json",
 );
 // The capabilities docker-compose.base.yml leaves a probe (checked below).
-const CAPABILITIES = [
-  "CHOWN",
-  "DAC_OVERRIDE",
-  "KILL",
-  "NET_RAW",
-  "SETGID",
-  "SETUID",
-];
+// The Rust probe runs as nonroot 65532:65532 and requires NET_RAW for
+// ping/traceroute/packet-capture monitors, and NET_BIND_SERVICE for receivers
+// on ports below 1024 (browsers run in browser-runner).
+const CAPABILITIES = ["NET_BIND_SERVICE", "NET_RAW"];
 
 // How docker-compose.base.yml runs a probe, as `docker run` flags.
 function composeRuntimeFlags() {
@@ -91,13 +88,33 @@ function composeRuntimeFlags() {
       return ["--cap-add", capability];
     }),
     "--security-opt",
-    "no-new-privileges:true",
-    "--security-opt",
     `seccomp=${SECCOMP_PROFILE}`,
     "--shm-size",
     "512m",
     "-e",
     "PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED=true",
+  ];
+}
+
+// How the Helm chart runs one, but for the seccomp profile, which is the
+// container runtime's own.
+function chartRuntimeFlags() {
+  const { allowPrivilegeEscalation, capabilities } = yaml.load(
+    fs.readFileSync(
+      path.join(REPO_ROOT, "HelmChart/Public/oneuptime/values.yaml"),
+      "utf8",
+    ),
+  ).probeContainerSecurityContext;
+  return [
+    ...capabilities.drop.flatMap((capability) => {
+      return ["--cap-drop", capability];
+    }),
+    ...capabilities.add.flatMap((capability) => {
+      return ["--cap-add", capability];
+    }),
+    ...(allowPrivilegeEscalation === false
+      ? ["--security-opt", "no-new-privileges:true"]
+      : []),
   ];
 }
 
@@ -118,7 +135,7 @@ describe("the Build workflow runs these checks, on the probe as Docker Compose r
       return (
         command.includes("docker build") &&
         command.includes(`-t ${CI_IMAGE} `) &&
-        command.includes("./packages/Probe/Dockerfile")
+        command.includes("./rust/Dockerfile.probe")
       );
     });
     const runtime = commands.findIndex((command) => {
@@ -150,10 +167,7 @@ describe("the Build workflow runs these checks, on the probe as Docker Compose r
       });
       expect({ name, securityOpt: probe.security_opt }).toEqual({
         name,
-        securityOpt: [
-          "no-new-privileges:true",
-          "seccomp=./packages/Probe/seccomp_profile.json",
-        ],
+        securityOpt: ["seccomp=./packages/BrowserRunner/seccomp_profile.json"],
       });
       expect(
         probe.environment.PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
@@ -238,7 +252,6 @@ describeRuntime("the probe image, started with its own command", () => {
 
   let stand;
   let probePort;
-  let inspectorPort;
   let logs = "";
   let running = "";
 
@@ -264,8 +277,6 @@ describeRuntime("the probe image, started with its own command", () => {
       stand.server.listen(serverPort, "127.0.0.1", resolve);
     });
     probePort = await freePort();
-    // Where SIGUSR1 opens its inspector, which the host's network shares.
-    inspectorPort = await freePort();
 
     const started = docker([
       "run",
@@ -275,9 +286,6 @@ describeRuntime("the probe image, started with its own command", () => {
       "--network",
       "host",
       ...composeRuntimeFlags(),
-      "-e",
-      // The image's own NODE_OPTIONS, and the inspector's port.
-      `NODE_OPTIONS=--use-openssl-ca --inspect-port=${inspectorPort}`,
       "-e",
       `ONEUPTIME_URL=http://127.0.0.1:${serverPort}`,
       "-e",
@@ -360,266 +368,356 @@ describeRuntime("the probe image, started with its own command", () => {
     expect(logs.length).toBeGreaterThan(0);
   });
 
-  test("the running probe loaded only JavaScript: no TypeScript, ts-node or TypeScript's compiler", () => {
-    const run = docker([
+  test("the bundled Rust healthcheck passes and the container runs as nonroot 65532", () => {
+    const check = docker([
       "exec",
-      "-e",
-      `LOADED_MODULES_PORT=${inspectorPort}`,
       containerName,
-      "node",
-      "-e",
-      LoadedModules.CHECK_SCRIPT,
+      "/usr/local/bin/oneuptime-healthcheck",
     ]);
-    const { report, problem } = LoadedModules.parseReport(
-      `${run.stdout}${run.stderr}`,
-    );
+    expect({
+      status: check.status,
+      output: `${check.stdout}${check.stderr}`,
+    }).toEqual({ status: 0, output: expect.any(String) });
 
-    expect({ problem }).toEqual({ problem: null });
-    // Every module of its import graph, so the check is not vacuous.
-    expect(report.modules).toBeGreaterThan(500);
-    expect(report.typeScript).toEqual([]);
-    expect(report.tooling).toEqual([]);
+    const uid = docker(["exec", containerName, "id", "-u"]);
+    expect(uid.stdout.trim()).toBe("65532");
   });
 });
 
 /*
- * Run with node in the image, from the probe's folder, as its start command
- * runs it (the stack-trace support first, no Node.js snapshot, which
- * isolated-vm needs). It prints one line: RESULT <json>.
+ * Docker lets everyone ping from a container with a network of its own, and
+ * open its ports below 1024. On the host's network, which Docker Compose and
+ * the dashboard's command for a new probe use, the host's rules count, and so
+ * does the container runtime's in Kubernetes: these are Linux's own, by which
+ * both are root's, and the probe is not root.
  */
-const MONITORS_SCRIPT = String.raw`
-"use strict";
-const { execFile, execFileSync } = require("child_process");
-const SyntheticMonitor = require("./Utils/Monitors/MonitorTypes/SyntheticMonitor").default;
-const CustomCodeMonitor = require("./Utils/Monitors/MonitorTypes/CustomCodeMonitor").default;
-const { loadMicrosoftSqlServerDriver } = require("./Utils/Monitors/MonitorTypes/SqlMonitor");
-const { runPacketCapture } = require("./Utils/PacketCapture/PacketCaptureRunner");
+const KEPT_FOR_ROOT = [
+  "--sysctl",
+  "net.ipv4.ping_group_range=1 0",
+  "--sysctl",
+  "net.ipv4.ip_unprivileged_port_start=1024",
+];
 
-const errorOf = (error) => {
-  return error ? String(error.message || error).slice(0, 2000) : null;
-};
+describeRuntime("the probe image, where pings and low ports are root's", () => {
+  const [{ datagram, value }] = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust/crates/ou-probe/tests/fixtures/net_snmp_traps.json",
+      ),
+      "utf8",
+    ),
+  );
+  let stand;
+  let containerName;
 
-const run = async () => {
-  const report = {};
-
-  const synthetic = await SyntheticMonitor.execute({
-    script: [
-      'await page.setContent("<h1>OneUptime</h1><p>The probe image runs a synthetic check.</p>");',
-      'screenshots["page"] = await page.screenshot();',
-      'return { data: await page.textContent("h1") };',
-    ].join("\n"),
-    browserTypes: ["Chromium", "Firefox"],
-    screenSizeTypes: ["Desktop"],
-    retryCountOnError: 0,
-  });
-  report.synthetic = (synthetic || []).map((response) => {
-    return {
-      browserType: response.browserType,
-      result: response.result === undefined ? null : response.result,
-      error: errorOf(response.scriptError),
-      screenshots: Object.keys(response.screenshots || {}),
-    };
+  beforeEach(() => {
+    stand = standInServer();
+    containerName = `${NAME_PREFIX}-probe-ports-${crypto.randomBytes(4).toString("hex")}`;
   });
 
-  const customCode = await CustomCodeMonitor.execute({
-    script: 'console.log("ran in the sandbox"); return { data: 40 + 2 };',
-  });
-  report.customCode = {
-    result: customCode && customCode.result !== undefined ? customCode.result : null,
-    error: errorOf(customCode && customCode.scriptError),
-  };
-
-  try {
-    const driver = loadMicrosoftSqlServerDriver(true);
-    report.sqlServerDriver =
-      typeof driver.ConnectionPool === "function" ? "loaded" : "no ConnectionPool";
-  } catch (error) {
-    report.sqlServerDriver = errorOf(error);
-  }
-
-  report.tools = {};
-  for (const [name, args] of [
-    ["ping", ["-c", "1", "-W", "5", "127.0.0.1"]],
-    ["traceroute", ["-n", "-m", "1", "127.0.0.1"]],
-    ["dig", ["-v"]],
-    ["tcpdump", ["--version"]],
-  ]) {
-    try {
-      execFileSync(name, args, { stdio: "pipe", timeout: 30000 });
-      report.tools[name] = "ran";
-    } catch (error) {
-      report.tools[name] = errorOf(error);
-    }
-  }
-
-  // A packet capture as the dashboard starts one: tcpdump on lo, held to
-  // two ICMP packets, while ping sends to 127.0.0.1 until it has them
-  // (tcpdump listens a moment after it is spawned).
-  let captureOver = false;
-  const capturing = runPacketCapture({
-    job: {
-      id: "image-runtime-check",
-      interfaceName: "lo",
-      bpfFilter: "icmp",
-      maxDurationInSeconds: 30,
-      maxPackets: 2,
-      maxFileSizeInBytes: 1024 * 1024,
-    },
-    limits: { maxDurationInSeconds: 30, maxPackets: 2, maxFileSizeInMB: 1 },
-  }).finally(() => {
-    captureOver = true;
-  });
-  for (let attempt = 0; attempt < 50 && !captureOver; attempt++) {
+  afterEach(async () => {
+    docker(["rm", "-f", "-v", containerName]);
     await new Promise((resolve) => {
-      setTimeout(resolve, 500);
+      stand.server.close(resolve);
     });
-    await new Promise((resolve) => {
-      execFile("ping", ["-c", "1", "-W", "1", "127.0.0.1"], () => {
-        resolve();
-      });
-    });
-  }
-  const capture = await capturing;
-  report.packetCapture = {
-    isFailure: capture.isFailure,
-    failureMessage: capture.failureMessage || null,
-    packetCount: capture.packetCount,
-    endReason: capture.endReason || null,
-    pcapBytes: capture.pcap ? capture.pcap.length : 0,
-  };
+  });
 
-  report.developmentPackages = {};
-  for (const name of ["ts-node", "typescript", "jest", "ts-jest", "nodemon"]) {
-    for (const from of ["/usr/src/app", "/usr/src/Common"]) {
-      let found = null;
-      try {
-        found = require.resolve(name, { paths: [from] });
-      } catch {
-        // Not installed: what the prune is for.
+  // Runs the image, and says at which port of this machine its UDP 162 is.
+  async function startProbe(flags) {
+    await new Promise((resolve) => {
+      stand.server.listen(0, "0.0.0.0", resolve);
+    });
+    const trapPort = await freePort();
+    const started = docker([
+      "run",
+      "-d",
+      "--name",
+      containerName,
+      ...KEPT_FOR_ROOT,
+      ...flags,
+      "-p",
+      `127.0.0.1:${trapPort}:162/udp`,
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "-e",
+      `ONEUPTIME_URL=http://host.docker.internal:${stand.server.address().port}`,
+      "-e",
+      `PROBE_ID=${crypto.randomUUID()}`,
+      "-e",
+      `PROBE_KEY=${crypto.randomBytes(24).toString("hex")}`,
+      IMAGE,
+    ]);
+    expect(started.stderr).toBe("");
+    expect(started.status).toBe(0);
+    return trapPort;
+  }
+
+  // The bodies the probe sent to a route, once one of them is as `is` says.
+  async function sent(route, is, meanwhile) {
+    const deadline = Date.now() + WAIT_FOR_PROBE_MS;
+    while (Date.now() < deadline) {
+      const body = stand.requests
+        .filter((request) => {
+          return request.url === `/probe-ingest${route}`;
+        })
+        .map((request) => {
+          return request.body;
+        })
+        .find(is);
+      if (body) {
+        return body;
       }
-      report.developmentPackages[name + " from " + from] = found;
+      await meanwhile?.();
+      await sleep(1000);
     }
+    const { stdout, stderr } = docker(["logs", containerName]);
+    throw new Error(`the probe sent no such ${route}: ${stdout}\n${stderr}`);
   }
 
-  return report;
-};
-
-run().then(
-  (report) => {
-    process.stdout.write("RESULT " + JSON.stringify(report) + "\n", () => {
-      process.exit(0);
+  // What a heartbeat says of the probe's pings.
+  async function saidOfPings() {
+    const { diagnostics } = await sent("/alive", (body) => {
+      return Boolean(body.diagnostics);
     });
-  },
-  (error) => {
-    process.stdout.write("FAILED " + ((error && error.stack) || error) + "\n", () => {
-      process.exit(1);
+    const { icmpCapable, icmpError } = diagnostics;
+    return { icmpCapable, icmpError };
+  }
+
+  test.each([
+    ["docker run without flags", []],
+    ["Docker Compose", composeRuntimeFlags()],
+    ["the Helm chart", chartRuntimeFlags()],
+  ])(
+    "as %s runs it, it pings and takes SNMP traps on UDP 162",
+    async (_name, flags) => {
+      const trapPort = await startProbe(flags);
+      const socket = dgram.createSocket("udp4");
+
+      try {
+        const { snmpTraps } = await sent(
+          "/probe/snmp-trap/batch",
+          (body) => {
+            return body.snmpTraps?.length > 0;
+          },
+          () => {
+            socket.send(Buffer.from(datagram, "hex"), trapPort, "127.0.0.1");
+          },
+        );
+        expect(snmpTraps[0].varbinds.at(-1).value).toBe(value);
+      } finally {
+        socket.close();
+      }
+
+      const { snmpTrapReceiver } = await sent(
+        "/probe/snmp-trap/receiver",
+        () => {
+          return true;
+        },
+      );
+      expect(snmpTrapReceiver.port).toBe(162);
+      expect(snmpTrapReceiver.listenError).toBeUndefined();
+      expect(await saidOfPings()).toEqual({
+        icmpCapable: true,
+        icmpError: null,
+      });
+    },
+  );
+
+  test("without any capability it does its other work, and says why it does not ping and which ports are closed", async () => {
+    await startProbe([
+      "--cap-drop",
+      "ALL",
+      "-e",
+      "PROBE_SYSLOG_RECEIVER_PORT=514",
+    ]);
+
+    const { snmpTrapReceiver } = await sent(
+      "/probe/snmp-trap/receiver",
+      (body) => {
+        return Boolean(body.snmpTrapReceiver);
+      },
+    );
+    expect(snmpTrapReceiver.listenError).toBe("EACCES");
+    expect(snmpTrapReceiver.closedPorts).toEqual(
+      ["udp", "tcp"].map((protocol) => {
+        return {
+          receiver: "syslog",
+          protocol,
+          port: 514,
+          listenError: "EACCES",
+        };
+      }),
+    );
+    await sent("/monitor/list", () => {
+      return true;
     });
-  },
-);
-`;
+    expect(await saidOfPings()).toEqual({
+      icmpCapable: false,
+      icmpError: expect.stringContaining("CAP_NET_RAW"),
+    });
+    const { stdout, stderr } = docker(["logs", containerName]);
+    expect(`${stdout}${stderr}`).toContain(
+      "SNMP trap receiver could not bind UDP port 162 (EACCES).",
+    );
+  });
+});
 
-describeRuntime("the probe image, running the probe's monitors", () => {
-  const containerName = `${NAME_PREFIX}-probe-monitors-${crypto.randomBytes(4).toString("hex")}`;
-  let run;
-  let report = null;
+/*
+ * A shell in the place of the probe, started as the image starts the probe,
+ * starts what the probe starts. Started by Docker itself, or by `docker exec`,
+ * a tool has rights that it does not get from the probe.
+ */
+describeRuntime("the probe image, what the probe starts", () => {
+  const TOOLS = {
+    ping: "ping -n -c 1 -W 5 127.0.0.1",
+    fping: "fping -a -q -r 2 127.0.0.1",
+    traceroute: "traceroute -I -n -m 1 127.0.0.1",
+    // With something to capture.
+    tcpdump:
+      "ping -n -c 5 127.0.0.1 >/dev/null & timeout 10 tcpdump -n -i lo -c 1 icmp",
+  };
+  const ALL = Object.keys(TOOLS);
 
-  beforeAll(() => {
-    expect(docker(["image", "inspect", IMAGE]).status).toBe(0);
-
-    run = docker(
+  // The exit codes of the tools, run one after another.
+  function exitCodes(flags, tools) {
+    const inspected = docker([
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config.Entrypoint}}",
+      IMAGE,
+    ]);
+    expect(inspected.stderr).toBe("");
+    const [first, ...others] = [
+      ...JSON.parse(inspected.stdout).slice(0, -1),
+      "/bin/sh",
+    ];
+    const run = docker(
       [
         "run",
         "--rm",
-        "--name",
-        containerName,
-        ...composeRuntimeFlags(),
-        // Config.ts needs a server and a key to load; nothing is sent there.
-        "-e",
-        "ONEUPTIME_URL=http://127.0.0.1:9",
-        "-e",
-        `PROBE_ID=${crypto.randomUUID()}`,
-        "-e",
-        `PROBE_KEY=${crypto.randomBytes(24).toString("hex")}`,
+        ...KEPT_FOR_ROOT,
+        ...flags,
+        "--entrypoint",
+        first,
         IMAGE,
-        "node",
-        "--no-node-snapshot",
-        "--require",
-        "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
-        "-e",
-        MONITORS_SCRIPT,
+        ...others,
+        "-c",
+        tools
+          .map((tool) => {
+            return `(${TOOLS[tool]}) >&2; echo "${tool} $?"`;
+          })
+          .join("\n"),
       ],
-      { timeout: MONITORS_TIMEOUT_MS },
+      { timeout: 60000 },
     );
-    const line = `${run.stdout}`.split("\n").find((candidate) => {
-      return candidate.startsWith("RESULT ");
+    const codes = run.stdout.trim().split("\n");
+    const failed = codes.some((code) => {
+      return !code.endsWith(" 0");
     });
-    report = line ? JSON.parse(line.slice("RESULT ".length)) : null;
+    return { codes, said: failed ? run.stderr : "" };
+  }
+
+  test.each([
+    ["docker run without flags", [], ALL],
+    ["Docker Compose", composeRuntimeFlags(), ALL],
+    ["the Helm chart", chartRuntimeFlags(), ALL],
+    // Docker 26 and later: older ones give a probe with these flags no rights.
+    [
+      "a Docker Compose file of an earlier release",
+      [
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "NET_RAW",
+        "--security-opt",
+        "no-new-privileges:true",
+      ],
+      ALL,
+    ],
+    // platform.preset: no capability, and both settings open in the pod.
+    [
+      "the Helm chart with a preset",
+      [
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--sysctl",
+        "net.ipv4.ping_group_range=0 2147483647",
+      ],
+      ["ping", "traceroute"],
+    ],
+  ])("as %s runs it, they work", (_name, flags, tools) => {
+    expect(exitCodes(flags, tools)).toEqual({
+      codes: tools.map((tool) => {
+        return `${tool} 0`;
+      }),
+      said: "",
+    });
   });
 
-  afterAll(() => {
-    docker(["rm", "-f", "-v", containerName]);
-  });
-
-  test("the script ran to its report", () => {
-    expect({
-      reported: report !== null,
-      output: report ? "" : `${run.stdout}\n${run.stderr}`.slice(-8000),
-    }).toEqual({ reported: true, output: "" });
-  });
-
-  test("a synthetic check passes in Chromium and in Firefox", () => {
-    expect(report.synthetic).toEqual([
-      {
-        browserType: "Chromium",
-        result: "OneUptime",
-        error: null,
-        screenshots: ["page"],
-      },
-      {
-        browserType: "Firefox",
-        result: "OneUptime",
-        error: null,
-        screenshots: ["page"],
-      },
+  test("nothing in the image takes the rights of another user or group", () => {
+    const found = docker([
+      "run",
+      "--rm",
+      "--user",
+      "0",
+      "--entrypoint",
+      "find",
+      IMAGE,
+      ..."/ -xdev -type f -perm /6000".split(" "),
     ]);
-  });
-
-  test("a custom-code check runs in its isolated-vm sandbox", () => {
-    expect(report.customCode).toEqual({ result: 42, error: null });
-  });
-
-  test("the SQL Server trusted-connection driver loads", () => {
-    expect(report.sqlServerDriver).toBe("loaded");
-  });
-
-  test("the tools the probe's monitors run are there and run", () => {
-    expect(report.tools).toEqual({
-      ping: "ran",
-      traceroute: "ran",
-      dig: "ran",
-      tcpdump: "ran",
+    expect({ status: found.status, files: found.stdout }).toEqual({
+      status: 0,
+      files: "",
     });
   });
+});
 
-  test("a packet capture, as the dashboard starts one, captures with the container's NET_RAW", () => {
-    expect(report.packetCapture).toEqual({
-      isFailure: false,
-      failureMessage: null,
-      packetCount: 2,
-      endReason: "PacketLimitReached",
-      pcapBytes: expect.any(Number),
-    });
-    // The pcap file's 24-byte header, and the two packets after it.
-    expect(report.packetCapture.pcapBytes).toBeGreaterThan(24);
-  });
+describeRuntime("the probe image, running its native monitor tools", () => {
+  test.each([
+    ["ping", ["/usr/bin/ping", "-c", "1", "-W", "5", "127.0.0.1"]],
+    ["traceroute", ["/usr/bin/traceroute", "-n", "-m", "1", "127.0.0.1"]],
+    ["dig", ["/usr/bin/dig", "-v"]],
+    // Packet captures started from the dashboard run it (the probe's packet_capture module).
+    ["tcpdump", ["/usr/bin/tcpdump", "--version"]],
+    ["oneuptime", ["/usr/local/bin/oneuptime", "--help"]],
+  ])(
+    "%s is installed and runs under the probe's capabilities",
+    (_name, cmd) => {
+      const [entrypoint, ...args] = cmd;
+      const run = docker(
+        [
+          "run",
+          "--rm",
+          ...composeRuntimeFlags(),
+          "--entrypoint",
+          entrypoint,
+          IMAGE,
+          ...args,
+        ],
+        { timeout: 30000 },
+      );
+      expect({
+        status: run.status,
+        output: run.status === 0 ? "" : `${run.stdout}\n${run.stderr}`,
+      }).toEqual({ status: 0, output: "" });
+    },
+  );
 
-  test("none of the development packages the prune takes away is installed", () => {
-    const installed = Object.entries(report.developmentPackages).filter(
-      ([, found]) => {
-        return found !== null;
-      },
-    );
-    expect(installed).toEqual([]);
-    expect(Object.keys(report.developmentPackages)).toHaveLength(10);
+  test("the Rust probe image carries no Node.js or Chromium runtime", () => {
+    const check = docker([
+      "run",
+      "--rm",
+      "--entrypoint",
+      "/bin/sh",
+      IMAGE,
+      "-c",
+      "command -v node || command -v chromium || true",
+    ]);
+    expect(check.status).toBe(0);
+    expect(check.stdout.trim()).toBe("");
   });
 });

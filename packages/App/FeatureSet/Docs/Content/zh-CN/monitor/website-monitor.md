@@ -37,7 +37,7 @@ flowchart TB
 ## 开始之前
 
 - **可以创建监视器的角色**：项目所有者、项目管理员、项目成员、监视器管理员或监视器成员，或者拥有 Create Monitor 权限的自定义角色。
-- **能够访问该网站的探测器。** 每个新监视器都会选中您项目的默认探测器。如果网站前面有防火墙，请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。私有网络中的网站需要在该网络内运行、并被允许访问私有地址的 [自定义探测器](/docs/probe/custom-probe)：请参阅 [私有网络访问](/docs/self-hosted/private-network-access)。
+- **能够访问该网站的探测器。** 每个新监视器都会选中您项目的默认探测器。如果网站前面有防火墙，请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。检查携带的 `User-Agent` 是 `OneUptime-Probe/<version>`，因此机器人过滤器可以按 `OneUptime-Probe` 这个名称放行它们。任何客户端都可以发送这个名称，所以在你知道地址的地方，请以地址为准。私有网络中的网站需要在该网络内运行、并被允许访问私有地址的 [自定义探测器](/docs/probe/custom-probe)：请参阅 [私有网络访问](/docs/self-hosted/private-network-access)。
 
 ## 创建网站监视器
 
@@ -219,7 +219,7 @@ curl --cert client.crt --key client.key https://example.com/health
 :::details 监视器显示离线，但网站在我的浏览器中可以打开
 探测器得到的应答与您的浏览器不同。事件的根本原因，以及监视器上的 **监视日志**，会显示探测器看到的内容。常见原因：
 
-- 防火墙或机器人过滤器阻止了探测器。请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。
+- 防火墙或机器人过滤器阻止了探测器。请放行 [OneUptime Cloud 探测器 IP 地址](/docs/configuration/ip-addresses)。机器人过滤器也可以按检查携带的 `User-Agent`（`OneUptime-Probe/<version>`）放行它们。
 - 网站只能在您的网络中访问。请在该网络内使用 [自定义探测器](/docs/probe/custom-probe)。
 - 证书是自签名的，或来自私有证书颁发机构。打开 **允许自签名证书**，或用 [SSL 证书监控](/docs/monitor/ssl-certificate-monitor) 单独监视证书。
 :::

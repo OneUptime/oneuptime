@@ -3,7 +3,10 @@
  * import() below, so the condition builder stays out of the first load of
  * every page that draws a form.
  */
-import type { replaceLegacyRuleCriteriaFields } from "./RuleCriteriaModelForm";
+import type {
+  keepRuleCriteriaToSend,
+  replaceLegacyRuleCriteriaFields,
+} from "./RuleCriteriaModelForm";
 import { LazyLibrary } from "../../Utils/LazyLibrary";
 
 /*
@@ -18,6 +21,7 @@ import { LazyLibrary } from "../../Utils/LazyLibrary";
  * dropdowns' options, and lays out the fields once both are there.
  */
 export interface RuleCriteriaModelFormLibrary {
+  keepRuleCriteriaToSend: typeof keepRuleCriteriaToSend;
   replaceLegacyRuleCriteriaFields: typeof replaceLegacyRuleCriteriaFields;
 }
 
@@ -29,6 +33,7 @@ const ruleCriteriaModelForm: LazyLibrary<RuleCriteriaModelFormLibrary> =
       );
 
       return {
+        keepRuleCriteriaToSend: loaded.keepRuleCriteriaToSend,
         replaceLegacyRuleCriteriaFields: loaded.replaceLegacyRuleCriteriaFields,
       };
     },

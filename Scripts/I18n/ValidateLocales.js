@@ -22,8 +22,9 @@
  *   3. Docs sync & translation quality (Nav.ts <-> Locales <-> Content/en <->
  *      all 16 translated Docs languages): file parity, structural shape parity
  *      (headings, code fences & languages, ::: containers & @tab counts, callouts,
- *      {{PLACEHOLDERS}}, /docs links, screen: images), shrinking ratchet against
- *      untranslated English copies, partial-drift detection, and prose guards.
+ *      {{PLACEHOLDERS}}, /docs links, screen: images), the facts of each line
+ *      (DocsFacts.js), shrinking ratchet against untranslated English copies,
+ *      partial-drift detection, and prose guards.
  *   4. API Reference template <-> locale key sync & HTML raw/escaped draw safety.
  *   5. Dashboard SetupGuide DocumentationTranslations completeness & quality.
  *
@@ -35,6 +36,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { docsFactProblems } = require("./DocsFacts");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
@@ -48,7 +50,7 @@ const LOCALE_DIRS = {
   Docs: "packages/App/FeatureSet/Docs/Locales",
   APIReference: "packages/App/FeatureSet/APIReference/Locales",
   // What the server writes in a reader's language (Common/Server/Locales/README.md).
-  Server: "packages/Common/Server/Locales",
+  Server: "rust/locales",
 };
 
 // en.json is the source of truth; these 17 locales must mirror it.
@@ -1502,6 +1504,13 @@ function validateDocsTranslations(repoRoot, options = {}) {
       }
       if (TRANSLITERATED_ONEUPTIME.test(info.prose)) {
         pageProblems.push("transliterated 'OneUptime' brand name");
+      }
+
+      const facts = docsFactProblems(lang, enEntry.raw, raw);
+      if (facts.length > 0) {
+        pageProblems.push(
+          `other facts than the English page (look in the code which is true, then correct the other): ${facts.slice(0, 8).join("; ")}${facts.length > 8 ? ` ... (+${facts.length - 8})` : ""}`,
+        );
       }
 
       const badScript = findForbiddenScript(

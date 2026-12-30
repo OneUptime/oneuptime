@@ -1,7 +1,6 @@
 import EnableRealtimeEventsOn from "../../../Types/Realtime/EnableRealtimeEventsOn";
 import Route from "../../../Types/API/Route";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import ColumnLength from "../../../Types/Database/ColumnLength";
 import RecordActorType, {
   RECORD_ACTOR_COLUMNS,
 } from "../../../Types/Database/RecordActor";
@@ -23,7 +22,6 @@ import { OwnedThroughMetadata } from "../../../Types/Database/AccessControl/Owne
 import { UniqueColumnsTogetherMetadata } from "../../../Types/Database/UniqueColumnsTogether";
 import { ListOrderSettings } from "../../../Types/Database/ListOrderColumn";
 import Columns from "../../../Types/Database/Columns";
-import ColumnType from "../../../Types/Database/ColumnType";
 import TableColumn, {
   TableColumnMetadata,
   TableColumnNames,
@@ -63,18 +61,6 @@ import Permission, {
 import Phone from "../../../Types/Phone";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import Text from "../../../Types/Text";
-import {
-  BaseEntity,
-  BeforeInsert,
-  Column,
-  CreateDateColumn,
-  DeleteDateColumn,
-  JoinColumn,
-  ManyToOne,
-  PrimaryGeneratedColumn,
-  UpdateDateColumn,
-  VersionColumn,
-} from "typeorm";
 
 export type DbTypes =
   | string
@@ -269,7 +255,7 @@ const getRecordActorReaders: (data: {
   );
 };
 
-export default class DatabaseBaseModel extends BaseEntity {
+export default class DatabaseBaseModel {
   @TableColumn({
     title: "ID",
     type: TableColumnType.ObjectID,
@@ -277,7 +263,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     computed: true,
     canReadOnRelationQuery: true,
   })
-  @PrimaryGeneratedColumn("uuid")
   public _id?: string = undefined;
 
   @TableColumn({
@@ -285,9 +270,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     type: TableColumnType.Date,
     computed: true,
     description: "Date and Time when the object was created.",
-  })
-  @CreateDateColumn({
-    type: ColumnType.Date,
   })
   public createdAt?: Date = undefined;
 
@@ -303,9 +285,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     volatile: true,
     description: "Date and Time when the object was updated.",
   })
-  @UpdateDateColumn({
-    type: ColumnType.Date,
-  })
   public updatedAt?: Date = undefined;
 
   @TableColumn({
@@ -313,9 +292,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     type: TableColumnType.Date,
     computed: true,
     description: "Date and Time when the object was deleted.",
-  })
-  @DeleteDateColumn({
-    type: ColumnType.Date,
   })
   public deletedAt?: Date = undefined;
 
@@ -326,7 +302,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description: "Object version",
     hideColumnInDocumentation: true,
   })
-  @VersionColumn()
   public version?: number = undefined;
 
   /*
@@ -361,11 +336,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
     example: "ApiKey",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public createdByActorType?: RecordActorType = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -377,11 +347,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
     example: "a7c3e1d2-4b5f-4a6e-9c8d-1f2e3d4c5b6a",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByActorId?: ObjectID = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -391,10 +356,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     computed: true,
     description:
       "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastModifiedAt?: Date = undefined;
 
@@ -408,11 +369,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
     example: "User",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastModifiedByActorType?: RecordActorType = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -423,11 +379,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
     example: "b8d4f2e3-5c6a-4b7f-8d9e-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastModifiedByActorId?: ObjectID = undefined;
 
@@ -449,12 +400,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
   })
-  @ManyToOne(getUserModelType, {
-    eager: false,
-    nullable: true,
-    createForeignKeyConstraints: false,
-  })
-  @JoinColumn({ name: "lastModifiedByUserId" })
   public lastModifiedByUser?: User = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -465,11 +410,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
     example: "c9e5a3f4-6d7b-4c8a-9e0f-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastModifiedByUserId?: ObjectID = undefined;
 
@@ -615,7 +555,6 @@ export default class DatabaseBaseModel extends BaseEntity {
   public hasTimeOrderedIds!: boolean | null;
 
   public constructor(id?: ObjectID) {
-    super();
     if (id) {
       this.id = id;
     }
@@ -827,7 +766,6 @@ export default class DatabaseBaseModel extends BaseEntity {
    * create a SELECT. A row of any other table still takes the column's
    * default (uuid_generate_v4()).
    */
-  @BeforeInsert()
   public stampTimeOrderedIdOnInsert(): void {
     if (this.hasTimeOrderedIds && !this._id) {
       this._id = ObjectID.generateTimeOrdered().toString();

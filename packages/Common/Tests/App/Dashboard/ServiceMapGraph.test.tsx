@@ -1309,6 +1309,32 @@ describe("narrowing the map", () => {
 });
 
 describe("connections", () => {
+  test("one without calls in the latest minutes is drawn, and says so under the pointer", async () => {
+    await renderGraph({
+      relationships: [edge("web", "api"), edge("api", "postgres", 900, 0)],
+    });
+    expect(screen.getByTestId("map-edge-web->api")).toHaveTextContent(
+      "Connection",
+    );
+    fireEvent.mouseEnter(screen.getByTestId("map-edge-web->api"));
+    expect(screen.getByTestId("map-edge-web->api")).toHaveTextContent(
+      "No calls counted in the latest 15 minutes",
+    );
+    fireEvent.mouseLeave(screen.getByTestId("map-edge-web->api"));
+
+    // The figures that every other connection is labelled with, it has not.
+    chooseDropdownOption(
+      screen.getByRole("combobox", { name: "Connection labels" }),
+      1,
+    );
+    expect(screen.getByTestId("map-edge-web->api")).toHaveTextContent(
+      "Connection",
+    );
+    expect(screen.getByTestId("map-edge-api->postgres")).toHaveTextContent(
+      "900/min",
+    );
+  });
+
   test("labels appear on hover by default and on demand for every edge", async () => {
     await renderGraph();
     const connection: HTMLElement = screen.getByTestId("map-edge-web->api");

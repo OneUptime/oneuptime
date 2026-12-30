@@ -389,13 +389,20 @@ describe("A saved view's rename and delete, with the keyboard alone (#6922)", ()
     }, WAIT);
 
     await openMenuFromTheKeyboard(user);
-    // The menu opens on its first row, the view itself.
-    expect(screen.getByRole("menuitem", { name: "Errors" })).toHaveFocus();
+    /*
+     * The menu opens on its first row, the view itself. The menu moves the
+     * focus there on the frame after it opens, so this waits for it.
+     */
+    await waitFor(() => {
+      expect(screen.getByRole("menuitem", { name: "Errors" })).toHaveFocus();
+    }, WAIT);
 
     await user.keyboard("{ArrowDown}");
-    expect(
-      screen.getByRole("menuitem", { name: "Rename view Errors" }),
-    ).toHaveFocus();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("menuitem", { name: "Rename view Errors" }),
+      ).toHaveFocus();
+    }, WAIT);
     await user.keyboard("{Enter}");
 
     const dialog: HTMLElement = await screen.findByRole("dialog", {}, WAIT);

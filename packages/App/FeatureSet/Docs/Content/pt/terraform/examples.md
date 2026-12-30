@@ -1,6 +1,6 @@
 # Exemplos
 
-Configurações prontas para uso para os recursos com que a maioria dos projetos começa. Cada bloco se aplica como está sobre a configuração do provider abaixo, e a maioria vem dos testes de ponta a ponta do provider, que os aplicam a um OneUptime real a cada mudança.
+Configurações prontas para uso para os recursos com que a maioria dos projetos começa. Cada bloco se aplica como está sobre a configuração do provider abaixo, exceto em _Um domínio próprio_, em que um registro TXT é adicionado entre duas aplicações. A maioria vem dos testes de ponta a ponta do provider, que os aplicam a um OneUptime real a cada mudança.
 
 :::cards
 - [Monitores](#monitores): Monitores de site, API, ping, porta, certificado SSL, heartbeat e manuais.
@@ -474,11 +474,25 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Um domínio próprio
 
-Três recursos trabalham juntos: um domínio do seu projeto, a página de status e o domínio da página de status, que une os dois. O servidor preenche `full_domain` e o token de verificação CNAME: não os defina. Os testes de ponta a ponta `12-status-page-domain` e `25-status-page-with-domain` aplicam esta configuração:
+Três recursos trabalham juntos: um domínio do seu projeto, a página de status e o domínio da página de status, que une os dois. O servidor preenche `full_domain` e o token de verificação CNAME: não os defina. Uma página de status só aceita um domínio verificado, então a configuração é aplicada em duas etapas. A primeira cria o domínio e mostra o texto que o verifica:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
+}
+
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+No seu provedor de DNS, adicione ao domínio um registro TXT com este texto. Depois, defina `is_verified = true`, adicione o domínio da página de status e execute `terraform apply` de novo:
+
+```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
 }
 
 resource "oneuptime_status_page_domain" "status" {
@@ -493,7 +507,9 @@ output "status_page_address" {
 }
 ```
 
-Um domínio novo precisa passar pela verificação de DNS antes que a página de status responda nele.
+O OneUptime procura o registro TXT durante esta execução. Se ele ainda não estiver lá, a execução para e diz qual registro falta: execute de novo quando o seu provedor de DNS o tiver publicado. Depois de verificado, o domínio continua verificado, diga o que disser a configuração.
+
+A página de status responde no endereço assim que o registro CNAME dela também existir: veja [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
 
 ## Equipes e plantão
 

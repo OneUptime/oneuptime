@@ -127,9 +127,6 @@ const DEFAULT_NO_LOGS_TEXT: string = translationKey(
 const DEFAULT_LOGS_TITLE: string = translationKey("Why did the status change?");
 const DEFAULT_LOG_VIEWER_TITLE: string = translationKey("Status Change Log");
 
-// The spaces a table's name may have ("Reseller Plan"), which an element's id may not.
-const SPACES: RegExp = /\s+/g;
-
 export interface ComponentProps<TBaseModel extends BaseModel> {
   modelType: { new (): TBaseModel };
   // Prefix of the test ids, and the form's name.
@@ -287,10 +284,10 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
   }, [props.modelType]);
 
   /*
-   * What its create form is named and found by: its table's name, without
-   * spaces. A class's own name is what the bundler left of it (#12419).
+   * What its create form is named and found by: its table's name. A
+   * class's own name is what the bundler left of it (#12419).
    */
-  const formKey: string = (model.tableName || "").replace(SPACES, "");
+  const formKey: string = model.tableName || "";
 
   /*
    * The table the states are records of - IncidentState, MonitorStatus -

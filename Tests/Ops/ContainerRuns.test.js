@@ -97,10 +97,6 @@ const event = (action, name, minutesAgo, exitCode) => {
   });
 };
 
-const heapHint = (service) => {
-  return ` Its Node.js heap ran out of memory: raise the heap of ${service}.`;
-};
-
 const restartsOf = (data) => {
   return restartFindings(
     Object.assign(
@@ -115,7 +111,6 @@ const restartsOf = (data) => {
         settings: new Map(),
         now: NOW,
         composeFile: data.composeFile || "",
-        heapHint: heapHint,
       },
       data.extra || {},
     ),
@@ -213,7 +208,7 @@ describe("a running container that restarted in the last day", () => {
         level: "warn",
         message:
           "The app service restarted 3 times: it last started 12 minutes ago, after it was killed for running out of memory (exit code 137). Its last lines before that:",
-        fix: "The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start. On a small server, turn on the low-RAM profile: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+        fix: "The server ran out of memory: give it more. On a small server, turn on the low-RAM profile: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
         details: ["Ingesting a batch of 5000 spans"],
       },
     ]);
@@ -231,9 +226,7 @@ describe("a running container that restarted in the last day", () => {
       composeFile: "docker-compose.yml:docker-compose.low-ram.yml",
     });
 
-    expect(findings[0].fix).toBe(
-      "The server ran out of memory: give it more, or lower APP_NODE_MAX_HEAP_MB in config.env and run npm start.",
-    );
+    expect(findings[0].fix).toBe("The server ran out of memory: give it more.");
   });
 
   test("a container with a limit of its own names the setting of that limit", () => {
@@ -319,7 +312,8 @@ describe("a running container that restarted in the last day", () => {
     ]);
   });
 
-  test("a Node.js heap that ran out says so, with what to raise", () => {
+  // OneUptime's services run no Node.js any more (#14756): a heap line names no heap to raise.
+  test("a run that printed a Node.js heap out of memory is said by its exit code, with no heap to raise", () => {
     const findings = restartsOf({
       inspected: [
         inspected("oneuptime-app-1", { restartCount: 1, startedAt: ago(5) }),
@@ -331,10 +325,10 @@ describe("a running container that restarted in the last day", () => {
     });
 
     expect(findings[0].message).toBe(
-      "The app service restarted 1 time: it last started 5 minutes ago, after its Node.js heap ran out of memory (exit code 134). Its last lines before that:",
+      "The app service restarted 1 time: it last started 5 minutes ago, after its last run ended with exit code 134. Its last lines before that:",
     );
     expect(findings[0].fix).toBe(
-      "Read the lines above. For more, run npm run logs -- app. Its Node.js heap ran out of memory: raise the heap of app.",
+      "Read the lines above. For more, run npm run logs -- app.",
     );
   });
 
@@ -465,7 +459,6 @@ describe("asked of Docker", () => {
       settings: new Map(),
       now: NOW,
       composeFile: "",
-      heapHint: heapHint,
       linesOf: (output) => {
         return output.split("\n").filter(Boolean);
       },
@@ -948,7 +941,6 @@ describe("the images OneUptime's services run", () => {
       settings: new Map(),
       now: NOW,
       composeFile: "",
-      heapHint: heapHint,
       linesOf: (output) => {
         return output.split("\n").filter(Boolean);
       },
@@ -1093,7 +1085,6 @@ describe("the images OneUptime's services run", () => {
       settings: new Map(),
       now: NOW,
       composeFile: "",
-      heapHint: heapHint,
       linesOf: (output) => {
         return output.split("\n");
       },

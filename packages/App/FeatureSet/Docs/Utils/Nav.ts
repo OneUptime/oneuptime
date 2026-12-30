@@ -850,6 +850,11 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/host-otel-collector",
       },
       {
+        title: "Active Directory",
+        url: "/docs/telemetry/active-directory",
+        isGuide: true,
+      },
+      {
         title: "Kubernetes Agent",
         url: "/docs/telemetry/kubernetes-agent",
       },
@@ -1978,7 +1983,7 @@ const DocsNav: NavGroup[] = [
         title: "Update and Security Checks",
         url: "/docs/self-hosted/update-checks",
       },
-      // Every setting OneUptime reads, made from Common/Server/Config/Settings.ts (#12879).
+      // Every setting OneUptime reads, made from Scripts/Settings/Config/Settings/ (#12879).
       {
         title: "Settings Reference",
         url: "/docs/self-hosted/settings-reference",

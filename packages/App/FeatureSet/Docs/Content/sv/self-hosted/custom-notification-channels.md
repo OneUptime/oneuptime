@@ -42,7 +42,7 @@ I steget **Delivery** är **Page everyone through this channel** påslaget. OneU
 
 Personer ser kanalen under **Användarinställningar**, sedan **Aviseringsmetoder**, sedan **Anpassade kanaler**, med knappen **Skicka test**, och väljer den i sina jourregler som `Custom Channel: CorpoApp`. De ställer inte in något: din tjänst får veta vem varje larm gäller.
 
-För att sluta skicka utan att ändra någons regler väljer du **Inaktivera** i kanalens ⋯-meny, eller redigerar kanalen och stänger av **På**; **Aktivera** i samma meny slår på den igen. Larm som skulle ha gått till den registreras i jourloggen som inte skickade. Tar du bort en kanal tas alla jourregler som använder den bort.
+För att sluta skicka utan att ändra någons regler väljer du **Inaktivera** i kanalens ⋯-meny, eller redigerar kanalen och stänger av **På**; **Aktivera** i samma meny slår på den igen. Larm som skulle ha gått till den registreras i jourloggen som inte skickade. När du aktiverar den igen får personer som gick med i ett projekt medan den var avstängd kanalen, om **Page everyone through this channel** är påslaget; alla andras regler förblir som de är. Tar du bort en kanal tas alla jourregler som använder den bort.
 
 ## Vad din tjänst tar emot
 

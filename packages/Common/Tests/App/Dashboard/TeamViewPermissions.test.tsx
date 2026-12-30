@@ -191,6 +191,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/CustomRole/CustomRolesFold";
 import { TEAM_CUSTOM_ROLES_LEFTOVER_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/CustomRole/CustomRoleLeftoverCopy";
 import CustomRole from "../../../Models/DatabaseModels/CustomRole";
+import Label from "../../../Models/DatabaseModels/Label";
 import TeamCustomRole from "../../../Models/DatabaseModels/TeamCustomRole";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
@@ -198,6 +199,7 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Project from "../../../Models/DatabaseModels/Project";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
 import Route from "../../../Types/API/Route";
+import Color from "../../../Types/Color";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
@@ -1736,5 +1738,111 @@ describe("a block's scope", () => {
     expect(
       within(modal).queryByRole("radio", { name: "Only resources they own" }),
     ).toBeNull();
+  });
+
+  test("Create and Edit Runbook Execution offer Owned only when granted, Labels on a block, and keep saved labels in edit (#18832)", async () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      await renderPage();
+
+      const grantModal: HTMLElement = await openModal(
+        await moreMenuItem(card("Permissions"), "Add Permission"),
+      );
+
+      await pickPermission(grantModal, permission);
+      await openMoreFields(grantModal);
+
+      expect(within(grantModal).getAllByRole("radio")).toHaveLength(2);
+      expect(
+        within(grantModal).getByRole("radio", {
+          name: "Only resources they own",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        within(grantModal).queryByRole("radio", {
+          name: "Only resources with certain labels",
+        }),
+      ).toBeNull();
+      cleanup();
+
+      await renderPage();
+
+      const blockModal: HTMLElement = await openBlockAddPermission();
+
+      await pickPermission(blockModal, permission);
+      await openMoreFields(blockModal);
+
+      expect(within(blockModal).getAllByRole("radio")).toHaveLength(2);
+      expect(
+        within(blockModal).getByRole("radio", {
+          name: "Only resources with certain labels",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        within(blockModal).queryByRole("radio", {
+          name: "Only resources they own",
+        }),
+      ).toBeNull();
+      cleanup();
+    }
+
+    /*
+     * A granted row already saved with labels shows All resources in the project
+     * in its Scope column and keeps its saved labels in the Edit form.
+     */
+    const ops: Label = new Label();
+    ops._id = ObjectID.generate().toString();
+    ops.name = "Ops";
+    ops.color = new Color("#336699");
+
+    const saved: TeamPermission = permissionRow(
+      Permission.CreateRunbookExecution,
+    );
+    saved.scope = PermissionScope.Labels;
+    saved.labels = [ops];
+    allowRows = [saved];
+
+    await renderPage();
+
+    const permissions: HTMLElement = card("Permissions");
+    const rowEl: HTMLElement | null = (
+      await within(permissions).findByText(
+        PermissionHelper.getTitle(Permission.CreateRunbookExecution),
+      )
+    ).closest("tr");
+
+    expect(
+      within(rowEl!).getAllByTestId("permission-scope-cell")[0]!.textContent,
+    ).toBe("All resources in the project");
+
+    const editButton: HTMLElement = await waitFor((): HTMLElement => {
+      const found: HTMLElement | undefined = within(permissions)
+        .getAllByRole("button")
+        .find((candidate: HTMLElement): boolean => {
+          return (candidate.textContent || "").trim() === "Edit";
+        });
+
+      if (!found) {
+        throw new Error("No Edit button yet");
+      }
+
+      return found;
+    });
+
+    const editModal: HTMLElement = await openModal(editButton);
+
+    await waitFor(() => {
+      expect(moreFields(editModal)).toHaveTextContent("Labels: 1");
+    });
+
+    await openMoreFields(editModal);
+
+    expect(
+      within(editModal).getByRole("radio", {
+        name: "Only resources with certain labels",
+      }),
+    ).toBeChecked();
   });
 });

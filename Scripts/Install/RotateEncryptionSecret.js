@@ -40,8 +40,8 @@ const {
  *   4. restarts OneUptime with both (docker compose up -d): it reads what
  *      either key encrypted, and writes with the new one only;
  *   5. encrypts every stored value again with the new key
- *      (docker compose run --rm app node RotateEncryptionSecret.js --apply,
- *      App/RotateEncryptionSecret.ts).
+ *      (docker compose run --rm app rotate-encryption-secret --database-only
+ *      --apply, implemented in rust/crates/ou-ops/src/encryption_secret.rs).
  *
  * Interrupted, it is run again the same way: config.env already holds both
  * keys, so it carries on from step 4, and step 5 leaves what it already
@@ -79,7 +79,7 @@ const UNSET_SECRET = "secret";
 const CONFIRMATION_WORD = "rotate";
 
 const WITH_CONFIG = "./Scripts/Install/WithConfig.sh";
-const IN_APP_IMAGE = ["node", "RotateEncryptionSecret.js"];
+const IN_APP_IMAGE = ["rotate-encryption-secret", "--database-only"];
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -223,6 +223,28 @@ const parseArgs = (args) => {
   };
 };
 
+/*
+ * Pure: the raw right-hand side of the last assignment to `name` in `contents`
+ * verbatim (preserving quotes, $, ` #`, and edge spaces) so copying the old
+ * secret to ENCRYPTION_SECRET_PREVIOUS never alters how Compose reads it.
+ */
+const rawSettingValue = (contents, name) => {
+  const lines = String(contents).split("\n");
+  let found = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\r$/, "");
+    if (assignedKeyOf(line) === name) {
+      const eq = line.indexOf("=");
+      if (eq !== -1) {
+        found = line.slice(eq + 1);
+      }
+    }
+  }
+
+  return found;
+};
+
 const backupPathOf = (configPath, now) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
   return `${configPath}.before-encryption-secret-rotation-${stamp}`;
@@ -299,7 +321,7 @@ const run = async (args, effects) => {
 
     if (checked !== EXIT_OK) {
       effects.warn(
-        `The dry run did not pass, so ${SETTING} was not rotated and nothing was changed. If it could not find RotateEncryptionSecret.js, the app image is older than this command: run npm run update first.`,
+        `The dry run did not pass, so ${SETTING} was not rotated and nothing was changed. If it did not recognize rotate-encryption-secret, the app image is older than this command: run npm run update first.`,
       );
       return checked || EXIT_FAILED;
     }
@@ -332,10 +354,15 @@ const run = async (args, effects) => {
     const contents = effects.readFile(configPath);
     const backupPath = backupPathOf(configPath, effects.now());
     const newSecret = effects.newSecret();
+    const rawCurrent = rawSettingValue(contents, SETTING);
+    const previousValue =
+      rawCurrent !== null && rawCurrent.trim() !== ""
+        ? rawCurrent
+        : where.current;
     const rotated = withSetting(
       withSetting(contents, SETTING, newSecret),
       PREVIOUS_SETTING,
-      where.current,
+      previousValue,
       SETTING,
     );
 

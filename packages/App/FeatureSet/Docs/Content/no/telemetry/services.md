@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **Navnet er tjenestens identitet.** Store og små bokstaver spiller ingen rolle i sammenligningen, så `Checkout-API` og `checkout-api` er én tjeneste. Et nytt `service.name` starter en ny tjeneste.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Containere navngir seg selv.** Telemetri fra Docker- og Podman-agentene navngir en tjeneste etter containeren når den ikke har et `service.name`.
 - **En inntaksnøkkel kan bestemme tjenesten.** OpenTelemetry-data som sendes med en nøkkel med et **Festet tjenestenavn**, legges under det navnet, uansett hva `service.name` sier. Se [Inntaksnøkler](/docs/telemetry/ingestion-keys#lås-ned-en-nettlesernøkkel).
 - **Nettlesere og telefoner er ikke tjenester.** Telemetri fra en nettleser eller en mobilapp, og alt som sendes med en Nettleser- eller Mobil-nøkkel, hører i stedet til en [RUM-applikasjon](/docs/rum/applications).
@@ -105,7 +106,7 @@ Regler gir nye tjenester etiketter og eiere når de opprettes, også oppdagede t
 Arkiver en tjeneste du ikke lenger følger med på, men som du vil beholde historikken for. En arkivert tjeneste er skjult i **Alle tjenester**, men den fortsetter å samle inn telemetri. Arkiver den fra siden **Innstillinger**, eller velg flere i listen. For å hente tilbake en, åpner du **Tjenester → Avansert → Arkivert**.
 
 > [!WARNING]
-> Når du sletter en tjeneste, slettes også source maps for den, og pipelinereglene for målinger og LLM-kostnadsbudsjettene som er satt for den. Hvis OneUptime fortsatt mottar telemetrien, opprettes tjenesten på nytt, uten etikettene, eierne og innstillingene du ga den. For å ta den av listen og beholde alt, arkiverer du den i stedet.
+> Når du sletter en tjeneste, slettes også source maps for den, og pipelinereglene for målinger og LLM-kostnadsbudsjettene som er satt for den. Hvis OneUptime fortsatt mottar telemetrien, opprettes tjenesten på nytt, uten etikettene, eierne og innstillingene du ga den. [Scrub-reglene](/docs/telemetry/drop-filters-and-scrub-rules#rens-sensitive-data) for den blir værende og renser den telemetrien som før. For å ta den av listen og beholde alt, arkiverer du den i stedet.
 
 ## Feilsøking
 

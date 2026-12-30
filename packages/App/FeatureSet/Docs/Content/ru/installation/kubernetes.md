@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime не видит ваши снимки, если они не сообщают ему о себе. Пусть ваш инструмент резервного копирования выполняет эту команду каждый раз, когда резервное копирование завершается, с `failed` вместо `succeeded` для неудачного:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Команда выполняется в поде приложения OneUptime, где хранится ключ кластера, и сообщает OneUptime, что резервное копирование только что завершилось. Выполняйте её там, где `kubectl` достаёт до вашего кластера.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Если ваше резервное копирование не может выполнить команду, нажмите **Для этого сервера есть резервные копии** в пункте «Резервные копии», и OneUptime поверит вам на слово.
@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** ни на одном узле нет CPU или памяти, которые запрашивает под, или его заявка на том не привязана. `kubectl describe pod` говорит, что именно.
-- **Running, но не готов:** при запуске каждый под приложения, воркеров, обработчика записи телеметрии и приёма ждёт, пока ответят PostgreSQL, Valkey и ClickHouse, поэтому Kubernetes его не перезапускает. Его журнал говорит, кого он ждёт и почему, например пароль, который отклоняет база данных. Исправьте то, что называет строка, в своих значениях Helm, затем выполните `helm upgrade`. После обновления новые поды также ждут миграций выпуска: см. [Задание migrate не выполнилось](#задание-migrate-не-выполнилось).
+- **Running, но не готов:** при запуске каждый под приложения, воркеров, обработчика записи телеметрии и приёма ждёт, пока ответит PostgreSQL, поэтому Kubernetes его не перезапускает. Его журнал говорит, почему он ждёт, например пароль, который отклоняет база данных. Исправьте то, что называет строка, в своих значениях Helm, затем выполните `helm upgrade`. Ни один под не ждёт ClickHouse или Valkey: когда один из них не отвечает, об этом говорят журнал пода и **OneUptime Health**. После обновления новые поды также ждут миграций выпуска: см. [Задание migrate не выполнилось](#задание-migrate-не-выполнилось).
 - **CrashLoopBackOff:** журнал запуска перед последним перезапуском говорит, почему он остановился, а `diagnose.sh` называет контейнер, чем закончился его последний запуск и первую строку ошибки в журнале этого запуска. `OOMKilled` в `kubectl describe pod` означает, что ему нужно больше памяти: увеличьте `resources.limits.memory` в его разделе значений Helm, затем выполните `helm upgrade`.
 - **ImagePullBackOff:** кластер не может скачать образ. Проверьте, что его узлы достают до реестра.
 

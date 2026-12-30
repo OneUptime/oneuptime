@@ -54,10 +54,9 @@ import useHashedAddressSearch from "../Telemetry/useHashedAddressSearch";
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import {
   EXCEPTIONS_EXPLORER_FACET_KEYS,
   EXCEPTIONS_SERVICE_FACET_KEY,
@@ -111,6 +110,7 @@ import {
   buildExceptionQueryScope,
 } from "../../Utils/ExceptionQueryScope";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
+import { addToOwnList, readOwnValue } from "Common/Utils/LookupTable";
 import {
   EXCEPTION_ERROR_CLASS_COLUMN,
   EXCEPTION_FIELD_ALIASES,
@@ -978,6 +978,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    */
   const [haveFacetsAnswered, setHaveFacetsAnswered] = useState<boolean>(false);
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1324,10 +1325,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const facetGroups: Record<string, Array<string>> = useMemo(() => {
     const groups: Record<string, Array<string>> = {};
     for (const filter of activeFilters) {
-      if (!groups[filter.facetKey]) {
-        groups[filter.facetKey] = [];
-      }
-      groups[filter.facetKey]!.push(filter.value);
+      addToOwnList(groups, filter.facetKey, filter.value);
     }
     return groups;
   }, [activeFilters]);
@@ -1346,11 +1344,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       values: Array<string>,
     ): void => {
       for (const value of values) {
-        if (!merged[column]) {
-          merged[column] = [];
-        }
-        if (!merged[column]!.includes(value)) {
-          merged[column]!.push(value);
+        if (!readOwnValue(merged, column)?.includes(value)) {
+          addToOwnList(merged, column, value);
         }
       }
     };
@@ -1516,11 +1511,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     const attributePredicates: Dictionary<Array<SearchQueryValue>> = {};
 
     for (const attributeKey of Object.keys(parsedSearch.attributePredicates)) {
-      attributePredicates[attributeKey] = (
-        parsedSearch.attributePredicates[attributeKey] || []
-      ).map((predicate: SearchValuePredicate): SearchQueryValue => {
-        return predicateToQueryValue(predicate);
-      });
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
+        ...(parsedSearch.attributePredicates[attributeKey] || []).map(
+          (predicate: SearchValuePredicate): SearchQueryValue => {
+            return predicateToQueryValue(predicate);
+          },
+        ),
+      );
     }
 
     /*
@@ -1530,10 +1529,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     for (const [attributeKey, values] of Object.entries(
       exclusions.attributes,
     )) {
-      attributePredicates[attributeKey] = [
-        ...(attributePredicates[attributeKey] || []),
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
         toExcludedExceptionValue(values),
-      ];
+      );
     }
 
     const columnPredicates: Dictionary<Array<SearchQueryValue>> = {
@@ -2711,28 +2711,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     });
 
     try {
-      const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-        parts.map(
-          (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
-            return postApi("/telemetry/exceptions/facets", payloadOf(part));
-          },
-        ),
+      const answer: FacetCountAnswer = await askFacetCounts(
+        parts,
+        (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+          return postApi("/telemetry/exceptions/facets", payloadOf(part));
+        },
       );
 
       if (!isNewest()) {
         return;
       }
 
-      const answer: FacetCountAnswer = mergeFacetCountAnswers(
-        parts,
-        responses.map(
-          (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-            return readFacetCountAnswer(response.data);
-          },
-        ),
-      );
       setFacetData(answer.facets);
       setTimedOutFacets(answer.timedOutFacets);
+      setFailedFacets(answer.failedFacets || {});
       setFacetError(undefined);
     } catch (err) {
       if (!isNewest()) {
@@ -2742,6 +2734,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
+      setFailedFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
       /*
@@ -2772,6 +2765,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       if (splitScopeError) {
         setFacetData({});
         setTimedOutFacets([]);
+        setFailedFacets({});
         setFacetError(
           isRetryingSplitFingerprints ? undefined : splitScopeError,
         );
@@ -3806,8 +3800,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search exceptions — e.g. type:TypeError @http.status_code:5*"
@@ -3933,6 +3927,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       facetConfigs={facetConfigs}
       facetLoading={facetLoading || holdsReads}
       timedOutFacets={timedOutFacets}
+      failedFacets={failedFacets}
       facetError={facetError}
       onRetryFacets={() => {
         // The split exceptions' fingerprints first: the facets follow them.
