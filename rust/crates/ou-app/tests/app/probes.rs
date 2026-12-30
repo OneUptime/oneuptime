@@ -432,6 +432,8 @@ async fn the_probes_requests_for_work_hold_their_share_of_the_pool() -> TestResu
         let mut settings = vec![
             ("REGISTER_PROBE_KEY", register_key),
             ("DATABASE_MAX_OPEN_CONNECTIONS", "15"),
+            // The requests wait for as long as the table is held, however long that takes here.
+            ("DATABASE_LOCK_TIMEOUT_MS", "0"),
         ];
         settings.extend(requests.map(|set| ("PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS", set)));
         let env = services.env(&settings);
