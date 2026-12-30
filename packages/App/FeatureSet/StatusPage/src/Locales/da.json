@@ -41,7 +41,6 @@
     "signOut": "Log ud"
   },
   "overview": {
-    "uptimeSuffix": "% oppetid",
     "uptimePercent": "{{percent}} oppetid",
     "operational": "I drift",
     "notMonitored": "Ikke overvåget",

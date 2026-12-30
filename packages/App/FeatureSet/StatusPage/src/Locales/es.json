@@ -41,7 +41,6 @@
     "signOut": "Cerrar sesión"
   },
   "overview": {
-    "uptimeSuffix": "% de disponibilidad",
     "uptimePercent": "{{percent}} de disponibilidad",
     "operational": "Operativo",
     "notMonitored": "No monitoreado",

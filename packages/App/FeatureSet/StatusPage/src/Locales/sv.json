@@ -41,7 +41,6 @@
     "signOut": "Logga ut"
   },
   "overview": {
-    "uptimeSuffix": "% drifttid",
     "uptimePercent": "{{percent}} drifttid",
     "operational": "Fungerar",
     "notMonitored": "Inte övervakad",

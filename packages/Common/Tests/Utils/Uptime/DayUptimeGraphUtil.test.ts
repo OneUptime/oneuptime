@@ -5,6 +5,7 @@ import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../Types/Monitor/UptimeHistoryLabels";
 import OneUptimeDate from "../../../Types/Date";
+import { withDateDisplayLanguage } from "../../../Types/DateLanguage";
 import Timezone from "../../../Types/Timezone";
 import {
   describeZoneStripAcrossDst,
@@ -328,6 +329,85 @@ describe("DayUptimeGraphUtil.formatUptimePercentForLabel", () => {
     expect(DayUptimeGraphUtil.formatUptimePercentForLabel(-20)).toBe("0");
     expect(DayUptimeGraphUtil.formatUptimePercentForLabel(NaN)).toBe("0");
     expect(DayUptimeGraphUtil.formatUptimePercentForLabel(Infinity)).toBe("0");
+  });
+});
+
+/*
+ * What a screen reader reads out of a bar is a sentence of the page's
+ * language, and its figures are that language's too (#22154): a Persian
+ * status page said "99.95٪" between Persian words, and a German one "99.95%"
+ * where German says "99,95".
+ */
+describe("DayUptimeGraphUtil's figures in the reader's language", () => {
+  const PERSIAN_LABELS: UptimeHistoryLabels = {
+    ...DefaultUptimeHistoryLabels,
+    graphLabel: "تاریخچه {{total}} روز گذشته",
+    dayLabel: "{{date}}: {{uptime}}٪ زمان کارکرد",
+    dayLabelWithIncidents: "{{date}}: {{uptime}}٪ زمان کارکرد، {{total}} حادثه",
+    dayLabelNoDataWithIncidents: "{{date}}: بدون داده، {{total}} حادثه",
+    maintenanceEvents: "{{total}} رویداد نگهداری",
+  };
+
+  test("the uptime of a day", () => {
+    const inLanguage: (language: string, percent: number) => string = (
+      language: string,
+      percent: number,
+    ): string => {
+      return withDateDisplayLanguage(language, (): string => {
+        return DayUptimeGraphUtil.formatUptimePercentForLabel(percent);
+      });
+    };
+
+    expect(inLanguage("en", 99.95)).toBe("99.95");
+    expect(inLanguage("de", 99.95)).toBe("99,95");
+    expect(inLanguage("fa", 99.95)).toBe("۹۹٫۹۵");
+    expect(inLanguage("ar", 99.95)).toBe("99.95");
+    // The rules are the same in each: whole numbers whole, never up to 100.
+    expect(inLanguage("fa", 100)).toBe("۱۰۰");
+    expect(inLanguage("fa", 99.5)).toBe("۹۹٫۵");
+    expect(inLanguage("fa", 99.99999)).toBe("۹۹٫۹۹");
+    expect(inLanguage("de", 140)).toBe("100");
+    expect(inLanguage("fa", NaN)).toBe("۰");
+  });
+
+  test("a bar's name, its incidents and its maintenance", () => {
+    withDateDisplayLanguage("fa", (): void => {
+      expect(
+        DayUptimeGraphUtil.getDayAriaLabel({
+          dateLabel: "۲۱ اکتبر",
+          hasEvents: true,
+          uptimePercent: 98.25,
+          incidentCount: 12,
+          labels: PERSIAN_LABELS,
+        }),
+      ).toBe("۲۱ اکتبر: ۹۸٫۲۵٪ زمان کارکرد، ۱۲ حادثه");
+      expect(
+        DayUptimeGraphUtil.getDayAriaLabel({
+          dateLabel: "۲۱ اکتبر",
+          hasEvents: false,
+          uptimePercent: 0,
+          incidentCount: 3,
+          labels: PERSIAN_LABELS,
+        }),
+      ).toBe("۲۱ اکتبر: بدون داده، ۳ حادثه");
+      expect(
+        DayUptimeGraphUtil.getMaintenanceCountLabel({
+          count: 4,
+          labels: PERSIAN_LABELS,
+        }),
+      ).toBe("۴ رویداد نگهداری");
+    });
+  });
+
+  test("the days a strip covers", () => {
+    withDateDisplayLanguage("fa", (): void => {
+      expect(
+        DayUptimeGraphUtil.getGraphAriaLabel({
+          dayCount: 90,
+          labels: PERSIAN_LABELS,
+        }),
+      ).toBe("تاریخچه ۹۰ روز گذشته");
+    });
   });
 });
 

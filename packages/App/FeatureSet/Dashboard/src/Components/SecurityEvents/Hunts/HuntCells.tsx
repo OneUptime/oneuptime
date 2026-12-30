@@ -28,6 +28,7 @@ import {
   isScheduledSecurityHunt,
   readSecurityHuntFilters,
 } from "Common/Types/SecurityEvent/SecurityHunt";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import { useAreTableColumnsFolded } from "Common/UI/Components/Table/TableCellContext";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -44,12 +45,12 @@ export interface HuntCellProps {
 
 /*
  * A hunt's description under its name in the list (HuntNameCell): two
- * lines, cut in the words' own direction (dir="auto", as a resource's hero
- * description is), and lined up as the page reads - left, or right on a
- * Persian page - under the name.
+ * lines, read and cut in the words' own direction, and at the page's start
+ * under the name (IsolatedLine). It is never aligned to a side of its own:
+ * Chrome cuts off the "..." of a clamped line that is aligned to its end.
  */
 export const HUNT_DESCRIPTION_CLASS_NAME: string =
-  "line-clamp-2 break-words text-xs text-gray-500 [text-align:left] rtl:[text-align:right]";
+  "line-clamp-2 break-words text-xs text-gray-500";
 
 // A name a hunt tells, one piece on its line (HuntRecipients).
 export const HUNT_RECIPIENT_NAME_CLASS_NAME: string =
@@ -75,11 +76,13 @@ export const HUNT_SEARCH_ONE_LINE_CLASS_NAME: string =
  * A search that is the thing read - what Save as Hunt saves, what a changed
  * hunt keeps - wraps, three lines at most: on a phone one line kept
  * "processname:powershell.e…". Its lines read left to right, as a search
- * is written, and line up as the page reads - from the right on a Persian
- * page, under the label they belong to, not against the far edge.
+ * is written, and on a right-to-left page they line up from the right, under
+ * the label they belong to. Chrome draws the "…" of a line lined up so right
+ * after its words, past the edge of its box, where it is cut off: the box
+ * reaches one character further there, so that the "…" stays in sight.
  */
 export const HUNT_SEARCH_WRAPPED_CLASS_NAME: string =
-  "min-w-0 line-clamp-3 font-mono text-xs text-gray-700 [text-align:left] rtl:[text-align:right]";
+  "min-w-0 line-clamp-3 font-mono text-xs text-gray-700 [text-align:left] rtl:[text-align:right] rtl:pe-[1ch] rtl:-me-[1ch]";
 
 /*
  * Each of its terms kept whole on its line, the search breaking between
@@ -263,9 +266,11 @@ export const HuntNameCell: FunctionComponent<HuntCellProps> = (
          * ends them: an English description on a Persian page lost its
          * first letter to an ellipsis on its left ("…s attackers").
          */
-        <p dir="auto" className={HUNT_DESCRIPTION_CLASS_NAME}>
-          {hunt.description}
-        </p>
+        <IsolatedLine
+          as="p"
+          text={hunt.description}
+          className={HUNT_DESCRIPTION_CLASS_NAME}
+        />
       ) : (
         <></>
       )}

@@ -41,7 +41,6 @@
     "signOut": "تسجيل الخروج"
   },
   "overview": {
-    "uptimeSuffix": "% وقت التشغيل",
     "uptimePercent": "{{percent}} وقت التشغيل",
     "operational": "يعمل بشكل طبيعي",
     "notMonitored": "غير مراقَب",
