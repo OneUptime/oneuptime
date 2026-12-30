@@ -384,10 +384,10 @@ pub fn lifted_on_doubt_markdown(
     address: &str,
     policy_name: &str,
     users: &[String],
-    was_told: bool,
+    is_anybody_emailed: bool,
 ) -> MarkdownText {
-    let told = if was_told {
-        md(&[" Your security owners were told."], &[])
+    let emailed = if is_anybody_emailed {
+        md(&[" Your security owners are being emailed."], &[])
     } else {
         empty()
     };
@@ -410,7 +410,7 @@ pub fn lifted_on_doubt_markdown(
             MarkdownArg::Text(policy_name),
             MarkdownArg::Markdown(&code),
             MarkdownArg::Text(&names),
-            MarkdownArg::Markdown(&told),
+            MarkdownArg::Markdown(&emailed),
         ],
     )
 }

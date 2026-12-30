@@ -14,11 +14,12 @@ import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 
 /*
- * The incident, alert, scheduled maintenance and episode overview pages show
- * their headline timings as one EventStatBar of EventStatTile
- * variant="segment" cells. The tile's original "card" look is still used
- * elsewhere, so it must not move, and the segment cell must never truncate:
- * a narrow bar has no hover to reveal a clipped duration.
+ * A monitor's, an SLO's, a security case's, a pipeline's and other overview
+ * pages show their headline figures as one EventStatBar of EventStatTile
+ * variant="segment" cells. (An event's page does not: its times stand under
+ * its states, EventStateTrack.) The tile's original "card" look is still
+ * used elsewhere, so it must not move, and the segment cell must never
+ * truncate: a narrow bar has no hover to reveal a clipped duration.
  */
 
 const LONG_VALUE: string =
@@ -575,8 +576,7 @@ describe("EventStatBar's foot row", () => {
  * - and the tile looks it up where it draws it, as the event header does its
  * facts' labels. It used to draw the label as given, so every overview's
  * stat bar read "Duration" in German too. A label the page already put in
- * the reader's words ("{{stateName}} in") has no entry of its own, and
- * reads as given.
+ * the reader's words has no entry of its own, and reads as given.
  *
  * The instance reaches the tile through I18nextProvider only, so German
  * never leaks into the other suites of this worker.
@@ -592,7 +592,7 @@ describe("EventStatTile in the reader's language", () => {
           translation: {
             Declared: "Erklärt",
             Duration: "Dauer",
-            "Incident response times": "Reaktionszeiten bei Vorfällen",
+            "Case figures": "Kennzahlen des Falls",
           },
         },
       },
@@ -626,7 +626,7 @@ describe("EventStatTile in the reader's language", () => {
 
     render(
       <I18nextProvider i18n={german}>
-        <EventStatBar columns={2} ariaLabel="Incident response times">
+        <EventStatBar columns={2} ariaLabel="Case figures">
           <EventStatTile variant="segment" label="Declared" value="18:01" />
           <EventStatTile variant="segment" label="Duration" value="3m" />
         </EventStatBar>
@@ -634,11 +634,9 @@ describe("EventStatTile in the reader's language", () => {
     );
 
     expect(
-      screen.getByRole("group", { name: "Reaktionszeiten bei Vorfällen" }),
+      screen.getByRole("group", { name: "Kennzahlen des Falls" }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("group", { name: "Incident response times" }),
-    ).toBeNull();
+    expect(screen.queryByRole("group", { name: "Case figures" })).toBeNull();
   });
 
   test("a label already in the reader's words reads as given", async () => {

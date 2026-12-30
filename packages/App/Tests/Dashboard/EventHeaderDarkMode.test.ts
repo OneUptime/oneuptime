@@ -38,6 +38,7 @@ const HEADER_FILES: Array<string> = [
   "Components/EventView/EventPeopleFacts.tsx",
   "Components/AI/AIInvestigationHeaderStatus.tsx",
   "Components/ScheduledMaintenance/ChangeState.tsx",
+  "Components/ScheduledMaintenance/PlannedWindowFact.tsx",
   "Components/EpisodeView/EpisodeHeader.tsx",
 ];
 
@@ -81,6 +82,14 @@ const COLOR_TOKEN: RegExp =
 const SOLID_MARK: RegExp =
   /^(?:bg|text|border|ring)-(?!gray|slate)[a-z]+-(?:500|600)$/;
 
+/*
+ * The one grey that is a mark: the dots and the line of the states a record
+ * went through (EventStateTrack), solid on both cards. It is the middle of
+ * the scale, so it stands out from a white card and from a slate one, while
+ * the lighter greys ahead of it are remapped.
+ */
+const WALKED_MARK: string = "bg-gray-400";
+
 const IDENTIFIER_CHAR: RegExp = /[\w-]/;
 
 const TEMPLATE_COLOR_TOKEN: RegExp =
@@ -105,6 +114,7 @@ function isRemapped(token: string): boolean {
   if (
     utility === "text-white" ||
     utility.endsWith("-transparent") ||
+    token === WALKED_MARK ||
     SOLID_MARK.test(utility)
   ) {
     return true;
@@ -202,8 +212,9 @@ describe("the event header in the dark theme", () => {
         "border-gray-200",
         "border-gray-100",
         "bg-gray-100",
-        // The track's upcoming segments, and its names.
+        // The track: the line ahead, the one walked, and its names.
         "bg-gray-200",
+        "bg-gray-400",
         "text-gray-900",
         "text-gray-600",
         "text-gray-500",

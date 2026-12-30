@@ -27,13 +27,13 @@ export interface EpisodeHeaderFactsInput {
 /**
  * The context line under an episode header, after who runs it (the page's
  * people facts): how the episode was formed and when it last grew. Who
- * opened it is said under when, in the stat bar's first tile. Facts with no
- * value are left out here rather than rendered as "-", so a brand new
- * episode does not show an empty "Last incident added". The panel looks the
- * labels up; the values that are our own words are given in the reader's
- * language here. The grouping rule's name is the project's own, a line
- * that reads the way it is written (IsolatedLine): an English rule on an
- * Arabic page wraps from its own start and keeps its brackets in place.
+ * opened it, and when, is said under its first state, in the header's strip.
+ * Facts with no value are left out here rather than rendered as "-", so a
+ * brand new episode does not show an empty "Last incident added". The panel
+ * looks the labels up; the values that are our own words are given in the
+ * reader's language here. The grouping rule's name is the project's own, a
+ * line that reads the way it is written (IsolatedLine): an English rule on
+ * an Arabic page wraps from its own start and keeps its brackets in place.
  */
 export function getEpisodeHeaderFacts(
   input: EpisodeHeaderFactsInput,
@@ -75,9 +75,9 @@ export interface EpisodeHeaderSkeletonProps {
 
 /*
  * Holds the header's place while it loads, drawn as the loaded header is
- * (EventHeaderSkeleton), so the stat bar and cards below do not jump when it
- * lands. It replaces the old full-width PageLoader, whose 13rem top margin
- * pushed the page down.
+ * (EventHeaderSkeleton), so the cards below do not jump when it lands. It
+ * replaces the old full-width PageLoader, whose 13rem top margin pushed the
+ * page down.
  */
 export const EpisodeHeaderSkeleton: FunctionComponent<
   EpisodeHeaderSkeletonProps
@@ -87,7 +87,8 @@ export const EpisodeHeaderSkeleton: FunctionComponent<
       testId="episode-header-skeleton"
       loadingText={props.loadingText || "Loading episode"}
       buttonCount={2}
-      factCount={5}
+      quietActionCount={1}
+      factCount={3}
     />
   );
 };

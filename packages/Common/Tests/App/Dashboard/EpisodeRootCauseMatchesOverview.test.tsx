@@ -704,9 +704,7 @@ async function renderOverview(): Promise<Record<string, unknown> | undefined> {
     render(<kind.Overview {...PAGE_PROPS} />);
   });
   await waitFor(() => {
-    expect(
-      screen.getByRole("group", { name: "Episode timing" }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId(/-episode-header$/)).toBeInTheDocument();
   });
 
   const panel: Record<string, unknown> | undefined =

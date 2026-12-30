@@ -165,30 +165,33 @@ export const PAGE_HEADER_RIGHT_CLASS_NAME: string =
 export const PAGE_HEADER_RIGHT_TEST_ID: string = "page-header-right";
 
 /*
- * A numbered record's heading (recordHeading): the number, then the name.
+ * A numbered record's heading (recordHeading): the number, then the name,
+ * both whole. It is the one place on the page that names the record: an
+ * event's header under it says where the event stands, not what it is called
+ * (#22021). So a long name takes the lines it needs. Cut short, the rest of
+ * it was under the pointer, which a phone does not have.
+ *
  * The number is never cut or wrapped, and keeps its place at the start of
  * the first line - on the right on a right-to-left page.
  *
- * The name gives way. On a phone the two run on as one sentence, two lines
- * at most, the name's first word beside the number. Only when the number
- * and that word are together wider than the screen does the name start on
- * the next line, whole: a no-break space between them made the line break
- * inside the word instead ("CHECKOUT-INC-1042 Che" / "ckout API ..." at
- * 320px). From 640px up the heading is one line: the number keeps its
- * whole width and the name is cut short with an ellipsis at its own end,
- * so an English name on a Persian page still reads from its start (a cut
- * across the whole line would take the name's start away there). There
- * the heading is a flex row, which draws no space between its items, so
- * its gap is that space: a quarter of an em, a word space of the heading's
- * font. The whole heading on hover.
+ * On a phone the two run on as one sentence, the name's first word beside
+ * the number. Only when the number and that word are together wider than
+ * the screen does the name start on the next line, whole: a no-break space
+ * between them made the line break inside the word instead
+ * ("CHECKOUT-INC-1042 Che" / "ckout API ..." at 320px). From 640px up the
+ * name is a column of its own beside the number, each of its lines from its
+ * own start, so an English name on a Persian page reads from its start on
+ * every line. There the heading is a flex row, which draws no space between
+ * its items, so its gap is that space: a quarter of an em, a word space of
+ * the heading's font.
  */
 export const PAGE_RECORD_HEADING_CLASS_NAME: string =
-  "line-clamp-2 break-words [overflow-wrap:anywhere] text-xl font-semibold leading-7 text-gray-900 sm:flex sm:min-w-0 sm:items-baseline sm:gap-x-[0.25em] sm:line-clamp-none sm:tracking-tight";
+  "break-words [overflow-wrap:anywhere] text-xl font-semibold leading-7 text-gray-900 sm:flex sm:min-w-0 sm:items-baseline sm:gap-x-[0.25em] sm:tracking-tight";
 
 export const PAGE_RECORD_NUMBER_CLASS_NAME: string =
   "whitespace-nowrap text-gray-500 sm:shrink-0";
 
-export const PAGE_RECORD_NAME_CLASS_NAME: string = "sm:min-w-0 sm:truncate";
+export const PAGE_RECORD_NAME_CLASS_NAME: string = "sm:min-w-0";
 
 /*
  * Between the number and the name: a plain space, the one place a phone's
@@ -416,7 +419,6 @@ const Page: FunctionComponent<ComponentProps> = (
                     <h1
                       ref={titleRef}
                       className={PAGE_RECORD_HEADING_CLASS_NAME}
-                      title={recordHeadingText}
                       data-testid={PAGE_RECORD_HEADING_TEST_IDS.heading}
                     >
                       <bdi

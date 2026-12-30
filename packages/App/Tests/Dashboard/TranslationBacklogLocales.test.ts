@@ -467,7 +467,6 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "Charts and stat tiles": [
     "In",
     "Out",
-    "{{stateName}} in",
     "Not yet {{stateName}}",
     "Create Twilio Config",
     "Disk %",

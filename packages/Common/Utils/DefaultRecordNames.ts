@@ -151,8 +151,8 @@ export const translateRecordName: (
 };
 
 /*
- * A record's name as a value of a sentence - "{{stateName}} in", "Mark as
- * {{state}}", "Incident · {{severity}}" - by the same rule. One of
+ * A record's name as a value of a sentence - "Not yet {{stateName}}", "Mark
+ * as {{state}}", "Incident · {{severity}}" - by the same rule. One of
  * OneUptime's default names of its table goes in as a term, translated
  * with the sentence and only then (Types/Translator): a sentence the
  * reader's language words reads "Marcar como Resuelto", one it does not

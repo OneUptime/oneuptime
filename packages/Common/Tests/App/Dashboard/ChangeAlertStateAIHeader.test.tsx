@@ -201,7 +201,6 @@ const ALERT_CASE: HeaderCase = {
       <ChangeAlertState
         alertId={new ObjectID(EVENT_ID)}
         eventNumber="ALR-12"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         {...props}
       />
@@ -244,7 +243,6 @@ const INCIDENT_CASE: HeaderCase = {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         {...props}
       />
@@ -334,10 +332,7 @@ const respondWith: RespondFunction = (
 
 const waitForHeader: () => Promise<HTMLElement> =
   async (): Promise<HTMLElement> => {
-    return screen.findByRole("heading", {
-      level: 2,
-      name: "Checkout latency above 2s",
-    });
+    return screen.findByTestId("event-header");
   };
 
 const getLiveRegionText: () => string = (): string => {
@@ -567,12 +562,12 @@ describe.each([
     });
 
     /*
-     * The overview's stat bar says "Resolved in" for the time to the FIRST
-     * resolution; the header's duration runs to the CURRENT one. With the
-     * same label, a reopened event read "Resolved in 40 minutes" in the header
-     * right above "Resolved in 10 minutes".
+     * How long it lasted runs to the CURRENT resolution. The time to the
+     * FIRST one stands under Resolved, in words of its own: under one label
+     * a reopened event read "Resolved in 40 minutes" right above "Resolved
+     * in 10 minutes".
      */
-    test("a reopened event resolved again says how long it lasted, not a second 'Resolved in'", async () => {
+    test("a reopened event resolved again says how long it lasted, and apart from it how long it first took", async () => {
       respondWith(headerCase, { stage: "reopenedAndResolvedAgain" });
 
       render(headerCase.renderHeader({ onActionComplete: jest.fn() }));
@@ -583,9 +578,22 @@ describe.each([
       expect(screen.queryByText("Resolved in")).toBeNull();
       expect(screen.queryByText("Ongoing for")).toBeNull();
       // START -> the current resolution 40 minutes later, not the first at 10.
+      expect(screen.getByTestId("event-header-duration")).toHaveTextContent(
+        "Lasted40 minutes",
+      );
+
+      const resolved: HTMLElement = screen
+        .getByTestId("event-state-track")
+        .querySelector<HTMLElement>('[aria-current="step"]')!;
+
+      expect(resolved).toHaveTextContent("Resolved");
       expect(
-        screen.getByText("Lasted").closest("div")?.querySelector("dd"),
-      ).toHaveTextContent("40 minutes");
+        within(resolved).getByTestId("event-state-track-note"),
+      ).toHaveTextContent(
+        `First reached 10 minutes after it was ${
+          headerCase.noun === "incident" ? "declared" : "created"
+        }`,
+      );
       expect(document.getElementById(headerCase.resolveId)).toBeNull();
     });
 
@@ -705,7 +713,7 @@ describe.each([
       );
     });
 
-    test("says only how long when the page has no facts of its own", async () => {
+    test("draws no facts when the page has none of its own: how long stands beside the severity", async () => {
       respondWith(headerCase);
 
       render(
@@ -714,16 +722,17 @@ describe.each([
 
       await waitForHeader();
 
-      const facts: HTMLElement = screen.getByTestId("event-status-facts");
+      expect(screen.queryByTestId("event-status-facts")).toBeNull();
 
-      expect(facts.children).toHaveLength(1);
-      expect(facts.querySelector("dt")).toHaveTextContent("Ongoing for");
-      expect(facts.querySelector("dd")).toContainElement(
-        screen.getByTestId("event-header-duration"),
+      const duration: HTMLElement = screen.getByTestId("event-header-duration");
+
+      expect(duration).toHaveTextContent(/^Ongoing for/);
+      expect(screen.getByTestId("event-header-chips")).toContainElement(
+        duration,
       );
     });
 
-    test("puts how long before the page's own facts", async () => {
+    test("draws the page's own facts, and none beside them", async () => {
       respondWith(headerCase);
 
       render(
@@ -741,7 +750,7 @@ describe.each([
         return term.textContent || "";
       });
 
-      expect(labels).toEqual(["Ongoing for", "Monitor"]);
+      expect(labels).toEqual(["Monitor"]);
     });
   });
 
@@ -793,12 +802,11 @@ describe.each([
         }),
       );
 
-      const header: HTMLElement = await waitForHeader();
-      const panel: HTMLElement = header.closest(".rounded-xl") as HTMLElement;
+      const panel: HTMLElement = await waitForHeader();
 
       expect(
         within(panel).getByRole("heading", {
-          level: 3,
+          level: 2,
           name: "AI root cause analysis",
         }),
       ).toBeInTheDocument();
@@ -920,10 +928,9 @@ describe.each([
           }),
         );
 
-        const header: HTMLElement = await waitForHeader();
-        const panel: HTMLElement = header.closest(".rounded-xl") as HTMLElement;
+        const panel: HTMLElement = await waitForHeader();
         const heading: HTMLElement = within(panel).getByRole("heading", {
-          level: 3,
+          level: 2,
           name: "AI root cause analysis",
         });
         const badge: HTMLElement = within(panel).getByText(badgeText);

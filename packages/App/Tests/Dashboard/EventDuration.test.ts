@@ -702,9 +702,10 @@ describe("duration display wiring", () => {
     expect(alertView).not.toContain('label="Duration"');
   });
 
-  it("labels the scheduled maintenance view statistic as duration", () => {
-    expect(maintenanceView).toContain('label="Duration"');
-    expect(maintenanceView).toContain("startDate={eventStartsAt}");
-    expect(maintenanceView).toContain("endDate={eventEndsAt}");
+  it("says how long a scheduled maintenance event is planned for under its window, in the header", () => {
+    expect(maintenanceView).toContain(
+      "<PlannedWindowFact startsAt={eventStartsAt} endsAt={eventEndsAt}",
+    );
+    expect(maintenanceView).not.toContain('label="Duration"');
   });
 });

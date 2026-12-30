@@ -94,8 +94,8 @@ import Toast from "../../../UI/Utils/Toast";
  * its own state actions, on top of the page's refresh. Now the page hands it
  * both. Handed them, the header:
  *
- *   - reads the episode alone as it mounts - its title, number, severity,
- *     privacy and dates - and neither list;
+ *   - reads the episode alone as it mounts - its number, severity, privacy,
+ *     dates and who opened it - and neither list;
  *   - reads the episode alone when the page bumps its refreshToken: the page
  *     hands the timeline down again;
  *   - after a one-click Acknowledge, reads the episode alone, and holds its
@@ -110,7 +110,6 @@ const CREATED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const ACKNOWLEDGED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const RESOLVED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
 
-const TITLE: string = "Checkout outage";
 const START: Date = new Date("2026-09-14T18:00:00.000Z");
 
 interface StateSpec {
@@ -280,7 +279,6 @@ function serve(kind: HeaderKind): void {
   getItemMock.mockImplementation(() => {
     const episode: IncidentEpisode | AlertEpisode = new kind.episodeModel();
     episode.id = new ObjectID(EPISODE_ID);
-    episode.title = TITLE;
     episode.episodeNumber = 7;
     episode.episodeNumberWithPrefix = "EP-7";
     episode.createdAt = START;
@@ -342,9 +340,7 @@ describe.each(KINDS)(
         }),
       );
 
-      expect(
-        await screen.findByRole("heading", { level: 2, name: TITLE }),
-      ).toBeInTheDocument();
+      expect(await screen.findByTestId("event-header")).toBeInTheDocument();
       await settle();
 
       // Created, as the page read it: Acknowledge is offered.
@@ -364,7 +360,7 @@ describe.each(KINDS)(
           onActionComplete: () => {},
         }),
       );
-      await screen.findByRole("heading", { level: 2, name: TITLE });
+      await screen.findByTestId("event-header");
       await settle();
 
       // Somebody acknowledged it meanwhile; the page bumps the token first.
@@ -418,7 +414,7 @@ describe.each(KINDS)(
           onActionComplete: onActionComplete as unknown as () => Promise<void>,
         }),
       );
-      await screen.findByRole("heading", { level: 2, name: TITLE });
+      await screen.findByTestId("event-header");
       await settle();
 
       fireEvent.click(acknowledgeButton()!);
@@ -463,9 +459,7 @@ describe.each(KINDS)(
         }),
       );
 
-      expect(
-        await screen.findByRole("heading", { level: 2, name: TITLE }),
-      ).toBeInTheDocument();
+      expect(await screen.findByTestId("event-header")).toBeInTheDocument();
       await settle();
 
       expect(acknowledgeButton()).not.toBeNull();

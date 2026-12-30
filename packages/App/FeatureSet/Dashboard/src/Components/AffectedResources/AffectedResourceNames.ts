@@ -77,11 +77,10 @@ export type HasConcreteAffectedResourcesFunction = (
 
 /*
  * Whether the record has any concrete affected resource linked — anything
- * other than a monitor. On alerts, Alert.monitor is the single triggering
- * sensor: shown as a fallback when no concrete resource is attached (for
- * Website, API, Ping or Synthetic monitors), and omitted from Affected
- * Resources once a concrete resource is linked so single-CI alerts don't look
- * duplicated beside their monitor.
+ * other than a monitor. A row of the Alerts list has room to name one
+ * resource: the concrete one when there is one, and the monitor that raised
+ * the alert when there is none (Website, API, Ping or Synthetic monitors).
+ * The alert's own page names both, the monitor first.
  */
 export const hasConcreteAffectedResources: HasConcreteAffectedResourcesFunction =
   (lists: AffectedResourceLists): boolean => {

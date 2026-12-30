@@ -52,6 +52,7 @@ jest.mock(
 
 import AffectedResourcesDisplay, {
   AFFECTED_RESOURCE_ITEM_CLASS_NAME,
+  AFFECTED_RESOURCE_NAME_CLASS_NAME,
   getAffectedResourcesGridClassName,
   getAffectedResourcesSectionClassName,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AffectedResources/AffectedResourcesDisplay";
@@ -679,17 +680,20 @@ describe("AffectedResourcesDisplay: rows", () => {
     ).toEqual([LONG_MONITOR_NAME, "orders-db primary", "checkout-api"]);
   });
 
-  test("the item wrapper truncates, and turns the elements' flex name spans into truncating blocks", () => {
+  /*
+   * The column is some 25 letters wide beside an alert's feed, and this card
+   * is where the page says which monitor raised it (#22021): cut to one line,
+   * two of a project's monitors read the same.
+   */
+  test("a long name goes on to a second line, and is cut at the end of that", () => {
     render(<AffectedResourcesDisplay monitors={MONITORS} columns={1} />);
 
     const item: HTMLElement = screen.getByTitle(LONG_MONITOR_NAME);
 
-    expect(item).toHaveClass(
-      "min-w-0",
-      "truncate",
-      "[&_span.flex]:block",
-      "[&_span.flex]:truncate",
-    );
+    expect(item).toHaveClass("min-w-0", "line-clamp-2", "break-words");
+    expect(item).not.toHaveClass("truncate");
+    // The elements' flex name spans are drawn as the line's own words.
+    expect(item).toHaveClass("[&_span.flex]:inline");
 
     // The monitor element really does wrap its name in a flex span.
     const link: HTMLElement = within(item).getByRole("link");
@@ -783,12 +787,13 @@ describe("AffectedResourcesDisplay: rows", () => {
     }
   });
 
-  test("a service name truncates beside its colour swatch", () => {
+  test("a service's name goes on to a second line beside its colour swatch too", () => {
     render(<AffectedResourcesDisplay services={SERVICES} columns={1} />);
 
     const name: HTMLElement = screen.getByText("checkout-api");
 
-    expect(name).toHaveClass("min-w-0", "truncate");
+    expect(name.className).toBe(AFFECTED_RESOURCE_NAME_CLASS_NAME);
+    expect(name).toHaveClass("min-w-0", "line-clamp-2", "break-words");
     expect(screen.getByTitle("checkout-api")).toContainElement(name);
   });
 

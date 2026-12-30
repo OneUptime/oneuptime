@@ -206,9 +206,13 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     };
     let svc = pg_service(&pool);
     let project_id = Uuid::new_v4();
-    let user_id = Uuid::new_v4();
+    // One person sends at most 20 tests an hour (#14381), and these are more.
+    let admins = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
     insert_project(&pool, project_id, "Proj Test Sends", true, true).await?;
-    insert_user(&pool, user_id, "Admin", Some("admin@example.test"), true).await?;
+    for (number, admin) in (1..).zip(admins) {
+        let email = format!("admin-{number}@example.test");
+        insert_user(&pool, admin, "Admin", Some(&email), true).await?;
+    }
 
     let fail_mock = Arc::new(AtomicBool::new(false));
     let hit_count = Arc::new(AtomicUsize::new(0));
@@ -250,13 +254,17 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     }));
     let (mock_url, mock_handle) = spawn_axum(mock_app).await?;
 
+    let owner: &[&str] = &["ProjectOwner"];
     let (resolver, hdr_sets) =
-        build_auth_resolver(project_id, &[(user_id, false, &["ProjectOwner"])])?;
-    let admin_hdrs = &hdr_sets[0];
-    let admin_refs: Vec<(&str, &str)> = admin_hdrs
+        build_auth_resolver(project_id, &admins.map(|admin| (admin, false, owner)))?;
+    let refs: Vec<Vec<(&str, &str)>> = hdr_sets
         .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .map(|headers| {
+            let refs = headers.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            refs.collect()
+        })
         .collect();
+    let admin_refs = &refs[0];
 
     // First verify NO_POSTGRES when data_store is absent.
     let no_db_state = NotificationRouterState {
@@ -267,7 +275,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_nodb = post_json_with_headers(
         &no_db_app,
         "/sms/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": Uuid::new_v4().to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
@@ -340,7 +348,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_no_phone = post_json_with_headers(
         &app,
         "/sms/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": tw_no_tok.to_string() }),
     )
     .await?;
@@ -350,7 +358,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_no_tok = post_json_with_headers(
         &app,
         "/sms/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": tw_no_tok.to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
@@ -370,7 +378,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_no_primary = post_json_with_headers(
         &app,
         "/call/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": tw_no_primary.to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
@@ -393,7 +401,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_tw_call_fail = post_json_with_headers(
         &app,
         "/call/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": tw_ok.to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
@@ -509,7 +517,10 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
         ),
     ];
 
-    for (prov, pcfg, psec, expect_sms_ok, expect_call_ok) in alt_cases {
+    let senders = refs[1..].iter().cycle();
+    for ((prov, pcfg, psec, expect_sms_ok, expect_call_ok), sender) in
+        alt_cases.into_iter().zip(senders)
+    {
         let cid = insert_cfg(
             prov.to_owned(),
             "Calls and SMS".to_owned(),
@@ -524,7 +535,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
         let sms_reply = post_json_with_headers(
             &app,
             "/sms/test",
-            &admin_refs,
+            sender,
             &json!({ "callSMSConfigId": cid.to_string(), "toPhone": "+15551234567" }),
         )
         .await?;
@@ -546,7 +557,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
         let call_reply = post_json_with_headers(
             &app,
             "/call/test",
-            &admin_refs,
+            sender,
             &json!({ "callSMSConfigId": cid.to_string(), "toPhone": "+15551234567" }),
         )
         .await?;
@@ -581,7 +592,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_gw_fail = post_json_with_headers(
         &app,
         "/sms/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": gw_cid.to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
@@ -596,7 +607,7 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     let r_calls_off = post_json_with_headers(
         &app,
         "/call/test",
-        &admin_refs,
+        admin_refs,
         &json!({ "callSMSConfigId": gw_cid.to_string(), "toPhone": "+15551234567" }),
     )
     .await?;
