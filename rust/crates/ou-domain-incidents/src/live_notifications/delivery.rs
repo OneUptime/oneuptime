@@ -20,6 +20,7 @@ use crate::page_links::{
     PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
 };
 use crate::page_words::{sms::text_message, PageLinks, PushWords};
+use crate::paging_feed::own_entry::{self, OwnEntry};
 use crate::policy_runs::in_flight::level_in_flight;
 use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
 use chrono::{DateTime, Utc};
@@ -99,6 +100,8 @@ pub(super) struct PageToSend {
     scheduled_send: Option<ScheduledSendMoment>,
     /// Those of its notifications the feed told of before, as ones that could not be sent.
     pub(super) told_before: HashSet<Uuid>,
+    /// The page's own entry in the feed, while it is to come.
+    pub(super) own_entry: Option<OwnEntry>,
 }
 
 /// One notification of a page, to one of the person's methods.
@@ -1152,6 +1155,7 @@ impl LiveNotificationDispatcher {
             page_start,
             scheduled_send,
             told_before: HashSet::new(),
+            own_entry: None,
         })
     }
 
@@ -1255,7 +1259,8 @@ impl LiveNotificationDispatcher {
             on_their_way::send(notification.target.channel, async move {
                 let (dispatcher, page) = &*sending;
                 // Boxed, so that one that stands in line takes little room.
-                let not_taken = Box::pin(dispatcher.send_notification(page, &notification)).await;
+                let sent = Box::pin(dispatcher.send_notification(page, &notification));
+                let not_taken = own_entry::after(page.own_entry.clone(), sent).await;
                 drop(on_its_way);
                 // Of most pages nobody asks.
                 let _ = first_try.send(not_taken);

@@ -22,6 +22,7 @@ use super::channels::{
     is_out_or_sending, notification_news, OnCallPageChannel, OnCallPageNotification,
     OnCallPageNotificationEvent, PageAnswer, CHANNEL_COLUMNS,
 };
+use super::own_entry;
 use super::runs::{
     news_of_status_change, recover_pending_initial_feed_entry,
     recover_started_feed_entry_for_escalation, recover_waiting_feed_entry, tell_run, RunFeedNews,
@@ -474,6 +475,7 @@ async fn add_notification_row_to_feed(
     if notification.channels.is_empty() {
         return;
     }
+    own_entry::written().await;
     add_notification_to_feed(deps, step_id, notification.id, event).await;
 }
 
