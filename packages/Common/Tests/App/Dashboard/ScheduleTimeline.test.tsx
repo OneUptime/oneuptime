@@ -1357,8 +1357,7 @@ describe("actionable shift bars and coverage gap blocks (issue #11994)", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("clicking an amber coverage gap opens a LayeredPopover and pre-fills UserOverrideFormModal on Fill this coverage gap", async () => {
-    lastOverrideModalProps = null;
+  test("clicking an amber coverage gap opens a LayeredPopover that leads to the schedule's layers, not to an override: nobody has a shift there to hand on", async () => {
     jest
       .spyOn(PermissionUtil, "getAllPermissions")
       .mockReturnValue([Permission.ProjectOwner]);
@@ -1381,35 +1380,16 @@ describe("actionable shift bars and coverage gap blocks (issue #11994)", () => {
       "timeline-gap-popover",
     );
     expect(popover).toHaveTextContent("No one on call");
-    expect(
-      within(popover).getByTestId("timeline-gap-open-layers"),
-    ).toHaveTextContent("Edit schedule layers");
+    expect(within(popover).queryAllByRole("button")).toEqual([]);
 
-    const fillBtn: HTMLElement = within(popover).getByTestId(
-      "timeline-gap-fill-button",
+    const layers: HTMLElement = within(popover).getByRole("link");
+    expect(layers).toHaveTextContent("Edit schedule layers");
+    expect(layers.getAttribute("href")).toMatch(
+      /\/on-call-duty\/schedules\/s-legacy\/layers$/,
     );
-    expect(fillBtn).toHaveTextContent("Fill this coverage gap");
-    fireEvent.click(fillBtn);
-
-    const modal: HTMLElement = await screen.findByTestId(
-      "mock-user-override-modal",
-    );
-    expect(modal).toHaveAttribute("data-away-user-id", "");
-    expect(modal).toHaveAttribute("data-starts-at", "2026-09-14T00:00:00.000Z");
-    expect(modal).toHaveAttribute("data-ends-at", "2026-09-21T00:00:00.000Z");
-    expect(
-      within(modal).getByTestId("timeline-override-modal-context"),
-    ).toHaveTextContent("Filling coverage gap on Legacy");
-
-    const callsBeforeSave: number = getMock.mock.calls.length;
-    fireEvent.click(within(modal).getByTestId("mock-override-save"));
-
-    await waitFor(() => {
-      expect(getMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
-    });
   });
 
-  test("hides override actions in shift and gap popovers when user lacks create override permission", async () => {
+  test("hides the override action in a shift's popover when user lacks create override permission", async () => {
     jest.spyOn(PermissionUtil, "getAllPermissions").mockReturnValue([]);
     jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
       globalPermissions: [],
@@ -1434,21 +1414,6 @@ describe("actionable shift bars and coverage gap blocks (issue #11994)", () => {
     ).not.toBeInTheDocument();
     expect(
       within(shiftPopover).getByTestId("timeline-shift-highlight-button"),
-    ).toBeInTheDocument();
-
-    const gapButton: HTMLElement = within(row("s-legacy")).getAllByTestId(
-      "timeline-gap",
-    )[0]!;
-    fireEvent.click(gapButton);
-
-    const gapPopover: HTMLElement = await screen.findByTestId(
-      "timeline-gap-popover",
-    );
-    expect(
-      within(gapPopover).queryByTestId("timeline-gap-fill-button"),
-    ).not.toBeInTheDocument();
-    expect(
-      within(gapPopover).getByTestId("timeline-gap-open-layers"),
     ).toBeInTheDocument();
   });
 });

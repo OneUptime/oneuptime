@@ -33,7 +33,7 @@ Ett team äger ett schema när det finns på schemats sida **Ägare**. Scheman u
 | En blekt stapel | Ett pass i det förflutna. |
 | En stapel märkt **⇄** | En åsidosättning: någon täcker upp för ett pass. Den smala banan under den nämner personen vars pass täcks, överstruken. |
 | En tunn stapel med namnet på en policy | Flera jourpolicyer använder det här schemat, och den policyn har en egen åsidosättning: den larmar den här personen, medan de andra larmar den som har jour på raden. |
-| Ett skrafferat bärnstensfärgat block | En täckningslucka: ingen har jour. Ett larm som eskalerar till det schemat larmar då ingen. Ett schema som bara täcker sina lagers aktiva tider har luckor bara inom de tiderna. |
+| Ett skrafferat bärnstensfärgat block | En täckningslucka: ingen har jour. Ett larm som eskalerar till det schemat larmar då ingen. Ett schema som bara täcker sina lagers aktiva tider har luckor bara inom de tiderna. Klicka på det och välj **Redigera schemalager** för att fylla luckan: en åsidosättning ändrar bara vem som har ett pass, och en lucka har inget. |
 | Den röda linjen | Nu. |
 | Raden under ett schemas namn | Vem som har jour nu, eller **Ingen har jour nu**. Ett schema utanför sina [jourtider](/docs/on-call/schedules#jourtider) visar **Utanför jourtid**. |
 

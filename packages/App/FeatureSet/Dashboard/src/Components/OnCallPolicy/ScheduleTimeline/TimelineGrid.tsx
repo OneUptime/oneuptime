@@ -1,8 +1,5 @@
 import { ON_CALL_COLUMN_HEADING_CLASS_NAME } from "../OnCallLabelClasses";
-import {
-  TimelineGapFillRequest,
-  TimelineShiftOverrideRequest,
-} from "./TimelineBar";
+import { TimelineShiftOverrideRequest } from "./TimelineBar";
 import { TimelineGroup, TimelineSchedule } from "./TimelineModel";
 import TimelineRow, { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -109,7 +106,6 @@ export interface ComponentProps {
   onOverrideShift?:
     | ((request: TimelineShiftOverrideRequest) => void)
     | undefined;
-  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
   // Replaces the rows (the loading skeleton).
   body?: ReactElement | undefined;
 }
@@ -383,7 +379,6 @@ const TimelineGrid: FunctionComponent<ComponentProps> = (
                           use12HourFormat={use12HourFormat}
                           canCreateOverride={props.canCreateOverride}
                           onOverrideShift={props.onOverrideShift}
-                          onFillGap={props.onFillGap}
                         />
                       );
                     })}
