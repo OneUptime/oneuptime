@@ -687,5 +687,5 @@ Service Bus 네임스페이스는 메트릭을 큐와 토픽마다 한 번씩, E
 - [클라우드 환경](/docs/telemetry/cloud-environments): ECS, Cloud Run, Container Apps의 컨테이너를 그 자체 텔레메트리로 보여 줍니다.
 - [큐](/docs/telemetry/queues): 같은 클라우드 메트릭을 쓰는 SQS, Service Bus, Pub/Sub.
 - [레이블 및 소유자 규칙](/docs/configuration/label-and-owner-rules): 리소스가 발견될 때 레이블과 소유자를 붙입니다.
-- [인벤토리](/docs/inventory/overview): 모든 호스트, 장치, 클라우드 리소스를 한 목록으로 봅니다.
+- [인벤토리](/docs/inventory/overview): 모든 호스트, 디바이스, 클라우드 리소스를 한 목록으로 봅니다.
 :::

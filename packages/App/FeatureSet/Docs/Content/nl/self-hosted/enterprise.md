@@ -252,7 +252,7 @@ Wat stopt als een licentie afloopt:
 Wat **niet** stopt:
 
 - **Single sign-on.** Aanmelden met SAML en OIDC voor projecten, privé-statuspagina's, de hele instantie (globale SSO) en de mobiele apps, en "Require SSO to sign in", horen bij elke editie. Een verlopen licentie verandert daar niets aan, en de configuratie van single sign-on blijft bewerkbaar.
-- **De kernmonitoring wordt nooit geraakt**: monitors, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken. Oproepen gaan nog steeds uit via e-mail, sms, telefoon, pushmelding en chat.
+- **De kernmonitoring wordt nooit geraakt**: monitoren, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken. Oproepen gaan nog steeds uit via e-mail, sms, telefoon, pushmelding en chat.
 - **Hoofdbeheerders kunnen zich altijd aanmelden met hun wachtwoord.**
 - **Aangepaste rollen, IP-toelatingslijsten en toegangsbeheer voor statuspagina's blijven gelden.** U kunt ze verwijderen, maar niet aanmaken of wijzigen.
 - **De sessieduur blijft gelden.** U kunt die verwijderen, maar niet instellen of wijzigen.

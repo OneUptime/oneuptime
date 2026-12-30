@@ -382,7 +382,7 @@ Een typische lus: `list_incidents` → `acknowledge_incident` → onderzoeken me
 
 De tool **`oneuptime_whoami`** geeft het project terug waartoe je inloggegevens behoren (de ID en de naam). Voor een client die zich heeft aangemeld, zegt hij ook als wie hij is aangemeld en of hij wijzigingen mag aanbrengen. Het is een goede eerste aanroep voor een agent om zich te oriënteren, en omdat aanmaaktools `projectId` uit de inloggegevens halen, hoeft de agent nooit een project-ID mee te geven.
 
-De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitors zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitors) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets. Hij antwoordt een client die zich heeft aangemeld zoals de pagina Inrichtingsstatus een lid van het project antwoordt, en weigert een API-sleutel.
+De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitoren zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitoren) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets. Hij antwoordt een client die zich heeft aangemeld zoals de pagina Inrichtingsstatus een lid van het project antwoordt, en weigert een API-sleutel.
 
 De tool **`oneuptime_call_read_tool`** voert elke alleen-lezen projecttool uit die via `oneuptime_list_resources` wordt gevonden — zoals `list_security_events`, `get_runbook` of `get_data_table_lineage` — ook wanneer deze niet rechtstreeks in de standaardtoolset `core` staat. Geef `tool` en een optioneel `arguments`-object mee. Deze tool wijzigt niets en weigert schrijftools; maak verbinding met `?toolsets=all` of een domeintoolset om schrijftools buiten `core` aan te roepen.
 
@@ -497,7 +497,7 @@ De operatoren zijn `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, 
 
 De tools `list_` en `count_` nemen elk veld, waardoor de lijst met tools klein genoeg blijft om in één keer door een client te worden geladen. Om de velden van een resource te zien, wat elk veld betekent en welke operatoren het neemt, roept een agent `oneuptime_describe_resource` aan met de resource of een van de tools ervan, zoals `Incident` of `list_incidents`.
 
-De andere `list_`-tools, voor incidenten, monitors en elk ander soort record, sorteren zoals de API dat doet: een veld krijgt een richting, of `{ "direction": "DESC", "nulls": "LAST" }` om de records zonder waarde erin achteraan te zetten, en een relatie met één record sorteert op een veld van het record dat ze noemt, zoals in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markeert elke zulke relatie met `sort` en noemt de velden waarop ze sorteert onder `sortBy`.
+De andere `list_`-tools, voor incidenten, monitoren en elk ander soort record, sorteren zoals de API dat doet: een veld krijgt een richting, of `{ "direction": "DESC", "nulls": "LAST" }` om de records zonder waarde erin achteraan te zetten, en een relatie met één record sorteert op een veld van het record dat ze noemt, zoals in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markeert elke zulke relatie met `sort` en noemt de velden waarop ze sorteert onder `sortBy`.
 
 ## Veldselectie en paginering
 

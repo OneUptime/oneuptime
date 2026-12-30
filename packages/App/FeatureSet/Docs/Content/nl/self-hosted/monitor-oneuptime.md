@@ -50,7 +50,7 @@ Zolang het aan staat:
 - **Een eigen endpoint gaat voor.** Een service waarvan de omgeving er een noemt, met `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` of `openTelemetryExporter.endpoint`, stuurt daarheen zoals voorheen, en niet naar dit project. De pagina zegt dat.
 - **Het voedt zichzelf niet.** De logs die het stuurt, stoppen bij INFO, wat `LOG_LEVEL` ook zegt. De verzoeken die zijn eigen telemetrie binnenbrengen, worden niet getraced en niet op DEBUG gelogd, en alles wat het stuurt, draagt het resource-attribuut `oneuptime.self`, ingesteld op `true`.
 
-Zet de schakelaar uit, en elke service stopt binnen een minuut met versturen. Het project, het dashboard, de monitors en hun gegevens blijven, en wanneer u het weer aanzet, gaat alles naar hetzelfde project. Een dashboard of monitor die u hebt verwijderd, wordt niet opnieuw gemaakt. Een project dat is verwijderd, wordt opnieuw gemaakt, met alles erop en eraan, en een sleutel die is verwijderd, uitgeschakeld of verlopen, wordt vervangen.
+Zet de schakelaar uit, en elke service stopt binnen een minuut met versturen. Het project, het dashboard, de monitoren en hun gegevens blijven, en wanneer u het weer aanzet, gaat alles naar hetzelfde project. Een dashboard of monitor die u hebt verwijderd, wordt niet opnieuw gemaakt. Een project dat is verwijderd, wordt opnieuw gemaakt, met alles erop en eraan, en een sleutel die is verwijderd, uitgeschakeld of verlopen, wordt vervangen.
 
 Het project staat op de OneUptime die het bewaakt, dus het wordt stil wanneer OneUptime stopt. Houd ook een heartbeat naar een andere OneUptime gaande, zoals [Voordat u begint](#voordat-u-begint) zegt: de pagina toont of die heartbeat wordt beantwoord. OneUptime Cloud heeft zo'n schakelaar niet, omdat het eigen team van OneUptime het bewaakt.
 
@@ -243,7 +243,7 @@ De fouten van de taak staan in de logs van de worker, onder de naam van de taak,
 
 ### OneUptimeCronFailing
 
-Een geplande taak is in 15 minuten 3 keer of vaker mislukt. In een sonde halen deze taken de monitors op die ze controleert, en melden ze dat ze leeft. De waarschuwing gaat na 5 minuten af.
+Een geplande taak is in 15 minuten 3 keer of vaker mislukt. In een sonde halen deze taken de monitoren op die ze controleert, en melden ze dat ze leeft. De waarschuwing gaat na 5 minuten af.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -357,7 +357,7 @@ Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan
 
 ### Achtergrondtaken en wachtrijen
 
-De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak.
+De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitoren en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -373,7 +373,7 @@ De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uit
 
 ### Geplande taken
 
-De taken die OneUptime volgens een schema uitvoert, zoals het ophalen van hun monitors door de sondes, of het opruimen van oude gegevens. `cron.job` is de naam van de taak.
+De taken die OneUptime volgens een schema uitvoert, zoals het ophalen van hun monitoren door de sondes, of het opruimen van oude gegevens. `cron.job` is de naam van de taak.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -496,7 +496,7 @@ De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.disp
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Teller | `1` | `monitor.type`, `outcome` | Uitgevoerde monitorcontroles, per `monitor.type` en `outcome` |
 | `probe.monitor.check.duration` | Histogram | `ms` | `monitor.type`, `outcome` | Hoe lang elke controle duurde |
-| `probe.monitor.check.overlap.count` | Teller | `1` | `monitor.type`, `outcome` | Monitors die opnieuw werden uitgedeeld terwijl een controle ervan nog liep, per `outcome`: `deferred` of `superseded` |
+| `probe.monitor.check.overlap.count` | Teller | `1` | `monitor.type`, `outcome` | Monitoren die opnieuw werden uitgedeeld terwijl een controle ervan nog liep, per `outcome`: `deferred` of `superseded` |
 | `probe.network_device.poll.count` | Teller | `1` | `poll_mode`, `outcome` | Polls van netwerkapparaten, per `poll_mode` (`ping` of `snmp`) en `outcome` |
 | `probe.network_device.poll.duration` | Histogram | `ms` | `poll_mode`, `outcome` | Hoe lang elke poll duurde |
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Polls van netwerkapparaten die nu draaien |
@@ -519,9 +519,9 @@ De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.disp
 | `probe.network_device.ingest.dropped.count` | Teller | `1` | `reason` | Pollresultaten die werden geweigerd of nooit aankwamen, per `reason` |
 | `probe.network_device.ingest.queue.size` | Gauge | `1` | — | Pollresultaten die nu wachten om te worden verstuurd |
 | `probe.network_device.ingest.queue.bytes` | Gauge | `By` | — | Bytes die nu wachten |
-| `probe.synthetic.slots.running` | Gauge | `1` | — | Controles van synthetische monitors die nu draaien |
-| `probe.synthetic.slots.waiting` | Gauge | `1` | — | Controles van synthetische monitors die nu op een slot wachten |
-| `probe.synthetic.rejected.count` | Teller | `1` | `reason` | Controles van synthetische monitors die werden afgewezen omdat de wachtrij vol was |
+| `probe.synthetic.slots.running` | Gauge | `1` | — | Controles van synthetische monitoren die nu draaien |
+| `probe.synthetic.slots.waiting` | Gauge | `1` | — | Controles van synthetische monitoren die nu op een slot wachten |
+| `probe.synthetic.rejected.count` | Teller | `1` | `reason` | Controles van synthetische monitoren die werden afgewezen omdat de wachtrij vol was |
 | `probe.traceroute.skipped.count` | Teller | `1` | — | Traceroutes na een mislukte controle die werden overgeslagen omdat er al te veel draaiden |
 | `probe.scheduling.waiting` | Gauge | `1` | `lane` | Verzoeken om werk van sondes die nu op deze `app`-server op een slot wachten, per `lane`: `work` of `monitor-tests` |
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Verzoeken om werk van sondes die nu op deze `app`-server draaien |

@@ -37,7 +37,7 @@ De chart stelt met opzet geen CPU-limieten in. Een container die zijn limiet ber
 
 - **Geen verbinding naar buiten uit zichzelf.** Met de waarden in [Air-gapped installatie](/docs/installation/air-gapped#installeren-vanuit-uw-registry) maakt OneUptime geen verbinding buiten uw netwerk totdat iemand een integratie instelt. [Verbindingen uit uw netwerk](/docs/self-hosted/architecture#verbindingen-uit-uw-netwerk) somt ze allemaal op.
 - **Netwerkbeleid.** De chart maakt geen `NetworkPolicy`. Schrijf uw eigen: sta inkomend verkeer alleen toe naar de ingress-gateway, laat de services elkaar, de databases en uw DNS bereiken, en weiger al het andere uitgaande verkeer. Sta daarna uitgaand verkeer toe voor elke integratie die u instelt, zoals uw mailserver.
-- **Privéadressen.** Bepaal wat monitors, webhooks en workflows binnen uw netwerk mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+- **Privéadressen.** Bepaal wat monitoren, webhooks en workflows binnen uw netwerk mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 - Malwarescans zonder internettoegang: gebruikt u de meegeleverde ClamAV (`clamav.enabled: true` of `COMPOSE_PROFILES=clamav`), stel dan `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) in op een interne mirror van de CVD-signaturen (met `ssl.trustedCaBundle` of `TRUSTED_CA_CERTIFICATES_FILE` voor HTTPS-mirrors met een interne CA), of stel `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) in met vooraf geladen signaturen in `clamav.existingSignaturesPvc`, zodat ClamAV nooit verbinding maakt met `database.clamav.net`.
 
 ## Verkeer onderweg versleutelen

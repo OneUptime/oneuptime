@@ -1,6 +1,6 @@
 # Proxmox-agent
 
-De OneUptime Proxmox-agent monitort een Proxmox VE-cluster: de nodes, QEMU-VM's, LXC-containers, opslag, HA-status, back-updekking en replicatie. Hij leest het cluster via de Proxmox VE-API met een alleen-lezen token en stuurt wat hij vindt naar OneUptime, waar het cluster verschijnt met zijn nodes, gasten en opslag. Op Proxmox VE 9 en later kunnen de nodes hun eigen metrics ook zelf pushen, zonder iets te installeren. [Proxmox-monitors](/docs/monitor/proxmox-monitor) waarschuwen op basis van wat er binnenkomt.
+De OneUptime Proxmox-agent monitort een Proxmox VE-cluster: de nodes, QEMU-VM's, LXC-containers, opslag, HA-status, back-updekking en replicatie. Hij leest het cluster via de Proxmox VE-API met een alleen-lezen token en stuurt wat hij vindt naar OneUptime, waar het cluster verschijnt met zijn nodes, gasten en opslag. Op Proxmox VE 9 en later kunnen de nodes hun eigen metrics ook zelf pushen, zonder iets te installeren. [Proxmox-monitoren](/docs/monitor/proxmox-monitor) waarschuwen op basis van wat er binnenkomt.
 
 :::cards
 - [Kiezen hoe je verbindt](#kiezen-hoe-je-verbindt): De agent, of de eigen push van Proxmox VE 9.

@@ -96,7 +96,7 @@ Growth보다 낮은 플랜에서는 API 키의 권한을 하나씩 삭제할 수
 
 ### 다른 프로젝트의 ID
 
-리소스가 지정하는 모든 ID(모니터의 레이블, 상태 페이지 그룹의 상태 페이지, 네트워크 장치의 사이트, 에스컬레이션 규칙의 팀 등)는 API 키가 속한 프로젝트의 레코드여야 합니다. 다른 프로젝트 레코드의 ID, 존재하지 않는 ID, 키가 읽을 수 없는 레코드의 ID는 모두 같은 응답을 받으며, 그 응답에는 필드와 ID가 나옵니다.
+리소스가 지정하는 모든 ID(모니터의 레이블, 상태 페이지 그룹의 상태 페이지, 네트워크 디바이스의 사이트, 에스컬레이션 규칙의 팀 등)는 API 키가 속한 프로젝트의 레코드여야 합니다. 다른 프로젝트 레코드의 ID, 존재하지 않는 ID, 키가 읽을 수 없는 레코드의 ID는 모두 같은 응답을 받으며, 그 응답에는 필드와 ID가 나옵니다.
 
 ```text
 This network device references records that are not in this project: Network Site "…". Please pick values from this project and try again.

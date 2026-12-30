@@ -34,7 +34,7 @@ Schrijf de wijziging, de bug of de vraag in je eigen woorden. Zolang er nog niet
 
 ### Voeg context toe
 
-Klik op **Context toevoegen** om AI te geven wat het nodig heeft: een bestand of map van de repository, een notitie, een koppeling of een record van het project. OneUptime leest elk record wanneer je het verzoek verstuurt, met jouw rechten, en bewaart wat AI kreeg.
+Klik op **Context toevoegen** om AI te geven wat het nodig heeft: een bestand of map van de repository, een notitie, een link of een record van het project. OneUptime leest elk record wanneer je het verzoek verstuurt, met jouw rechten, en bewaart wat AI kreeg.
 
 ### Start de taak
 
@@ -45,7 +45,7 @@ Klik op **Taak starten** of druk op Enter. De pagina van de taak opent, en het w
 | --- | --- |
 | **Bestand of map** | Een pad in de repository, dat AI als eerste leest. |
 | **Notitie** | Tekst die je plakt: een fout, een specificatie, een logregel. |
-| **Koppeling** | Een webadres, als referentie. |
+| **Link** | Een webadres, als referentie. |
 | **Incident** of **Waarschuwing** | De status, de beschrijving en de hoofdoorzaak, zoals die zijn wanneer je het verzoek verstuurt. |
 | **Uitzondering** | Het bericht en de stack trace. |
 | **Monitor** | Het type, de status en de beschrijving. |

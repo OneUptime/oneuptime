@@ -43,7 +43,7 @@ export ONEUPTIME_API_KEY="your-api-key"
 
 ### Een verzoek sturen
 
-Toon de eerste tien monitors. De sleutel leest zijn eigen project, dus het verzoek noemt geen project:
+Toon de eerste tien monitoren. De sleutel leest zijn eigen project, dus het verzoek noemt geen project:
 
 ```bash
 curl -X POST 'https://oneuptime.com/api/monitor/get-list?skip=0&limit=10' \
@@ -52,14 +52,14 @@ curl -X POST 'https://oneuptime.com/api/monitor/get-list?skip=0&limit=10' \
   -d '{ "select": { "name": true } }'
 ```
 
-Het antwoord is `{ "data": [...], "count": ... }`: de monitors, en hoeveel er in totaal zijn. Gebruik bij een zelf gehoste installatie je eigen OneUptime-adres in plaats van `https://oneuptime.com`.
+Het antwoord is `{ "data": [...], "count": ... }`: de monitoren, en hoeveel er in totaal zijn. Gebruik bij een zelf gehoste installatie je eigen OneUptime-adres in plaats van `https://oneuptime.com`.
 :::
 
 ### Voorbeelden voor elke resource
 
 Elke resource in het OneUptime-dashboard heeft een sectie **Ontwikkelaars** in het zijmenu, ingeklapt tot je haar opent. De pagina **API** daarin heeft kant-en-klare `curl`-opdrachten voor die resource, gericht op jouw OneUptime en ingevuld met gegevens uit je eigen project: lezen, wijzigen en verwijderen vanaf de eigen pagina van de resource, of opsommen, tellen en aanmaken vanaf een lijstpagina (bijvoorbeeld **Monitoren**). De opdrachten lezen je API-sleutel uit de omgevingsvariabele `ONEUPTIME_API_KEY`.
 
-De voorbeelden zijn voor de resource geschreven. In de lijst **Incidenten** bijvoorbeeld toont het lijstverzoek zijn antwoord met je eerste incident, vinden de filters incidenten die niet opgelost zijn, van één ernst, over één monitor of uit de laatste zeven dagen, met je eigen statussen, ernstniveaus en monitors, en meldt het aanmaakverzoek een incident met een van je ernstniveaus, met een regel over waar elk veld voor dient. De eigen pagina van een incident leest het met het echte antwoord, zet het op een ander van je ernstniveaus en heeft de gebruikelijke taken: het bevestigen en oplossen (met de eigen statussen van je project), en interne of openbare notities toevoegen. Elke API-pagina eindigt met de endpoints van de resource.
+De voorbeelden zijn voor de resource geschreven. In de lijst **Incidenten** bijvoorbeeld toont het lijstverzoek zijn antwoord met je eerste incident, vinden de filters incidenten die niet opgelost zijn, van één ernst, over één monitor of uit de laatste zeven dagen, met je eigen statussen, ernstniveaus en monitoren, en meldt het aanmaakverzoek een incident met een van je ernstniveaus, met een regel over waar elk veld voor dient. De eigen pagina van een incident leest het met het echte antwoord, zet het op een ander van je ernstniveaus en heeft de gebruikelijke taken: het bevestigen en oplossen (met de eigen statussen van je project), en interne of openbare notities toevoegen. Elke API-pagina eindigt met de endpoints van de resource.
 
 ## Verzoeken en antwoorden
 
@@ -99,7 +99,7 @@ Een filter kan in plaats van ID's ook de persoon noemen die het verstuurt, en di
 
 De volgorde van een veld kan ook zeggen waar de records zonder waarde erin komen: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` zet de nieuwste vooraan en die zonder waarde achteraan, en `FIRST` zet ze vooraan. Een relatie met één record sorteert op een veld van het record dat ze noemt: `{ "incidentSeverity": { "order": "ASC" } }` toont incidenten in de volgorde van hun ernstniveaus. Een relatie die alleen een richting krijgt, zoals in `{ "incidentSeverity": "DESC" }`, wordt geweigerd met een `400` die in plaats daarvan een veld noemt om op te sorteren, en net zo een relatie met veel records, zoals de `labels` van een incident: elk incident heeft er een lijst van, en een lijst heeft niet één waarde om incidenten op te ordenen. Sorteren op een veld vereist ook toestemming om het te lezen, via een relatie net als op de resource zelf: sorteren op een veld dat je niet mag lezen, wordt geweigerd met een `422`.
 
-Bijvoorbeeld de monitors waarvan de naam „checkout” bevat, gemaakt sinds het begin van 2026, de nieuwste eerst:
+Bijvoorbeeld de monitoren waarvan de naam „checkout” bevat, gemaakt sinds het begin van 2026, de nieuwste eerst:
 
 ```bash
 curl -X POST 'https://oneuptime.com/api/monitor/get-list' \
@@ -126,7 +126,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 
 ### Tellen per groep
 
-`POST /api/<resource>/count-by-group` vertelt in één verzoek hoeveel van de records waarmee een `query` overeenkomt elke waarde van één tot drie velden hebben: de monitors van elke status bijvoorbeeld, en hoeveel daarvan gepauzeerd zijn. Noem de velden in `groupBy`, elk één keer:
+`POST /api/<resource>/count-by-group` vertelt in één verzoek hoeveel van de records waarmee een `query` overeenkomt elke waarde van één tot drie velden hebben: de monitoren van elke status bijvoorbeeld, en hoeveel daarvan gepauzeerd zijn. Noem de velden in `groupBy`, elk één keer:
 
 ```bash
 curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
@@ -226,9 +226,9 @@ De eigenaren van een resource - de eigenaarsrecords van gebruikers en teams van 
 
 #### Records die een schrijfactie opsomt of noemt
 
-De records die een aanmaak of wijziging opsomt - de monitors en piketbeleiden van een incident, de services van een waarschuwing, de statuspagina's van een onderhoudsgebeurtenis, de runbooks van een regel - houden zich aan je machtiging om dat soort record te lezen als je er een hebt, en in elk geval aan een blokkade met labels op het lezen ervan: een record daarbuiten wordt geweigerd met dezelfde `400`. Een wijziging controleert alleen de records die ze aan een lijst toevoegt, dus de records die de lijst al bevat, blijven.
+De records die een aanmaak of wijziging opsomt - de monitoren en piketbeleiden van een incident, de services van een waarschuwing, de statuspagina's van een onderhoudsgebeurtenis, de runbooks van een regel - houden zich aan je machtiging om dat soort record te lezen als je er een hebt, en in elk geval aan een blokkade met labels op het lezen ervan: een record daarbuiten wordt geweigerd met dezelfde `400`. Een wijziging controleert alleen de records die ze aan een lijst toevoegt, dus de records die de lijst al bevat, blijven.
 
-Het ene record dat een aanmaak of wijziging in een eigen veld noemt - de monitor van een waarschuwing, de monitor die een statuspaginaresource toont, de service van een kostenbudget, het incident waaraan een runbookuitvoering is gekoppeld - volgt dezelfde regel, onder elk van zijn twee namen: een record buiten je machtiging om dat soort record te lezen, of met een label dat een blokkade op het lezen ervan wegneemt, wordt geweigerd met dezelfde `400`. Een wijziging controleert het alleen als ze een ander record noemt dan het record dat het veld al bevat. De globale sondes en AI-agents van OneUptime, die elk project kan gebruiken, blijven voor elk project open. De records die een sjabloon voor je invult, worden op dezelfde manier gecontroleerd zodra ze zijn ingevuld, voordat er iets wordt opgeslagen: de monitors, statuspagina's en piketbeleiden die een incidentsjabloon toevoegt aan een incident dat ermee wordt gemeld, moeten records zijn die je mag lezen, alsof je ze zelf had gekozen.
+Het ene record dat een aanmaak of wijziging in een eigen veld noemt - de monitor van een waarschuwing, de monitor die een statuspaginaresource toont, de service van een kostenbudget, het incident waaraan een runbookuitvoering is gekoppeld - volgt dezelfde regel, onder elk van zijn twee namen: een record buiten je machtiging om dat soort record te lezen, of met een label dat een blokkade op het lezen ervan wegneemt, wordt geweigerd met dezelfde `400`. Een wijziging controleert het alleen als ze een ander record noemt dan het record dat het veld al bevat. De globale sondes en AI-agents van OneUptime, die elk project kan gebruiken, blijven voor elk project open. De records die een sjabloon voor je invult, worden op dezelfde manier gecontroleerd zodra ze zijn ingevuld, voordat er iets wordt opgeslagen: de monitoren, statuspagina's en piketbeleiden die een incidentsjabloon toevoegt aan een incident dat ermee wordt gemeld, moeten records zijn die je mag lezen, alsof je ze zelf had gekozen.
 
 #### Instellingen die referenties bevatten
 

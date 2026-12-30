@@ -162,7 +162,7 @@ Check Point의 네트워크 피드는 IPv4 주소를 기준으로 문서화되�
 3. **Update Frequency** 를 5분으로 설정하고 저장합니다.
 4. 액세스 제어 정책에서 **Security Intelligence → Networks** 를 열고 피드를 **Block List** 에 추가한 다음 저장하고 배포합니다.
 
-Cisco는 업데이트 주기가 30분 이하이면 MD5 URL이 필요하며, 관리 대상 장치는 30분마다 관리 센터에서 업데이트를 받으므로 차단은 피드를 가져온 뒤 최대 30분 안에 장치에 전달됩니다. [Creating Security Intelligence feeds](https://docs.manage.security.cisco.com/cdfmc/t_creating_security_intelligence_feeds.html)를 참고하세요.
+Cisco는 업데이트 주기가 30분 이하이면 MD5 URL이 필요하며, 관리 대상 디바이스는 30분마다 관리 센터에서 업데이트를 받으므로 차단은 피드를 가져온 뒤 최대 30분 안에 디바이스에 전달됩니다. [Creating Security Intelligence feeds](https://docs.manage.security.cisco.com/cdfmc/t_creating_security_intelligence_feeds.html)를 참고하세요.
 
 ### OPNsense
 

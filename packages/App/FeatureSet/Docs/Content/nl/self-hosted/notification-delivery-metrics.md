@@ -233,7 +233,7 @@ De formule `$b / $a * 100` is het aandeel dat mislukte, en het doel wordt gehaal
 | --- | --- | --- | --- |
 | `a` | `notification.time_to_send` | **P95** | `notification.page.start != page_started` |
 
-Het doel wordt gehaald zolang `a` op of onder 30000 blijft. Oproepen die later zijn gestart, worden getimed vanaf hun start of het moment dat ze verschuldigd waren, niet vanaf een aanleiding, dus die blijven buiten beschouwing: het volgende doel dekt ze. Groepeer op `notification.page.start` om de wachtrij van de monitors (`monitor_data_received`) los van de rest te zien, of op `notification.channel` om een traag kanaal te vinden.
+Het doel wordt gehaald zolang `a` op of onder 30000 blijft. Oproepen die later zijn gestart, worden getimed vanaf hun start of het moment dat ze verschuldigd waren, niet vanaf een aanleiding, dus die blijven buiten beschouwing: het volgende doel dekt ze. Groepeer op `notification.page.start` om de wachtrij van de monitoren (`monitor_data_received`) los van de rest te zien, of op `notification.channel` om een traag kanaal te vinden.
 
 ### Later gestarte oproepen vertrekken binnen 2 minuten
 

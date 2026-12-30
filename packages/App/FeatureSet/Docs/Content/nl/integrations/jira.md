@@ -73,12 +73,12 @@ De sjablonen voor waarschuwingen doen hetzelfde werk voor waarschuwingen. Het zi
 
 ### Sjablonen voor actiepunten
 
-Deze twee zijn voor de [actiepunten van een postmortem](/docs/incidents/postmortems#actiepunten-bijhouden). Ze vinden elkaar via de **Koppeling** van het actiepunt, waarin het adres van het issue staat, dus geef beide dezelfde **Jira Site URL**.
+Deze twee zijn voor de [actiepunten van een postmortem](/docs/incidents/postmortems#actiepunten-bijhouden). Ze vinden elkaar via de **Link** van het actiepunt, waarin het adres van het issue staat, dus geef beide dezelfde **Jira Site URL**.
 
 | Sjabloon | Wat het doet | Wat het vraagt |
 | --- | --- | --- |
 | **OneUptime → Jira** | | |
-| Create a Jira issue when a postmortem action item is added | Opent een issue voor elk nieuw actiepunt, met de eigenaar, prioriteit en vervaldatum in de beschrijving, en zet het adres van het issue in de **Koppeling** van het actiepunt. Een actiepunt dat al een koppeling heeft, wordt overgeslagen. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| Create a Jira issue when a postmortem action item is added | Opent een issue voor elk nieuw actiepunt, met de eigenaar, prioriteit en vervaldatum in de beschrijving, en zet het adres van het issue in de **Link** van het actiepunt. Een actiepunt dat al een link heeft, wordt overgeslagen. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
 | **Jira → OneUptime** | | |
 | Close the postmortem action item when its Jira issue is done | Wanneer het issue naar een Done-status gaat, worden de open actiepunten die ernaar verwijzen als klaar gemarkeerd. Is het issue geweigerd, afgewezen of geannuleerd, dan worden ze als **Wordt niet gedaan** gemarkeerd. | Site URL en een Jira-webhook voor **Issue updated** |
 
@@ -215,7 +215,7 @@ Jira bewaart de koppeling. Een issue dat bij een incident of een waarschuwing ho
 
 De twee sjablonen die een issue aanmaken, voegen beide labels toe wanneer ze het issue aanmaken, en de twee sjablonen die een record aanmaken vanuit een Jira-issue voegen ze toe zodra het record bestaat. Alle andere sjablonen steken via die labels over: die van OneUptime → Jira zoeken in Jira naar het label van het record, en die van Jira → OneUptime lezen de ID van het record uit de labels van het issue. Hernoem of verwijder ze dus niet. Om een met de hand geopend issue te koppelen, voeg je de twee labels zelf toe, maar alleen als het record nog geen issue heeft.
 
-Een actiepunt bewaart zijn koppeling zelf: de **Koppeling** ervan is het adres van het issue, zoals `https://your-domain.atlassian.net/browse/OPS-17`, en het issue draagt alleen `oneuptime`. Om een met de hand geopend issue te koppelen, plak je het adres ervan daar.
+Een actiepunt bewaart zijn link zelf: de **Link** ervan is het adres van het issue, zoals `https://your-domain.atlassian.net/browse/OPS-17`, en het issue draagt alleen `oneuptime`. Om een met de hand geopend issue te koppelen, plak je het adres ervan daar.
 
 **Een issue is gekoppeld aan een incident of aan een waarschuwing, nooit aan beide.** De sjablonen die een record aanmaken, slaan elk issue over dat `oneuptime` heeft, of een label dat begint met `oneuptime-incident-` of `oneuptime-alert-`, en de sjablonen van de ene soort negeren issues die aan de andere soort gekoppeld zijn. Wanneer je een issue met de hand koppelt, geef je het één recordlabel, niet een van elk.
 

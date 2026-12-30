@@ -1,6 +1,6 @@
 # XCP-ng zonder agent
 
-Bewaak XCP-ng-pools zonder iets te installeren: een OneUptime-sonde leest ze, via de Xen Orchestra die ze beheert of, voor een pool zonder Xen Orchestra, rechtstreeks uit de XAPI op de master van de pool. Elke pool krijgt dezelfde pagina's, [XCP-ng-monitors](/docs/monitor/xcp-ng-monitor) en sjablonen als een pool die de [XCP-ng-agent](/docs/telemetry/xcp-ng) verstuurt. Er is geen agent om te installeren, bij te werken of draaiende te houden.
+Bewaak XCP-ng-pools zonder iets te installeren: een OneUptime-sonde leest ze, via de Xen Orchestra die ze beheert of, voor een pool zonder Xen Orchestra, rechtstreeks uit de XAPI op de master van de pool. Elke pool krijgt dezelfde pagina's, [XCP-ng-monitoren](/docs/monitor/xcp-ng-monitor) en sjablonen als een pool die de [XCP-ng-agent](/docs/telemetry/xcp-ng) verstuurt. Er is geen agent om te installeren, bij te werken of draaiende te houden.
 
 :::cards
 - [Voordat u begint](#voordat-u-begint): een sonde die Xen Orchestra of de pool bereikt, en alleen-lezentoegang.
@@ -18,7 +18,7 @@ flowchart TB
     P -->|"HTTPS, de<br/>OpenMetrics-plug-in"| XO["Xen Orchestra"]
     P -->|"HTTPS, XAPI<br/>alleen lezen"| M["Poolmaster<br/>en zijn hosts"]
     P -->|"metrieken, zoals de<br/>XCP-ng-agent<br/>ze verstuurt"| OU
-    OU --> V["XCP-ng-pagina's,<br/>monitors en waarschuwingen"]
+    OU --> V["XCP-ng-pagina's,<br/>monitoren en waarschuwingen"]
 ```
 
 Elke minuut leest de sonde elke verbinding en verstuurt wat ze las naar OneUptime:
@@ -152,7 +152,7 @@ Een Xen Orchestra-verbinding zonder API-token leest alleen de metrieken, net als
 
 | Instelling | Standaard | Opmerkingen |
 |---|---|---|
-| Lezen elke | 1 minuut | Van 1 tot 60 minuten. Elke minuut komt overeen met de XCP-ng-agent; lees een grote Xen Orchestra minder vaak om hem te ontzien. Pools die minder vaak dan elke 5 minuten worden gelezen, krijgen pas de status **Verbinding verbroken** als er twee metingen achter elkaar ontbreken, niet na 15 minuten, en hun monitors [Pool Disconnected](/docs/monitor/xcp-ng-monitor) wachten even lang. |
+| Lezen elke | 1 minuut | Van 1 tot 60 minuten. Elke minuut komt overeen met de XCP-ng-agent; lees een grote Xen Orchestra minder vaak om hem te ontzien. Pools die minder vaak dan elke 5 minuten worden gelezen, krijgen pas de status **Verbinding verbroken** als er twee metingen achter elkaar ontbreken, niet na 15 minuten, en hun monitoren [Pool Disconnected](/docs/monitor/xcp-ng-monitor) wachten even lang. |
 | Leesacties tegelijk | 4 per sonde | Een leesactie die trager is dan haar interval wordt overgeslagen, nooit opgestapeld. |
 | Grootste leesactie | Ongeveer 48 MiB | Grotere Xen Orchestra's hebben de XCP-ng-agent nodig. |
 | XAPI-berichten | 200 per leesactie | Vanaf het moment dat de pool is verbonden, elk één keer bezorgd, het oudste eerst. |

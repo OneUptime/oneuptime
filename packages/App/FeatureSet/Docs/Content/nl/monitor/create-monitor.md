@@ -32,7 +32,7 @@ Een type waarvan de controle één adres geldt, vraagt dat direct na het type: d
 
 ### De monitor een naam geven
 
-Vul de **Naam** in. Na een adres vult die zich vanzelf in, bijvoorbeeld met `example.com`, totdat u er zelf een schrijft. Die wordt gebruikt in waarschuwingen en in de titels van incidenten. **Beschrijving** en **Labels** zijn optioneel en wachten onder **Meer velden**. In een project dat Netwerk gebruikt, staat daar ook **Netwerklocatie**: die zegt waar de monitor is, en [de gezondheid van de locatie telt hem mee](/docs/monitor/network-sites#monitors-op-een-locatie).
+Vul de **Naam** in. Na een adres vult die zich vanzelf in, bijvoorbeeld met `example.com`, totdat u er zelf een schrijft. Die wordt gebruikt in waarschuwingen en in de titels van incidenten. **Beschrijving** en **Labels** zijn optioneel en wachten onder **Meer velden**. In een project dat Netwerk gebruikt, staat daar ook **Netwerklocatie**: die zegt waar de monitor is, en [de gezondheid van de locatie telt hem mee](/docs/monitor/network-sites#monitoren-op-een-locatie).
 
 Een **Handmatig**-monitor heeft niets meer nodig, dus **Monitor maken** staat op deze stap. Klik bij elk ander type op **Volgende**.
 :::

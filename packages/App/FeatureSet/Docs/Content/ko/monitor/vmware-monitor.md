@@ -191,7 +191,7 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | `vcenter.host.cpu.reserved` | `MHz` | 가상 머신용으로 예약된 CPU. `cpu_reservation_type`(`total` / `used`)별로 나뉩니다. `used` 가 `total` 에 가까워지면 새 예약이 승인 제어에서 실패합니다 |
 | `vcenter.host.cpu.usage` | `MHz` | 모든 VM과 하이퍼바이저 자체가 호스트에서 지금 쓰는 CPU |
 | `vcenter.host.cpu.utilization` | `%` | 호스트의 CPU 사용률. 용량 대비 백분율(0–100) |
-| `vcenter.host.disk.latency.avg` | `ms` | 디스크 평균 지연 시간(장치 + 커널 시간). `direction`(`read` / `write`)과 `object`(디스크 장치)별로 나뉩니다. 성능 카운터 수준 2가 필요합니다 |
+| `vcenter.host.disk.latency.avg` | `ms` | 디스크 평균 지연 시간(디바이스 + 커널 시간). `direction`(`read` / `write`)과 `object`(디스크 디바이스)별로 나뉩니다. 성능 카운터 수준 2가 필요합니다 |
 | `vcenter.host.disk.latency.max` | `ms` | 최근 20 s 간격 동안 호스트가 쓰는 모든 디스크에서 관찰된 가장 높은 지연 시간(`object` 별). 성능 카운터 수준 3이 필요합니다 |
 | `vcenter.host.disk.throughput` | `{KiBy/s}` | 호스트의 디스크에서 읽거나 디스크에 쓴 초당 킬로바이트. `direction` 과 `object` 별입니다. 성능 카운터 수준 4가 필요합니다 |
 | `vcenter.host.memory.active` | `MiBy` | 호스트의 전원이 켜진 VM이 실제로 건드리는 메모리. _기본적으로 꺼짐_: 에이전트 구성에서 `vcenter.host.memory.active` 를 켜세요 |
@@ -219,7 +219,7 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | `vcenter.vm.cpu.usage` | `MHz` | VM이 쓴 CPU. 전원이 켜진 VM만 해당하며, 이 메트릭이 있는지로 OneUptime이 VM의 전원 상태를 추론합니다 |
 | `vcenter.vm.cpu.utilization` | `%` | VM의 CPU 사용률. 구성된 vCPU 대비 백분율(0–100). 전원이 켜진 VM만 |
 | `vcenter.vm.disk.latency.avg` | `ms` | 디스크 평균 지연 시간. `direction`(`read` / `write`), `disk_type`(`virtual` / `physical`), `object`(가상 디스크)별입니다. 성능 카운터 수준 2가 필요합니다 |
-| `vcenter.vm.disk.latency.max` | `ms` | 20 s 간격 동안 VM이 어느 디스크에서 본 가장 높은 전체 지연 시간(장치 + 커널 시간). `object` 별입니다 |
+| `vcenter.vm.disk.latency.max` | `ms` | 20 s 간격 동안 VM이 어느 디스크에서 본 가장 높은 전체 지연 시간(디바이스 + 커널 시간). `object` 별입니다 |
 | `vcenter.vm.disk.throughput` | `{KiBy/s}` | VM의 디스크에서 읽거나 디스크에 쓴 초당 킬로바이트. `direction` 과 `object` 별입니다. 성능 카운터 수준 2가 필요합니다 |
 | `vcenter.vm.disk.usage` | `By` | VM의 파일이 쓰는 데이터스토어 공간. `disk_state`(`used` / `available`)별로 나뉩니다. VM 템플릿에 대해서도 보냅니다. 사용된 크기는 `disk_state = used` 로 필터링하세요 |
 | `vcenter.vm.disk.utilization` | `%` | VM의 프로비저닝된 스토리지 중 데이터스토어에서 사용된 비율(0–100). 100%에 가까워진 씬 프로비저닝 VM은 곧 전체 크기를 차지합니다 |

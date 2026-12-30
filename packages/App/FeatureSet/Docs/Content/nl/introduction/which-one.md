@@ -89,12 +89,12 @@ Een statuspagina spreekt in incidenten en in de namen die u aan uw monitoren gee
 
 ## Server- / VM-monitor of Hosts?
 
-Gebruik Hosts voor alle nieuwe Linux-, Windows- en macOS-servers. Server- / VM-monitors zijn verouderd: bestaande monitors blijven werken en Monitor aanmaken biedt ze niet langer aan.
+Gebruik Hosts voor alle nieuwe Linux-, Windows- en macOS-servers. Server- / VM-monitoren zijn verouderd: bestaande monitoren blijven werken en Monitor aanmaken biedt ze niet langer aan.
 
 | Keuze | Wat het biedt | Gebruik het wanneer |
 | --- | --- | --- |
-| [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die waarschuwingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitors hebt draaien en die zo wilt houden. |
-| [Hosts](/docs/telemetry/hosts) | Aanbevolen voor alle nieuwe servers: OpenTelemetry Collector beheerd via OpAMP, met statistieken, logs, processen, Host-monitors en koppelingen naar services en traces. | Je een nieuwe server of VM toevoegt of vlootbrede infrastructuurobservability met beheer op afstand wilt. |
+| [Server- / VM-monitor](/docs/monitor/server-monitor) | Verouderde monitor gevoed door de Infrastructure Agent, met criteria die waarschuwingen of incidenten openen voor CPU, geheugen, schijf of processen. | Je al Server- / VM-monitoren hebt draaien en die zo wilt houden. |
+| [Hosts](/docs/telemetry/hosts) | Aanbevolen voor alle nieuwe servers: OpenTelemetry Collector beheerd via OpAMP, met statistieken, logs, processen, Host-monitoren en links naar services en traces. | Je een nieuwe server of VM toevoegt of vlootbrede infrastructuurobservability met beheer op afstand wilt. |
 
 Een Server- / VM-monitor gebruikt de geheime sleutel van de monitor; Hosts gebruikt een ingestiesleutel.
 
@@ -130,7 +130,7 @@ OneUptime bevat zes AI-mogelijkheden voor verschillende taken: vragen stellen, i
 
 | Functie | Wat het doet | Gebruik het wanneer |
 | --- | --- | --- |
-| [Ask AI](/docs/ai/ask-ai) | Interactieve chat over de logs, statistieken, traces, incidenten en monitors van je project, met bronvermelding. | Je snelle antwoorden en vragen over je actuele operationele gegevens wilt. |
+| [Ask AI](/docs/ai/ask-ai) | Interactieve chat over de logs, statistieken, traces, incidenten en monitoren van je project, met bronvermelding. | Je snelle antwoorden en vragen over je actuele operationele gegevens wilt. |
 | [OneUptime AI](/docs/ai/ai-sre) | Onderzoekt nieuwe incidenten en waarschuwingen automatisch over de telemetrie en plaatst bevindingen op de tijdlijn. | Je automatische oorzaakanalyse wilt zodra iets alarmeert. |
 | [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | Autonome agents die infrastructuurproblemen diagnosticeren en verhelpen met je runbooks en Runners. | Je begeleide of automatische operationele oplossingen op hosts en clusters wilt. |
 | [Code](/docs/ai/ai-agent) | Koppelt aan je coderepository's, diagnosticeert bugs uit uitzonderingen of incidenten en opent pull requests. | Je wilt dat AI fouten terugvoert tot coderegels en oplossingen opstelt. |

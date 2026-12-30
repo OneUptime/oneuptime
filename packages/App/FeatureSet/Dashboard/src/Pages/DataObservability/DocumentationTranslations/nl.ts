@@ -201,7 +201,7 @@ Een database die u koppelt, opent op zijn **Aanbevolen waarschuwingen**; kies ze
 | **Schema gewijzigd** | Kolommen van een tabel worden verwijderd, hernoemd of van type veranderd. Een toegevoegde kolom breekt niets en blijft in de tijdlijn |
 | **Tabelstatus meldt niet meer** | Geen enkele tabel van de database is vijftien minuten lang gelezen |
 
-Kies ernsten, on-callbeleid, eigenaren en labels wanneer u ze aanmaakt. Vanaf dan zijn het gewone monitors: bewerk ze, demp ze of zet ze op een statuspagina zoals elke andere.
+Kies ernsten, on-callbeleid, eigenaren en labels wanneer u ze aanmaakt. Vanaf dan zijn het gewone monitoren: bewerk ze, demp ze of zet ze op een statuspagina zoals elke andere.
 
 Een backfill of een migratie hoort niemand op te roepen. Noem de database onder **Databases van Data Observability** in een onderhoudsgebeurtenis, of neem de databaseserver erin op, en de datawaarschuwingen blijven stil zolang de gebeurtenis loopt.
 
@@ -315,7 +315,7 @@ Datasets worden aan tabellen gekoppeld volgens de naamgevingsspecificatie van Op
 
 Elke pipeline leert uit zijn eigen runs hoe lang een run gewoonlijk duurt (de mediaan van de laatste 20 voltooide runs) en hoe lang hij volgens zijn schema tussen runs zit (het langste gat tussen de laatste 50 starts dat geen uitzondering is). Beide zijn bekend na vijf runs, en passen bij een job die elke vijf minuten draait net zo goed als bij een die 's nachts draait. Wanneer uw scheduler het facet \`nominalTime\` van OpenLineage stuurt, zoals Airflow doet, staat de geplande tijd van een run voor zijn start, zodat een backfill nog steeds als het schema leest.
 
-De pagina van een pipeline raadt drie monitors aan, elk met één klik aangemaakt:
+De pagina van een pipeline raadt drie monitoren aan, elk met één klik aangemaakt:
 - **Pipeline-run mislukt**: een run is mislukt of afgebroken.
 - **Pipeline-run ongewoon lang**: een run heeft twee keer zo lang geduurd als gebruikelijk, of langer. Dit wordt elke vijf minuten gecontroleerd terwijl de run loopt, zodat een run die vastloopt wordt gezien voordat hij eindigt.
 - **Pipeline is te laat**: er is langer geen run gestart dan het schema toestaat, met een kwart van het interval en minstens vijftien minuten speling.

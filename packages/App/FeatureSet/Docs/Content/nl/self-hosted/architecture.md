@@ -1,6 +1,6 @@
 # Architectuur
 
-Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitors uitvoeren en de gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
+Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitoren uitvoeren en de gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
 
 ```mermaid title="Een zelf gehoste OneUptime-installatie"
 flowchart TB
@@ -52,12 +52,12 @@ flowchart TB
 | Ingress | `ingress` | `nginx` | Handelt TLS af, bedient uw hostnaam en de domeinen van uw statuspagina's en stuurt elk verzoek naar de app. |
 | App | `app` | `app` | Het Dashboard, statuspagina's, de API- en ingest-eindpunten en, tenzij u ze afsplitst, de achtergrondtaken. |
 | Worker | Onderdeel van `app` | `worker` (standaard uit) | De achtergrondtaken, in eigen pods, zodat zware wachtrijverwerking nooit concurreert met API-verzoeken. |
-| Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
+| Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitoren en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
 | Telemetry writer | Onderdeel van `app` | `telemetryWriter` (standaard uit) | Een laag van vaste grootte die elke ClickHouse-insert uitvoert, zodat de inserts begrensd blijven hoe ver de workers ook schalen. |
 | Probe | `probe-1` | `probes` | Voert monitorcontroles uit en stuurt de resultaten terug. Elke meegeleverde sonde is een globale sonde die alle projecten kunnen gebruiken. |
-| Browser runner | `browser-runner` | `browserRunner` van elk van de `probes` | De browsers waarin een sonde haar synthetische monitors uitvoert, naast de sonde. Alleen die sonde bereikt hem. |
+| Browser runner | `browser-runner` | `browserRunner` van elk van de `probes` | De browsers waarin een sonde haar synthetische monitoren uitvoert, naast de sonde. Alleen die sonde bereikt hem. |
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
-| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
+| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitoren, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
 | Valkey | `valkey` | `valkey`, standaard uit | De cache, tellers, locks en kortlevende status zoals openstaande push-ontvangstbewijzen, waar er een draait. Meer dan één replica van de app heeft hem nodig. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
@@ -74,7 +74,7 @@ Een server werkt de wachtrijen af, tenzij hij draait met `DISABLE_QUEUE_WORKERS=
 - **Docker Compose:** de `app`-container werkt ze af. Gebruikt u het `worker`-profiel van `docker-compose.scale.yml`, stel dan `DISABLE_QUEUE_WORKERS=true` in; dan werken de `worker`-containers ze af.
 - **Kubernetes:** de `app`-pods werken ze af. Met `worker.enabled` stelt de chart `DISABLE_QUEUE_WORKERS=true` in op de `app`-pods, en dan werken de `<release>-worker`-pods ze af.
 
-`WORKER_QUEUES` noemt de wachtrijen waaruit een server taken haalt, zodat de taken die mensen oproepen, los van de massa telemetrie draaien. Vanaf het schaalprofiel medium draait de chart `<release>-critical-worker`-pods, die als enige de bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten oppakken (`WORKER_QUEUES=critical`), en laten de `app`- en `worker`-pods die wachtrijen aan hen over (`WORKER_QUEUES=-critical`): een stroom telemetrie kan de oproepen dan niet vertragen. Bij Docker Compose doet het `critical-worker`-profiel van `docker-compose.scale.yml` hetzelfde.
+`WORKER_QUEUES` noemt de wachtrijen waaruit een server taken haalt, zodat de taken die mensen oproepen, los van de massa telemetrie draaien. Vanaf het schaalprofiel medium draait de chart `<release>-critical-worker`-pods, die als enige de bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitoren en de vervolgstappen van nieuwe incidenten oppakken (`WORKER_QUEUES=critical`), en laten de `app`- en `worker`-pods die wachtrijen aan hen over (`WORKER_QUEUES=-critical`): een stroom telemetrie kan de oproepen dan niet vertragen. Bij Docker Compose doet het `critical-worker`-profiel van `docker-compose.scale.yml` hetzelfde.
 
 Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** hoeveel workers de taken van elke wachtrij oppakken, en welke versie elk van hen draait.
 
@@ -192,7 +192,7 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | Een LLM-provider, zoals OpenAI, Anthropic, Microsoft Foundry of een model dat u zelf draait | OneUptime AI | [LLM-providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificaten die OneUptime zelf aanvraagt: voor het adres van uw installatie met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart), en voor eigen domeinen van statuspagina's | [Certificaten van statuspagina's](/docs/status-pages/branding-and-domains#ssl-certificaten) |
-| De uitgever van een certificaat, op het adres dat het certificaat noemt | Vragen of die het certificaat heeft ingetrokken van een `https`-adres dat een van uw monitors controleert | [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor) |
+| De uitgever van een certificaat, op het adres dat het certificaat noemt | Vragen of die het certificaat heeft ingetrokken van een `https`-adres dat een van uw monitoren controleert | [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | Updates van ClamAV-handtekeningen, van `database.clamav.net` | Malwarescans van de bestanden die mensen sturen, zodra u de ClamAV inschakelt die bij OneUptime hoort | [Malwarescan](/docs/forms/sharing-and-security#malwarescan) |
 | De heartbeat-URL die u instelt, zoals die van een monitor voor inkomende verzoeken op OneUptime Cloud | Iemand buiten OneUptime laten weten wanneer OneUptime, de databases of de workers stoppen | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken) |
 

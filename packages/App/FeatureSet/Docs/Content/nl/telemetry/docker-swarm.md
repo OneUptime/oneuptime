@@ -1,6 +1,6 @@
 # Docker Swarm-agent
 
-De OneUptime Docker Swarm-agent bewaakt een Docker Swarm-cluster: de nodes, services, taken, stacks, overlaynetwerken, secrets, configs en volumes, plus de metrics en logs van elke container. Je draait hem met Docker Compose op een managernode van de swarm, en het cluster verschijnt in OneUptime met al deze onderdelen. [Docker Swarm-monitors](/docs/monitor/docker-swarm-monitor) waarschuwen op wat er binnenkomt.
+De OneUptime Docker Swarm-agent bewaakt een Docker Swarm-cluster: de nodes, services, taken, stacks, overlaynetwerken, secrets, configs en volumes, plus de metrics en logs van elke container. Je draait hem met Docker Compose op een managernode van de swarm, en het cluster verschijnt in OneUptime met al deze onderdelen. [Docker Swarm-monitoren](/docs/monitor/docker-swarm-monitor) waarschuwen op wat er binnenkomt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Het installatiescript of Docker Compose, op een managernode.
@@ -130,7 +130,7 @@ De eigen instellingen van de AI-agent staan onder [AI-agent](#ai-agent).
 | CPU, geheugen, aantal processen en uptime van containers | De receiver `docker_stats` | De pagina **Metrieken** |
 | stdout- en stderr-logs van containers | De receiver `filelog` | De pagina **Logboeken** |
 
-De metrics van elke taak dragen de identiteit van zijn container, die de receiver `docker_stats` toevoegt (`container.name`, `container.image.name`, `container.id` en `container.runtime=docker`), zijn service en de ID van zijn node, die de collector overneemt uit de labels die Swarm op de taak zet (`docker.swarm.service.name` en `docker.swarm.node.id`), en de naam van zijn node uit `DOCKER_SWARM_NODE_NAME` (`docker.swarm.node.name`). [Docker Swarm-monitors](/docs/monitor/docker-swarm-monitor#monitorinstellingen) filteren daarop.
+De metrics van elke taak dragen de identiteit van zijn container, die de receiver `docker_stats` toevoegt (`container.name`, `container.image.name`, `container.id` en `container.runtime=docker`), zijn service en de ID van zijn node, die de collector overneemt uit de labels die Swarm op de taak zet (`docker.swarm.service.name` en `docker.swarm.node.id`), en de naam van zijn node uit `DOCKER_SWARM_NODE_NAME` (`docker.swarm.node.name`). [Docker Swarm-monitoren](/docs/monitor/docker-swarm-monitor#monitorinstellingen) filteren daarop.
 
 ### Hoe hij verschilt van de Docker-agent
 

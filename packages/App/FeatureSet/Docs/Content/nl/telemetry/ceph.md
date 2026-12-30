@@ -1,6 +1,6 @@
 # Ceph-agent
 
-De OneUptime Ceph-agent bewaakt een Ceph-cluster: de gezondheid, het monitorquorum, de OSD's, pools en placement groups. Hij scrapet de Ceph-mgr-module `prometheus` op elke mgr-daemon, stempelt elke metric met de naam van je cluster en stuurt die naar OneUptime, waar het cluster verschijnt met zijn OSD's, pools en daemons. [Ceph-monitors](/docs/monitor/ceph-monitor) waarschuwen op wat er binnenkomt.
+De OneUptime Ceph-agent bewaakt een Ceph-cluster: de gezondheid, het monitorquorum, de OSD's, pools en placement groups. Hij scrapet de Ceph-mgr-module `prometheus` op elke mgr-daemon, stempelt elke metric met de naam van je cluster en stuurt die naar OneUptime, waar het cluster verschijnt met zijn OSD's, pools en daemons. [Ceph-monitoren](/docs/monitor/ceph-monitor) waarschuwen op wat er binnenkomt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Schakel de mgr-module in, daarna het installatiescript of Docker Compose.
@@ -16,7 +16,7 @@ De agent bestaat uit twee containers die je met Docker Compose op één machine 
 ```mermaid title="Van je Ceph-cluster naar OneUptime"
 flowchart TB
     mgrs["Elke mgr-daemon,<br/>poort 9283"]
-    daemons["Monitors, mgr-<br/>en OSD-daemons"]
+    daemons["Monitoren, mgr-<br/>en OSD-daemons"]
     collector["Collector"] -->|"scrapet elke<br/>30 seconden"| mgrs
     collector -->|"OTLP"| oneuptime["OneUptime"]
     oneuptime -->|"onderzoekt een incident<br/>of waarschuwing"| ai["Ceph AI-agent"]
@@ -158,7 +158,7 @@ Het **Overzicht** van het cluster noemt zijn gezondheid, **Gezond**, **Verminder
 
 - **Het cluster zelf.** De eigen `HEALTH_WARN` of `HEALTH_ERR` van Ceph, met de controles die Ceph heeft gemeld zoals Ceph ze noemt, zoals `OSD_DOWN` of `PG_DEGRADED`, en ruwe capaciteit boven 85% (kritiek boven 95%), waar de waarschuwingen Cluster Near Full en Cluster Full afgaan.
 - **OSD's.** Een OSD die offline is maar nog in het cluster zit, is kritiek: zijn placement groups missen een kopie. Een die offline en uit het cluster is, of online maar uit het cluster, moet bekeken worden, net als een boven de nearfull-drempel van Ceph (85%) of de backfillfull-drempel (90%), of met een apply-latentie boven 100 ms. Boven de full-drempel (95%) weigert hij schrijfacties, wat kritiek is.
-- **Monitors.** Een monitor buiten het quorum is kritiek.
+- **Monitoren.** Een monitor buiten het quorum is kritiek.
 - **Pools.** Een pool boven 85% van zijn beschrijfbare ruimte, stored ÷ (stored + max avail), moet bekeken worden, en boven 95% is hij kritiek. Gedegradeerde of onderbezette placement groups moeten bekeken worden; inactieve, waarvan de I/O blijft hangen, zijn kritiek.
 
 De lijsten **OSD's**, **Pools** en **Daemons** tonen de staat van elk onderdeel volgens dezelfde regels, met de reden eronder. De eigen pagina van een OSD en van een pool zegt wat er aandacht nodig heeft, wat erop open staat en welke waarschuwingen van het cluster hem bewaken, met één stap om de rest aan te zetten. Een manager, metadataserver of object gateway die Ceph niet meer vermeldt, toont **Rapporteert niet meer**, in grijs: Ceph meldt een controle voor een die uitvalt, zoals `RECENT_CRASH` of `MDS_ALL_DOWN`, die de regel van het cluster toont. Zolang de agent niet verbonden is, toont de gezondheid **Gezondheid onbekend**: het laatste rapport van het cluster klopt niet meer.
@@ -268,7 +268,7 @@ De `docker-compose.yml` van de agent draait ook de **Ceph-AI-agent**, `oneuptime
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbinding maakt, onderzoekt OneUptime AI er incidenten en waarschuwingen op dit cluster mee, en het **Overzicht** van het cluster toont de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - **Zijn eigen Ceph-client is de harde grens.** Hij verbindt als `client.oneuptime-ai`, met de minimale `ceph.conf` van het cluster en de keyring van die client in een map `ceph/` naast `docker-compose.yml` (alleen-lezen gekoppeld op `/etc/ceph`). Met leescaps kan niets wat hij uitvoert het cluster wijzigen. Bij een nieuwe installatie biedt `install.sh` aan de client aan te maken; opnieuw uitvoeren doet dat nooit. Zet nooit de admin-keyring in die map.
 - Hij is **alleen-lezen**, tenzij je `ONEUPTIME_AI_ALLOW_WRITES=true` instelt en de client de caps voor de fixes geeft (de README van de agent noemt ze); `ONEUPTIME_AI_WRITE_TARGETS` (bijvoorbeeld `osd.*,cluster`) beperkt wat een fix mag aanraken. `ONEUPTIME_AI_FIXES` in dezelfde `.env` bepaalt hoe fixes verlopen — `ask-for-approval` (een persoon keurt elke fix goed), `automatic` of `bypass-approval` — en de pagina van de AI-agent toont dit alleen-lezen ([Wat AI mag doen, ingesteld door de agent](/docs/ai/infrastructure-ai-agents#wat-ai-mag-doen-ingesteld-door-de-agent)).
-- Hij maakt uitgaande verbindingen met de monitors (TCP 3300 en 6789) en de mgr- en OSD-daemons (TCP 6800–7300), draait als UID 1000 zonder capabilities en voert nooit `auth`, `config-key`, `tell` of iets uit dat gegevens verwijdert. Verwijder de service `oneuptime-ceph-ai-agent` uit `docker-compose.yml` als je OneUptime AI niet gebruikt.
+- Hij maakt uitgaande verbindingen met de monitoren (TCP 3300 en 6789) en de mgr- en OSD-daemons (TCP 6800–7300), draait als UID 1000 zonder capabilities en voert nooit `auth`, `config-key`, `tell` of iets uit dat gegevens verwijdert. Verwijder de service `oneuptime-ceph-ai-agent` uit `docker-compose.yml` als je OneUptime AI niet gebruikt.
 
 Voer dit uit op een Ceph-beheernode, in de map van de agent, om de client met de hand aan te maken (kopieer de twee bestanden naar de map `ceph/` op de machine van de agent als dat een andere is):
 

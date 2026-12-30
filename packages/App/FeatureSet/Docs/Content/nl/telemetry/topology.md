@@ -7,7 +7,7 @@ Topologie tekent hoe uw systemen met elkaar verbonden zijn: welke services welke
 - [De servicekaart lezen](#de-servicekaart-lezen): Wie wie aanroept, en hoe gezond die aanroepen zijn.
 - [Uw infrastructuur verkennen](#uw-infrastructuur-verkennen): Waar elke service draait.
 - [De eigen kaart van een resource openen](#de-eigen-kaart-van-een-resource-openen): Eén vCenter, cluster of host in detail.
-- [Uw netwerk bekijken](#uw-netwerk-bekijken): Apparaten en hun verbindingen, live.
+- [Uw netwerk bekijken](#uw-netwerk-bekijken): Apparaten en hun links, live.
 :::
 
 ## Hoe de kaart wordt opgebouwd

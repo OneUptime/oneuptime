@@ -1,6 +1,6 @@
 # OneUptime verhuizen
 
-Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Elke verhuizing op deze pagina is van begin tot eind uitgevoerd op OneUptime 19.0.0, met de scripts en de Helm-chart ervan.
+Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitoren, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Elke verhuizing op deze pagina is van begin tot eind uitgevoerd op OneUptime 19.0.0, met de scripts en de Helm-chart ervan.
 
 :::cards
 - [Voordat u verhuist](#voordat-u-verhuist): De volgorde die elke verhuizing aanhoudt, en waarom.
@@ -15,12 +15,12 @@ Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, o
 
 Elke verhuizing zet dezelfde stappen, in deze volgorde:
 
-1. **Eerst de sleutels.** Geef de nieuwe installatie de `ENCRYPTION_SECRET` en de andere sleutels van de oude voordat ze voor het eerst start. OneUptime versleutelt de inloggegevens die het opslaat met `ENCRYPTION_SECRET`, en start niet op een database die met een andere sleutel is versleuteld. PostgreSQL neemt zijn wachtwoord alleen over wanneer het zijn database aanmaakt, en een sonde houdt haar monitors alleen met haar eigen sleutel.
+1. **Eerst de sleutels.** Geef de nieuwe installatie de `ENCRYPTION_SECRET` en de andere sleutels van de oude voordat ze voor het eerst start. OneUptime versleutelt de inloggegevens die het opslaat met `ENCRYPTION_SECRET`, en start niet op een database die met een andere sleutel is versleuteld. PostgreSQL neemt zijn wachtwoord alleen over wanneer het zijn database aanmaakt, en een sonde houdt haar monitoren alleen met haar eigen sleutel.
 2. **Dezelfde versie op beide.** Werk eerst de oude installatie bij en installeer daarna die versie op de nieuwe. Een back-up is ook op een nieuwere versie terug te zetten, maar een verhuizing en een upgrade tegelijk geven twee mogelijke oorzaken voor één probleem.
 3. **Een back-up maken terwijl OneUptime gestopt is.** Stop OneUptime, laat de databases draaien en maak er een back-up van: na de back-up wordt er niets meer geschreven.
 4. **Terugzetten in een lege database.** Op de database van de nieuwe installatie is OneUptime nog nooit gestart.
 5. **ClickHouse verhuizen, of starten zonder uw telemetrie.** ClickHouse bevat uw logs, traces en metrics. Zijn eigen `BACKUP` en `RESTORE` verhuizen ze. Slaat u beide over, dan start de nieuwe installatie zonder.
-6. **Starten en controleren.** OneUptime start alleen wanneer `ENCRYPTION_SECRET` de sleutel is waarmee de gegevens zijn versleuteld. Meld u aan, zoek uw monitors op en open **OneUptime-gezondheid** in het Admin Dashboard: die noemt niets om op te lossen.
+6. **Starten en controleren.** OneUptime start alleen wanneer `ENCRYPTION_SECRET` de sleutel is waarmee de gegevens zijn versleuteld. Meld u aan, zoek uw monitoren op en open **OneUptime-gezondheid** in het Admin Dashboard: die noemt niets om op te lossen.
 7. **DNS omzetten en uw sondes naar de nieuwe installatie laten wijzen.** Houd de oude gestopt: twee installaties met dezelfde gegevens roepen allebei uw team op.
 
 Waar een Valkey draait, zoals op Kubernetes, bevat die caches, tellers en locks, en daaruit verhuist niets. Bewaar de oude installatie, haar volumes en haar back-ups totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
@@ -121,7 +121,7 @@ npm start
 
 ### De nieuwe server controleren
 
-OneUptime is gestart, dus `ENCRYPTION_SECRET` is de sleutel waarmee uw gegevens zijn versleuteld: OneUptime start niet op een database die met een andere sleutel is versleuteld. Meld u aan met een account van de oude server, en zoek uw projecten, monitors en incidenten op. In het Admin Dashboard noemt **OneUptime-gezondheid** niets om op te lossen. Verwijder daarna de kopieën van de back-up van ClickHouse, op beide servers:
+OneUptime is gestart, dus `ENCRYPTION_SECRET` is de sleutel waarmee uw gegevens zijn versleuteld: OneUptime start niet op een database die met een andere sleutel is versleuteld. Meld u aan met een account van de oude server, en zoek uw projecten, monitoren en incidenten op. In het Admin Dashboard noemt **OneUptime-gezondheid** niets om op te lossen. Verwijder daarna de kopieën van de back-up van ClickHouse, op beide servers:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse rm -rf /var/lib/clickhouse/backups/move
@@ -132,7 +132,7 @@ Op de oude server staat `move` in het volume `clickhouse`, dat blijft zoals het 
 
 ### DNS naar de nieuwe server laten wijzen
 
-Laat het DNS-record van `HOST` naar de nieuwe server wijzen. De sonde en de Runner van de nieuwe server draaien met de oude sleutels, dus het zijn die van de oude server, met monitors en al. Sondes, agents en collectors die u elders draait, maken verbinding met `HOST` en volgen het DNS-record. Houd de oude server gestopt, met zijn volumes, totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
+Laat het DNS-record van `HOST` naar de nieuwe server wijzen. De sonde en de Runner van de nieuwe server draaien met de oude sleutels, dus het zijn die van de oude server, met monitoren en al. Sondes, agents en collectors die u elders draait, maken verbinding met `HOST` en volgen het DNS-record. Houd de oude server gestopt, met zijn volumes, totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
 :::
 
 ## Van Docker Compose naar Kubernetes
@@ -235,11 +235,11 @@ Upgrade de release zonder `deployment.disableDeployments`, met dezelfde versie e
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f oneuptime-values.yaml
 ```
 
-De migratie-Job draait eerst, zonder iets te doen op gegevens van deze versie, en daarna starten de pods van OneUptime. Zodra `kubectl get pods -n $NAMESPACE` elke pod als `Running` en gereed toont, vraagt `helm test $RELEASE -n $NAMESPACE --logs` OneUptime wat er mis is met zichzelf. Meld u aan met een account van de Docker Compose-server, zoek uw monitors op en open **OneUptime-gezondheid** in het Admin Dashboard.
+De migratie-Job draait eerst, zonder iets te doen op gegevens van deze versie, en daarna starten de pods van OneUptime. Zodra `kubectl get pods -n $NAMESPACE` elke pod als `Running` en gereed toont, vraagt `helm test $RELEASE -n $NAMESPACE --logs` OneUptime wat er mis is met zichzelf. Meld u aan met een account van de Docker Compose-server, zoek uw monitoren op en open **OneUptime-gezondheid** in het Admin Dashboard.
 
 ### DNS naar het cluster laten wijzen
 
-Laat het DNS-record van `HOST` naar de ingress van het cluster wijzen. De sonde van de chart, `probes.one`, heeft `GLOBAL_PROBE_1_KEY` als sleutel: ze is de `probe-1` van de Docker Compose-server, met monitors en al. Houd de Docker Compose-server gestopt, met zijn volumes, totdat het cluster een paar dagen naar verwachting heeft gedraaid.
+Laat het DNS-record van `HOST` naar de ingress van het cluster wijzen. De sonde van de chart, `probes.one`, heeft `GLOBAL_PROBE_1_KEY` als sleutel: ze is de `probe-1` van de Docker Compose-server, met monitoren en al. Houd de Docker Compose-server gestopt, met zijn volumes, totdat het cluster een paar dagen naar verwachting heeft gedraaid.
 :::
 
 ## Van Kubernetes naar Kubernetes
@@ -336,7 +336,7 @@ Controleer het zoals in [OneUptime op Kubernetes starten](#oneuptime-op-kubernet
 
 ### DNS naar het nieuwe cluster laten wijzen
 
-Laat het DNS-record van `HOST` naar de ingress van het nieuwe cluster wijzen. De sondes hebben hun oude sleutels, dus het zijn die van het oude cluster, met monitors en al. Houd de oude release gestopt, met de volumes ervan, totdat het nieuwe cluster een paar dagen naar verwachting heeft gedraaid.
+Laat het DNS-record van `HOST` naar de ingress van het nieuwe cluster wijzen. De sondes hebben hun oude sleutels, dus het zijn die van het oude cluster, met monitoren en al. Houd de oude release gestopt, met de volumes ervan, totdat het nieuwe cluster een paar dagen naar verwachting heeft gedraaid.
 :::
 
 ## Naar een beheerde PostgreSQL
@@ -436,7 +436,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 
 ### OneUptime op de beheerde PostgreSQL controleren
 
-Meld u aan, zoek uw monitors op en open **OneUptime-gezondheid** in het Admin Dashboard. De gegevens van de meegeleverde PostgreSQL blijven waar ze waren: bij Docker Compose in het volume `postgres`, waarop de container `postgres` blijft draaien, en bij Kubernetes in de `PersistentVolumeClaim` van `$RELEASE-postgresql`. Verwijder ze zodra OneUptime een paar dagen naar verwachting op de beheerde PostgreSQL heeft gedraaid.
+Meld u aan, zoek uw monitoren op en open **OneUptime-gezondheid** in het Admin Dashboard. De gegevens van de meegeleverde PostgreSQL blijven waar ze waren: bij Docker Compose in het volume `postgres`, waarop de container `postgres` blijft draaien, en bij Kubernetes in de `PersistentVolumeClaim` van `$RELEASE-postgresql`. Verwijder ze zodra OneUptime een paar dagen naar verwachting op de beheerde PostgreSQL heeft gedraaid.
 :::
 
 ## Instellingen en chartwaarden
