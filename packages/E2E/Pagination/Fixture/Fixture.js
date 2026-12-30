@@ -22,7 +22,7 @@ import { localeResources } from "../../SuiteHelpers/FixtureLocales";
  *   ?cap=     the count stops here, as a table's does at 10,000 (ListCount)
  *   ?sequential=1  the list is read one page after another (a cursor)
  *   ?compact=1  the skin under logs and traces
- *   ?lang=    de | fa - the footer in that language, Persian from the right
+ *   ?lang=    de | fa | ar - the footer in that language, Persian and Arabic from the right
  *   ?theme=dark  dark mode (server.js)
  *
  * A page past the end is read as the lists that draw this footer read it:
@@ -40,9 +40,12 @@ const LOCALE_LOADERS = {
   fa: () => {
     return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
   },
+  ar: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ar.json");
+  },
 };
 
-const language = ["de", "fa"].includes(params.get("lang"))
+const language = Object.keys(LOCALE_LOADERS).includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
@@ -61,7 +64,7 @@ await i18next.use(initReactI18next).init({
 });
 followLanguageForDates(i18next);
 document.documentElement.lang = language;
-document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
+document.documentElement.dir = ["fa", "ar"].includes(language) ? "rtl" : "ltr";
 
 const readNumber = (name, fallback) => {
   const value = params.get(name);

@@ -2,6 +2,7 @@ import {
   FIRST_STRONG_ISOLATE,
   isRightToLeftLanguage,
   POP_DIRECTIONAL_ISOLATE,
+  RIGHT_TO_LEFT_ISOLATE,
 } from "./ReadingDirection";
 
 /*
@@ -59,8 +60,6 @@ import {
 
 // LEFT-TO-RIGHT ISOLATE: what follows it, up to its PDI, reads from the left.
 export const LEFT_TO_RIGHT_ISOLATE: string = String.fromCharCode(0x2066);
-
-const RIGHT_TO_LEFT_ISOLATE: string = String.fromCharCode(0x2067);
 
 // A mark that reads from the left, placed by hand: it steadies a sign itself.
 const LEFT_TO_RIGHT_MARK: string = String.fromCharCode(0x200e);

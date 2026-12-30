@@ -2,6 +2,7 @@ import { handleAuthenticatedLinkClick } from "../../Utils/OpenAuthenticatedUrl";
 import { Translator, translationKey } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export interface EventAttachment {
   name: string;
@@ -140,7 +141,7 @@ const EventAttachmentList: FunctionComponent<EventAttachmentListProps> = (
           <span>{translator.translateText(title)}</span>
           {showCount && (
             <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-gray-600">
-              {attachments.length}
+              {formatReaderNumber(attachments.length)}
             </span>
           )}
         </div>

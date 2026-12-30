@@ -4,6 +4,7 @@ import {
   LEFT_TO_RIGHT,
   POP_DIRECTIONAL_ISOLATE,
   RIGHT_TO_LEFT,
+  RIGHT_TO_LEFT_ISOLATE,
   setApartInSentence,
   TEXT_DIRECTION_SCAN_LENGTH,
 } from "../../Types/ReadingDirection";
@@ -100,6 +101,47 @@ describe("in a sentence read right to left (Persian)", () => {
     );
     // In an English sentence it is set apart, as every Arabic word is.
     expect(setApartInSentence("الـ", LEFT_TO_RIGHT)).toBe(isolated("الـ"));
+  });
+});
+
+describe("a sentence in a sentence read right to left", () => {
+  const PERSIAN: string = "OneUptime نتوانست پایگاه داده خود را بخواند.";
+
+  test("reads from the right, though it begins with a Latin name", () => {
+    expect(setApartInSentence(PERSIAN, RIGHT_TO_LEFT, true)).toBe(
+      `${RIGHT_TO_LEFT_ISOLATE}${PERSIAN}${POP_DIRECTIONAL_ISOLATE}`,
+    );
+  });
+
+  test("reads from the right by its first letter as before", () => {
+    const window: string = "۱ مارس، ۱۴:۳۰ – ۱۸:۴۵";
+
+    expect(setApartInSentence(window, RIGHT_TO_LEFT, true)).toBe(
+      isolated(window),
+    );
+  });
+
+  test("reads from the left in English, whatever name it quotes", () => {
+    for (const english of [
+      "The connection was refused.",
+      'Runner "قناة الطوارئ" is offline.',
+    ]) {
+      expect(setApartInSentence(english, RIGHT_TO_LEFT, true)).toBe(
+        isolated(english),
+      );
+    }
+  });
+
+  test("a name that is none reads by its first letter", () => {
+    expect(setApartInSentence("Acme تهران", RIGHT_TO_LEFT)).toBe(
+      isolated("Acme تهران"),
+    );
+  });
+
+  test("a Persian one is set apart in an English sentence as before", () => {
+    expect(setApartInSentence(PERSIAN, LEFT_TO_RIGHT, true)).toBe(
+      isolated(PERSIAN),
+    );
   });
 });
 

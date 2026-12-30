@@ -32,6 +32,7 @@ import Link from "Common/UI/Components/Link/Link";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Users > View > On-Call > Readiness — the section's overview, and the page the
@@ -219,8 +220,8 @@ const UserViewOnCallReadiness: FunctionComponent<
             value={
               readiness.coverage.length > 0
                 ? translator.translateTemplate("{{covered}} of {{total}}", {
-                    covered: coveredCount,
-                    total: readiness.coverage.length,
+                    covered: formatReaderNumber(coveredCount),
+                    total: formatReaderNumber(readiness.coverage.length),
                   })
                 : translator.translateTerm("Not reported")
             }

@@ -36,6 +36,7 @@ import React, {
   useState,
 } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The table's columns as its last collection read them, in their order: each
@@ -157,7 +158,7 @@ const ColumnLinksCell: FunctionComponent<{
       })}
       {links.length > MAX_LINKS_PER_CELL ? (
         <div className="text-xs text-gray-500">
-          +{links.length - MAX_LINKS_PER_CELL}
+          +{formatReaderNumber(links.length - MAX_LINKS_PER_CELL)}
         </div>
       ) : (
         <></>

@@ -25,7 +25,7 @@ const SearchBox: FunctionComponent<ComponentProps> = (
         <div className="group relative">
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+            className="pointer-events-none absolute inset-y-0 start-0 z-10 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
           >
             <Icon icon={IconProp.Search} className="h-4 w-4" />
           </span>

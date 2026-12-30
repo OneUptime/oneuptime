@@ -31,6 +31,11 @@ import UserOverrideEndNowModal, {
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "../UserOverrides/UserOverrideOverlapsMark";
+import {
+  ProjectMembershipAnswer,
+  ProjectMembershipStatus,
+} from "../../../Utils/ProjectMembershipLoader";
+import useProjectMembership from "../../../Utils/UseProjectMembership";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
@@ -48,7 +53,7 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import React, { FunctionComponent, ReactElement, useState } from "react";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
@@ -111,6 +116,42 @@ export const MAX_SHOWN_OVERRIDE_ROWS: number = 4;
  * (SECTION_LABEL_CLASS_NAME): they were letter-spaced capitals.
  */
 export const OVERRIDE_PARTY_CAPTION_CLASS_NAME: string = "text-xs font-medium";
+
+/*
+ * Under the name of a cover whom nothing pages, in place of "Covering": the
+ * person away has the shifts in the calendar below then (#22214). The words
+ * that ProjectUserElement marks them with elsewhere.
+ */
+const NOT_A_MEMBER_CAPTIONS: Partial<Record<ProjectMembershipStatus, string>> =
+  {
+    [ProjectMembershipStatus.Invited]: translationKey(
+      "Invitation not accepted yet",
+    ),
+    [ProjectMembershipStatus.NotMember]: translationKey("No longer a member"),
+  };
+
+const CoverCaption: FunctionComponent<{ userId: string }> = (props: {
+  userId: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const membership: ProjectMembershipAnswer = useProjectMembership(
+    props.userId,
+  );
+  const notAMember: string | undefined = membership
+    ? NOT_A_MEMBER_CAPTIONS[membership]
+    : undefined;
+
+  return (
+    <div
+      data-testid="active-override-cover-caption"
+      className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} ${
+        notAMember ? "text-amber-700" : "text-indigo-600"
+      }`}
+    >
+      {translator.translateText(notAMember || "Covering")}
+    </div>
+  );
+};
 
 const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -339,13 +380,11 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   const getParty: (data: {
     userId: string;
     name: string;
-    caption: string;
-    captionClassName: string;
+    caption: ReactElement;
   }) => ReactElement = (data: {
     userId: string;
     name: string;
-    caption: string;
-    captionClassName: string;
+    caption: ReactElement;
   }): ReactElement => {
     return (
       <div className="flex min-w-0 items-center gap-2">
@@ -354,11 +393,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           <div className="truncate text-sm font-semibold text-gray-900">
             {data.name}
           </div>
-          <div
-            className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} ${data.captionClassName}`}
-          >
-            {translator.translateText(data.caption)}
-          </div>
+          {data.caption}
         </div>
       </div>
     );
@@ -377,8 +412,13 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           {getParty({
             userId: row.originalUserId,
             name: row.originalName,
-            caption: "Away",
-            captionClassName: "text-gray-500",
+            caption: (
+              <div
+                className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} text-gray-500`}
+              >
+                {translator.translateText("Away")}
+              </div>
+            ),
           })}
 
           <Icon
@@ -390,8 +430,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           {getParty({
             userId: row.substituteUserId,
             name: row.substituteName,
-            caption: "Covering",
-            captionClassName: "text-indigo-600",
+            caption: <CoverCaption userId={row.substituteUserId} />,
           })}
 
           {row.isActiveNow && (

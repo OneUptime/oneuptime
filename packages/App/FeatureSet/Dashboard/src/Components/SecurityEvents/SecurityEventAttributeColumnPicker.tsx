@@ -21,6 +21,7 @@ import {
 } from "./SecurityEventAttributeColumns";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export const SECURITY_EVENT_ATTRIBUTE_COLUMN_PICKER_TEST_ID: string =
   "security-event-attribute-column-picker";
@@ -190,7 +191,7 @@ const SecurityEventAttributeColumnPicker: FunctionComponent<ComponentProps> = (
         <span>{translator.translateText("Columns")}</span>
         {hasSelection && (
           <span className="rounded bg-indigo-100 px-1 text-xs font-semibold tabular-nums text-indigo-700">
-            {selectedKeys.length}
+            {formatReaderNumber(selectedKeys.length)}
           </span>
         )}
       </button>

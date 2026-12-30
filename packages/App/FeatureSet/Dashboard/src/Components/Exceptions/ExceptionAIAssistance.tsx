@@ -76,6 +76,7 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * FIX WITH AI, ON AN EXCEPTION.
@@ -378,8 +379,8 @@ const ExceptionAIAssistance: FunctionComponent<ComponentProps> = (
             data-testid="exception-ai-readiness-progress"
           >
             {translator.translateTemplate("{{passed}} of {{total}} ready", {
-              passed: progress.passed,
-              total: progress.total,
+              passed: formatReaderNumber(progress.passed),
+              total: formatReaderNumber(progress.total),
             })}
           </span>
         }

@@ -33,6 +33,7 @@ import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType
 import PullRequestState from "../../../Types/CodeRepository/PullRequestState";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
+import { PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME } from "../../../UI/Utils/PageTop";
 import { CODE_COLUMN_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeAskBox";
 import CodeTaskList from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskList";
 import { CODE_TASK_DETAILS_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskDetails";
@@ -350,6 +351,16 @@ describe("Code layout constants fill the full page width", () => {
     ).toBe(false);
   });
 
+  /*
+   * Details sticks inside its own column. In a column only as tall as Details
+   * is, there is nowhere to stick: it scrolled away with the first screen of
+   * a long conversation (#22181).
+   */
+  test("the column of Details is as tall as the conversation, so Details stays in sight beside all of it", () => {
+    expect(CODE_TASK_PAGE_CLASS_NAME).not.toMatch(/(^|[\s:])items-/);
+    expect(CODE_TASK_DETAILS_CLASS_NAME).not.toMatch(/(^|[\s:])self-/);
+  });
+
   test("task details sidebar and inline header facts remain mutually exclusive across the xl breakpoint", () => {
     expect(CODE_TASK_DETAILS_CLASS_NAME.split(/\s+/)).toEqual([
       "max-xl:hidden",
@@ -624,6 +635,9 @@ describe("Code Task Detail page layout and card framing", () => {
     // Details sidebar is a sticky structured card with divided rows.
     const details: HTMLElement = screen.getByTestId("code-task-details");
     expect(details).toHaveClass("max-xl:hidden", "xl:block");
+    expect(details.firstElementChild).toHaveClass(
+      ...PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME.split(" "),
+    );
     expect(
       within(details).getByRole("heading", { name: "Details" }),
     ).toBeInTheDocument();

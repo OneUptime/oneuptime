@@ -60,6 +60,7 @@ import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   query?: Query<AlertEpisode> | undefined;
@@ -517,7 +518,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
             title: "Alerts",
             type: FieldType.Number,
             getElement: (item: AlertEpisode): ReactElement => {
-              return <>{item.alertCount || 0}</>;
+              return <>{formatReaderNumber(item.alertCount || 0)}</>;
             },
           },
           {

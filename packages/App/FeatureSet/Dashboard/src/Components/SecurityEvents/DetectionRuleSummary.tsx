@@ -14,6 +14,7 @@ import { getArrowOn } from "Common/Types/DirectionArrow";
 import React, { FunctionComponent, ReactElement } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import { formatTimespan } from "./Timespan";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 // A timespan in its largest whole unit, as these sentences say one (Timespan).
 export { formatTimespan };
@@ -143,11 +144,15 @@ function describeMarkedShape(
       return grouped
         ? translator.translateTemplate(
             "Fires when {{count}} events happen for the same {{groupBy}} within {{timespan}}.",
-            { count: String(shape.minimumCount || 1), groupBy, timespan },
+            {
+              count: formatReaderNumber(shape.minimumCount || 1),
+              groupBy,
+              timespan,
+            },
           )
         : translator.translateTemplate(
             "Fires when {{count}} events happen within {{timespan}}.",
-            { count: String(shape.minimumCount || 1), timespan },
+            { count: formatReaderNumber(shape.minimumCount || 1), timespan },
           );
 
     case DetectionRuleType.ValueCount:
@@ -155,7 +160,7 @@ function describeMarkedShape(
         ? translator.translateTemplate(
             "Fires when the same {{groupBy}} shows {{count}} different {{fields}} values within {{timespan}}.",
             {
-              count: String(shape.minimumCount || 1),
+              count: formatReaderNumber(shape.minimumCount || 1),
               groupBy,
               fields: fieldList(shape.valueFields),
               timespan,
@@ -164,7 +169,7 @@ function describeMarkedShape(
         : translator.translateTemplate(
             "Fires when {{count}} different {{fields}} values show within {{timespan}}.",
             {
-              count: String(shape.minimumCount || 1),
+              count: formatReaderNumber(shape.minimumCount || 1),
               fields: fieldList(shape.valueFields),
               timespan,
             },
@@ -196,11 +201,10 @@ function describeMarkedShape(
           );
         },
       );
-      const everyStep: boolean =
-        shape.stepsNeeded === null ||
-        shape.stepsNeeded >= shape.stepTitles.length;
+      // Every step, when the rule does not say how many.
+      const needed: number = shape.stepsNeeded ?? shape.stepTitles.length;
 
-      if (everyStep) {
+      if (needed >= shape.stepTitles.length) {
         return grouped
           ? translator.translateTemplate(
               "Fires when {{steps}} all happen for the same {{groupBy}} within {{timespan}}, in any order.",
@@ -216,7 +220,7 @@ function describeMarkedShape(
         ? translator.translateTemplate(
             "Fires when {{count}} of {{steps}} happen for the same {{groupBy}} within {{timespan}}, in any order.",
             {
-              count: String(shape.stepsNeeded),
+              count: formatReaderNumber(needed),
               steps,
               groupBy,
               timespan,
@@ -224,7 +228,7 @@ function describeMarkedShape(
           )
         : translator.translateTemplate(
             "Fires when {{count}} of {{steps}} happen within {{timespan}}, in any order.",
-            { count: String(shape.stepsNeeded), steps, timespan },
+            { count: formatReaderNumber(needed), steps, timespan },
           );
     }
 

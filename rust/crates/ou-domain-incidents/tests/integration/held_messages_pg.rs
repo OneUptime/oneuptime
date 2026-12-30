@@ -17,7 +17,6 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures::future::try_join_all;
 use ou_cache::testing::ValkeyAway;
-use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
@@ -49,7 +48,7 @@ const SMS_HELD: &str = "SMS held, as this person had reached the project's limit
 const WAITS: &str = "It goes out in one summary soon after <then>.";
 
 /// What the last try of a message came to that found no provider ([`provider_is_known`]).
-const UNKNOWN_PROVIDER: &str = r#"Could not verify project SMS settings: error returned from database: relation "ProjectCallSMSConfig" does not exist"#;
+const UNKNOWN_PROVIDER: &str = "OneUptime could not read its database.";
 
 /// What it says once its page went out itself.
 const WENT_OUT_ITSELF: &str =
@@ -1344,17 +1343,6 @@ async fn a_test_page_is_neither_held_nor_counted() -> TestResult {
 /// How many worlds, each with a database of its own, share the answers of a test.
 const WORLDS: usize = 8;
 
-/// The tables that a page and its messages are written in, each after those it points to.
-const PAGES: [&str; 7] = [
-    "OnCallDutyPolicyExecutionLog",
-    "OnCallDutyPolicyExecutionLogTimeline",
-    "UserOnCallLog",
-    "UserOnCallLogTimeline",
-    "SmsLog",
-    "ou_page_summaries",
-    "ou_held_notifications",
-];
-
 /// Which of the job's runs loses an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loses {
@@ -1409,10 +1397,7 @@ impl Storm {
             assert_eq!(statuses(&w, &incidents).await?, ["Held", "Held"]);
             pass(&w, 30).await?;
         }
-        let keep = PAGES
-            .map(|table| format!(r#"CREATE TABLE "{table} before" AS TABLE "{table}";"#))
-            .concat();
-        run_sql(&w.pool, keep).await?;
+        w.keep_pages().await?;
         Ok(Some(Self {
             w,
             twilio,
@@ -1423,17 +1408,7 @@ impl Storm {
 
     /// Everything is again as it was before the first run that lost an answer.
     async fn again(&self) -> TestResult {
-        let forget = PAGES
-            .map(|table| format!(r#"DELETE FROM "{table}";"#))
-            .concat();
-        let back = PAGES
-            .map(|table| format!(r#"INSERT INTO "{table}" TABLE "{table} before";"#))
-            .concat();
-        run_sql(&self.w.pool, forget + &back).await?;
-        // A page whose try failed waits for the next one, as the cache has it.
-        for key in self.w.cache.keys_starting_with("").await? {
-            self.w.cache.delete(&key).await?;
-        }
+        self.w.pages_again().await?;
         self.twilio.asked.lock().clear();
         Ok(())
     }

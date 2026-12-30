@@ -3178,11 +3178,17 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                   {/*
                                    * Open, nothing caps its height: a step's
                                    * script can be taller than the 5,000
-                                   * pixels it was capped at.
+                                   * pixels it was capped at. Folded, its
+                                   * fields are out of the keyboard's reach
+                                   * too (invisible), and what they place
+                                   * absolutely does not stretch the page
+                                   * (relative).
                                    */}
                                   <div
                                     className={`transition-all duration-200 ease-in-out overflow-hidden${
-                                      isCollapsed ? " max-h-0" : ""
+                                      isCollapsed
+                                        ? " relative max-h-0 invisible"
+                                        : ""
                                     }`}
                                   >
                                     <div className="border-t border-gray-100 px-5 py-4 bg-white">

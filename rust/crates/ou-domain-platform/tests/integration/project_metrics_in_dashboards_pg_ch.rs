@@ -1,7 +1,7 @@
 //! The project's own metrics in a dashboard's Data Source widgets, on a server as it is started,
 //! over a PostgreSQL and a ClickHouse database of the test's own: by which names a query finds
 //! them, what one that finds nothing costs, and what a visitor of a public dashboard is told
-//! (#22007).
+//! (#22007), and how far back one from Grafana looks (#22196).
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use ou_domain_platform::state::{PlatformConfig, PlatformDomainState};
 use ou_domain_platform::testing::ensure_project;
 use ou_security::InMemoryRateLimitStore;
 use ou_testkit::TestClickHouseDatabase;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -123,6 +123,29 @@ async fn series_found(
     Ok(names)
 }
 
+/// Stores a dashboard of `project` that everybody may see, with these widgets.
+async fn store_public_dashboard(
+    pool: &PgPool,
+    project: Uuid,
+    dashboard: Uuid,
+    components: &[Value],
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" (
+               "_id", "projectId", "name", "slug", "isPublicDashboard", "isArchived",
+               "enableMasterPassword", "requireSignIn", "dashboardViewConfig",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Shop', $3, TRUE, FALSE, FALSE, FALSE, $4, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(dashboard)
+    .bind(project)
+    .bind(format!("shop-{}", dashboard.simple()))
+    .bind(json!({ "_type": "DashboardViewConfig", "components": components }))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A widget finds a metric as the Metrics page does: by its name with the unit its exporter
 /// declared, which the catalogue alone tells, however the query asks for the name. And a query
 /// for a metric that is not there reads the names of all metrics once, not with each refresh.
@@ -184,19 +207,7 @@ async fn a_visitor_of_a_public_dashboard_is_told_no_reason() -> TestResult {
             r#"http_server_request_duration_seconds_count{route="/cart"}"#,
         ),
     ];
-    sqlx::query(
-        r#"INSERT INTO "Dashboard" (
-               "_id", "projectId", "name", "slug", "isPublicDashboard", "isArchived",
-               "enableMasterPassword", "requireSignIn", "dashboardViewConfig",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'Shop', $3, TRUE, FALSE, FALSE, FALSE, $4, 1, 'System', NOW(), NOW())"#,
-    )
-    .bind(dashboard)
-    .bind(project)
-    .bind(format!("shop-{}", dashboard.simple()))
-    .bind(json!({ "_type": "DashboardViewConfig", "components": components }))
-    .execute(&pool)
-    .await?;
+    store_public_dashboard(&pool, project, dashboard, &components).await?;
 
     for (component, entries) in [("DataSourceChart", "data"), ("DataSourceTable", "rows")] {
         let body = json!({
@@ -214,6 +225,105 @@ async fn a_visitor_of_a_public_dashboard_is_told_no_reason() -> TestResult {
         assert_eq!(told["result"][entries], json!([]), "{told}");
         for secret in ["http_", "route", "seconds"] {
             assert!(!told.to_string().contains(secret), "{secret} in {told}");
+        }
+    }
+    Ok(())
+}
+
+/// What a widget from Grafana draws of a metric that is sent once a minute, as OpenTelemetry sends
+/// one unless it is told otherwise: `rate()` needs two points in its window, and a window of a
+/// minute has one (#22196). So does the same widget on a public dashboard.
+#[tokio::test]
+async fn a_rate_from_grafana_has_data_of_a_metric_sent_once_a_minute() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (database, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&METRICS).await?);
+    let router = server(&pool, &database);
+    let (project, dashboard) = (Uuid::new_v4(), Uuid::new_v4());
+    ensure_project(&pool, project).await?;
+    let now = Utc::now();
+    let service = Uuid::new_v4().to_string();
+    // Two hours of a counter that goes up by 120 a minute.
+    let points: String = (0..120)
+        .map(|minute| {
+            let at = now - Duration::minutes(minute) - Duration::seconds(5);
+            let point = json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project,
+                "primaryEntityId": service,
+                "primaryEntityType": "OpenTelemetry",
+                "name": "http.requests",
+                "metricPointType": "Sum",
+                "aggregationTemporality": "Cumulative",
+                "isMonotonic": true,
+                "time": format_clickhouse_datetime64(at),
+                "timeUnixNano": at.timestamp_nanos_opt().unwrap_or_default(),
+                "attributes": { "http.route": "/cart" },
+                "value": 120 * (120 - minute),
+                "retentionDate": format_clickhouse_datetime(now + Duration::days(15)),
+                "createdAt": format_clickhouse_datetime(now),
+            });
+            format!("{point}\n")
+        })
+        .collect();
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", points.as_bytes())
+        .await?;
+
+    let query = "sum(rate(http_requests_total[$__rate_interval]))";
+    let kinds = [
+        ("DataSourceChart", "TimeSeries"),
+        ("DataSourceTable", "Table"),
+    ];
+    let components: Vec<Value> = kinds
+        .iter()
+        .map(|(component, _)| {
+            json!({
+                "componentId": component,
+                "componentType": component,
+                "arguments": { "query": { "dataSourceId": "oneuptime-metrics", "query": query } },
+            })
+        })
+        .collect();
+    store_public_dashboard(&pool, project, dashboard, &components).await?;
+
+    let (owner, tenant) = (Uuid::new_v4().to_string(), project.to_string());
+    let headers = user_headers(&owner, &tenant);
+    let (start, end) = ((now - Duration::hours(1)).to_rfc3339(), now.to_rfc3339());
+    for (component, kind) in kinds {
+        let ask = json!({
+            "dataSourceId": "oneuptime-metrics", "query": query, "resultKind": kind,
+            "startDate": start, "endDate": end,
+        });
+        let visit = json!({ "componentId": component, "startDate": start, "endDate": end });
+        let public = format!("/api/dashboard/promql-query/{dashboard}");
+        for (path, headers, body) in [
+            ("/api/data-source/query", &headers[..], ask),
+            (&public, &[], visit),
+        ] {
+            let is_chart = kind == "TimeSeries";
+            let mut entries = Vec::new();
+            // The first may not wait until a busy ClickHouse says how often the metric is sent.
+            for _ in 0..30 {
+                let answer = send_json(&router, Method::POST, path, headers, &body).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text()?);
+                let result = &answer.json()?["result"];
+                let told = result[if is_chart { "data" } else { "rows" }].as_array();
+                entries = told.cloned().ok_or("no entries")?;
+                if !entries.is_empty() {
+                    break;
+                }
+            }
+            // Two requests a second, all the time: an hour has 240 steps of 15 seconds.
+            let is_whole = if is_chart {
+                entries.len() > 200
+            } else {
+                entries.len() == 1
+            };
+            assert!(is_whole, "{path}: {entries:?}");
+            for entry in entries {
+                let value = entry["value"].as_f64().ok_or("no value")?;
+                assert!((value - 2.0).abs() < 0.01, "{path}: {entry}");
+            }
         }
     }
     Ok(())

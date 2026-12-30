@@ -232,7 +232,7 @@ impl World {
     }
 
     /// `minutes` go by after everything that was written about the record so far.
-    async fn time_passes(&self, of: Record, record: Uuid, minutes: i32) -> TestResult {
+    pub(crate) async fn time_passes(&self, of: Record, record: Uuid, minutes: i32) -> TestResult {
         let (timeline, record_column, _) = of.timeline();
         let table = of.table();
         for sql in [
@@ -258,7 +258,12 @@ impl World {
 
     /// The timeline says that the record is in `state`, and the record does not know: what an
     /// earlier version left when PostgreSQL failed after the first write of a change.
-    async fn write_line_only(&self, of: Record, record: Uuid, state: Uuid) -> TestResult {
+    pub(crate) async fn write_line_only(
+        &self,
+        of: Record,
+        record: Uuid,
+        state: Uuid,
+    ) -> TestResult {
         let (timeline, record_column, state_column) = of.timeline();
         sqlx::query(AssertSqlSafe(format!(
             r#"INSERT INTO "{timeline}" ("version", "projectId", "{record_column}", "{state_column}",
@@ -277,6 +282,16 @@ impl World {
     /// Runs a job as a server does: how many records it changed.
     pub(crate) async fn run_job(&self, name: &str) -> TestResult<u64> {
         let cache = Arc::clone(&self.0.cache) as Arc<dyn CacheBackend>;
+        self.run_job_until(name, cache, JobDeadline::none()).await
+    }
+
+    /// The same on a server with that `cache`, until `deadline`.
+    pub(crate) async fn run_job_until(
+        &self,
+        name: &str,
+        cache: Arc<dyn CacheBackend>,
+        deadline: JobDeadline,
+    ) -> TestResult<u64> {
         let deps = ExecutorDeps::new(self.0.pool.clone(), Arc::clone(&self.0.service), cache);
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &deps);
@@ -285,7 +300,7 @@ impl World {
         let job = find_job_spec(name, false)
             .or_else(|| of_its_own.into_iter().find(|job| job.name == name))
             .ok_or_else(|| format!("no job {name}"))?;
-        let context = WorkerJobContext::new(name, job.queue, json!({}), JobDeadline::none());
+        let context = WorkerJobContext::new(name, job.queue, json!({}), deadline);
         let ran = registry.resolve(job).execute(job, &context).await?;
         Ok(ran.records_processed)
     }

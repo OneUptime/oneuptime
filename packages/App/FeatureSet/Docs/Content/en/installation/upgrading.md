@@ -811,6 +811,15 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   without its unit still finds it. A widget whose query names another unit has
   no data after the upgrade, and says so: see [When a query finds
   nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
+- **From 19.1.0, `$__rate_interval` on a dashboard goes by how often a metric is
+  sent.** On a short time range it was one minute for every metric, so `rate()`
+  found a single point, or none, of a metric sent once a minute. It is four times
+  as long as the metric's points are apart now, and at least one minute. A chart
+  that had gaps or no data has a line after the upgrade. For a metric sent every
+  30 seconds the window is two minutes: the line of `rate()` is smoother, and
+  `increase()` counts twice as long, so its numbers are about twice as high.
+  Nothing changes for a metric sent every 15 seconds or more often. To keep the
+  window, write it into the query: `rate(http_requests_total[1m])`.
 :::
 
 ## Upgrading from OneUptime 17 → 18

@@ -99,6 +99,10 @@ import {
   describeLogsOccurrenceCount,
   describeLogsTimeRange,
 } from "./LogsInsightsCopy";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 
 /*
  * The drill-down the issue asked for: pick one error out of the Top Errors
@@ -712,7 +716,10 @@ const ErrorPatternDetail: FunctionComponent<ComponentProps> = (
               {trend.direction !== "unknown" && (
                 <span className="opacity-70">
                   {trend.changePercent > 0 ? "+" : ""}
-                  {trend.changePercent}%
+                  {formatReaderFigure(trend.changePercent, {
+                    decimals: 0,
+                    isPercent: true,
+                  })}
                 </span>
               )}
             </span>
@@ -995,7 +1002,11 @@ const ErrorPatternDetail: FunctionComponent<ComponentProps> = (
                       >
                         {attribute.isUniversal
                           ? translator.translateText("every occurrence")
-                          : `${attribute.coveragePercent}%`}
+                          : formatReaderFigure(attribute.coveragePercent, {
+                              decimals: 2,
+                              dropTrailingZeros: true,
+                              isPercent: true,
+                            })}
                       </span>
                     </li>
                   );
@@ -1041,7 +1052,7 @@ const ErrorPatternDetail: FunctionComponent<ComponentProps> = (
                         )}
                       </span>
                       <span className="flex-shrink-0 text-xs font-medium text-gray-600">
-                        {resource.count}
+                        {formatReaderNumber(resource.count)}
                       </span>
                     </li>
                   );
@@ -1083,7 +1094,7 @@ const ErrorPatternDetail: FunctionComponent<ComponentProps> = (
                           )}
                         </span>
                         <span className="flex-shrink-0 text-xs font-medium text-gray-600">
-                          {row.count}
+                          {formatReaderNumber(row.count)}
                         </span>
                       </div>
                     </li>
@@ -1130,7 +1141,7 @@ const ErrorPatternDetail: FunctionComponent<ComponentProps> = (
                         </span>
                       )}
                       <span className="flex-shrink-0 text-xs text-gray-500">
-                        {trace.count}
+                        {formatReaderNumber(trace.count)}
                       </span>
                     </li>
                   );

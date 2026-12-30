@@ -18,7 +18,10 @@ import {
 } from "../../../Types/ObservabilityImport/ObservabilityImport";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import { translationKey } from "../../../Types/Translator";
-import { fillGrafanaIntervalMacros } from "../../PromQL/PromQLGrafanaMacros";
+import {
+  GrafanaIntervalValues,
+  fillGrafanaIntervalMacros,
+} from "../../PromQL/PromQLGrafanaMacros";
 import {
   ImportedComparison,
   convertAlertTemplate,
@@ -61,16 +64,25 @@ import { looksLikeLogQL } from "./GrafanaLoki";
  *                                                or total
  *   C: B above 80                                the condition "above 80"
  *
- * Grafana fills $__interval, $__rate_interval and $__range in a rule's
- * query from its own interval (15 seconds by default) and range: they are
- * written in the same way. Classic conditions with one condition read the
- * same. A rule over Loki, SQL or any other data source, one whose
- * condition joins several, or one comparing within a range, is listed,
- * not imported.
+ * Grafana fills $__interval and $__range in a rule's query from its own
+ * interval (15 seconds by default) and range: they are written in the same
+ * way. Its $__rate_interval is a minute, unless somebody set how often its
+ * metrics are read, and the export does not say. A minute holds one point,
+ * or none, of a metric sent once a minute, as OpenTelemetry sends them
+ * unless it is told otherwise: the monitor would never fire, and nobody
+ * would know. So it is written as four minutes, and a note says so (issue
+ * #22196).
+ *
+ * Classic conditions with one condition read the same. A rule over Loki,
+ * SQL or any other data source, one whose condition joins several, or one
+ * comparing within a range, is listed, not imported.
  */
 
 // A runbook's address a browser can open.
 const WEB_ADDRESS: RegExp = /^https?:\/\//i;
+
+// $__rate_interval, by both of Grafana's spellings.
+const RATE_INTERVAL: RegExp = /\$\{?__rate_interval(?:_ms)?\b/;
 
 export const GRAFANA_RULE_CONDITION_NOT_READ: string = translationKey(
   "Its condition is not a threshold on one Prometheus query, which is what OneUptime imports.",
@@ -102,6 +114,10 @@ export const GRAFANA_RULE_KEEP_LAST: string = translationKey(
 
 export const GRAFANA_RULE_PAUSED: string = translationKey(
   "It is paused in Grafana, so it starts unticked.",
+);
+
+export const GRAFANA_RULE_RATE_INTERVAL: string = translationKey(
+  "Grafana's $__rate_interval is four minutes here, long enough for a metric sent once a minute.",
 );
 
 // Grafana's threshold types and the condition each is.
@@ -482,12 +498,20 @@ const convertRule: (data: {
     });
   }
 
-  // Grafana's macros in a rule: its 15-second interval and its range.
-  const promQLText: string = fillGrafanaIntervalMacros(override ?? expr, {
+  const macros: GrafanaIntervalValues = {
     intervalInSeconds: 15,
-    rateIntervalInSeconds: 60,
+    rateIntervalInSeconds: 240,
     rangeInSeconds: condition.query.fromSeconds,
-  });
+  };
+  const ruleQuery: string = override ?? expr;
+  const promQLText: string = fillGrafanaIntervalMacros(ruleQuery, macros);
+
+  if (RATE_INTERVAL.test(ruleQuery)) {
+    notes.push({
+      kind: ImportNoteKind.Approximation,
+      text: GRAFANA_RULE_RATE_INTERVAL,
+    });
+  }
 
   let comparison: ImportedComparison;
 

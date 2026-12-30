@@ -5,6 +5,7 @@
 
 mod behind;
 mod deserializer;
+mod shards;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::job_places::WaitsOutside;
 use ou_runtime::own_telemetry::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::Deserialize;
@@ -138,6 +140,10 @@ pub struct ClickHouseConfig {
     pub url: String,
     /// Target database name (default `"oneuptime"`).
     pub database: String,
+    /// The cluster the tables are on (`CLICKHOUSE_CLUSTER_NAME`). A client that knows it asks
+    /// ClickHouse for its shards, and inserts straight into the tables that keep the rows while
+    /// there is one (`client/shards.rs`); without it, always into the Distributed ones.
+    pub cluster: Option<String>,
     /// Optional username (default `"default"`).
     pub username: String,
     /// Optional password.
@@ -207,6 +213,7 @@ impl std::fmt::Debug for ClickHouseConfig {
         f.debug_struct("ClickHouseConfig")
             .field("url", &self.url)
             .field("database", &self.database)
+            .field("cluster", &self.cluster)
             .field("username", &self.username)
             .field("password", &"<redacted>")
             .field("request_timeout", &self.request_timeout)
@@ -256,6 +263,7 @@ impl ClickHouseConfig {
         Self {
             url: clean_url,
             database: "oneuptime".to_string(),
+            cluster: None,
             username,
             password,
             request_timeout: Duration::from_secs(58),
@@ -856,6 +864,8 @@ pub struct ClickHouseClient {
     behind: Option<Arc<behind::RowsBehind>>,
     // Whether the tables are this release's: nothing is written to them, or read, until they are.
     tables: ReleaseTables,
+    // Whether the tables are on one shard, as ClickHouse last said.
+    shards: Arc<shards::Shards>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -976,6 +986,7 @@ impl ClickHouseClient {
             received_observer: Arc::new(OnceLock::new()),
             behind: None,
             tables: ReleaseTables::default(),
+            shards: Arc::default(),
         })
     }
 
@@ -1735,7 +1746,7 @@ impl ClickHouseClient {
                     && is_too_many_partitions_error(&err) =>
             {
                 telemetry_ingest::FANIN_TOO_MANY_PARTITIONS_ROWS.add(
-                    ndjson_row_count(ndjson_bytes) as f64,
+                    ndjson_rows(ndjson_bytes).count() as f64,
                     &[("db.collection.name", collection_name(table))],
                 );
                 self.insert_json_each_row_bytes_with_settings(table, ndjson_bytes, &sync_settings)
@@ -1809,16 +1820,14 @@ impl ClickHouseClient {
         }
         let compression = self.config.insert_compression;
 
-        let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
+        let insert_into = |table: &str| format!("INSERT INTO {table} FORMAT JSONEachRow");
+        let mut query = insert_into(table);
         let extra_settings = insert_settings.http_query_pairs_for(table);
-        let mut query_pairs: Vec<(String, String)> = Vec::with_capacity(2 + extra_settings.len());
-        query_pairs.push(("database".to_string(), self.config.database.clone()));
-        query_pairs.push(("query".to_string(), query.clone()));
-        query_pairs.extend(extra_settings);
 
         let started = Instant::now();
         let insert_res: Result<(), ClickHouseError> = async {
             let _turn = self.insert_turn().await?;
+            query = insert_into(&self.table_to_insert_into(table).await);
             let (rows, body) = rows.await?;
             let use_fresh = self.fresh_connection_tables.lock().contains(table);
             let http = if use_fresh {
@@ -1828,7 +1837,8 @@ impl ClickHouseClient {
             };
             let mut request = self
                 .apply_auth(http.post(format!("{}/", self.config.url)))
-                .query(&query_pairs);
+                .query(&[("database", &self.config.database), ("query", &query)])
+                .query(&extra_settings);
             if use_fresh {
                 request = request.header(reqwest::header::CONNECTION, "close");
             }
@@ -1846,7 +1856,7 @@ impl ClickHouseClient {
                 // ClickHouse takes the table's inserts again (#12765).
                 crate::insert_refusals::clear(table);
                 let tell = || {
-                    let count = ndjson_row_count(&rows) as f64;
+                    let count = ndjson_rows(&rows).count() as f64;
                     telemetry_ingest::PERSISTED_ROWS.add(count, &collection);
                     self.notify_insert_accepted(table, &rows);
                 };

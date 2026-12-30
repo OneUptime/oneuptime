@@ -22,6 +22,7 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
+import { PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -316,7 +317,9 @@ const CodeTaskDetails: FunctionComponent<ComponentProps> = (
       aria-labelledby="code-task-details-title"
       className={CODE_TASK_DETAILS_CLASS_NAME}
     >
-      <div className="sticky top-6 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+      <div
+        className={`overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm ${PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME}`}
+      >
         <div className="border-b border-gray-100 bg-gray-50 px-5 py-3.5">
           <h2
             id="code-task-details-title"

@@ -13,7 +13,7 @@ mod selector;
 pub(in crate::promql_loki) use limits::{work_out, SampleCount, WorkTime};
 pub(in crate::promql_loki) use load::{each_selector, Look, SeriesBySelector};
 pub(in crate::promql_loki) use selector::{
-    labels_signature, requests_by_name, LogStreamMap, RawSeries,
+    labels_signature, requests_by_name, requests_by_pattern, LogStreamMap, RawSeries,
 };
 pub use selector::{EvalSeries, SamplePoint};
 

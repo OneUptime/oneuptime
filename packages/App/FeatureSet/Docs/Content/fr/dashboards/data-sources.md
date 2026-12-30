@@ -141,6 +141,8 @@ Prometheus et Loki reçoivent la plage temporelle du tableau de bord avec chaque
 
 Les macros SQL sont écrites en UTC : faites tourner vos sessions de base de données en UTC, ou convertissez dans la requête.
 
+PromQL accepte aussi `$__interval`, `$__rate_interval` et `$__range` de Grafana. À partir de la 19.1.0, `rate(http_requests_total[$__rate_interval])` remonte, sur les métriques de ce projet, d'au moins quatre fois l'écart entre les points de la métrique, et en trouve donc assez sur n'importe quelle plage temporelle. Sur votre propre Prometheus, cet écart est supposé être de 15 secondes, comme dans Grafana. Une fois par heure, OneUptime vérifie à quelle fréquence une métrique de ce projet est envoyée. Pendant environ une heure après que vous l'avez changée, ses graphiques gardent l'ancienne fenêtre, et peuvent avoir des trous si la métrique est maintenant envoyée moins souvent.
+
 ### Variables du tableau de bord
 
 Écrivez `{{name}}` n'importe où dans une requête, et le widget y place la valeur de la variable avant d'envoyer la requête. Une requête sur les métriques de ce projet ou sur un Prometheus est remplie comme la remplit la source de données Prometheus de Grafana : dans `job=~"{{job}}"`, plusieurs valeurs d'une variable à choix multiple correspondent à n'importe laquelle d'entre elles, chacune telle qu'écrite, et une variable sans choix correspond à toutes les valeurs. Dans toute autre requête, plusieurs valeurs sont jointes par `|`, ce dont a besoin un comparateur d'expression régulière LogQL, et une variable sans choix laisse l'espace réservé tel qu'écrit, pour que l'erreur le nomme. [Variables et filtres de tableau de bord](/docs/dashboards/variables) explique comment en ajouter une.

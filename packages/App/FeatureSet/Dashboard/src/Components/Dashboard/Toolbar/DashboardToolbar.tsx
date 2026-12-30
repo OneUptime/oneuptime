@@ -58,6 +58,7 @@ import {
 } from "Common/Types/Dashboard/DashboardRowHeight";
 import { getDefaultChoiceLabel } from "Common/UI/Utils/DefaultChoiceLabel";
 import { getDashboardHistoryShortcutLabels } from "../Utils/DashboardHistoryShortcuts";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The dashboard's name and its description, each on one line: as wide as
@@ -1089,7 +1090,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           <span>{translator.translateText("Variables")}</span>
                           {props.variables && props.variables.length > 0 && (
                             <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
-                              {props.variables.length}
+                              {formatReaderNumber(props.variables.length)}
                             </span>
                           )}
                         </button>

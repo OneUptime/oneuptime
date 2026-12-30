@@ -21,6 +21,7 @@ import {
   getVisibleSavedViews,
   shouldShowSavedViewsSearch,
 } from "./SavedViewsList";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export interface SavedViewsFacetSectionProps {
   savedViews: Array<SavedViewListItem>;
@@ -125,7 +126,7 @@ const SavedViewsFacetSection: FunctionComponent<SavedViewsFacetSectionProps> = (
           </span>
           {appliedCount > 0 && (
             <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-600">
-              {appliedCount}
+              {formatReaderNumber(appliedCount)}
             </span>
           )}
         </div>

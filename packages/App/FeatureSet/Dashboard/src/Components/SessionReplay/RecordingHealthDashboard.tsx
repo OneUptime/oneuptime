@@ -61,6 +61,7 @@ import {
 } from "./RecordingHealthModel";
 import { RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS } from "../MetricDescriptions/RumMetricDescriptions";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * RecordingHealthDashboard: the Replay Health page.
@@ -677,7 +678,11 @@ function UsageMeterRow(props: {
           <span
             className={`text-sm font-semibold tabular-nums ${TONE_STYLES[meter.tone].valueClassName}`}
           >
-            {translator.formatNumber(meter.percent)}%
+            {formatReaderFigure(meter.percent, {
+              decimals: 2,
+              dropTrailingZeros: true,
+              isPercent: true,
+            })}
           </span>
         )}
       </div>
@@ -840,7 +845,11 @@ function PolicyPanel(props: {
         </DefinitionRow>
         <DefinitionRow label="Sampling" dataTestId="health-policy-sampling">
           <span className="tabular-nums">
-            {translator.formatNumber(status.policy.samplePercentage)}%
+            {formatReaderFigure(status.policy.samplePercentage, {
+              decimals: 2,
+              dropTrailingZeros: true,
+              isPercent: true,
+            })}
           </span>
         </DefinitionRow>
         <DefinitionRow label="Consent" dataTestId="health-policy-consent">

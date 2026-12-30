@@ -1,8 +1,5 @@
 import ScheduleTimelineAPI from "./ScheduleTimelineAPI";
-import {
-  TimelineGapFillRequest,
-  TimelineShiftOverrideRequest,
-} from "./TimelineBar";
+import { TimelineShiftOverrideRequest } from "./TimelineBar";
 import TimelineGrid from "./TimelineGrid";
 import { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import TimelineLegend from "./TimelineLegend";
@@ -70,6 +67,7 @@ import React, {
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import "./ScheduleTimeline.css";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Every on-call schedule, side by side, over a week or a month: who is on
@@ -241,21 +239,15 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         request: TimelineShiftOverrideRequest;
       }
     | {
-        kind: "gap";
-        request: TimelineGapFillRequest;
-      }
-    | {
         kind: "edit";
         target: UserOverrideEditTarget;
       }
     | null
   >(null);
 
-  // The schedule the open dialog adds an override from: the shift's, or the gap's.
+  // The schedule whose shift the open dialog adds an override for.
   const dialogScheduleId: string | null =
-    overrideDialog && overrideDialog.kind !== "edit"
-      ? overrideDialog.request.scheduleId
-      : null;
+    overrideDialog?.kind === "shift" ? overrideDialog.request.scheduleId : null;
 
   const addable: ScheduleOverrideScopes =
     useScheduleOverrideScopes(dialogScheduleId);
@@ -273,13 +265,6 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
     useCallback((request: TimelineShiftOverrideRequest): void => {
       setOverrideDialog({ kind: "shift", request });
     }, []);
-
-  const handleFillGap: (request: TimelineGapFillRequest) => void = useCallback(
-    (request: TimelineGapFillRequest): void => {
-      setOverrideDialog({ kind: "gap", request });
-    },
-    [],
-  );
 
   // Added or edited: the timeline, and every card that shows them, reads them again.
   const handleOverrideSaved: () => void = (): void => {
@@ -687,7 +672,6 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           onToggleHighlight={toggleHighlight}
           canCreateOverride={canCreateOverride}
           onOverrideShift={handleOverrideShift}
-          onFillGap={handleFillGap}
           body={gridBody}
         />
         {data && !isInitialLoad && (
@@ -815,15 +799,15 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
                   ? translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules this team owns, by name.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )
                   : translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules, by name. Open a team's On-Call Schedules page to see just the schedules that team owns.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )}
               </span>
@@ -866,17 +850,13 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         </div>
       </Card>
 
-      {overrideDialog && overrideDialog.kind !== "edit" && (
+      {overrideDialog?.kind === "shift" && (
         <ScheduleOverrideFormModal
           onCallDutyPolicyScheduleId={
             new ObjectID(overrideDialog.request.scheduleId)
           }
           scopes={addable.scopes}
-          initialAwayUserId={
-            overrideDialog.kind === "shift"
-              ? overrideDialog.request.userId
-              : undefined
-          }
+          initialAwayUserId={overrideDialog.request.userId}
           initialTimes={{
             startsAt: overrideDialog.request.startsAt,
             endsAt: overrideDialog.request.endsAt,
@@ -889,27 +869,14 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
                 className="mb-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700"
               >
                 <Icon
-                  icon={
-                    overrideDialog.kind === "gap"
-                      ? IconProp.Alert
-                      : IconProp.Calendar
-                  }
-                  className={`h-4 w-4 shrink-0 ${
-                    overrideDialog.kind === "gap"
-                      ? "text-amber-600"
-                      : "text-indigo-500"
-                  }`}
+                  icon={IconProp.Calendar}
+                  className="h-4 w-4 shrink-0 text-indigo-500"
                 />
                 <span className="min-w-0 truncate">
-                  {overrideDialog.kind === "gap"
-                    ? translator.translateTemplate(
-                        "Filling coverage gap on {{schedule}}",
-                        { schedule: overrideDialog.request.scheduleName },
-                      )
-                    : translator.translateTemplate(
-                        "Overriding shift on {{schedule}}",
-                        { schedule: overrideDialog.request.scheduleName },
-                      )}
+                  {translator.translateTemplate(
+                    "Overriding shift on {{schedule}}",
+                    { schedule: overrideDialog.request.scheduleName },
+                  )}
                 </span>
               </div>
             ) : undefined

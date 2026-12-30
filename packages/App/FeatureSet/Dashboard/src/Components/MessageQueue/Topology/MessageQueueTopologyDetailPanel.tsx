@@ -43,6 +43,7 @@ import {
   getMessageQueueTopologyStatusLabel,
   getMessageQueueTopologySubtitle,
 } from "./MessageQueueTopologyPresentation";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The topology's drawer: what one queue, service or line is doing in the
@@ -178,7 +179,7 @@ const LinkedList: FunctionComponent<{
       <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
         {props.title}{" "}
         <span className="font-normal normal-case text-gray-500">
-          ({props.rows.length})
+          ({formatReaderNumber(props.rows.length)})
         </span>
       </h4>
       {props.rows.length === 0 ? (

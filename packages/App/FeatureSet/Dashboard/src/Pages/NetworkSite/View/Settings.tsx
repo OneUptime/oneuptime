@@ -31,6 +31,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * Site settings: identity, hierarchy placement, and map position. The
@@ -544,7 +545,14 @@ const NetworkSiteSettings: FunctionComponent<
                     </span>
                   );
                 }
-                return <span>{item.offlineThresholdPercent}%</span>;
+                return (
+                  <span>
+                    {formatReaderFigure(item.offlineThresholdPercent!, {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
+                  </span>
+                );
               },
             },
           ],

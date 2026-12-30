@@ -22,10 +22,16 @@ import { Red, Yellow } from "../../../Types/BrandColors";
 import IconProp from "../../../Types/Icon/IconProp";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import { EMPTY_KEYBOARD_SEQUENCE_STATE } from "../../../UI/Utils/GlobalKeyboardShortcut";
+import {
+  measurePageTop,
+  PAGE_TOP_HEIGHT_VARIABLE,
+  PageTopPart,
+} from "../../../UI/Utils/PageTop";
 import { StateListType } from "../../../Utils/StateOrder";
 import EventStatusPanel, {
   EventStateAction,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
+import { EVENT_HEADER_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
 import { EVENT_STICKY_COMMAND_BAR_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStickyCommandBar";
 import useEventTriageShortcuts, {
   EVENT_TRIAGE_KEYS,
@@ -50,6 +56,8 @@ jest.mock("react-i18next", () => {
 interface MockObserverRecord {
   callback: IntersectionObserverCallback;
   disconnect: MockFunction;
+  target?: Element | undefined;
+  options?: IntersectionObserverInit | undefined;
 }
 
 describe("3 AM keyboard triage resolver & hook (#11992)", () => {
@@ -293,14 +301,20 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     class MockIntersectionObserver {
       private disconnectMock: MockFunction = getJestMockFunction();
 
-      public constructor(callback: IntersectionObserverCallback) {
+      public constructor(
+        callback: IntersectionObserverCallback,
+        options?: IntersectionObserverInit,
+      ) {
         observerRecord = {
           callback,
           disconnect: this.disconnectMock,
+          options,
         };
       }
 
-      public observe(): void {}
+      public observe(target: Element): void {
+        observerRecord!.target = target;
+      }
       public unobserve(): void {}
       public disconnect(): void {
         this.disconnectMock();
@@ -371,7 +385,28 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
     ).toBeNull();
     expect(observerRecord).not.toBeNull();
 
-    // Header still below viewport: stays hidden.
+    /*
+     * What is watched is as tall as the card, and stands higher by as much as
+     * the top of the window is covered. So it leaves the window as the card's
+     * foot goes behind the top bar, whatever height that has by then: nothing
+     * is read once and kept (#22181). All of the card's height, since a jump
+     * to the end of a phone's page takes a mark at the foot alone from below
+     * the window to above it, which no browser tells: the bar never came.
+     */
+    const mark: HTMLElement = screen.getByTestId(
+      EVENT_HEADER_TEST_IDS.scrollMark,
+    );
+    expect(observerRecord!.target).toBe(mark);
+    expect(observerRecord!.options).toBeUndefined();
+    expect(screen.getByTestId(EVENT_HEADER_TEST_IDS.header)).toContainElement(
+      mark,
+    );
+    expect(mark).toHaveClass("absolute", "h-full");
+    expect(mark).toHaveStyle({
+      top: `calc(-1 * var(${PAGE_TOP_HEIGHT_VARIABLE}, 0px))`,
+    });
+
+    // Still below the window: stays hidden.
     act(() => {
       observerRecord!.callback(
         [
@@ -409,7 +444,7 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
      * down, with the page showing through between the two.
      */
     expect(bar).toHaveStyle({
-      top: "var(--app-header-height, 0px)",
+      top: "var(--app-top-bar-height, 0px)",
       margin: "0px",
     });
     expect(
@@ -448,6 +483,75 @@ describe("EventStatusPanel sticky command bar on scroll (#11992)", () => {
 
     unmount();
     expect(observerRecord!.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #22181: the side menu and a long table's header stick right under the top
+   * bar, where this one comes in, and it covered the top of the menu and the
+   * header on every incident scrolled down.
+   */
+  test("what sticks to the top of the page makes room for it, and has the room back", () => {
+    const reach: () => string = (): string => {
+      return document.documentElement.style.getPropertyValue(
+        PAGE_TOP_HEIGHT_VARIABLE,
+      );
+    };
+    const scrolledTo: (top: number) => void = (top: number): void => {
+      act(() => {
+        observerRecord!.callback(
+          [
+            {
+              isIntersecting: top >= 0,
+              boundingClientRect: { top: top } as DOMRectReadOnly,
+            } as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        );
+      });
+    };
+    // jsdom lays nothing out: every box is as tall as the bar is drawn.
+    const height: PropertyDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    )!;
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get: (): number => {
+        return 49;
+      },
+    });
+    const topBar: HTMLElement = document.createElement("div");
+    Object.defineProperty(topBar, "offsetHeight", { value: 118 });
+    const topBarIsGone: () => void = measurePageTop(PageTopPart.TopBar, topBar);
+
+    try {
+      const { unmount } = render(
+        <EventStatusPanel
+          identifier="INC-42"
+          stateList={StateListType.IncidentState}
+          states={[{ id: "s1", name: "Investigating", color: Red, order: 1 }]}
+          currentStateId="s1"
+          actions={[]}
+          onActionClick={getJestMockFunction()}
+        />,
+      );
+
+      expect(reach()).toBe("118px");
+
+      scrolledTo(-10);
+      expect(reach()).toBe("167px");
+
+      scrolledTo(20);
+      expect(reach()).toBe("118px");
+
+      // Gone with its page while it shows, it leaves no room behind it.
+      scrolledTo(-10);
+      unmount();
+      expect(reach()).toBe("118px");
+    } finally {
+      topBarIsGone();
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+    }
   });
 
   /*

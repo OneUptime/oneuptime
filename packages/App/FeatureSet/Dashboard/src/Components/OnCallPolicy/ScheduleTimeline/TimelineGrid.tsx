@@ -1,8 +1,5 @@
 import { ON_CALL_COLUMN_HEADING_CLASS_NAME } from "../OnCallLabelClasses";
-import {
-  TimelineGapFillRequest,
-  TimelineShiftOverrideRequest,
-} from "./TimelineBar";
+import { TimelineShiftOverrideRequest } from "./TimelineBar";
 import { TimelineGroup, TimelineSchedule } from "./TimelineModel";
 import TimelineRow, { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -26,6 +23,7 @@ import React, {
 } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * The grid itself: a sticky header of days, a sticky column of schedule
@@ -109,7 +107,6 @@ export interface ComponentProps {
   onOverrideShift?:
     | ((request: TimelineShiftOverrideRequest) => void)
     | undefined;
-  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
   // Replaces the rows (the loading skeleton).
   body?: ReactElement | undefined;
 }
@@ -260,10 +257,12 @@ const TimelineGrid: FunctionComponent<ComponentProps> = (
             className="h-4 w-4 shrink-0 text-gray-400"
           />
           <span className="min-w-0 truncate text-xs font-semibold text-gray-700">
-            {group.title}
+            {group.teamId
+              ? group.title
+              : translator.translateText(group.title || undefined)}
           </span>
           <span className="shrink-0 rounded-full bg-white px-1.5 py-0.5 text-xs font-semibold text-gray-500 ring-1 ring-inset ring-gray-200">
-            {group.schedules.length}
+            {formatReaderNumber(group.schedules.length)}
           </span>
           {group.isCurrentUserMember && (
             <span className="max-sm:hidden shrink-0 rounded-full bg-indigo-50 px-1.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200 sm:inline-flex">
@@ -383,7 +382,6 @@ const TimelineGrid: FunctionComponent<ComponentProps> = (
                           use12HourFormat={use12HourFormat}
                           canCreateOverride={props.canCreateOverride}
                           onOverrideShift={props.onOverrideShift}
-                          onFillGap={props.onFillGap}
                         />
                       );
                     })}

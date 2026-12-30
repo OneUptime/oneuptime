@@ -189,6 +189,12 @@ fn mail_service(state: &NotificationRouterState) -> Result<Arc<MailService>, Ema
         .ok_or_else(|| EmailSendError::Failed("The mail service is not set up.".to_string()))
 }
 
+/// The database did not answer: its own words are for the server's log.
+fn not_answered(error: DbError) -> EmailSendError {
+    tracing::error!(%error, "The database did not answer for the emails to all users");
+    EmailSendError::Store(error)
+}
+
 /// `next(err)`'s answer.
 fn failure_answer(error: &EmailSendError, request_id: &str) -> Response {
     match error.exception_code() {
@@ -269,13 +275,14 @@ pub(crate) async fn handle_send_to_all_users(
     let written = async {
         let (subject, message) = broadcast(&body)?;
         let emails = emails_to_all_users(&state)?;
-        if !mail_service(&state)?.is_server_email_configured().await? {
+        let is_configured = mail_service(&state)?.is_server_email_configured().await;
+        if !is_configured.map_err(not_answered)? {
             let refused = NO_EMAIL_TO_ALL_USERS_MESSAGE.to_string();
             return Err(EmailSendError::BadData(refused));
         }
         let admin = admin.user_id.and_then(|id| Uuid::parse_str(&id).ok());
-        emails.write_down(&subject, &message, admin).await?;
-        Ok(())
+        let written = emails.write_down(&subject, &message, admin).await;
+        written.map(|_| ()).map_err(not_answered)
     }
     .await;
     match written {
@@ -298,7 +305,7 @@ pub(crate) async fn handle_sent_to_all_users(
         return refused;
     }
     let newest = match emails_to_all_users(&state) {
-        Ok(emails) => emails.newest().await.map_err(EmailSendError::from),
+        Ok(emails) => emails.newest().await.map_err(not_answered),
         Err(error) => Err(error),
     };
     match newest {

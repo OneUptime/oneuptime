@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::paging_feed::text::{ALREADY_PAGED_TIMELINE_MESSAGE, PASSED_ON_SKIP_MESSAGE};
-use crate::schedule_math::{off_hours_until, NextInRotation, ScheduleEvent};
+use crate::schedule_math::{off_hours_until, NextInRotation, ScheduleEvent, UserOverrideUtil};
 use crate::state::{HolidayCalendarRecord, TeamRecord};
 use std::collections::HashMap;
 
@@ -748,29 +748,18 @@ fn away_line(until: DateTime<Utc>) -> String {
     )
 }
 
-/// The user override of `user_id` in force at `now` that decides for a page of `policy_id` that
-/// names them outright: that policy's own before a global one, never another policy's, and never
-/// one on a schedule, which is about their turns in it only (`getAwayOverrides`).
-fn override_in_force<'a>(
-    user_id: &str,
-    policy_id: Option<&str>,
-    overrides: &'a [UserOverrideRecord],
-    now: DateTime<Utc>,
-) -> Option<&'a UserOverrideRecord> {
-    overrides
-        .iter()
-        .filter(|ov| {
-            ov.ends_at > ov.starts_at
-                && ov.applies_in(OverrideContext::of_policy(policy_id))
-                && ov.override_user_id.eq_ignore_ascii_case(user_id)
-                && ov.starts_at <= now
-                && now < ov.ends_at
-        })
-        .min_by_key(|ov| (ov.precedence(), ov.starts_at))
+/// Whom an override has cover for its person.
+fn cover_of(ov: &UserOverrideRecord) -> Option<String> {
+    ov.route_alerts_to_user_id
+        .as_deref()
+        .filter(|cover| !cover.is_empty())
+        .map(str::to_lowercase)
 }
 
 /// A person a team or the page names (`resolveAlertRecipient`): paged themselves, or whoever
-/// covers for them, or - away with nobody named to cover - nobody until the override ends.
+/// covers for them, or - away with nobody named to cover - nobody until the override ends. A
+/// policy's own override comes before a global one; another policy's never counts, nor does one on
+/// a schedule, which is about their turns in it only.
 fn named_person(
     user_id: &str,
     team_id: Option<&str>,
@@ -779,14 +768,11 @@ fn named_person(
     now: DateTime<Utc>,
 ) -> Target {
     let user_id = user_id.to_lowercase();
-    let away = override_in_force(&user_id, policy_id, overrides, now);
-    let cover = away
-        .filter(|ov| !ov.is_skip())
-        .and_then(|ov| ov.route_alerts_to_user_id.as_deref())
-        .map(str::to_lowercase);
+    let context = OverrideContext::of_policy(policy_id);
+    let away = UserOverrideUtil::in_force(overrides, context, &user_id, now);
     Target::Person {
         away_until: away.filter(|ov| ov.is_skip()).map(|ov| ov.ends_at),
-        recipient_user_id: cover.unwrap_or_else(|| user_id.clone()),
+        recipient_user_id: away.and_then(cover_of).unwrap_or_else(|| user_id.clone()),
         original_user_id: user_id,
         is_skip_cover: false,
         through: PagedThrough {
@@ -828,6 +814,20 @@ fn person_of_schedule(
     }
     match ScheduleResolution::current_on_call(layers, overrides, context, now) {
         Some(slice) => {
+            // On call because their cover is no member of the project: named as whom the page was
+            // to go to, for the run to say why it goes to them.
+            let absent = UserOverrideUtil::in_force(overrides, context, &slice.user_id, now)
+                .filter(|ov| ov.cover_is_no_member && slice.override_meta.is_none())
+                .and_then(cover_of);
+            if let Some(cover) = absent {
+                return Target::Person {
+                    original_user_id: slice.user_id.to_lowercase(),
+                    recipient_user_id: cover,
+                    away_until: None,
+                    is_skip_cover: false,
+                    through,
+                };
+            }
             let recipient_user_id = slice.user_id.to_lowercase();
             let is_skip_cover = slice
                 .override_meta
@@ -1012,6 +1012,7 @@ mod tests {
             on_call_duty_policy_schedule_id: None,
             starts_at,
             ends_at: starts_at + Duration::hours(4),
+            cover_is_no_member: false,
         }
     }
 

@@ -33,7 +33,7 @@ Un team è proprietario di una pianificazione quando compare nella pagina **Prop
 | Una barra sbiadita | Un turno passato. |
 | Una barra contrassegnata da **⇄** | Una sostituzione: qualcuno copre un turno. La corsia sottile sottostante nomina la persona il cui turno viene coperto, barrata. |
 | Una barra sottile con il nome di una policy | Più policy di reperibilità usano questa pianificazione, e quella policy ha una sostituzione propria: avvisa questa persona, mentre le altre avvisano chi è reperibile sulla riga. |
-| Un blocco ambra tratteggiato | Un buco di copertura: nessuno è reperibile. Un avviso che scala verso quella pianificazione non avvisa nessuno. Una pianificazione che copre solo le ore attive dei suoi livelli ha buchi solo dentro quelle ore. |
+| Un blocco ambra tratteggiato | Un buco di copertura: nessuno è reperibile. Un avviso che scala verso quella pianificazione non avvisa nessuno. Una pianificazione che copre solo le ore attive dei suoi livelli ha buchi solo dentro quelle ore. Fai clic sul blocco e scegli **Modifica livelli pianificazione** per colmarlo: una sostituzione cambia solo chi ha un turno, e un buco non ne ha. |
 | La linea rossa | Adesso. |
 | La riga sotto il nome di una pianificazione | Chi è reperibile adesso, oppure **Nessuno di turno ora**. Una pianificazione fuori dai suoi [orari di reperibilità](/docs/on-call/schedules#orari-di-reperibilità) indica **Fuori orario**. |
 

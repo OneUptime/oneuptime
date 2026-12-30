@@ -23,6 +23,7 @@ import ResultLine from "../../OnCallTestPage/ResultLine";
 import { getOnCallRunWords } from "./OnCallLogLineWords";
 import { ON_CALL_POLICY_RUN_STATUS_LABELS } from "./OnCallLogStatusLabels";
 import WaitingRunLine from "./WaitingRunLine";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * HOW AN ON-CALL RUN STANDS, said the same way in its row and at the top of
@@ -291,8 +292,10 @@ const getRunNotes: GetRunNotesFunction = (
   } else if (isOnCallPageAgainRun(run)) {
     notes.push({
       text: translator.translateTemplate(ON_CALL_LOGS_PAGED_AGAIN, {
-        number: Number(run.pageAgainNumber),
-        max: ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN,
+        number: formatReaderNumber(Number(run.pageAgainNumber)),
+        max: formatReaderNumber(
+          ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN,
+        ),
       }),
       dataTestId: "execution-log-paged-again",
     });

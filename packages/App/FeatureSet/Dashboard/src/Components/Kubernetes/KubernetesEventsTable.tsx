@@ -36,6 +36,7 @@ import React, {
   useState,
 } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * THE EVENTS OF A KUBERNETES VIEW, AS A TABLE - the cluster's Events page
@@ -640,7 +641,7 @@ const KubernetesEventsTable: FunctionComponent<ComponentProps> = (
             className="tabular-nums text-gray-700"
             data-testid="kubernetes-event-count"
           >
-            {row.count}
+            {formatReaderNumber(row.count)}
           </span>
         );
       },

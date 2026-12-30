@@ -78,7 +78,7 @@ pub(in crate::promql_loki) struct Selected {
 
 /// The series a selector with no written name picks of `metrics`: each under the one name
 /// Prometheus gives it, so a pattern reads none twice.
-fn requests_by_pattern<'a>(
+pub(in crate::promql_loki) fn requests_by_pattern<'a>(
     test: &SelectorTest,
     metrics: impl Iterator<Item = &'a StoredMetric>,
 ) -> Vec<MetricRequest> {

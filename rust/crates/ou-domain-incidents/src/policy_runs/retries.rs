@@ -17,6 +17,10 @@ const SLACK: Duration = Duration::seconds(30);
 /// The most characters a status message holds.
 const LONGEST_MESSAGE: usize = 500;
 
+/// What a try failed with that the database did not let through: its own words are for the
+/// server's log, and no use to whoever reads a run's.
+pub(crate) const DATABASE_FAILED: &str = "the database could not be read or written";
+
 /// The tries that failed in a row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

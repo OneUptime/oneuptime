@@ -57,6 +57,7 @@ import {
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { joinList } from "Common/UI/Utils/ListSeparator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * "Can this policy actually page the people on it?", answered on the page an
@@ -309,7 +310,7 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
         {remaining > 0 ? (
           <span className="text-xs text-gray-500">
             {translator.translateTemplate("and {{count}} more", {
-              count: remaining,
+              count: formatReaderNumber(remaining),
             })}
           </span>
         ) : (
@@ -671,8 +672,8 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
                 : translator.translateTemplate(
                     "This policy has {{total}} responders, more than this card reads at once. The counts and the list below cover the {{shown}} most-affected of them; anyone missing sorts behind everyone already shown.",
                     {
-                      total: readiness.totalCount,
-                      shown: summary.users.length,
+                      total: formatReaderNumber(readiness.totalCount),
+                      shown: formatReaderNumber(summary.users.length),
                     },
                   )}
             </p>
@@ -744,8 +745,8 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
               </span>
               <span className="text-xs font-medium tabular-nums text-gray-500">
                 {translator.translateTemplate("{{count}} of {{total}}", {
-                  count: needsAttention.length,
-                  total: summary.users.length,
+                  count: formatReaderNumber(needsAttention.length),
+                  total: formatReaderNumber(summary.users.length),
                 })}
               </span>
             </div>

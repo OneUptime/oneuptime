@@ -53,6 +53,7 @@ import {
   getOpenStackFactText,
 } from "../Utils/OpenStackResourceUtils";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Keystone's projects, which is OpenStack's word for its tenants: whose each thing is,
@@ -311,7 +312,7 @@ const OpenStackCloudProjects: FunctionComponent<
                 data-testid={`openstack-project-attention-${row.externalId}`}
                 className="font-medium text-amber-700"
               >
-                {count}
+                {formatReaderNumber(count)}
               </span>
             ) : (
               <span className="text-gray-500">0</span>
@@ -331,7 +332,9 @@ const OpenStackCloudProjects: FunctionComponent<
           getElement: (row: OpenStackResource): ReactElement => {
             const count: number = openByProject[row.externalId || ""] || 0;
             return count > 0 ? (
-              <span className="font-medium text-red-700">{count}</span>
+              <span className="font-medium text-red-700">
+                {formatReaderNumber(count)}
+              </span>
             ) : (
               <span className="text-gray-500">0</span>
             );

@@ -14,6 +14,12 @@ use super::gateway_client::sent_to_gateway;
 use super::provider_words::provider_name;
 use super::{ProviderDispatchResult, TelephonyProviderKind};
 
+/// What the log of an SMS says until its provider answers.
+pub const SENDING_SMS: &str = "Sending SMS...";
+
+/// What the log of a call says until its provider answers.
+pub const PLACING_CALL: &str = "Placing call...";
+
 /// How a call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallEnd {

@@ -288,10 +288,13 @@ const Pagination: FunctionComponent<ComponentProps> = (
       props.itemsOnPageOptions || DefaultItemsOnPageOptions,
     );
 
-  // A page size is a number, drawn as it is in every language.
+  // A page size, in the same digits as the counts beside it (#22216).
   const itemsOnPageDropdownOptions: Array<DropdownOption> =
     itemsOnPageOptions.map((option: number): DropdownOption => {
-      return getNamedDropdownOption(option, String(option));
+      return getNamedDropdownOption(
+        option,
+        option.toLocaleString(getReaderNumberLocale()),
+      );
     });
 
   type NavigateToPageFunction = (pageNumber: number) => void;

@@ -163,7 +163,7 @@ API나 Terraform으로 만드는 규칙에서 이 선택은 `descriptionToPost` 
 
 | 업데이트 | 채널에 게시되는 내용 |
 | --- | --- |
-| **현재 온콜 담당자** | 위의 줄. 인계 때마다 게시되고, 온콜 담당자가 자기 차례 중에 프로젝트에 참여할 때도 게시됩니다: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **현재 온콜 담당자** | 위의 줄. 인계 때마다 게시되고, 온콜 담당자가 자기 차례 중에 프로젝트에 참여할 때도 게시됩니다: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." 대신하는 사람이 아직 프로젝트에 참여하지 않은 재정의가 시작될 때도, 부재 중인 사람이 계속 온콜이므로 게시됩니다: "📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **다음 온콜 담당자** | 다음 인계 때 누가 이어받는지와 그 시간. 위 줄의 끝에 붙거나, 현재 온콜 담당자를 게시하지 않는 규칙이라면 한 줄로 따로 게시됩니다. 다음 사람이 아직 프로젝트에 참여하지 않았다면 아무도 이어받지 않으며, 줄에 그 이유가 나옵니다: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
 | **온콜 담당자 없음** | 스케줄에 온콜 담당자가 없어 그곳에 도달한 경고가 아무도 호출하지 않을 때: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." 아직 프로젝트에 참여하지 않은 사람의 차례도 해당합니다. 참여할 때까지 그 사람은 무엇으로부터도 호출되지 않기 때문입니다: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **사용자 재정의** | 추가, 변경되거나 취소된 재정의. 누가 부재 중이고 누가 대신하는지. |

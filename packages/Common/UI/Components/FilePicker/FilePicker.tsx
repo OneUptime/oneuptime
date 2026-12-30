@@ -48,6 +48,7 @@ import IsolatedText from "../IsolatedText/IsolatedText";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import type { AxiosProgressEvent } from "axios";
 import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
+import { formatReaderFigure } from "../../../Types/DateLanguage";
 
 /*
  * Which files the picker left out of what it was given, and why - too
@@ -790,7 +791,10 @@ const FilePicker: FunctionComponent<ComponentProps> = (
                     >
                       {upload.status === "error"
                         ? translator.translateText("Failed")
-                        : `${upload.progress}%`}
+                        : formatReaderFigure(upload.progress, {
+                            decimals: 0,
+                            isPercent: true,
+                          })}
                     </span>
                   </div>
                   {/* Progress while it uploads; a failed one has none. */}

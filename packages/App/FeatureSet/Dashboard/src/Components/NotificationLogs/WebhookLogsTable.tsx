@@ -20,6 +20,8 @@ import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import LogStatusMessage from "./LogStatusMessage";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -36,7 +38,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [showModal, setShowModal] = useState<boolean>(false);
-  const [modalText, setModalText] = useState<string>("");
+  const [modalText, setModalText] = useState<string | ReactElement>("");
   const [modalTitle, setModalTitle] = useState<string>("");
 
   const defaultColumns: Columns<WebhookLog> = [
@@ -224,7 +226,12 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
             icon: IconProp.Error,
             onClick: (item: WebhookLog, onCompleteAction: VoidFunction) => {
               setModalTitle("Status Message");
-              setModalText((item["statusMessage"] as string) || "");
+              setModalText(
+                <LogStatusMessage
+                  statusMessage={item["statusMessage"]}
+                  channel={OnCallPageChannel.Webhook}
+                />,
+              );
               setShowModal(true);
               onCompleteAction();
             },

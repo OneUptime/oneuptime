@@ -128,6 +128,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 route_alerts_to_user_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(2),
+                cover_is_no_member: false,
             },
         })
         .await;
@@ -142,6 +143,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 route_alerts_to_user_id: Some(u_cover_left.clone()),
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(2),
+                cover_is_no_member: false,
             },
         })
         .await;
@@ -316,6 +318,7 @@ async fn can_page_again_checks_record_state_overrides_and_recent_errors() {
             route_alerts_to_user_id: None,
             starts_at: now - Duration::minutes(10),
             ends_at: now + Duration::minutes(10),
+            cover_is_no_member: false,
         },
     };
     let _ = store.upsert_override(away).await;

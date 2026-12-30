@@ -1555,6 +1555,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
             route_alerts_to_user_id: Some(s.user_email_only.to_string()),
             starts_at: now - ChronoDuration::hours(1),
             ends_at: now + ChronoDuration::hours(4),
+            cover_is_no_member: false,
         },
         UserOverrideRecord {
             on_call_duty_policy_id: Some(pol_id.to_string()),
@@ -1563,6 +1564,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
             route_alerts_to_user_id: None,
             starts_at: now + ChronoDuration::hours(6),
             ends_at: now + ChronoDuration::hours(10),
+            cover_is_no_member: false,
         },
     ];
     let _ = schedule_reason_over_week(&inputs, &overrides, now);
