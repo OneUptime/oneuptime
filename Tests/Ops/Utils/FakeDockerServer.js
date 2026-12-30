@@ -366,8 +366,10 @@ const compose = (server, [command, ...rest]) => {
     case "ps": {
       const isAll = rest.includes("--all");
       return {
-        stdout: server
-          .of(words[0])
+        stdout: words
+          .flatMap((service) => {
+            return server.of(service);
+          })
           .filter(({ id, isTemporary }) => {
             const { state } = server.container(id);
             return isAll || (!isTemporary && state === "running");
@@ -392,6 +394,12 @@ const compose = (server, [command, ...rest]) => {
           throw new Error("its container stays");
         }
         if (command[0] === "migrate") {
+          const missing = server.services.app.needs.find((service) => {
+            return server.readySince(server.usual(service)) === null;
+          });
+          if (missing) {
+            return { status: 1, stderr: `${missing}: Connection refused\n` };
+          }
           server.wait(server.migrations.take);
           return server.migrations.fail
             ? { status: 1, stderr: `${server.migrations.fail}\n` }
