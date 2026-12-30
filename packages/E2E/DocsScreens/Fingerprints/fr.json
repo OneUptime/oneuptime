@@ -161,7 +161,7 @@
       "En cas de panne",
       "Si aucune réponse n'arrive, ou si la réponse est une erreur, OneUptime ouvre un incident (Incident critique). Un changement de statut nécessite l'accord des deux sondes connectées.",
       "Qui est prévenu",
-      "La politique d'astreinte « Politique d'astreinte par défaut » alerte Ada Lovelace pour chaque nouvel incident et chaque nouvelle alerte. Vous êtes propriétaire de ce moniteur, mais Statut du moniteur modifié est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsque son statut change.",
+      "La politique d'astreinte « Politique d'astreinte par défaut » alerte Ada Lovelace pour chaque nouvel incident et chaque nouvelle alerte. Vous êtes propriétaire de ce moniteur, mais « Statut du moniteur modifié » est désactivé dans vos paramètres de notification, vous ne recevez donc pas d'e-mail lorsque son statut change.",
       "Testé",
       "Ada Lovelace l'a pris en compte par e-mail après 14 secondes.",
       "Prochaines étapes",
@@ -182,7 +182,7 @@
       "link: Retour à la configuration"
     ],
     "width": 784,
-    "height": 714
+    "height": 734
   },
   "paging-reach-you": {
     "text": [
@@ -517,22 +517,22 @@
       "Description",
       "Actions",
       "Production collectors",
-      "Server",
+      "Serveur",
       "11 nov., 09:58",
       "OpenTelemetry collectors in prod-us-east-1 and prod-eu-west-1.",
       "Voir",
       "Storefront web",
-      "Browser",
+      "Navigateur",
       "11 nov., 09:59",
       "Browser traces and session replay for the public storefront. This key ships in the page.",
       "Voir",
       "Checkout beta",
-      "Browser",
+      "Navigateur",
       "28 oct., 16:40",
       "Turned off after the beta ended. Kept so the key can be turned back on if the rollout resumes.",
       "Voir",
       "Marketing site",
-      "Browser",
+      "Navigateur",
       "Jamais",
       "Made for the marketing site rollout. No origins listed yet, so nothing is accepted.",
       "Voir",
@@ -578,7 +578,7 @@
       "button: Aller à la page suivante"
     ],
     "width": 940,
-    "height": 502
+    "height": 518
   },
   "ingestion-key-server": {
     "text": [
@@ -642,7 +642,7 @@
       "Nom du service épinglé",
       "Non épinglé — les émetteurs choisissent leur propre service.name",
       "Limite de requêtes par minute",
-      "6000 requests per minute (default for a browser key)",
+      "6 000 requêtes par minute (valeur par défaut d'une clé navigateur)",
       "Expire le",
       "N'expire jamais",
       "Dernière utilisation le",
