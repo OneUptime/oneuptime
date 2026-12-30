@@ -284,7 +284,7 @@ impl Asker<'_> {
         looks.truncate(MOST_SELECTORS);
         let asked: Vec<_> = looks
             .iter()
-            .map(|look| self.verdict(look.clone(), query_ms.1))
+            .map(|look| self.verdict(*look, query_ms.1))
             .collect();
         let verdicts: Vec<Verdict> = futures::stream::iter(asked)
             .buffered(SELECTORS_AT_ONCE)
