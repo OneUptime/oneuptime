@@ -312,7 +312,9 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
   const translator: Translator = useTranslator();
   const p: Profile = props.profile;
   const type: string = p.profileType || "";
-  const displayName: string = ProfileUtil.getProfileTypeDisplayName(type);
+  const displayName: string | undefined = translator.translateText(
+    ProfileUtil.getProfileTypeDisplayName(type),
+  );
   const badge: string = ProfileUtil.getProfileTypeBadgeColor(type);
   const durationLabel: string = p.durationNano
     ? ProfileUtil.formatProfileValue(Number(p.durationNano), "nanoseconds")
